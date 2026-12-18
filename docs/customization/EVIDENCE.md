@@ -353,7 +353,9 @@ A later version can replay surviving criteria when their definitions, scripts an
 
 ## Checking actual answers
 
-Use `inspect_execution` to read the chosen version's saved answer. For a diagnostic calculation, call `verify_python` with the comparison number, condition IDs, code and expected output. The service runs the code offline on copies and compares standard output exactly, including final whitespace. A missing newline can cause a mismatch in the diagnostic itself.
+Use `inspect_execution` to read the chosen version's saved answer. For public development cases, `{"comparison":1,"view":"operations"}` selects just the task environment operations. Use `{"comparison":1,"operation":2}` to select a recorded sequence number. The independent reviewer cannot use this view to expose sealed operations. Missing or ambiguous sequence numbers leave ordering unknown. Compare the recorded business effect with final measurements before deciding what succeeded.
+
+For a diagnostic calculation, call `verify_python` with the comparison number, condition IDs, code and expected output. The service runs the code offline on copies and compares standard output exactly, including final whitespace. A missing newline can cause a mismatch in the diagnostic itself.
 
 The service records the diagnostic and its link to the original measurement. It retains the answer's reviewed scope. A matching diagnostic cannot expand independent coverage or reverse a measured failure. A mismatch can reopen an approval and leave the condition unverified. The mismatch alone cannot determine failure or authorize revision. A later independent grading review can resolve a discrepancy only within the scope it examined.
 

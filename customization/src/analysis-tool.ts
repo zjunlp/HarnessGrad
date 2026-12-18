@@ -102,13 +102,27 @@ function runtime(systemPython = false) {
   return mounts
 }
 
-// Only the fixed script probe can supply these host-built read-only mounts.
-// The generic analysis tool has no working project, package or file runner.
+// Only the fixed script probe can supply host-built mounts and a file runner.
+// Trial diagnostics see a single read-only snapshot, never a live workspace.
 type ScriptProbe = { mounts: string[]; files?: ActorFiles }
+type TrialSnapshot = { directory: string; runtime: 'python' | 'node' }
+type Target = { script: ScriptProbe; snapshot?: never } | { snapshot: TrialSnapshot; script?: never }
 
-function sandbox(scratch: number, memory: number, mounts: string[], probe?: ScriptProbe) {
+// Report readiness before parsing the script on stdin, just like the Python
+// bootstrap. Only the fixed preload goes into argv.
+const nodeStart = 'data:text/javascript,' + encodeURIComponent(
+  "import fs from 'node:fs'; for (const fd of [1, 2]) fs.writeSync(fd, Buffer.of(1))",
+)
+
+function sandbox(scratch: number, memory: number, mounts: string[], target?: Target) {
   const libraries = '/usr/lib/' + (process.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-linux-gnu'
-  const command = ['/usr/bin/python3', '-I', '-S', '-B', '-u', '-X', 'utf8', '-c', bootstrap, String(memory)]
+  const probe = target?.script
+  const snapshot = target?.snapshot
+  const command = snapshot?.runtime === 'node' ? [
+    '/usr/bin/prlimit', '--core=0', '--as=' + memory,
+    '/usr/bin/node', '--permission', '--allow-fs-read=/work', '--no-addons', '--no-warnings',
+    '--import=' + nodeStart, '--input-type=commonjs', '-',
+  ] : ['/usr/bin/python3', '-I', '-S', '-B', '-u', '-X', 'utf8', '-c', bootstrap, String(memory)]
   // No host cwd, home, model socket or writable host mounts. Only the file
   // collector uses /proc/self/fd, in the new PID and network namespaces.
   return [
@@ -143,6 +157,7 @@ function sandbox(scratch: number, memory: number, mounts: string[], probe?: Scri
     '--chdir',
     '/tmp',
     ...mounts,
+    ...(snapshot ? ['--ro-bind', snapshot.directory, '/work', '--chdir', '/work'] : []),
     ...(probe ? [
       '--size', String(scratch), '--tmpfs', '/work', '--chdir', '/work',
       ...(probe.files ? ['--proc', '/proc', '--ro-bind', process.execPath, '/usr/bin/node'] : []),
@@ -155,22 +170,26 @@ function sandbox(scratch: number, memory: number, mounts: string[], probe?: Scri
   ]
 }
 
-async function analyze(input: AnalysisInput, code: string, probe?: ScriptProbe) {
+async function analyze(input: AnalysisInput, code: string, target?: Target) {
   const { signal, onActivity, reference = '', trial = '' } = input
+  const node = target?.snapshot?.runtime === 'node'
+  const language = node ? 'Node.js' : 'Python'
   if (typeof reference !== 'string' || typeof trial !== 'string') {
     return { ok: false, error: '请仅传入公开的参考文本和试用文本。' }
   }
-  if (process.platform !== 'linux') return { ok: false, error: 'Python 隔离环境未配置。' }
+  if (process.platform !== 'linux') return { ok: false, error: language + ' 隔离环境未配置。' }
   let bwrap: string
   try {
     bwrap = nativeBubblewrap()
   } catch {
-    return { ok: false, error: 'Python 隔离环境未配置。' }
+    return { ok: false, error: language + ' 隔离环境未配置。' }
   }
-  const limits = analysisLimits()
+  const limits = analysisLimits(target?.snapshot?.runtime)
   let interpreter
   try {
-    interpreter = runtime(input.systemPython)
+    interpreter = node ? [
+      '--ro-bind', process.execPath, '/usr/bin/node', '--ro-bind', '/usr/bin/prlimit', '/usr/bin/prlimit',
+    ] : runtime(input.systemPython)
   } catch {
     return { ok: false, error: 'Python 环境配置无效，请检查解释器及只读依赖目录。' }
   }
@@ -188,11 +207,11 @@ async function analyze(input: AnalysisInput, code: string, probe?: ScriptProbe) 
   let child, payload
   try {
     signal.throwIfAborted()
-    payload = JSON.stringify({ code, reference, trial, sources: mounted.items, workspace: input.workspace })
+    payload = node ? code : JSON.stringify({ code, reference, trial, sources: mounted.items, workspace: input.workspace })
     onActivity(
-      input.workspace ? '正在隔离环境中用 Python 核算验收材料。' : '正在隔离环境中用 Python 分析公开材料。',
+      input.workspace ? '正在隔离环境中用 Python 核算验收材料。' : '正在隔离环境中用 ' + language + ' 分析公开材料。',
     )
-    child = spawn(bwrap, sandbox(limits.scratch, limits.memory, [...interpreter, ...mounted.args], probe), {
+    child = spawn(bwrap, sandbox(limits.scratch, limits.memory, [...interpreter, ...mounted.args], target), {
       cwd: '/',
       env: {},
       // Start the new session here so the launcher and its early helpers
@@ -248,11 +267,12 @@ async function analyze(input: AnalysisInput, code: string, probe?: ScriptProbe) 
   cancellation[Symbol.dispose]()
   signal.throwIfAborted()
   if (deadline?.aborted) {
-    onActivity('Python 分析达到配置的单次时限，已停止。')
+    onActivity(language + ' 分析达到配置的单次时限，已停止。')
     return { ok: false, error: '分析超时，请缩小计算范围。' }
   }
   if (!ready.stdout || !ready.stderr) {
-    onActivity('Python 隔离环境启动失败。')
+    onActivity(language + ' 隔离环境启动失败。')
+    if (node) return { ok: false, error: '无法启动隔离 Node.js，请检查 Bubblewrap、prlimit 和内存限制。' }
     return { ok: false, error: '无法启动隔离 Python，请检查 Bubblewrap、Python 3 和 libseccomp。' }
   }
   // A shared byte budget may end in the middle of a UTF-8 sequence.
@@ -265,22 +285,26 @@ async function analyze(input: AnalysisInput, code: string, probe?: ScriptProbe) 
     stdout = decode(output.stdout)
     stderr = decode(output.stderr)
   } catch {
-    return { ok: false, error: 'Python 输出不是完整的 UTF-8 文本。' }
+    return { ok: false, error: language + ' 输出不是完整的 UTF-8 文本。' }
   }
   if (researchSecret([stdout, stderr])) return { ok: false, error: '输出含敏感标记，请只打印分析结果。' }
   if (truncated) {
-    onActivity('Python 输出超过容量限制，已停止并标记截断。')
+    onActivity(language + ' 输出超过容量限制，已停止并标记截断。')
     return { ok: false, truncated, stdout, stderr, error: '输出已截断，结果不完整。请仅打印汇总值。' }
   }
-  onActivity(status === 0 ? 'Python 分析已完成。' : 'Python 分析未完成。')
-  const receipt = probe ? { exitCode: status } : {}
+  onActivity(language + (status === 0 ? ' 分析已完成。' : ' 分析未完成。'))
+  const receipt = target ? { exitCode: status } : {}
   return status === 0
     ? { ok: true, stdout, stderr, ...receipt }
-    : { ok: false, stdout, stderr, ...receipt, error: 'Python 执行失败，请检查代码及内存使用。' }
+    : { ok: false, stdout, stderr, ...receipt, error: language + ' 执行失败，请检查代码及内存使用。' }
 }
 
 export function analyzeScript(probe: ScriptProbe, code: string, reference: string, signal: AbortSignal) {
-  return analyze({ systemPython: true, strictOutput: true, signal, reference, onActivity() {} }, code, probe)
+  return analyze({ systemPython: true, strictOutput: true, signal, reference, onActivity() {} }, code, { script: probe })
+}
+
+export function analyzeTrial(snapshot: TrialSnapshot, code: string, signal: AbortSignal) {
+  return analyze({ strictOutput: true, signal, onActivity() {} }, code, { snapshot })
 }
 
 export function analysisTool(input: AnalysisInput): AgentTool {

@@ -37,6 +37,12 @@ function business(service: TaskService, session: ExecutionSession, active: () =>
     calls,
     get state() { return state },
     direct(key: string) {
+      // OPTIONS is outside the task route language. A read cannot advance
+      // state (even a task-defined GET can), satisfy a check or reveal a key.
+      if (key === 'OPTIONS /') {
+        const available = ordered.filter(op => current(op)).map(({ method, path }) => ({ method, path }))
+        return { status: 200, body: JSON.stringify({ available, calls }) }
+      }
       const op = operations.get(key)
       return op && apply(op)
     },

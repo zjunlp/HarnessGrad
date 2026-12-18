@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { json } from 'node:stream/consumers'
 import { setTimeout } from 'node:timers/promises'
 import { test, type TestContext } from 'node:test'
 import { runSession, type AgentTool, type DecisionUsage } from '../src/planner.ts'
 import { discoveryTools } from '../src/discovery-tools.ts'
 import { Records } from '../src/records.ts'
+import { plannerSession } from '../src/planner-checkpoint.ts'
 import { RunCatalog } from '../src/run-catalog.ts'
 import type { Run } from '../contract.ts'
 import { fixtureOrigin } from './discovery-fixture.ts'
@@ -397,6 +401,73 @@ test('after Pi compaction an author can inspect a previous result without repeat
   assert.match(JSON.stringify(third.messages), /latestResults.*P1/)
   assert.doesNotMatch(JSON.stringify(third.messages), /measured-first-/)
   assert.match(requests[3].messages.at(-1)!.content, /measured-first-/)
+})
+
+test('Pi rediscovers the same large result after compaction and a service restart without another trial', realPi, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'hg-pi-reopen-'))
+  const path = join(dir, 'run.sqlite')
+  let records = new Records(path)
+  t.after(async () => {
+    records.close()
+    await rm(dir, { recursive: true, force: true })
+  })
+  const run: Run = {
+    id: 'demo', projectId: 'project', mode: 'offline', title: 'demo', goal: 'demo',
+    stage: 'planning', phase: 'agent', createdAt: 1, updatedAt: 1, activities: [], resumable: true,
+    planner: 'offline', actor: 'offline', harnessVersion: '1',
+  }
+  records.put(run)
+  const calls = ['prepare_trial', 'inspect_trial_execution', 'read_session_history', 'read_tool_result',
+    'inspect_trial_execution', 'read_session_history', 'read_tool_result', 'finish']
+  const job = { id: crypto.randomUUID(), stepId: crypto.randomUUID(), status: 'running', summary: 'omit-job-details' }
+  const recovered: string[] = []
+  const { input, requests } = await simulation(t, calls.map(name => [name]), (name, payload) => {
+    if (name === 'read_session_history') return { tool: 'prepare_trial', find: 'fixture-tail' }
+    if (name === 'read_tool_result') {
+      const ref = JSON.parse(payload.messages.at(-1)!.content).items[0].resultRef
+      recovered.push(ref)
+      return { resultRef: ref, find: 'fixture-tail' }
+    }
+    return { item: 1 }
+  }, [25, 7800, 85])
+  const [item, finish] = input.tools
+  let trials = 0
+  let inspected = false
+  let compactions = 0
+  const session = {
+    ...input, model: { ...input.model, contextWindow: 4096, maxTokens: 2048 },
+    onMetrics(delta: { compactions?: number }) { compactions += delta.compactions ?? 0 },
+    tools: [
+      { ...item, name: 'prepare_trial', async execute() {
+        trials++
+        return { planId: 'P1', job, output: 'skip-prefix-'.repeat(2000) + 'fixture-tail' }
+      } },
+      { ...item, name: 'inspect_trial_execution', async execute() {
+        if (inspected) throw new Error('synthetic interruption')
+        inspected = true
+        return { record: 'z'.repeat(7600) }
+      } },
+      { ...item, name: 'inspect_trial_job' }, { ...item, name: 'propose_candidate' }, finish,
+    ],
+  }
+  await assert.rejects(plannerSession(run, records, 'author', runSession)(session), /synthetic interruption/)
+  assert.ok(compactions > 0)
+  assert.ok(JSON.stringify(requests[2].messages).includes(job.id))
+  assert.match(JSON.stringify(requests[2].messages), /running/)
+  assert.doesNotMatch(JSON.stringify(requests[2].messages), /omit-job-details|skip-prefix-/)
+  records.close()
+  records = new Records(path)
+  const resumed = records.get(run.id)!
+  assert.equal(resumed.stage, 'paused')
+  resumed.stage = 'planning'
+  await plannerSession(resumed, records, 'author', runSession)(session)
+  assert.equal(trials, 1)
+  assert.equal(requests.length, calls.length)
+  assert.ok(requests[5].tools.some(t => t.function.name === 'read_session_history'))
+  assert.doesNotMatch(JSON.stringify(requests[5]), /synthetic-private-|fixture-tail|skip-prefix-/)
+  assert.equal(recovered.length, 2)
+  assert.equal(recovered[0], recovered[1])
+  for (const i of [4, 7]) assert.match(requests[i].messages.at(-1)!.content, /fixture-tail/)
 })
 
 test('a real Pi review can repair one invalid source in the same private session', realPi, async t => {

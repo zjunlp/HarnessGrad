@@ -14,6 +14,21 @@ import { customizationHome } from './state-paths.ts'
 type Part = 'original' | 'text.txt'
 class SensitiveSource extends Error {}
 
+export class SourceRangeError extends Error {
+  totalBytes: number
+  reason: 'offset' | 'boundary' | 'length'
+
+  constructor(reason: SourceRangeError['reason'], totalBytes: number) {
+    super({
+      offset: 'offset 超出正文长度。请从 0 或上次返回的 nextOffset 开始。',
+      boundary: 'offset 位于 UTF-8 字符中间。请使用返回的 nextOffset，或用 find 定位原文字串。',
+      length: 'length 不足以读取一个完整的 UTF-8 字符。请扩大长度或省略 length。',
+    }[reason])
+    this.reason = reason
+    this.totalBytes = totalBytes
+  }
+}
+
 // Legacy downloads always included text.txt. Only explicitly raw snapshots
 // can omit it. A disappearing projection must never look like a raw download.
 export function hasProjection(source: Source) {
@@ -159,13 +174,14 @@ export async function passage(
   if (!hasProjection(source)) throw new Error()
   const { file, size } = await openPart(runId, source, 'text.txt', signal)
   try {
-    if (offset > size) throw new Error()
+    if (offset > size) throw new SourceRangeError('offset', size)
     const buffer = Buffer.alloc(Math.min(size - offset, length, getDefaultHighWaterMark(false)))
     const { bytesRead } = await file.read(buffer, 0, buffer.length, offset)
+    if (bytesRead && (buffer[0] & 0xc0) === 0x80) throw new SourceRangeError('boundary', size)
     const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
     const text = decoder.decode(buffer.subarray(0, bytesRead), { stream: offset + bytesRead < size })
     if (researchSecret(text)) throw new SensitiveSource()
-    if (!text && offset < size) throw new Error()
+    if (!text && offset < size) throw new SourceRangeError('length', size)
     const next = offset + Buffer.byteLength(text)
     return {
       id: source.id,
@@ -288,8 +304,9 @@ export async function locate(
 ) {
   if (!hasProjection(source)) throw new Error()
   const target = Buffer.from(needle)
-  const { file } = await openPart(runId, source, 'text.txt', signal)
+  const { file, size } = await openPart(runId, source, 'text.txt', signal)
   try {
+    if (offset > size) throw new SourceRangeError('offset', size)
     const buffer = Buffer.alloc(getDefaultHighWaterMark(false))
     let tail = Buffer.alloc(0)
     for (;;) {
@@ -333,6 +350,7 @@ export async function download(
     const { filename, mime, charset } = format(url, response.headers['content-type'])
     if (researchSecret([filename, mime, charset])) throw new Error()
     const declared = Number(response.headers['content-length'])
+    if (Number.isSafeInteger(declared) && declared >= 0) access.totalBytes = declared
     access.stage = 'quota'
     if (declared > limit) throw new Error()
     access.stage = 'storage'
@@ -342,11 +360,13 @@ export async function download(
     let bytes = 0
     let prefix = Buffer.alloc(0)
     access.stage = 'transfer'
+    access.bytesReceived = 0
     await pipeline(
       response,
       async function* count(chunks) {
         for await (const chunk of chunks) {
           bytes += chunk.length
+          access.bytesReceived = bytes
           if (bytes > limit) {
             access.stage = 'quota'
             throw new Error()

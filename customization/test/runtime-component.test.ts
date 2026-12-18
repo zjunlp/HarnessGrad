@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { planEnvironment, taskEnvironments } from '../src/environments/catalog.ts'
+import { ComponentInputError } from '../src/environments/component.ts'
 import { EnvironmentIntegrityError } from '../src/environments/protocol.ts'
 import { runtimeLock, runtimeManifest, runtimeProvider } from '../src/environments/runtime-component.ts'
 import { exportRuntime, installedRuntime, installRuntime } from '../src/environments/runtime-delivery.ts'
@@ -68,7 +69,12 @@ test('the catalog shows only the profile and a workspace records portable locks 
     { ...info, components: [{ ...row, config: { ...config, version } }] },
   ] }))
   register(config.version)
-  assert.deepEqual(taskEnvironments(), [{ ...info, components: [row] }])
+  const listing = taskEnvironments()
+  assert.partialDeepStrictEqual(listing, [{ ...info, components: [row] }])
+  const capabilities = listing[0].components[0].capabilities!
+  assert.deepEqual(capabilities.operations, ['在终端运行工具'])
+  assert.ok(!capabilities.tools?.run && capabilities.limits.length)
+  assert.doesNotMatch(JSON.stringify(listing), /query\.py|stocklist|hg-rt-|sha256/)
   const plan = planEnvironment(info.id)
   const lock = runtimeLock(ctx.id, config)
   assert.equal(lock.payload.files, 1)
@@ -295,4 +301,40 @@ test('required output is tied to an observed invocation of the pinned tool, sepa
   assert.deepEqual(await live.invoke!('run', { args: probe.args, stdin: probe.stdin }), { dataBase64: output })
   assert.equal((await live.finish(submission)).status, 'pass')
   assert.equal((await live.finish({ ...submission, artifacts: { 'result.bin': 'YWJj' } })).status, 'fail')
+})
+
+test('managed commands distinguish invalid input, process failure, output overflow and timeout without stderr', sandbox, async t => {
+  const { ctx, root } = fixture(t)
+  const source = join(root, 'command.py')
+  writeFileSync(source, [
+    'import sys, time',
+    'print("private-stderr", file=sys.stderr)',
+    'if sys.argv[1] == "wait": time.sleep(2)',
+    'if sys.argv[1] == "large": print("x" * 2000)',
+    'if sys.argv[1] == "bad": sys.exit(7)',
+    'print("ok")',
+  ].join('\n'))
+  set(t, 'HG_CUSTOMIZATION_ANALYSIS_OUTPUT_BYTES', '256')
+  set(t, 'HG_CUSTOMIZATION_ANALYSIS_TIMEOUT_MS', '500')
+  const plan = runtimeProvider({
+    source, runtime: 'python', version: '1', sha256: runtimeTree(source).sha256, produce: 'out.txt',
+  })
+  const live = await plan.open(ctx)
+  t.after(() => live.close())
+  for (const [input, reason] of [
+    [{}, 'invalid_input'], [{ args: ['bad'] }, 'command_failed'], [{ args: ['large'] }, 'command_output_limit'],
+    [{ args: ['wait'] }, 'command_timeout'],
+  ] as const) {
+    await assert.rejects(live.invoke!('run', input), error => {
+      assert.ok(error instanceof ComponentInputError)
+      assert.equal(error.facts?.reason, reason)
+      assert.deepEqual(error.facts?.recovery, ['run'])
+      if (reason === 'command_failed') assert.match(error.message, /7/)
+      assert.doesNotMatch(error.message + JSON.stringify(error.facts), /private|command\.py|hg-rt-/)
+      return true
+    })
+  }
+  const result = await live.invoke!('run', { args: ['good'] })
+  assert.deepEqual(live.facts?.('run', result), { effect: 'none' })
+  assert.deepEqual(result, { dataBase64: Buffer.from('ok\n').toString('base64') })
 })

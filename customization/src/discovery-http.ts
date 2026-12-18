@@ -1,6 +1,7 @@
 import https from 'node:https'
 import http, { type IncomingMessage } from 'node:http'
 import { publicAddress, publicUrl } from './research-client.ts'
+import { RequestFailure } from './research-diagnostics.ts'
 import { checkBytes, github, type GitReader } from './registry-source.ts'
 import type { BinaryReader, DiscoveryReader } from './discovery-contract.ts'
 
@@ -24,7 +25,7 @@ export function manualQuery(url: URL) {
   return manualSkillNet() && url.origin === publishedHttpOrigin && url.pathname === '/v1/search'
 }
 
-const retry = new Map<string, number>()
+const retry = new Map<string, { status: number; until: number }>()
 
 // Only fixed catalog hosts. A listing never chooses a download endpoint,
 // and credentials or cookies from the Console aren't forwarded.
@@ -41,7 +42,9 @@ export function discoveryTransport(signal: AbortSignal): DiscoveryTransport {
       (!hosts.has(url.hostname) && (!mirror || publicUrl(mirror.href).origin !== url.origin))
     )
       throw new Error('插件服务地址不可用。')
-    if ((retry.get(url.hostname) ?? 0) > Date.now()) throw new Error('插件平台要求稍后再试。')
+    const wait = retry.get(url.hostname)
+    if (wait && wait.until > Date.now())
+      throw new RequestFailure(wait.status === 429 ? 'rate_limit' : 'upstream', wait.status, wait.until)
     const res = await new Promise<IncomingMessage>((resolve, reject) => {
       const client = manual ? http : https
       client
@@ -56,19 +59,15 @@ export function discoveryTransport(signal: AbortSignal): DiscoveryTransport {
           },
           resolve,
         )
-        .on('error', reject)
+        .on('error', (error) => reject(RequestFailure.transport(error)))
     })
     if (res.statusCode !== 200) {
       res.destroy()
-      const after = res.headers['retry-after']
-      if (after && (res.statusCode === 429 || res.statusCode === 503)) {
-        const until = /^\d+$/.test(after) ? Date.now() + Number(after) * 1000 : Date.parse(after)
-        if (Number.isFinite(until)) retry.set(url.hostname, until)
-      }
-      if (res.statusCode === 429) throw new Error('插件平台限流，请稍后重试。')
-      if (res.statusCode === 401 || res.statusCode === 403)
-        throw new Error('来源需要授权，无法匿名下载。可在获得授权后手动导入 ZIP。')
-      throw new Error('插件平台返回 HTTP ' + res.statusCode + '。')
+      const failure = RequestFailure.http(res.statusCode, res.headers['retry-after'])
+      const until = failure.issue.retryAt
+      if (until && (res.statusCode === 429 || res.statusCode === 503))
+        retry.set(url.hostname, { status: res.statusCode, until })
+      throw failure
     }
     const chunks: Buffer[] = []
     let size = 0
@@ -80,7 +79,14 @@ export function discoveryTransport(signal: AbortSignal): DiscoveryTransport {
     return Buffer.concat(chunks)
   }
   return {
-    read: async (url) => JSON.parse((await request(url, true)).toString('utf8')),
+    read: async (url) => {
+      const data = await request(url, true)
+      try {
+        return JSON.parse(data.toString('utf8'))
+      } catch {
+        throw new RequestFailure('invalid_response', 200)
+      }
+    },
     bytes: (url) => request(url),
     git: (path) => github(path, signal),
   }

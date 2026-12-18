@@ -1,5 +1,5 @@
-import type { Run, Skill } from '../contract.ts'
-import { publicTaskReport } from './task-environment-context.ts'
+import type { Answer, Comparison, Run, Skill } from '../contract.ts'
+import { publicServiceEvidence, publicTaskReport, taskOperations } from './task-environment-context.ts'
 import type { AcceptanceProof, AcceptanceSpace } from './acceptance-contract.ts'
 import { componentInventory } from './acceptance/requirements/index.ts'
 import { evidencePreview, previewBytes, recordProof } from './acceptance-observations.ts'
@@ -46,6 +46,16 @@ const conditions = {
   uniqueItems: true,
   minItems: 1,
   description: '此次实际核对的验收条件编号。作最终判定的依据须在读取时关联编号。',
+}
+const positive = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+
+type Selection = {
+  comparison: number
+  repeat?: number
+  row: Comparison
+  answer: Answer
+  environment?: Answer['environment']
 }
 
 // Both programs run inside the existing analysis sandbox. Only relative paths
@@ -131,6 +141,7 @@ function compareEntry(original: Skill, delivered: Skill) {
 export function acceptanceChecks(options: Options): AgentTool[] {
   const { run, space, request, log } = options
   const { signal } = request
+  const protectedContent = (value: unknown) => privateContent(value, request.model.apiKey) || researchSecret(value)
   const version = run.attempts?.[space.candidate - 1]
   const { baseline, selected } = componentInventory(run, space, options.baseline)
   const skills = selected ?? []
@@ -152,29 +163,41 @@ export function acceptanceChecks(options: Options): AgentTool[] {
     evidence: run.evidence ?? [],
   })
 
+  function select(comparison: unknown, repeat?: unknown): Selection | { error: string } {
+    if (!positive(comparison) || (repeat !== undefined && !positive(repeat)))
+      return { error: 'comparison 和 repeat 须为从 1 开始的整数。查看首答请省略 repeat。' }
+    const parent = run.comparisons?.[comparison - 1]
+    if (!parent) return { error: '请用 comparisons 的 index 或已有证据中的 comparison 指定题号。' }
+    const row = repeat ? parent.repetitions?.[repeat - 1] : parent
+    if (parent.seal || parent.sealed || row?.seal || row?.sealed)
+      return { error: '答卷仍密封。请用 inspect_sealed 核对待补对照，完成 complete_controls 后再读取。' }
+    const answer = space.candidate ? row?.candidate : row?.original
+    if (!row || !answer) return { error: repeat
+      ? '没有该次复答。请用 acceptance_state 的 repeatReadings 核对题号和复答序号。'
+      : '未找到选定版本的答卷。请用 acceptance_state 核对已测题号和待完成任务。' }
+    const publicTrial = parent.kind === 'development' && row.kind === 'development'
+    const profiles = [run.fileTask?.environment, parent.check.fileTask?.environment, row.check.fileTask?.environment]
+    const environment = publicTrial && profiles.every(id => id === undefined || id === answer.environment?.id)
+      ? answer.environment : undefined
+    return { comparison, repeat, row, answer, environment }
+  }
+
   // Only the selected answer and observed execution facts. Do not copy the
   // grading key, the other side, or the actor's entire session into probes.
-  function execution(index: unknown, repeat?: unknown) {
-    if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 1) return
-    const parent = run.comparisons?.[index - 1]
-    if (repeat !== undefined && (typeof repeat !== 'number' || !Number.isSafeInteger(repeat) || repeat < 1)) return
-    const row = repeat ? parent?.repetitions?.[repeat - 1] : parent
-    const answer = space.candidate ? row?.candidate : row?.original
-    if (!row || !answer) return
+  function execution({ comparison, repeat, row, answer, environment }: Selection) {
     const { prompt, fileTask } = row.check
     const { output, skillRead, skillReads, commands, executions, extraArtifactCount } = answer
     return {
-      comparison: index,
+      comparison,
       ...(repeat && { repeat }),
       prompt,
       output,
       skillRead,
       skillReads,
-      commands,
-      executions,
-      ...(answer.service && { service: answer.service }),
-      ...(parent?.kind === 'development' && row.kind === 'development' && answer.environment &&
-        { environment: publicTaskReport(answer.environment) }),
+      commands: commands?.map(({ command, exitCode }) => ({ command, exitCode })),
+      executions: executions?.map(({ kind, component, entry, status }) => ({ kind, component, entry, status })),
+      ...(answer.service && { service: publicServiceEvidence(answer.service) }),
+      ...(environment && { environment: publicTaskReport(environment) }),
       extraArtifactCount,
       inputs: fileTask?.inputs ?? {},
       encodings: fileTask?.encodings ?? {},
@@ -183,6 +206,36 @@ export function acceptanceChecks(options: Options): AgentTool[] {
       // which paths are binary, so a restored answer cannot leak Base64.
       artifactEncodings: { ...fileTask?.encodings, ...answer.artifactEncodings },
     }
+  }
+
+  function inspectExecution(args: Record<string, unknown>): Result {
+    const { comparison, repeat, operation, view = operation === undefined ? 'full' : 'operations' } = args
+    if ((view !== 'full' && view !== 'operations') ||
+        (operation !== undefined && (!positive(operation) || view !== 'operations')))
+      return { error: '默认读取答卷。只查公开任务环境用 view=operations，operation 填正整数序号。' }
+    const selected = select(comparison, repeat)
+    if ('error' in selected) return selected
+    let data: Record<string, unknown>
+    let summary = '已读取实际答卷及执行记录。'
+    if (view === 'operations') {
+      if (!selected.environment)
+        return { error: '只可查询公开试用中留存的任务环境操作。省略 view 和 operation 可核对其他答题记录。' }
+      const { order, operations } = taskOperations(selected.environment)
+      const locator = { comparison, ...(repeat !== undefined && { repeat }) }
+      if (operation === undefined) {
+        data = { ...locator, order, operations }
+        summary = '已读取公开试用的任务环境操作记录。'
+      } else {
+        const matches = operations.filter(call => call.sequence === operation)
+        if (matches.length !== 1)
+          return { error: '没有该序号的唯一记录。用 view=operations 核对同一答卷的 sequence，不能按数组位置推断序号。' }
+        data = { ...locator, order, operation: matches[0] }
+        summary = '已核对公开试用中序号为 ' + operation + ' 的任务环境操作。'
+      }
+    } else data = execution(selected)
+    // Inspecting a repeat must never acquire the first answer's positive evidence.
+    if (repeat !== undefined) return { data }
+    return { comparison: selected.comparison, summary, data }
   }
 
   function catalogReads() {
@@ -220,8 +273,7 @@ export function acceptanceChecks(options: Options): AgentTool[] {
           new Set(ids).size !== ids.length ||
           (!ids.length && Object.hasOwn(args, 'conditionIds')) ||
           ids.some((id) => !space.conditions.some((c) => c.id === id)) ||
-          privateContent(args, request.model.apiKey) ||
-          researchSecret(args)
+          protectedContent(args)
         )
           return { error: '请检查参数、验收条件编号及敏感字段。' }
         if (run.selectedAttempt !== undefined && run.selectedAttempt !== space.candidate)
@@ -231,8 +283,10 @@ export function acceptanceChecks(options: Options): AgentTool[] {
         if ('error' in result) return result
         // Use the normal planner redaction before persistence, including for
         // binary files. Activity text never includes arguments or results.
-        if (privateContent(result.data, request.model.apiKey) || researchSecret(result.data))
-          return { error: '检查结果含受保护内容，已拦截。' }
+        if (protectedContent(result.data))
+          return { error: '检查结果含受保护内容，已拦截。' +
+            (kind === 'inspect_execution' && result.data.environment
+              ? '只查公开试用的任务环境操作可用 view=operations。' : '') }
         const detail = modelJSON(result.data)
         const data = JSON.parse(detail)
         if (!result.summary) return data
@@ -460,16 +514,17 @@ export function acceptanceChecks(options: Options): AgentTool[] {
     ),
     tool(
       'inspect_execution',
-      '读取所选版本的真实输入、交付、组件读取和执行记录。公开试用中的 environment.components 显示任务环境的检查状态和工具调用结果。service.calls 是本次本地服务按顺序记录的操作，200 成功，409 状态不符。项目指令在 skillReads 中表示已自动加载。脚本调用看 executions 及状态，通用命令名不能证明调用了具体脚本。加载或执行本身不能证明有效。',
-      { comparison: example, repeat: { type: 'integer', minimum: 1, description: '查看第几次额外复答。省略时查看首答。' } },
-      ['comparison'],
-      async ({ comparison, repeat }) => {
-        const data = execution(comparison, repeat)
-        if (!data) return { error: '该任务还没有此版本的实际答卷。' }
-        // Inspecting a repeat must never acquire the first answer's positive evidence.
-        if (repeat !== undefined) return { data }
-        return { comparison: data.comparison, summary: '已读取实际答卷及执行记录。', data }
+      '读取锁定版本的输入、交付、组件读取和执行记录。公开试用的 environment.components 显示检查和工具调用。' +
+      '用 view=operations 仅看环境操作，按 sequence 查看单条。ok 只表示工具调用是否成功，业务结果看 facts.effect，缺失或 unknown 时不能断言。仅 order=complete 可核对跨组件顺序。' +
+      'service.calls 单独记录本地服务操作，200 成功，409 状态不符。项目指令在 skillReads 中表示已自动加载。脚本调用看 executions 及状态，通用命令名不能证明调用了具体脚本。加载或执行本身不能证明有效。',
+      {
+        comparison: example,
+        repeat: { type: 'integer', minimum: 1, description: '查看第几次额外复答。省略时查看首答。' },
+        view: { type: 'string', enum: ['full', 'operations'], description: '默认 full。operations 只查公开试用环境操作，不读取答卷和文件。' },
+        operation: { type: 'integer', minimum: 1, description: '仅查指定 sequence 的公开环境操作。可省略 view。' },
       },
+      ['comparison'],
+      async args => inspectExecution(args),
     ),
     tool(
       'verify_python',
@@ -477,13 +532,14 @@ export function acceptanceChecks(options: Options): AgentTool[] {
       { comparison: example, code: name, expected },
       ['conditionIds', 'code', 'expected'],
       async ({ comparison, code, expected }) => {
-        const row = comparison === undefined ? undefined : execution(comparison)
-        if (comparison !== undefined ? !row : !skills.length) return { error: '未找到要检查的答卷或组件。' }
+        const selected = comparison === undefined ? undefined : select(comparison)
+        if (selected && 'error' in selected) return selected
+        if (!selected && !skills.length) return { error: '未找到要检查的组件。请用 inspect_component 核对清单。' }
         if (typeof code !== 'string' || !code.trim() || typeof expected !== 'string' || !expected.length)
           return { error: '请提供检查代码及预期输出。' }
         const payload = {
           components,
-          case: row ?? {
+          case: selected ? execution(selected) : {
             prompt: '',
             output: '',
             inputs: {},
@@ -492,9 +548,12 @@ export function acceptanceChecks(options: Options): AgentTool[] {
             artifactEncodings: {},
           },
         }
+        // A verifier must not be able to transform a blocked secret into an
+        // apparently innocuous result before the normal output check runs.
+        if (protectedContent(payload)) return { error: '复算材料含受保护内容，未送入检查程序。' }
         const result = await isolated(options, payload, verifier + code, expected)
         return {
-          comparison: row?.comparison,
+          comparison: selected?.comparison,
           status: result.status,
           summary: result.status === 'error' ? '离线复算未完成。' : '已逐字核对离线复算的标准输出。',
           data: { code, ...result.data },
@@ -526,6 +585,7 @@ export function acceptanceChecks(options: Options): AgentTool[] {
           return { error: '组件附件清单无效，无法隔离执行。' }
         }
         const test = { component, path, argv, stdin }
+        if (protectedContent(components)) return { error: '组件含受保护内容，未运行脚本。' }
         const result = await isolated(options, { components, ...test }, probe, expected)
         return {
           status: result.status,

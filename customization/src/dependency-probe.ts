@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { hash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { Skill, Comparison } from '../contract.ts'
@@ -6,7 +7,7 @@ import { analyzeScript } from './analysis-tool.ts'
 import { isPythonHelper, validText } from './bundle-files.ts'
 import { componentDigest, validateComponent, validateStoredComponents } from './components.ts'
 import { probeDependencies } from './dependency-runtime.ts'
-import { artifactReport, publicFiles, stageInputFiles, validateFileTask } from './file-task.ts'
+import { artifactReport, publicFiles, stageInputFiles, validateFileTask, type ActorFiles } from './file-task.ts'
 import { researchSecret } from './research-privacy.ts'
 import type { AgentTool } from './session-tools.ts'
 
@@ -58,31 +59,50 @@ async function stage(root: string, skills: Skill[], selected: Skill) {
 type ProbeResult = {
   ok: boolean
   error?: string
+  reason?: string
+  availableEntries?: { component: string; path: string }[]
   stdout?: string
   stderr?: string
   exitCode?: number | null
   truncated?: boolean
   artifacts?: Record<string, string>
+  binaryArtifacts?: Record<string, { bytes: number; sha256: string }>
   extraArtifactCount?: number
   dependencies?: ReturnType<typeof probeDependencies>['lock']
   componentSha256?: string
 }
 
-export async function probeScript(skills: Skill[], request: ScriptRequest, signal: AbortSignal): Promise<ProbeResult> {
+export async function probeScript(
+  skills: Skill[], request: ScriptRequest, signal: AbortSignal, encodings?: ActorFiles['encodings'],
+): Promise<ProbeResult> {
   signal.throwIfAborted()
   const { component, path, argv = [], stdin = '', inputs = {}, outputs = [] } = request
   const skill = skills.find((item) => item.name === component)
-  if (!skill || !['tool', 'skill'].includes(skill.kind ?? 'skill') ||
-      typeof path !== 'string' || !isPythonHelper(path) || !Object.hasOwn(skill.files ?? {}, path) ||
-      (skill.kind === 'tool' && skill.entry !== path) || !Array.isArray(argv) || !argv.every(validText) ||
+  const availableEntries = skills.flatMap((entry) =>
+    ['tool', 'skill'].includes(entry.kind ?? 'skill')
+      ? Object.keys(entry.files ?? {}).filter((file) => isPythonHelper(file) &&
+          (entry.kind !== 'tool' || entry.entry === file) && !researchSecret([entry.name, file]))
+        .map((path) => ({ component: entry.name, path }))
+      : [],
+  )
+  if (!skill || !availableEntries.some((entry) => entry.component === component && entry.path === path))
+    return {
+      ok: false, reason: 'entry', availableEntries,
+      error: availableEntries.length ? '请从 availableEntries 中选择公开的脚本入口。' : '此候选没有可独立试跑的 Python 入口。',
+    }
+  if (!Array.isArray(argv) || !argv.every(validText) ||
       !validText(stdin) || !inputs || typeof inputs !== 'object' || Array.isArray(inputs) ||
       !Array.isArray(outputs) || researchSecret(request) ||
       Object.keys(request).some((k) => !['component', 'path', 'argv', 'stdin', 'inputs', 'outputs'].includes(k))) {
     return { ok: false, error: '请指定已有 skill 的 Python 脚本或 tool 入口及公开文本参数。' }
   }
-  const files = outputs.length || Object.keys(inputs).length ? { inputs, outputs } : undefined
+  const files = outputs.length || Object.keys(inputs).length ? { inputs, outputs, encodings } : undefined
   try {
-    if (files) validateFileTask({ inputs, deliverables: outputs, outputs: {} })
+    if (files) validateFileTask({ inputs, deliverables: outputs, encodings, outputs: {} })
+    for (const name of Object.keys(encodings ?? {})) {
+      if (Object.hasOwn(inputs, name) && researchSecret(Buffer.from(inputs[name], 'base64').toString('utf8').replaceAll('\0', '')))
+        return { ok: false, error: '输入文件含受保护内容，未运行脚本。' }
+    }
     validateStoredComponents(skills)
     validateComponent(skill)
   } catch (error) {
@@ -99,6 +119,8 @@ export async function probeScript(skills: Skill[], request: ScriptRequest, signa
       { mounts, files }, runner, JSON.stringify({ entry, argv, stdin }), signal,
     )
     const receipt = { componentSha256, dependencies: lock }
+    if (result.truncated && encodings)
+      return { ...receipt, ...result, stdout: undefined }
     if (!files || result.truncated || typeof result.stdout !== 'string')
       return { ...receipt, ...result }
     // The trusted file runner appends the last line after child termination.
@@ -110,8 +132,20 @@ export async function probeScript(skills: Skill[], request: ScriptRequest, signa
       return { ...receipt, ok: false, error: '未收到安全、完整的文件记录。' }
     const stdout = result.stdout.slice(0, start)
     const missing = outputs.filter((name) => !Object.hasOwn(report.artifacts, name))
+    // Binary results are diagnostic fingerprints, never model text or inputs
+    // to a subsequent trial. The host alone reads the encoded artifact frame.
+    const binaryArtifacts: NonNullable<ProbeResult['binaryArtifacts']> = Object.create(null)
+    for (const name of Object.keys(report.artifactEncodings ?? {})) {
+      const bytes = Buffer.from(report.artifacts[name], 'base64')
+      if (researchSecret(bytes.toString('utf8').replaceAll('\0', '')))
+        return { ...receipt, ok: false, error: '文件内容不适合展示。' }
+      binaryArtifacts[name] = { bytes: bytes.length, sha256: hash('sha256', bytes) }
+      delete report.artifacts[name]
+    }
     return {
-      ...receipt, ...result, stdout, ...report,
+      ...receipt, ...result, stdout, artifacts: report.artifacts,
+      ...(report.extraArtifactCount && { extraArtifactCount: report.extraArtifactCount }),
+      ...(report.artifactEncodings && { binaryArtifacts }),
       ...(missing.length && result.ok ? { ok: false, error: '未生成文件 ' + missing.join('、') + '。' } : {}),
     }
   } catch {
@@ -141,7 +175,7 @@ export function probeScriptTool(options: {
         component: { ...text, description: '候选中的组件名。' },
         path: { ...text, description: '相对于该组件的 Python 脚本路径。tool 须用声明的 entry。' },
         example: { type: 'integer', minimum: 1,
-          description: '直接复用公开试用的输入文件和交付路径，用从 1 开始的案例编号。与 inputs、outputs 互斥。' },
+          description: '复用公开试用的文本或二进制文件及交付路径，案例编号从 1 开始。二进制产物只返回大小和摘要。与 inputs、outputs 互斥。' },
         argv: { type: 'array', items: text, description: '脚本参数，不含 python3 和脚本路径。' },
         stdin: text,
         inputs: { type: 'object', additionalProperties: text, description: '相对 /work 的只读文件名到公开文本的映射。' },
@@ -153,19 +187,21 @@ export function probeScriptTool(options: {
       const skills = typeof candidate === 'number' && Number.isSafeInteger(candidate) && candidate >= 0
         ? options.skills(candidate) : undefined
       if (!skills) return { ok: false, error: '未找到该候选。请先保存版本。' }
+      let encodings: ActorFiles['encodings']
       if (example !== undefined) {
         if ('inputs' in request || 'outputs' in request)
           return { ok: false, error: '使用 example 时无需重传 inputs 或 outputs。' }
         const row = typeof example === 'number' && Number.isSafeInteger(example) && example > 0
           ? options.publicCases?.[example - 1] : undefined
         const files = row?.kind === 'development' && publicFiles(row.check)
-        if (!files || Object.values(files.encodings ?? {}).includes('base64'))
-          return { ok: false, error: '请选择含公开文本附件的试用案例，或直接提供公开文本输入。' }
+        if (!files || (!Object.keys(files.inputs).length && !files.outputs.length))
+          return { ok: false, error: '请选择含公开文件的试用案例，或直接提供公开文本输入。' }
+        encodings = files.encodings
         request.inputs = files.inputs
         request.outputs = files.outputs
       }
       options.onActivity?.('正在隔离副本核对候选脚本及其依赖。')
-      const result = await probeScript(skills, request as ScriptRequest, options.signal)
+      const result = await probeScript(skills, request as ScriptRequest, options.signal, encodings)
       options.onActivity?.(result.ok ? '脚本探针已运行，请核对产物。' : '脚本探针未通过，请检查运行记录。')
       return result
     },

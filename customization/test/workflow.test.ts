@@ -3261,3 +3261,149 @@ test('a component ablation never dispatches an archived sealed input', async t =
   assert.equal(next.comparisons!.length, 2)
   assert.equal(records.get(first.id)?.comparisons?.[2].seal?.binding, 'locked')
 })
+
+test('background public trial can be observed, cancelled and explicitly retried without ending the session', async t => {
+  const started = Promise.withResolvers<void>()
+  let starts = 0
+  let stopped = false
+  const notices: string[] = []
+  const { flow, completed, records } = await fixture(t, {
+    async answer({ signal, prompt, onActivity }) {
+      if (++starts === 1) {
+        onActivity('正在接收答题回复', { work: 'answer', state: 'receiving', request: 3 })
+        started.resolve()
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+        stopped = true
+        signal.throwIfAborted()
+      }
+      return { output: prompt + ' A', skillRead: null }
+    },
+    async session(session) {
+      const call = agentCalls(session, [])
+      const off = session.subscribeNotices?.(n => notices.push(n.text))
+      const { job } = await call('prepare_trial', { background: true })
+      assert.equal(job.status, 'running')
+      await started.promise
+      const { id } = job
+      const { job: progress } = await call('inspect_trial_job', { id })
+      assert.equal(progress.progress.state, 'receiving')
+      assert.equal(progress.progress.request, 3)
+      assert.equal(progress.progress.execution, progress.executions[0])
+      assert.ok(progress.elapsedMs >= 0)
+      assert.equal((await call('wait_trial_job', { id, waitMs: 0 })).job.status, 'running')
+      assert.ok((await call('cancel_trial_job', { id: 'other-run' })).error)
+      assert.ok((await call('finish', { candidate: 0, reason: 'too early' })).error)
+      assert.ok((await call('prepare_trial', {})).error)
+      assert.ok(Array.isArray((await call('inspect_trial_execution', {})).executions))
+      const cancelled = await call('cancel_trial_job', { id })
+      assert.equal(cancelled.job.status, 'cancelled')
+      assert.equal(cancelled.job.progress.status, 'interrupted')
+      assert.equal(cancelled.result, undefined)
+      assert.equal(stopped, true)
+      assert.equal(session.signal.aborted, false)
+      assert.equal(starts, 1)
+      const retry = await call('prepare_trial', { waitMs: 0 })
+      const result = await call('wait_trial_job', { id: retry.job.id })
+      assert.equal(result.result.verdict.status, 'pass')
+      assert.equal(result.job.status, 'completed')
+      assert.equal((await call('inspect_trial_job', {})).jobs.length, 2)
+      assert.equal((await call('cancel_trial_job', { id: retry.job.id })).job.status, 'completed')
+      off?.()
+      await call('finish', { candidate: 0, reason: '已确认实际回答' })
+    },
+  })
+  const run = await completed(flow.start(fixedRequest).id)
+  assert.equal(run.stage, 'unchanged', run.error)
+  assert.equal(starts, 2)
+  const blocked = run.steps?.find(s => s.tool === 'finish' && s.outcome === 'error')
+  assert.equal(blocked?.trialJobId, run.trialJobs?.[0].id)
+  assert.match(blocked?.result ?? '', /已有试用/)
+  assert.equal(notices.filter(n => n.includes('wait_trial_job')).length, 1)
+  assert.deepEqual(records.get(run.id)?.trialJobs?.map(j => j.status), ['cancelled', 'completed'])
+  assert.equal(run.executionHistory?.[1].retryOf, run.executionHistory?.[0].id)
+  assert.equal(run.steps?.find(s => s.id === run.trialJobs?.[0].stepId)?.outcome, 'interrupted')
+})
+
+test('paused trial jobs stay interrupted across resume and private host failures still pause the run', async t => {
+  const { ActorUnavailable } = await import('../src/trial-failure.ts')
+  const started = Promise.withResolvers<void>()
+  let sessions = 0
+  let attempts = 0
+  const { flow, completed } = await fixture(t, {
+    async answer({ signal }) {
+      if (++attempts === 1) {
+        started.resolve()
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+        signal.throwIfAborted()
+      }
+      throw new ActorUnavailable(new Error('答题服务返回 HTTP 401。'))
+    },
+    async session(session) {
+      const call = agentCalls(session, [])
+      if (sessions++) {
+        const { jobs } = await call('inspect_trial_job', {})
+        assert.equal(jobs[0].status, 'interrupted')
+        assert.equal(jobs[0].progress.status, 'interrupted')
+        assert.equal(attempts, 1)
+      }
+      const { job } = await call('prepare_trial', { background: true })
+      await call('wait_trial_job', { id: job.id })
+      assert.fail('parent abort or private failure must propagate')
+    },
+  })
+  const run = flow.start(fixedRequest)
+  await started.promise
+  const paused = await flow.pause(run.id)
+  assert.equal(paused.stage, 'paused')
+  assert.equal(paused.trialJobs?.[0].status, 'interrupted')
+  const next = await completed(flow.resume(run.id).id)
+  assert.equal(next.stage, 'paused', next.error)
+  assert.equal(attempts, 2)
+  assert.match(next.error!, /401/)
+  assert.deepEqual(next.trialJobs?.map(j => j.status), ['interrupted', 'failed'])
+})
+
+test('a requirement change retires the in-flight trial and its open execution in the same snapshot', async t => {
+  const started = Promise.withResolvers<void>()
+  const update = Promise.withResolvers<void>()
+  let sessions = 0
+  let answers = 0
+  const { flow, completed, records } = await fixture(t, {
+    respond: async () => ({ action: 'revise', reply: '调整适用范围。' }),
+    async answer({ signal, prompt }) {
+      if (++answers === 1) {
+        started.resolve()
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+        signal.throwIfAborted()
+      }
+      return { output: prompt + ' A', skillRead: null }
+    },
+    async session(session) {
+      const call = agentCalls(session, [])
+      if (++sessions === 1) {
+        await call('prepare_trial', { background: true })
+        await update.promise
+        await call('inspect_trial_job', {})
+        return
+      }
+      await call('prepare_trial', {})
+      await call('finish', { candidate: 0, reason: '核对新版本' })
+    },
+  })
+  const { id } = flow.start(fixedRequest)
+  await started.promise
+  try {
+    flow.message(id, { operationId: messageId, text: '调整工单类别，保留现有规则。' })
+  } finally {
+    update.resolve()
+  }
+  const previous = await completed(id)
+  assert.equal(previous.stage, 'cancelled')
+  assert.equal(previous.trialJobs?.[0].status, 'interrupted')
+  assert.equal(previous.executionHistory?.[0].status, 'interrupted')
+  assert.equal(previous.executionHistory?.[0].answerDigest, undefined)
+  const revised = await completed(previous.conversation!.nextRunId!)
+  assert.equal(revised.stage, 'unchanged', revised.error)
+  assert.equal(revised.trialJobs, undefined)
+  assert.equal(records.get(id)?.executionHistory?.[0].status, 'interrupted')
+})

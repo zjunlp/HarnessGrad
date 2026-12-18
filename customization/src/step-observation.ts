@@ -6,6 +6,7 @@ import { publicTerms, researchSecret, safeOutbound } from './research-privacy.ts
 import type { AgentTool } from './session-tools.ts'
 import type { StepDetails, StepItem } from './step-contract.ts'
 import { stepItems } from './step-items.ts'
+import { publicTrialExecutions } from './trial-files.ts'
 
 const detailFields = new Map([
   ['propose_candidate', 'reason'],
@@ -198,6 +199,11 @@ export function recordStep(
   }
   if (result.job && typeof result.job === 'object' && 'id' in result.job) {
     const { id } = result.job
+    if (['inspect_trial_job', 'wait_trial_job', 'cancel_trial_job'].includes(tool)) {
+      const trial = run.trialJobs?.find(item => item.id === id)
+      if (trial) step.trialJobId = trial.id
+      return
+    }
     const job = run.researchJobs?.find((item) => item.id === id)
     if (!job) return
     step.jobId = job.id
@@ -234,6 +240,12 @@ export function recordStep(
   Object.assign(step, stepItems(tool, args, value, key))
   const selected = run.selectedAttempt ?? 0
   switch (tool) {
+    case 'inspect_trial_execution':
+    case 'diagnose_trial': {
+      const receipt = publicTrialExecutions(run).find(item => item.id === result.execution)
+      if (receipt) step.trialExecution = receipt.id
+      break
+    }
     case 'list_research_jobs':
       step.result = '共 ' + (Array.isArray(result.jobs) ? result.jobs.length : 0) + ' 项后台任务'
       break

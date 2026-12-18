@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import type { Run, Skill } from '../contract.ts'
+import type { Run, Skill, TaskReport } from '../contract.ts'
 import { acceptanceChecks } from '../src/acceptance-checks.ts'
 import {
   acceptanceCoverage,
@@ -48,6 +48,11 @@ type Reply = {
   stdout?: string
   citations: unknown[]
   executions: unknown[]
+  order?: string
+  operations?: unknown[]
+  operation?: unknown
+  service?: unknown
+  environment?: unknown
 }
 
 function fixture(
@@ -169,6 +174,112 @@ test('reads only the selected version and its answer, never certifying an observ
   const baseline = fixture(t, '', 0)
   assert.equal((await baseline.call('inspect_component', { component: 'other' })).text, 'Old')
   assert.equal((await baseline.call('inspect_execution', { comparison: 1 })).output, 'old-output')
+})
+
+function publicExecution(t: TestContext) {
+  const ctx = fixture(t)
+  const row = ctx.run.comparisons![0]
+  row.kind = 'development'
+  const facts = {
+    httpStatus: 409, effect: 'rejected' as const, reason: 'http_rejected', path: '/orders',
+    recovery: ['observe', 'status'],
+  }
+  const report: TaskReport = {
+    id: 'shop', digest: 'private-environment', components: [
+      {
+        id: 'store', type: 'web', status: 'fail', reason: 'unconfirmed', details: { data: 'private-page' },
+        calls: [{
+          tool: 'click', sequence: 2, durationMs: 8, ok: true, digest: 'private-call',
+          facts: Object.assign({ ...facts }, { body: 'private-response' }),
+        }],
+      },
+      {
+        id: 'basket', type: 'web', status: 'pass', reason: 'checked',
+        calls: [{ tool: 'observe', sequence: 1, ok: true, digest: 'private-call' }],
+      },
+    ],
+  }
+  row.candidate!.environment = report
+  row.check.fileTask!.environment = report.id
+  row.candidate!.service = {
+    calls: [{ method: 'POST', path: '/submit', status: 200 }],
+    browser: {
+      driver: 'private-driver', chromium: 'private-executable',
+      actions: [{ action: 'click', button: 1, label: 'Submit', call: 1, pageDigest: 'private-digest' }],
+    },
+  }
+  return { ...ctx, row, report, facts }
+}
+
+test('the selected public execution can be read by sequence without loading the answer or disclosing provider data', async t => {
+  const { call, open, row, facts, space, logs } = publicExecution(t)
+  const args = { comparison: 1, conditionIds }
+  const full = await call('inspect_execution', args)
+  const click = { tool: 'click', sequence: 2, durationMs: 8, ok: true, facts }
+  assert.partialDeepStrictEqual(full.environment, { components: [{ calls: [click] }] })
+  assert.deepEqual(full.service, {
+    calls: [{ method: 'POST', path: '/submit', status: 200 }],
+    browser: { actions: [{ action: 'click', button: 1, label: 'Submit', call: 1 }] },
+  })
+  row.candidate!.output = 'private-key'
+  assert.match((await call('inspect_execution', args)).error!, /拦截.*view=operations/)
+  const blocked = await call('verify_python', { ...args, code: 'print(len(output))', expected: '11\n' })
+  assert.match(blocked.error!, /未送入/)
+  assert.equal(space.proofs.length, 1)
+  const timeline = await call('inspect_execution', { ...args, view: 'operations' })
+  const operation = { ...click, tool: 'store.click' }
+  assert.equal(timeline.order, 'complete')
+  assert.deepEqual(timeline.operations, [{ sequence: 1, tool: 'basket.observe', ok: true }, operation])
+  const single = await call('inspect_execution', { ...args, operation: 2 })
+  assert.deepEqual(single.operation, operation)
+  assert.equal(single.proof.status, 'uncertain')
+  assert.equal(single.proof.comparison, 1)
+  assert.deepEqual(single.proof.conditionIds, conditionIds)
+  assert.deepEqual(JSON.parse(space.proofs.at(-1)!.detail!), { comparison: 1, order: 'complete', operation })
+  const resume = open(structuredClone(space))
+  assert.deepEqual(await resume('inspect_execution', { ...args, view: 'operations', operation: 2 }), single)
+  assert.doesNotMatch(JSON.stringify([timeline, single]), /prompt|output|inputs|artifacts|commands|service/)
+  assert.doesNotMatch(JSON.stringify([full, timeline, single, space.proofs, logs]), /private-|old-output/)
+})
+
+test('operation lookup respects legacy order gaps, repeat boundaries, profile identity and sealed answers', async t => {
+  const { call, space, report, row } = publicExecution(t)
+  const args = { comparison: 1, conditionIds, operation: 1 }
+  for (const operation of [0, -1, 1.1, '1', null, 3])
+    assert.ok((await call('inspect_execution', { ...args, operation })).error)
+  for (const view of ['full', 'other', 1])
+    assert.ok((await call('inspect_execution', { ...args, view })).error)
+  row.repetitions = [structuredClone(row)]
+  const repeated = await call('inspect_execution', { ...args, repeat: 1 })
+  assert.deepEqual(repeated.operation, { sequence: 1, tool: 'basket.observe', ok: true })
+  assert.equal(repeated.proof, undefined)
+  row.repetitions[0].kind = 'validation'
+  assert.ok((await call('inspect_execution', { ...args, repeat: 1 })).error)
+  row.check.fileTask!.environment = 'different-profile'
+  assert.ok((await call('inspect_execution', args)).error)
+  row.check.fileTask!.environment = report.id
+  row.kind = 'validation'
+  row.repetitions[0].kind = 'development'
+  for (const repeat of [undefined, 1]) {
+    assert.ok((await call('inspect_execution', { ...args, repeat })).error)
+    assert.ok((await call('inspect_execution', { comparison: 1, view: 'operations', repeat })).error)
+  }
+  row.kind = 'development'
+  row.sealed = true
+  assert.match((await call('inspect_execution', args)).error!, /inspect_sealed/)
+  assert.match((await call('inspect_execution', { comparison: 1, repeat: 1 })).error!, /inspect_sealed/)
+  const blocked = await call('verify_python', { comparison: 1, conditionIds, code: 'print(1)', expected: '1\n' })
+  assert.match(blocked.error!, /inspect_sealed/)
+  delete row.sealed
+  report.components[0].calls[0].sequence = 1
+  assert.match((await call('inspect_execution', args)).error!, /view=operations/)
+  delete report.components[0].calls[0].sequence
+  assert.match((await call('inspect_execution', { ...args, operation: 2 })).error!, /view=operations/)
+  assert.equal(space.proofs.length, 0)
+  assert.equal((await call('inspect_execution', args)).order, 'unavailable')
+  const legacy = await call('inspect_execution', { comparison: 1, view: 'operations' })
+  assert.equal(legacy.order, 'unavailable')
+  assert.equal(legacy.operations!.length, 2)
 })
 
 test('audits the locked catalog version without exposing source paths or treating derivatives as direct reuse', async (t) => {
@@ -404,6 +515,12 @@ test('sandbox launch failure is recorded as an error and never reports host path
   assert.doesNotMatch(JSON.stringify([result, space, logs]), /protected/)
 })
 
+test('a protected component cannot be transformed into public output through a script probe', async t => {
+  const { call, space } = fixture(t, 'print(len("private-key"))')
+  assert.match((await call('probe_script', probe)).error!, /未运行/)
+  assert.equal(space.proofs.length, 0)
+})
+
 test(
   'independent Python operates on copies and strict stdout includes terminal newline',
   native,
@@ -431,6 +548,20 @@ print(len(inputs['input.bin']))`
     assert.deepEqual(run, original)
   },
 )
+
+test('the Python verifier receives the same public operation facts and no private environment or browser internals', native, async t => {
+  const { call, row } = publicExecution(t)
+  const args = {
+    comparison: 1, conditionIds,
+    code: `assert 'private-' not in reference
+assert case['service']['browser']['actions'][0]['call'] == 1
+report = case.get('environment')
+print(report['components'][0]['calls'][0]['facts']['effect'] if report else 'omitted')`,
+  }
+  assert.equal((await call('verify_python', { ...args, expected: 'rejected\n' })).proof.status, 'pass')
+  row.kind = 'validation'
+  assert.equal((await call('verify_python', { ...args, expected: 'omitted\n' })).proof.status, 'pass')
+})
 
 test('a Python diagnostic cannot overrule a measured answer', native, async (t) => {
   const { call, space, run } = fixture(t)

@@ -340,12 +340,36 @@ function inventoryAction(body: Payload, actor: boolean, browser: boolean, audit?
   if (!actor) {
     if (!outputs.length) return { name: 'prepare_trial', args: { baseline: false } }
     if (outputs.length === 1) return {
-      name: 'propose_candidate', args: { reason: '查询实时库存。', author: [{
+      name: 'propose_candidate', args: { ...(audit === 'pass' && { background: true }), reason: '查询实时库存。', author: [{
         name: 'stock-report', description: '查询库存后提供报表。', summary: '按需交付库存。',
         body: '只查询库存，不下单。\n' + command,
       }] },
     }
-    const proposal = JSON.parse(outputs[1].output!)
+    let proposal = JSON.parse(outputs[1].output!)
+    if (audit === 'pass') {
+      // Check the actual tool outputs in Pi's next model request. No direct
+      // calls to the broker, the receipt store or the sandbox from this model.
+      const { id } = proposal.job
+      assert.ok(id)
+      if (outputs.length === 2) return { name: 'inspect_trial_job', args: { id } }
+      assert.equal(JSON.parse(outputs[2].output!).job.id, id)
+      if (outputs.length === 3) return { name: 'wait_trial_job', args: { id } }
+      const { job, result } = JSON.parse(outputs[3].output!)
+      assert.equal(job.status, 'completed')
+      assert.equal(job.executions.length, 1)
+      const execution = job.executions[0]
+      if (outputs.length === 4) return { name: 'inspect_trial_execution', args: { execution, operation: 1 } }
+      const observed = JSON.parse(outputs[4].output!)
+      assert.equal(observed.operation.tool, 'audit.record')
+      assert.equal(observed.operationSource, 'submission')
+      if (outputs.length === 5) return {
+        name: 'diagnose_trial', args: { execution, code: 'print(open("artifacts/stock.txt").readline().strip())' },
+      }
+      const diagnostic = JSON.parse(outputs[5].output!)
+      assert.equal(diagnostic.diagnosticOnly, true)
+      assert.equal(diagnostic.stdout.trim(), 'SKU-A23')
+      proposal = result
+    }
     assert.equal(proposal.verdict.status, audit ?? 'pass')
     const reason = audit === 'fail' ? '试用发现商品登记不完整。' : '文件与操作记录均通过。'
     return { name: 'finish', args: { candidate: proposal.candidate, reason } }
@@ -514,6 +538,14 @@ function exercise(harness: Harness, mode: 'skill' | 'mcp' | 'inventory' | 'brows
       assert.equal(run.stage, 'ready', JSON.stringify({ calls, error: run.error, steps: run.steps }))
       if (inventory) {
         const failed = audit === 'fail'
+        if (audit === 'pass') {
+          assert.deepEqual(run.trialJobs?.map(j => j.status), ['completed'])
+          assert.equal(run.trialJobs![0].executions[0], run.comparisons![0].executionIds?.candidate)
+          const view = (await app.inject({ url: url + '/' + id })).json()
+          const trial = view.executionHistory.find((e: { scope: string }) => e.scope === 'development')
+          assert.equal(trial.trialEvidence.taskEnvironment.components[0].calls[0].sequence, 1)
+          assert.equal(trial.trialEvidence.manifest[0].path, 'artifacts/stock.txt')
+        }
         assert.deepEqual(run.executionHistory?.map(ticket => ticket.scope),
           failed ? ['development'] : ['development', 'installation'])
         const [trial] = run.comparisons!

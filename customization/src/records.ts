@@ -1,3 +1,4 @@
+import { interruptTrialJobs } from './trial-control.ts'
 import {
   projectSchema,
   requirements,
@@ -6,9 +7,10 @@ import {
   saveExecutions,
   executions,
 } from './project-journal.ts'
-import { digest, recoverInterrupted } from './execution.ts'
+import { digest, interruptOpenExecutions, recoverInterrupted } from './execution.ts'
 import { serviceInput } from './service-contract.ts'
 import { migrate } from './migrations.ts'
+import { plannerJournal, plannerSchema } from './planner-journal.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -148,6 +150,7 @@ export class Records {
         receipt INTEGER UNIQUE REFERENCES manual_regrades(id),
         CHECK((state='completed') = (receipt IS NOT NULL))
       ) STRICT;`,
+        plannerSchema,
       ])
     } catch (error) {
       this.db.close()
@@ -188,6 +191,9 @@ export class Records {
         this.put(run)
       }
     }
+  }
+  plannerJournal(runId: string, scope: string) {
+    return plannerJournal(this.db, runId, scope)
   }
   private appendActivities(id: string, activities: Run['activities'] | undefined) {
     if (!activities) return
@@ -721,6 +727,10 @@ export function caseKey(prompt: string, files?: FileTask) {
 }
 
 export function stopClock(run: Run, at: number) {
+  // A requirements revision can close the parent before its actor exits.
+  // The durable terminal snapshot must not advertise a live execution.
+  interruptOpenExecutions(run, at, '本轮执行已中断，未收到终态。再次执行前请先核实外部操作的结果。')
+  interruptTrialJobs(run, at)
   const start = run.resumedAt ?? (run.stage === 'queued' ? at : run.createdAt)
   run.elapsedMs = (run.elapsedMs ?? 0) + Math.max(0, at - start)
   delete run.resumedAt

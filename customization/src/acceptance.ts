@@ -306,8 +306,9 @@ async function assess(ctx: Context, runner?: Runner) {
       { proofId: str },
       async (a) => {
         if (a.proofId === undefined) return snapshot()
-        const proof = lookupProof(space, a.proofId)
-        if (!proof) throw new CheckIssue('该证据编号不存在。')
+        const saved = lookupProof(space, a.proofId)
+        if (!saved) throw new CheckIssue('该证据编号不存在。')
+        const { operationId: _operation, ...proof } = saved
         if (proof.comparison && awaitingPlan(run, space)) {
           if (proof.kind === 'comparison') throw new CheckIssue('请先用 plan_cases 锁定计划，再查看实测结果。')
           return { proof }
@@ -494,7 +495,8 @@ async function assess(ctx: Context, runner?: Runner) {
       instructions:
         common +
         (run.fileTask?.environment ? environmentInstructions +
-          '仅当用户要求通过任务环境整体验收时才登记对应的 fixed 条件。环境名称、配置和无关的新输入均不能证明独立性。' : '') +
+          '仅当用户要求通过任务环境整体验收时才登记对应的 fixed 条件。环境名称、配置和无关的新输入均不能证明独立性。' +
+          (runner ? '用 inspect_execution 的 view=operations 核对公开试用中的实际操作，按 sequence 传 operation 读取单条。facts.recovery 是底座当时可用的恢复操作，须另查是否执行及后续回执。私有验收不提供环境操作明细，按实际判项判断，无法核实时保留缺口。' : '') : '') +
         (!runner || awaitingPlan(run, space) || space.casePlan ? planning : '') +
         (runner
           ? verify

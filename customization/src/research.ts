@@ -2,6 +2,7 @@ import type { AgentTool } from './planner.ts'
 import { getDefaultHighWaterMark } from 'node:stream'
 import { checkPublicTerms, publicTerms, researchSecret, safeOutbound } from './research-privacy.ts'
 import { webSearch, publicUrl, search, work } from './research-client.ts'
+import { RequestFailure, requestFields } from './research-diagnostics.ts'
 import { searchPages } from './research-pages.ts'
 import { searchSelection, type SearchConfig } from './search-config.ts'
 import type { ResearchAccess, ResearchCache, ResearchFinding, Source } from '../contract.ts'
@@ -9,7 +10,7 @@ import { analysisTool, type AnalysisFile } from './analysis-tool.ts'
 import { researchJobs, type CancellableTool, type JobListener } from './research-jobs.ts'
 import { researchEvidence, type AnalysisEvidence } from './research-evidence.ts'
 import { researchFindings } from './research-findings.ts'
-import { analysisPaths, download, hasProjection, locate, passage, projectText } from './research-files.ts'
+import { analysisPaths, download, hasProjection, locate, passage, projectText, SourceRangeError } from './research-files.ts'
 import { parseWebProxy } from './web-proxy.ts'
 export { openResearchFile } from './research-files.ts'
 
@@ -43,7 +44,15 @@ function routeIssue(access: ResearchAccess) {
   }[access.stage]
 }
 
-const unavailable = { error: 'Crossref 暂时无法提供文献记录，请注明资料缺口，不要编造引用。' }
+function unavailable(provider: string, error: unknown) {
+  return {
+    provider,
+    error: provider + ' ' + (error instanceof RequestFailure
+      ? error.message
+      : '未完成请求，请检查配置或换用其他来源。'),
+    ...requestFields(error),
+  }
+}
 const refreshOption = { type: 'boolean', description: '设为 true 重新获取，保留旧记录以供比对。' }
 const refreshSearch = {
   type: 'boolean',
@@ -98,7 +107,7 @@ function literature(input: ResearchInput): CancellableTool[] {
   const lookup = searchPages(async (terms, offset, signal) => {
     onActivity('正在检索 Crossref 公开文献。')
     const page = await search(terms, offset, signal)
-    if (!Array.isArray(page.items)) throw new Error()
+    if (!Array.isArray(page.items)) throw new RequestFailure('invalid_response', 200)
     return page
   })
   return [
@@ -149,9 +158,9 @@ function literature(input: ResearchInput): CancellableTool[] {
           const next = offset + page.items.length
           const nextOffset = next > offset && next < page['total-results'] ? next : undefined
           return { provider: 'Crossref', results, nextOffset }
-        } catch {
+        } catch (error) {
           signal.throwIfAborted()
-          return unavailable
+          return unavailable('Crossref', error)
         }
       },
     },
@@ -182,9 +191,9 @@ function literature(input: ResearchInput): CancellableTool[] {
         let record
         try {
           record = await work(doi, signal)
-        } catch {
+        } catch (error) {
           signal.throwIfAborted()
-          return unavailable
+          return unavailable('Crossref', error)
         }
         signal.throwIfAborted()
         const title = Array.isArray(record.title) ? plain(record.title[0]) : ''
@@ -285,9 +294,9 @@ function publicSearch(input: ResearchInput, config: SearchConfig): CancellableTo
         }
         const suggestions = related?.map((term) => publicTerms(term, input.privateInput)).filter(Boolean)
         return { provider: label, results, ...(suggestions?.length && { related: suggestions }) }
-      } catch {
+      } catch (error) {
         signal.throwIfAborted()
-        return { error: label + ' 搜索未完成，请核对搜索配置或改用已知的公开链接。' }
+        return unavailable(label, error)
       }
     },
   }
@@ -356,6 +365,7 @@ export function researchTools(input: ResearchInput): CancellableTool[] {
       async execute(
         { url, refresh = false, useProxy = false, extract = true, ...extra },
         signal = input.signal,
+        progress,
       ) {
         signal.throwIfAborted()
         if (typeof refresh !== 'boolean') return { error: 'refresh 只能是布尔值。' }
@@ -385,6 +395,7 @@ export function researchTools(input: ResearchInput): CancellableTool[] {
           if (downloading.has(target.href)) return { error: '此资料已在下载，请等待该任务完成。' }
           active = target.href
           downloading.add(active)
+          progress?.(attempt)
           onActivity(proxy ? '正在通过代理下载公开资料。' : '正在下载公开资料。')
           source = await download(
             runId,
@@ -396,11 +407,21 @@ export function researchTools(input: ResearchInput): CancellableTool[] {
             attempt,
             extract,
           )
-        } catch {
+        } catch (error) {
           if (signal.aborted) attempt.stage = 'cancelled'
+          const issue = requestFields(error)
+          if (!signal.aborted && issue) {
+            attempt.reason = issue.reason
+            if (issue.retryAt !== undefined) attempt.retryAt = issue.retryAt
+          }
           remember(attempt)
           signal.throwIfAborted()
-          return { error: routeIssue(attempt), access: attempt, routes: recent(target.hostname) }
+          return {
+            error: error instanceof RequestFailure ? error.message : routeIssue(attempt),
+            ...issue,
+            access: attempt,
+            routes: recent(target.hostname),
+          }
         } finally {
           if (active) downloading.delete(active)
         }
@@ -451,27 +472,19 @@ export function researchTools(input: ResearchInput): CancellableTool[] {
         async execute({ id, offset = 0, length, find, extract = false, charset }, signal = input.signal) {
           signal.throwIfAborted()
           const source = typeof id === 'string' && files.get(id)
-          if (
-            !source ||
-            typeof extract !== 'boolean' ||
-            (charset !== undefined &&
-              (!extract ||
-                hasProjection(source) ||
-                typeof charset !== 'string' ||
-                !/^[\w.-]+$/.test(charset) ||
-                researchSecret(charset))) ||
-            (find !== undefined &&
-              (typeof find !== 'string' ||
-                !find ||
-                !find.isWellFormed() ||
-                Buffer.byteLength(find) > getDefaultHighWaterMark(false))) ||
-            typeof offset !== 'number' ||
-            !Number.isSafeInteger(offset) ||
-            offset < 0 ||
-            (length !== undefined &&
-              (typeof length !== 'number' || !Number.isSafeInteger(length) || length < 1))
-          )
-            return { error: '请检查资料编号和起始位置。' }
+          if (!source) return { error: '未找到资料。请用 list_sources 查询当前工作区的下载编号。' }
+          if (typeof extract !== 'boolean') return { error: 'extract 只能是布尔值。' }
+          if (charset !== undefined &&
+            (!extract || hasProjection(source) || typeof charset !== 'string' ||
+              !/^[\w.-]+$/.test(charset) || researchSecret(charset)))
+            return { error: '仅在没有已保存正文时可用 extract=true 配合有效的 charset 重试提取。' }
+          if (find !== undefined && (typeof find !== 'string' || !find || !find.isWellFormed() ||
+            Buffer.byteLength(find) > getDefaultHighWaterMark(false)))
+            return { error: 'find 必须为非空原文字串，最多 ' + getDefaultHighWaterMark(false) + ' 个 UTF-8 字节。' }
+          if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0)
+            return { error: 'offset 必须是非负整数字节位置。' }
+          if (length !== undefined && (typeof length !== 'number' || !Number.isSafeInteger(length) || length < 1))
+            return { error: 'length 必须是正整数字节数。' }
           try {
             if (extract && !hasProjection(source)) {
               if (projecting.has(id)) return { error: '此原件正在提取正文。' }
@@ -484,7 +497,12 @@ export function researchTools(input: ResearchInput): CancellableTool[] {
             }
             if (!hasProjection(source))
               return {
-                error: '无可读正文。可用 analyze_python 读取原件，文本请用 extract=true 重试。',
+                error: source.extraction === 'unsupported'
+                  ? '该类型不支持正文提取。请用 analyze_python 的 sourceIds 指定此原件并读取 path。'
+                  : '无可读正文。可用 analyze_python 读取原件，文本请用 extract=true 重试。',
+                id: source.id,
+                mediaType: source.mediaType,
+                ...analysisPaths(source),
                 extraction: source.extraction,
               }
             const start = find === undefined ? offset : await locate(runId, source, find, offset, signal)
@@ -492,8 +510,10 @@ export function researchTools(input: ResearchInput): CancellableTool[] {
             const result = await passage(runId, source, start, length, signal)
             signal.throwIfAborted()
             return result
-          } catch {
+          } catch (error) {
             signal.throwIfAborted()
+            if (error instanceof SourceRangeError)
+              return { error: error.message, reason: error.reason, totalBytes: error.totalBytes }
             return { error: '无法读取该段原文，请核对文件是否存在，并使用返回的 nextOffset。' }
           }
         },
@@ -566,7 +586,7 @@ export function researchSession(input: SessionInput) {
   const tools = operations.map((tool): AgentTool => {
     const tracked: CancellableTool = {
       ...tool,
-      async execute(args, signal = jobs.signal) {
+      async execute(args, signal = jobs.signal, progress) {
         signal.throwIfAborted()
         let snapshot = [...sources]
         let result: unknown
@@ -598,7 +618,7 @@ export function researchSession(input: SessionInput) {
             trial: input.trial,
             onActivity: input.onActivity,
           }).execute(request)
-        } else result = await tool.execute(args, signal)
+        } else result = await tool.execute(args, signal, progress)
         signal.throwIfAborted()
         const recorded = evidence.record(tool.name, args, result, snapshot, !!input.selectFiles)
         return tool === analysis && input.onAnalysis ? input.onAnalysis(args, recorded) : recorded

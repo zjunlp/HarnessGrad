@@ -1,6 +1,6 @@
 import type { Skill } from '../contract.ts'
 import type { Availability, RegistryInspection } from './registry-contract.ts'
-import { inspectPackages, matchesVersion, pythonVersion, skillPackages, supportedVersionRange } from './dependency-runtime.ts'
+import { inspectPackages, matchesVersion, packageProblems, pythonVersion, skillPackages, supportedVersionRange } from './dependency-runtime.ts'
 import { skillRuntimeFields } from './bundle-files.ts'
 import { blocksInstallation, validateDependencies } from './import-dependencies.ts'
 
@@ -37,16 +37,7 @@ export function dependencyStatus(
     if (component.kind === 'mcp') errors.push('本地 MCP 服务仅支持 Python 标准库。')
     else {
       const result = inspect(packages)
-      const missing = result.missing.filter((p) => !result.invalid.includes(p))
-      if (missing.length)
-        errors.push(
-          (result.configured
-            ? '隔离环境缺少匹配的第三方包'
-            : '仅有标准库，请配置 HG_CUSTOMIZATION_SKILL_PACKAGES 提供第三方包') +
-            ' ' +
-            missing.join('、') +
-            '。',
-        )
+      errors.push(...packageProblems(result))
       if (result.invalid.length) pending.push('无法静态核验第三方包要求 ' + result.invalid.join('、') + '。')
     }
   }

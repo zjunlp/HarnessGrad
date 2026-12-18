@@ -130,6 +130,11 @@ test('numeric release ranges use normalized distribution names and reject unsupp
     matched: available.map((requirement) => ({ requirement, version: '1.10' })),
     missing: [...missing, ...invalid],
     invalid,
+    issues: [
+      { requirement: 'missing', reason: 'missing', versions: [] },
+      { requirement: 'toy-dist>1.10', reason: 'mismatch', versions: ['1.10'] },
+      { requirement: 'toy-dist==1.9.*', reason: 'mismatch', versions: ['1.10'] },
+    ],
   })
   assert.deepEqual(
     skillPackages({

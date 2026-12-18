@@ -17,6 +17,7 @@ import { checkPublicTerms, researchSecret, safeOutbound } from './research-priva
 import { inspectSource, importSkills, importByteLimit, type GitReader } from './registry-source.ts'
 import type { ImportInput } from './registry-contract.ts'
 import { manualSkillNet, type DiscoveryTransport } from './discovery-http.ts'
+import { requestFields, type RequestIssue } from './research-diagnostics.ts'
 import { packageSnapshot } from './dependency-runtime.ts'
 import { previewAvailability } from './dependency-check.ts'
 
@@ -101,7 +102,7 @@ function identity(hit: DiscoveryHit) {
     case 'opensauce':
       return ['opensauce', s.id, s.version, s.sha256]
     default:
-      return ['metadata', hit.listing.provider, hit.listing.id]
+      return ['metadata', hit.listing.provider, hit.listing.id, hit.signals?.version]
   }
 }
 
@@ -249,6 +250,7 @@ export class Discovery {
       sources.map(async (provider) => {
         let hits: DiscoveryHit[] = []
         let error: string | undefined
+        let issue: RequestIssue | undefined
         try {
           if (provider === 'github' && direct) {
             hits.push({
@@ -275,8 +277,9 @@ export class Discovery {
           else if (provider !== 'github') hits = await searchProvider(provider, query, ctx.io.read)
         } catch (e) {
           error = publicError(e)
+          issue = requestFields(e)
         }
-        return { hits, status: { provider, count: hits.length, ...(error && { error }) } }
+        return { hits, status: { provider, count: hits.length, ...(error && { error }), ...issue } }
       }),
     )
     if (!isDeepStrictEqual(this.#check(ctx), settings)) throw new Error('来源设置已变更，请重新搜索。')
@@ -292,11 +295,23 @@ export class Discovery {
     return { candidates, providers: groups.map((g) => g.status) }
   }
 
-  async inspect(ctx: DiscoveryContext, id: string) {
+  #candidate(ctx: DiscoveryContext, id: string) {
     const settings = this.#check(ctx)
     let candidate: DiscoveryCandidate | undefined
     for (const page of this.#results.values()) if (page.has(id)) candidate = page.get(id)
     if (!candidate) throw new Error('请先搜索插件并使用结果中的 id。')
+    return { settings, candidate }
+  }
+
+  // Read-only listings have no archive or install ticket. Recheck the session
+  // before using a search result, just as for an installable candidate.
+  metadata(ctx: DiscoveryContext, id: string) {
+    const { candidate } = this.#candidate(ctx, id)
+    if (candidate.unavailable || candidate.source.kind === 'metadata') return candidate
+  }
+
+  async inspect(ctx: DiscoveryContext, id: string) {
+    const { settings, candidate } = this.#candidate(ctx, id)
     const s = candidate.source
     if (candidate.unavailable || s.kind === 'metadata')
       throw new Error(candidate.unavailable || '当前来源仅支持检索。')

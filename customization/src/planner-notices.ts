@@ -83,6 +83,7 @@ export function plannerNotices(
   function subscribeNotices(send: (notice: PlannerNotice) => void) {
     close()
     const running = new Set<string>()
+    const trials = new Set<string>()
     let prepared = run.acceptance?.status === 'prepared'
     function notify(saved: Run) {
       if (saved !== run || !live()) return
@@ -100,6 +101,19 @@ export function plannerNotices(
           })
       }
       if (!author) return
+      if (tools.has('wait_trial_job')) {
+        for (const job of run.trialJobs ?? []) {
+          if (!uuid.test(job.id)) continue
+          if (job.status === 'running') trials.add(job.id)
+          else if (trials.delete(job.id) && (job.status === 'completed' || job.status === 'failed'))
+            send({
+              id: randomUUID(),
+              mode: 'followUp',
+              text: '公开试用已结束，可用 wait_trial_job 获取结果。' +
+                JSON.stringify({ id: job.id, status: job.status }),
+            })
+        }
+      }
       if (tools.has('acceptance_status') && !prepared && run.acceptance?.status === 'prepared') {
         prepared = true
         send({

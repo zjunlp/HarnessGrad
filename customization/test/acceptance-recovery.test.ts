@@ -146,11 +146,19 @@ test('execution gaps reuse the selected answer and stop when no readable record 
   condition.status = 'error'
   condition.reason = '缺失执行回执'
   assert.equal(recoveryAdvice(run, space), undefined)
-  measure()
+  const row = measure()
   const advice = recoveryAdvice(run, space)!
   assert.equal(advice.next.action, 'repair_execution')
   assert.equal(advice.recovery[0].tool, 'inspect_execution')
   assert.deepEqual(advice.recovery[0].args, { comparison: 1, conditionIds: ['C1'] })
+  row.sealed = true
+  assert.equal(recoveryAdvice(run, space), undefined)
+  delete row.sealed
+  row.kind = 'development'
+  row.candidate!.environment = { id: 'private-profile', digest: 'private-digest', components: [] }
+  const publicAdvice = recoveryAdvice(run, space)!
+  assert.match(publicAdvice.recovery[0].reason, /view=operations/)
+  assert.doesNotMatch(JSON.stringify(publicAdvice), /private/)
   condition.stopReason = '执行回执未记录读取内容'
   assert.equal(recoveryAdvice(run, space), undefined)
 })

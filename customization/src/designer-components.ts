@@ -1,6 +1,6 @@
 import type { CatalogEntry, Harness, Skill } from '../contract.ts'
 import { isNodeHelper } from './bundle-files.ts'
-import { inspectPackages } from './dependency-runtime.ts'
+import { inspectPackages, packageProblems } from './dependency-runtime.ts'
 import { componentKinds, type ComponentFields, type ComponentRequirement } from './component-contract.ts'
 import { assembleComponents, componentDigest, DependencySelectionError } from './components.ts'
 import { componentHarness, supportsHarness } from './component-selection.ts'
@@ -296,8 +296,14 @@ export function authorComponent(
   if (Array.isArray(runtime?.packages)) {
     const added = runtime.packages.filter((item) => !approved.includes(item))
     if (added.length && (origin || (kind ?? 'skill') !== 'skill' && kind !== 'tool' ||
-        added.some((p) => typeof p !== 'string') || inspectPackages(added).missing.length))
+        added.some((p) => typeof p !== 'string')))
       throw new Error('默认仅提供 Python 标准库。新工具可声明管理员已预供的包，不可自行添加未核验的包或更改上游依赖。')
+    if (added.length) {
+      const result = inspectPackages(added)
+      if (result.missing.length)
+        throw new Error('第三方包未核验。' + packageProblems(result).join(' ') +
+          (result.invalid.length ? '只支持发行包名和数字版本要求。' : ''))
+    }
   }
   if (origin && approved.length) runtime = { ...runtime, packages: approved }
   // Preserve upstream notices without making licenses editable by the model.

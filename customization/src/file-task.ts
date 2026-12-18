@@ -261,7 +261,8 @@ export function filePrompt(prompt: string, files?: ActorFiles): string {
       ...Object.entries(tools ?? {}).flatMap(([name, hint]) => [hint, `/bin/node /run/task-client.mjs env ${id} ${name}`]),
     ]),
     ...(Array.isArray(service) ? [
-      '离线任务服务可用操作（按题意选择，无请求体，成功时输出响应正文）',
+      '用 /bin/node /run/task-client.mjs service status 只读查询当前可用操作和本次调用记录。可用不代表符合用户要求，结果存疑时先核对。',
+      '离线任务服务操作（按题意选择，无请求体，成功时输出响应正文）',
       ...service.map(({ method, path }) => `/bin/node /run/task-client.mjs ${method} ${path}`),
     ] : service ? [
       '先查看离线浏览器页面。查看和点击都返回 JSON，含标题 title、正文 text 和当前可见按钮 buttons。',

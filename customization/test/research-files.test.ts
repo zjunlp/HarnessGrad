@@ -182,6 +182,22 @@ test('restored records support exact download and paged UTF-8 text offline with 
   await assert.rejects(openResearchFile('run-1', source))
 })
 
+test('reading failures identify the exact argument or UTF-8 range without redownloading', async (t) => {
+  const f = await fixture(t)
+  const { id } = (await f.execute('download_source', { url })) as Source
+  const start = Buffer.byteLength('station,level\n')
+  const totalBytes = Buffer.byteLength(csv)
+  const read = (args: object) => f.execute('read_source', { id, ...args })
+  assert.partialDeepStrictEqual(await read({ offset: start + 1 }), { reason: 'boundary', totalBytes })
+  assert.partialDeepStrictEqual(await read({ offset: start, length: 1 }), { reason: 'length', totalBytes })
+  assert.partialDeepStrictEqual(await read({ offset: totalBytes + 1, find: 'a' }), { reason: 'offset', totalBytes })
+  assert.match(JSON.stringify(await read({ id: 'missing' })), /list_sources/)
+  assert.match(JSON.stringify(await read({ find: '' })), /find/)
+  assert.match(JSON.stringify(await read({ charset: 'utf-8' })), /charset/)
+  assert.partialDeepStrictEqual(await read({ find: '潮位', length: 6 }), { text: '潮位', offset: start })
+  assert.equal(f.requests.length, 1)
+})
+
 test('failed responses, executable types and over-budget downloads leave no registered or partial file', async (t) => {
   const f = await fixture(t)
   f.options.status = 404
@@ -218,7 +234,10 @@ test(
       assert.equal(raw.extraction, 'unsupported')
       assert.equal(raw.textSha256, undefined)
       assert.equal((await call('check_evidence', { evidenceId: raw.evidenceId })).status, 'available')
-      assert.ok((await call('read_source', { id: raw.id })).error)
+      const readIssue = await call('read_source', { id: raw.id })
+      assert.equal(readIssue.path, raw.path)
+      assert.match(String(readIssue.error), /analyze_python/)
+      assert.doesNotMatch(String(readIssue.error), /extract=true/)
     }
     const read = await call('analyze_python', {
       sourceIds: [f.sources[0].id],

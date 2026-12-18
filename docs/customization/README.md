@@ -19,7 +19,7 @@ Console can combine a written reply, files and an isolated local service in one 
 
 Run the commands in these guides from the [repository root](../../) unless a different directory is specified.
 
-**Upgrading an existing service?** Stop the service and create an [offline backup](BACKUP.md) before starting the new version. Opening the run database upgrades it to [schema 8](RECOVERY.md#schema-upgrades). The [method database](MEMORY.md) upgrades to version 5 and withdraws global sharing and external script permissions. Choose each recipient project explicitly. Older versions cannot open the upgraded database.
+**Upgrading an existing service?** Stop the service and create an [offline backup](BACKUP.md) before starting the new version. Opening the run database upgrades it to [schema 9](RECOVERY.md#schema-upgrades). The [method database](MEMORY.md) upgrades to version 5 and withdraws global sharing and external script permissions. Choose each recipient project explicitly. Older versions cannot open the upgraded database.
 
 ## Run locally
 
@@ -66,7 +66,7 @@ Set deployment paths and optional defaults through your process manager or local
 | `HG_CUSTOMIZATION_WEB_PROXY` | Optional HTTP(S) proxy origin for public downloads. The agent chooses direct or proxied access per download. |
 | `HG_CUSTOMIZATION_SEARCH_PROVIDER` | Choose a [standalone API or model-native search](RESEARCH.md#selecting-web-search). Inspect the selection in Console under **Web search** or with `status` in the CLI. |
 | `HG_CUSTOMIZATION_ANALYSIS_PYTHON`, `HG_CUSTOMIZATION_ANALYSIS_PACKAGES` | Optional read-only analysis interpreter and installed wheels. See the [scientific profile](RESEARCH.md#preparing-a-scientific-python-environment). |
-| `HG_CUSTOMIZATION_ANALYSIS_MEMORY_MIB`, `HG_CUSTOMIZATION_ANALYSIS_SCRATCH_MIB` | Address space and scratch space for each isolated Python analysis. Defaults are 256 MiB and 64 MiB. |
+| `HG_CUSTOMIZATION_ANALYSIS_MEMORY_MIB`, `HG_CUSTOMIZATION_ANALYSIS_SCRATCH_MIB` | Address space and scratch space for isolated analysis. Defaults are 256 MiB for Python and 2048 MiB for Node.js diagnostics to allow V8 to reserve virtual address space. Scratch space defaults to 64 MiB. An explicit memory setting applies to both runtimes. |
 | `HG_CUSTOMIZATION_ANALYSIS_TIMEOUT_MS`, `HG_CUSTOMIZATION_ANALYSIS_OUTPUT_BYTES` | Optional single analysis deadline and combined stdout and stderr limit. Defaults are the remaining workflow time and Node’s binary stream high-water mark. |
 | `HG_CONSOLE_RUNS` | Optional existing directory for the experiment browser. Otherwise the launcher provides an empty directory under the customization state directory. |
 

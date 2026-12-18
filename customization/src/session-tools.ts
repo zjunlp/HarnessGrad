@@ -1,5 +1,6 @@
 import { readOnlyTool } from './planner-tools.ts'
 import type { PlannerMetrics } from '../contract.ts'
+import type { AuthorEvidence } from './planner-evidence.ts'
 import type { PlannerCheckpoint, PlannerNotice } from './planner-checkpoint.ts'
 import type { DecisionInput, DecisionUsage } from './planner.ts'
 import { modelJSON, privateContent } from './planner-data.ts'
@@ -14,6 +15,7 @@ export type SessionInput = Omit<DecisionInput, 'tool'> & {
   tools: AgentTool[]
   finish: string
   checkpoint?: PlannerCheckpoint
+  authorEvidence?: AuthorEvidence
   resumeDetails?: Record<string, unknown>
   subscribeNotices?: (send: (notice: PlannerNotice) => void) => () => void
   onNoticeDelivered?: (id: string) => void

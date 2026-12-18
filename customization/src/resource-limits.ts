@@ -23,13 +23,14 @@ function setting(name: string, fallback: number, max: number) {
   return limit
 }
 
-export function analysisLimits() {
+export function analysisLimits(runtime: 'python' | 'node' = 'python') {
   // Match a single actor scratch mount. Budget four such regions for the
   // interpreter, decoded input, working data and results. No extra clock by
   // default: the caller supplies the overall deadline and cancellation signal.
   const maxMiB = Math.floor(Number.MAX_SAFE_INTEGER / MiB)
   const scratch = setting('SCRATCH_MIB', 64, maxMiB) * MiB
-  const memory = setting('MEMORY_MIB', 256, maxMiB) * MiB
+  // V8 reserves a larger address space at startup, as in the repository verifier.
+  const memory = setting('MEMORY_MIB', runtime === 'node' ? 2048 : 256, maxMiB) * MiB
   const timeout = setting('TIMEOUT_MS', 0, 2 ** 31 - 1)
   // One binary stream buffer shared by stdout and stderr. Allow for worst-case
   // JSON escaping when this result is passed back to Pi.

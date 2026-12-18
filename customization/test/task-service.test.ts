@@ -137,6 +137,13 @@ test('service commits declared calls in order, redacts undeclared paths and bodi
       assert.equal(engine.events(id).at(-1)?.id, 'service-call-1')
       const writes = await Promise.all([1, 2].map(() => call(socket, 'POST', '/orders', 'private-body')))
       assert.deepEqual(writes.sort(), [[200, '已创建'], [409, '']])
+      const [status, body] = await call(socket, 'OPTIONS', '/')
+      assert.equal(status, 200)
+      const view = JSON.parse(body)
+      assert.ok(view.available.some((op: { path:string }) => op.path === '/list'))
+      assert.ok(!view.available.some((op: { method:string }) => op.method === 'POST'))
+      assert.deepEqual(view.calls.map((call: { status:number }) => call.status), [200, 200, 409])
+      assert.doesNotMatch(body, /expect|response|from|已提交|private/)
       assert.deepEqual(await call(socket, 'GET', '/list'), [200, '已发货'])
       return 'answer'
     }))

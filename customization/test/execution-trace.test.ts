@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import type { Comparison, Run } from '../contract.ts'
 import type { ExecutionTrace } from '../src/diagnosis-contract.ts'
 import { inspectTrialExecution } from '../src/diagnosis.ts'
-import { digest } from '../src/execution.ts'
+import { digest, taskInput } from '../src/execution.ts'
 import { executionRecorder } from '../src/execution-trace.ts'
 import { openCodeDecoder } from '../src/opencode-actor.ts'
 import type { Execution } from '../src/project-contract.ts'
@@ -100,7 +100,7 @@ test('trial queries use the run journal only, keep failed attempts and verify pu
       ticket,
       { ...ticket, id: 'private-case', task: 'private-task', scope: 'validation' },
       { ...ticket, id: 'second', retryOf: ticket.id, trace: undefined,
-        status: 'completed', answerDigest: digest(original) },
+        status: 'completed', input: taskInput(row.check), answerDigest: digest(original) },
     ],
   }
   const records = new Records(':memory:')

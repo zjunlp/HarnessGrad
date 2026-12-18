@@ -25,6 +25,8 @@ async function fixture(t: TestContext) {
     const body = await json(req)
     calls.push([req.method, req.url, req.headers['content-type'], body])
     if (req.url === '/stock/reject') return res.writeHead(422).end('{"error":"货号无效"}')
+    if (req.url === '/stock/lookup' && (body as { fail?: boolean })?.fail)
+      return res.writeHead(503).end('private-diagnostics')
     res.end(JSON.stringify(body))
   })
   const service = createServer((req, res) => {
@@ -142,7 +144,15 @@ assert json.loads(invoke('env', 'stock', 'lookup')) == {}
 assert invoke('env', 'stock', 'lookup', '{"dataBase64":"cmF3"}', '--bytes') == 'raw'
 assert json.loads(invoke('env', 'stock', 'reject', '[]', status=1))['error'] == '货号无效'
 invoke('env', 'stock', 'lookup', '{', status=2)
-invoke('env', 'stock', 'missing', status=2)
+def rejected(*args, status=1):
+    result = subprocess.run(cli + ['env', 'stock', *args], capture_output=True)
+    assert result.returncode == status and not result.stdout, result
+    return result.stderr.decode()
+assert 'lookup' in rejected('missing', status=2)
+assert '货号无效' in rejected('reject', '--bytes')
+assert 'dataBase64' in rejected('lookup', '{"dataBase64":"??"}', '--bytes')
+failure = rejected('lookup', '{"fail":true}')
+assert '503' in failure and '避免重复提交' in failure and 'private' not in failure
 Path('/repo/changed.txt').write_text(item)
 Path('result.txt').write_text(item + invoke('GET', '/items'))
 PY`
@@ -162,6 +172,9 @@ for (const harness of ['codex', 'pi', 'opencode', 'deepseek-harness'] as const) 
       ['POST', '/stock/lookup', 'application/json', {}],
       ['POST', '/stock/lookup', 'application/json', { dataBase64: 'cmF3' }],
       ['POST', '/stock/reject', 'application/json', []],
+      ['POST', '/stock/reject', 'application/json', {}],
+      ['POST', '/stock/lookup', 'application/json', { dataBase64: '??' }],
+      ['POST', '/stock/lookup', 'application/json', { fail: true }],
       ['GET', '/items'],
     ])
   })

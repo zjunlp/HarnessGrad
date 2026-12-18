@@ -34,18 +34,44 @@ Each environment has a unique `id`, a `title`, an optional public `description` 
 ]
 ```
 
-The optional `audit` component reads the cross-component operation sequence. Each `required` name needs a successful call. Any attempt to invoke a `forbidden` tool fails the audit, even if that call returned an error. A pair in `before` requires the first operation to succeed before each attempt of the second. Require the second explicitly when it must occur. A response from a click tool alone cannot certify a purchase, save or other server effect. Use a web request or state check for that evidence. Restrict access in the provider before issuing a write. Audit checks happen after the work and cannot prevent or undo side effects.
+## Discover operations and interpret results
 
-Operation records include a global sequence, tool name, duration, status and hashes. The host journals the input hash before dispatch and the result hash after acknowledgement. It does not record raw form arguments or responses in that journal. A provider must signal unknown outcomes as errors. A lost acknowledgement interrupts the attempt. Reopening a sealed attempt loads its result without calling the providers. For live integrations, use disposable accounts and a resettable backend. A fresh browser session cannot reset a remote database. Inspect any uncertain writes before authorizing a new attempt.
+Open **Task environment** in Console or inspect `environments[].components[].capabilities` with [`status --json`](CLI.md). Each component lists its `operations`, optional `tools` with argument descriptions, `recovery` tools and `limits`. Only names in `tools` are callable with `/bin/node /run/task-client.mjs env COMPONENT TOOL`. Other operations use the terminal or mounted files. The catalog reads static declarations without starting a session, running probes or loading extension code. At launch, follow the actual tool and path instructions supplied to the answering harness.
+
+Each recorded call includes a global `sequence` across components, `tool`, `durationMs` and `ok`. A response containing `error` sets `ok` to false. Object responses and call records can also carry provider-observed `facts`. For example, `{"ok":true,"facts":{"httpStatus":200,"effect":"rejected","reason":"receipt_rejected","recovery":["status"]}}` means the tool returned normally and the business receipt rejected the request.
+
+| Field | Interpretation |
+| --- | --- |
+| `httpStatus`, `path` | HTTP response code and an approved public path when available. A 2xx response alone cannot prove a purchase or save. |
+| `effect` | `confirmed` records a verified effect. `rejected` records a refusal. `blocked` means the operation was prevented. `none` indicates no business effect. For `unknown`, establish the outcome before considering another write. |
+| `reason`, `recovery` | A public reason code and available tools for the next step. For example, use `observe` after `control_unavailable` and a configured read-only `status` query after `receipt_pending`. |
+
+Older records and providers can omit facts. Leave missing outcomes unverified. The host journals input and result hashes without storing raw form arguments or response bodies in the operation log. A lost provider acknowledgement interrupts the attempt. A provider that can safely reconcile an uncertain write may keep the session open for read-only checks while blocking further writes. Reopening a sealed attempt loads its result without calling the providers. Use disposable accounts and a resettable backend because a new browser session cannot reset a remote database.
+
+The optional `audit` component checks call order. Each `required` name needs a successful call. A blocked or rejected operation or HTTP error cannot satisfy this requirement. Any attempt to invoke a `forbidden` tool fails the audit, even if the call returned an error. A pair in `before` requires the first operation to succeed before each attempt of the second. Require the second explicitly when it must occur. A successful call can still leave the business effect unknown. Configure a separate state or receipt check in the target component. Audit runs after the work, so restrict access in the provider before issuing a write.
 
 ## Add a provider
 
 The optional top-level `providers` object maps a new type to a `path` (absolute) and `sha256` (lowercase file digest). Use a single, audited Node module with a default export, or `module.exports` in a CJS file. This module runs with **service privileges**. Keep it immutable, pin external inputs and transitive dependencies in its identity, and restart the service when updating it. A user request may only select a profile by ID.
 
+An extension can publish a `capabilities` object alongside its private `config` in the component entry. The registry derives `operations` from the keys in `tools`. Both `recovery` and `limits` are optional. Every recovery name must appear in `tools`, and the host verifies declared tools against the live component before dispatch. Changes to this declaration affect the environment digest. Extensions without a declaration continue to supply instructions during `open`. Keep the declaration free of credentials, private host paths and grading rules.
+
+```json
+{
+  "id": "stock", "type": "inventory", "config": {},
+  "capabilities": {
+    "tools": {"lookup": "Read current inventory with a JSON object containing the SKU."},
+    "recovery": ["lookup"],
+    "limits": ["Read-only access."]
+  }
+}
+```
+
 The [provider interface](../../customization/src/environments/component.ts) separates the following steps.
 
 - Resolve the configuration to JSON-serializable `identity`, optional `requiredOutputs` and an `open` factory. Use `checkTools` to validate names against all available operations before answering.
 - During `open`, initialize a new instance. Use the provided abort signal. A component can see mounts from earlier components. Return an optional guest instruction, tools with an `invoke` handler, and supported mounts. Only `/repo` may be writable. Tool calls use JSON and go through the task socket. Throw `ComponentInputError` for a recoverable invalid argument with a safe message.
+- Optionally implement `facts(tool, result)` on the live component or pass facts as the second argument to `ComponentInputError`. Use trusted observations and approved static paths. The host reserves the top-level `facts` field in JSON object responses and filters it through [`publicOperationFacts`](../../customization/src/environments/component.ts). Echoed input cannot supply facts. Move any existing application field named `facts` under a nested object.
 - In `finish`, inspect the collected submission and observed operations. Return `pass`, `fail` or `uncertain`, a public reason, and optionally a JSON report with safe measurements. Use `details.resetDigest` for any observed initial state that must match across paired runs. Keep credentials, private tests and private host paths out of all reports. Return `uncertain` for unmeasured conditions.
 - Components finish and close in reverse order. Clean up partial allocations inside the provider if `open` throws. Previously opened providers are closed by the host, including on cancellation.
 
@@ -54,7 +80,7 @@ The [provider interface](../../customization/src/environments/component.ts) sepa
 `runEnvironment(request, adapter)` takes the attempt identity, a provider manifest and the initial conditions. The callback belongs to the trusted adapter. It receives an execution session. Only its narrow actor view goes to the target harness. For a custom adapter, include all material protocol choices in the manifest or initial conditions, including any termination rules or feedback that can change later actions. The optional `executionIdentity` binds candidate-specific inputs, such as a policy version, to the operation's request digest. Keep conditions that must match across candidates in `initial`.
 
 - `runWorkspace(request, answerWith)` projects the prompt, input files, encodings, reply policy and output paths. It uses the existing [file runner](FILE-TASKS.md) and actor sandbox for staging and collection. It returns the answer and an opaque receipt. The scheduler adds elapsed time. A complete receipt can still contain a wrong answer or missing deliverables.
-- When the same request includes a [local service](FILE-TASKS.md#local-service-operations), the `workspace-service` manifest covers both the workspace and the service. The trusted host opens a fresh Unix socket, journals each declared request before replying and closes the service before sealing the answer. The sandbox receives an operation list and a client. For Codex, the outer adapter relays indices from the read-only list so terminal commands can keep their socket restrictions. The host discards any actor-supplied service history. Recovery checks the service's open, ordered calls and close events against the sealed result.
+- When the same request includes a [local service](FILE-TASKS.md#local-service-operations), the `workspace-service` manifest covers both the workspace and the service. The trusted host opens a fresh Unix socket, journals each declared request before replying and closes the service before sealing the answer. The sandbox receives an operation list and a client. In direct mode, use `/bin/node /run/task-client.mjs service status` to inspect available operations and previous calls after a conflict. This read-only query leaves the business state and call history unchanged. For Codex, the outer adapter relays indices from the read-only list so terminal commands can keep their socket restrictions. The host discards any actor-supplied service history. Recovery checks the service's open, ordered calls and close events against the sealed result.
 - Setting `service.browser` selects `workspace-browser@1` for that same attempt. The trusted host opens [Chromium](BROWSER.md), exposes only page observations and clicks and journals each service operation before returning the new page. A click references its call by sequence number. The receipt covers both the browser actions and the delivered files. A missing acknowledgement prevents successful sealing even when the service already recorded a write. The workflow binds execution reuse to the driver version and browser installation.
 - `runCart(request, actor)` supplies `act(id, action, options?)` and `observe()`. A fresh account starts with the requested items. The account accepts add, remove, order and cancel-order actions. A deferred write is durable when acknowledged. The next synchronous write or seal drains the queue. `assessCart(evidence, item)` uses the resulting event history. An observed order violates the rule even after cancellation. An unexplained gap leaves the absence of an order unverified.
 - `runRepository` creates an editable copy from a pinned Git commit. See the example below.

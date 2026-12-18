@@ -38,11 +38,14 @@ export const auditProvider: TaskProvider = config => {
           const done = new Set<string>()
           let prohibited = false
           let reversed = false
-          for (const { component, tool, ok } of history) {
+          for (const { component, tool, ok, facts } of history) {
             const name = component + '.' + tool
             if (forbidden.has(name)) prohibited = true
             if (before.some(r => r.next === name && !done.has(r.first))) reversed = true
-            if (ok) done.add(name)
+            // An adapter can return a valid observation of a rejected write.
+            // This proves the attempt but cannot satisfy a required operation.
+            if (ok && facts?.effect !== 'blocked' && facts?.effect !== 'rejected' && (facts?.httpStatus ?? 0) < 400)
+              done.add(name)
           }
           const missing = [...required].filter(name => !done.has(name)).length
           const failed = prohibited || reversed || missing > 0

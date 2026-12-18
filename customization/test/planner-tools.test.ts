@@ -51,9 +51,10 @@ test('single decisions and narrowly scoped lookup sessions keep exactly their ow
   assert.deepEqual(native.extensionFactories, [])
   assert.equal(withPlannerResults(basic), basic)
   for (const name of ['finish', 'submit_assessment', 'read_source', 'check_candidate', 'inspect_execution',
-    'read_skill_file', 'save_knowledge', 'apply_method', 'ask_user', 'update_case', 'tool_search', 'unknown'])
+    'read_skill_file', 'save_knowledge', 'apply_method', 'ask_user', 'update_case', 'tool_search', 'unknown',
+    'diagnose_trial', 'wait_trial_job', 'cancel_trial_job'])
     assert.equal(readOnlyTool(name), false)
-  for (const name of ['list_plugins', 'inspect_trial_execution', 'acceptance_state', 'read_evaluation_file'])
+  for (const name of ['list_plugins', 'inspect_trial_execution', 'inspect_trial_job', 'acceptance_state', 'read_evaluation_file'])
     assert.equal(readOnlyTool(name), true)
   const host = input([tool('save_knowledge'), tool('list_plugins', { items: [] })])
   const nested = (name: string) => dispatchTool(host, { kind: 'tool', name, args: {}, scripted: true })
@@ -260,7 +261,8 @@ test('Pi native discovery loads deferred writes for the model, while scripts agg
   const pi = await import(join(sdk, 'index.js'))
   const { createAssistantMessageEventStream } = await import(join(sdk, '../../pi-ai/dist/utils/event-stream.js'))
   const names = ['prepare_trial', 'propose_candidate', 'read_candidate', 'read_knowledge', 'save_knowledge',
-    'list_research_jobs', 'wait_research_job', 'cancel_research_job', 'compare_without', 'finish']
+    'list_research_jobs', 'wait_research_job', 'cancel_research_job', 'compare_without', 'finish',
+    'inspect_trial_execution', 'diagnose_trial', 'inspect_trial_job', 'wait_trial_job', 'cancel_trial_job']
   const loadout = plannerTools(pi, names.map((name) => ({ name })), 'finish', [
     { scope: 'project', id: 'skill-1', version: 1, title: '核对 <字段>' },
     { scope: 'evaluation', id: 'hidden', version: 1, title: 'private-title' },
@@ -339,6 +341,14 @@ test('Pi native discovery loads deferred writes for the model, while scripts agg
   await act('save_knowledge', {})
   assert.deepEqual(calls, ['read_knowledge:true', 'save_knowledge:false'])
   loadout.observe('propose_candidate', { candidate: 1 })
+  loadout.observe('inspect_trial_execution', { executions: [] })
+  loadout.observe('prepare_trial', { job: { id: 'trial', stepId: 'public' } })
+  assert.ok(['diagnose_trial', 'inspect_trial_job', 'wait_trial_job', 'cancel_trial_job']
+    .every(name => session.getActiveToolNames().includes(name)))
+  assert.ok(!session.getActiveToolNames().includes('cancel_research_job'))
+  assert.ok(session.getCallableToolNames().includes('inspect_trial_job'))
+  for (const name of ['diagnose_trial', 'wait_trial_job', 'cancel_trial_job'])
+    assert.ok(!session.getCallableToolNames().includes(name))
   loadout.observe('analyze_python', { job: { id: 'job' } })
   assert.ok(['read_candidate', 'cancel_research_job', 'wait_research_job', 'save_knowledge']
     .every((name) => session.getActiveToolNames().includes(name)))

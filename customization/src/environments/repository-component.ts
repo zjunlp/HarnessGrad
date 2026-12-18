@@ -67,7 +67,7 @@ function sensitivePath(path: string) {
 
 // The commit must already be approved for the actor. Check the original
 // bytes on both input and export, since base64 would hide credential markers.
-function sensitive(path: string, bytes: Buffer, privatePaths: string[]) {
+export function sensitiveRepositoryFile(path: string, bytes: Buffer, privatePaths: string[] = []) {
   const text = bytes.toString('utf8').replaceAll('\0', '')
   return sensitivePath(path) || credential.test(text) || privatePaths.some(dir => text.includes(dir)) ||
     sensitiveAttachment(path, text)
@@ -108,7 +108,7 @@ export const repositoryProvider: TaskProvider = config => {
   }
   const privatePaths = [source]
   for (const [path, file] of base) {
-    if (sensitive(path, file.bytes, privatePaths)) throw new Error('仓库快照含疑似凭据或私有路径，请提供可公开的提交。')
+    if (sensitiveRepositoryFile(path, file.bytes, privatePaths)) throw new Error('仓库快照含疑似凭据或私有路径，请提供可公开的提交。')
   }
   const baseDigest = treeDigest(base)
   const identity = {
@@ -138,7 +138,7 @@ export const repositoryProvider: TaskProvider = config => {
           const restored = applyChanges(base, paths, captured.changes)
           if (treeDigest(restored) !== captured.finalDigest) throw new EnvironmentIntegrityError()
           for (const change of captured.changes) {
-            if (change.kind !== 'delete' && sensitive(change.path, restored.get(change.path)!.bytes, hidden))
+            if (change.kind !== 'delete' && sensitiveRepositoryFile(change.path, restored.get(change.path)!.bytes, hidden))
               return { status: 'fail', reason: '仓库变更包含疑似凭据或私有路径，已阻止导出。' }
           }
           const checks = {

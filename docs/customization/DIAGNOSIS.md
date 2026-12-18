@@ -85,6 +85,21 @@ Once the starting version has answered example 1, a proposal that immediately te
 
 The cited version must have actually answered each cited public example. The source version defaults to the current candidate. Repeating an identical combination preserves its prior results and original hypothesis. A prediction remains a proposal even if the next run passes.
 
+## Managing long public trials
+
+By default, `prepare_trial`, `propose_candidate`, `check_candidate`, `add_probe`, `compare_variant` and `compare_without` wait for the operation to finish. Supply `background: true` to return a job ID immediately, or `waitMs` to wait up to a chosen interval. Zero returns immediately. The interval controls how long the caller waits. It leaves the run deadline unchanged.
+
+| Request | What the agent can do next |
+| --- | --- |
+| `inspect_trial_job({})` | Find a job, including after a restart. |
+| `inspect_trial_job({id})` | Check elapsed time, the latest reported activity and available execution IDs. Use the latest operation to investigate delays or side effects. |
+| `wait_trial_job({id, waitMs})` | Wait for completion or return a running snapshot. Omit the interval to wait until the job settles. The originating session can retrieve the original result here. |
+| `cancel_trial_job({id})` | Stop this experiment, wait for cleanup and keep completed measurements. Check external state before considering a retry. |
+
+A job can include several harness attempts. A completed job can still contain a failing answer. While one operation is updating public trials or candidates, the agent can continue research and inspect earlier submissions. A conflicting operation returns the active job ID. The service never queues a duplicate trial implicitly.
+
+Pausing the run also interrupts its active trial. After a restart, use the saved execution IDs to inspect the receipts. The service cannot roll back an external write or restore a browser tab. A new attempt requires an explicit decision.
+
 ## Inspecting a public execution
 
 Each real harness attempt has its own execution ID. A completed public diagnosis includes that ID when available. A failed attempt can have a receipt even when there is no answer to grade. Use `inspect_trial_execution` to read this run’s public receipts. The lookup never dispatches a new attempt.
@@ -94,7 +109,13 @@ Each real harness attempt has its own execution ID. A completed public diagnosis
 | `{}` | Public attempts in dispatch order, including failures, retries and interruptions. |
 | `{"execution":"<id>"}` | Revision, environment and component fingerprints, dependency lock when available, read observations, tool calls, submitted and missing paths. |
 | `{"execution":"<id>","call":1}` | A single observed call. The number starts at 1 for each attempt. |
+| `{"execution":"<id>","view":"operations"}` | Task environment operations across components. Check `order` before comparing their sequence. |
+| `{"execution":"<id>","operation":2}` | A single operation by its recorded sequence number. Harness call numbers and environment operation numbers are separate. |
+| `{"execution":"<id>","view":"files"}` | Submission verification status, recorded paths, missing deliverables, and a manifest of public files with sizes and digests when available. |
+| `{"execution":"<id>","file":"repo/app.js"}` | A changed file selected by its exact manifest path. Text is readable when permitted. Binary and deleted entries return metadata. |
 | `{"execution":"<id>","artifact":"report.csv"}` | A declared file from a matching public submission after verifying its answer digest. Binary files are represented by size in model requests. |
+
+Use `operationSource` to distinguish a checked submission from activity recorded before submission. Activity can help diagnose an interruption but cannot establish that the harness submitted a result. Only `order: "complete"` supports conclusions about the sequence across components. Older records without reliable sequence numbers retain `order: "unavailable"`. A successful call can still receive a business rejection. Inspect `facts.effect`, available recovery actions and the final component checks separately.
 
 The service excludes validation, deployment and other non-development receipts, including direct requests with a known private ID. The lookup cannot follow references into other runs or open scratch files, late answers or unconfirmed artifacts. Tool observations live on the execution receipt, separate from the scored answer. Reused submissions have no fresh trace.
 
@@ -105,6 +126,22 @@ The adapter records its own observation times. Codex emits item events, Pi emits
 A completed capture can still contain a call with an unknown result, for example when the CLI gives no exit code. Partial captures list missing or malformed events. A start without an end has an unknown result. If no usable trace exists, detail reports `unavailable`. A confirmed document read, an unobserved read during a complete trial and an unobservable read during an incomplete trial have distinct states. A successful MCP invocation is recorded separately from document reads.
 
 For example, an observed `ZoneInfoNotFoundError` and a script line can guide inspection with `read_candidate`. Use `probe_candidate_script` with public or synthetic arguments to reproduce the issue in isolation. That probe supplies separate evidence. A repaired component still needs an ordinary harness trial. A failed tool call alone leaves the final task verdict open.
+
+## Testing an explanation on a copy
+
+Call `diagnose_trial` with a public execution ID, diagnostic code and an optional runtime. For example, after finding `artifacts/plot.png` in the manifest, the agent can read its dimensions without sending binary content to the model.
+
+```json
+{
+  "execution": "<id>",
+  "runtime": "python",
+  "code": "import struct\nwith open('artifacts/plot.png', 'rb') as f:\n    print(struct.unpack('>II', f.read(24)[16:24]))"
+}
+```
+
+Each invocation gets a fresh, offline Bubblewrap sandbox. Its read-only working directory contains the verified additions and changes under `repo/` and declared submitted files under `artifacts/`. It has no live site, credentials, complete checkout or hidden grading inputs. Python is the default. The `node` runtime supports restricted CommonJS for checking submitted JavaScript. Treat both file contents and printed results as untrusted.
+
+The response carries `diagnosticOnly: true`. Success means the diagnostic ran. It leaves the official score, execution record and external state unchanged. To check a proposed fix under real task conditions, run a new public trial.
 
 ## Revising a small part of a component
 

@@ -187,4 +187,4 @@ An independent review can challenge the reference, the grade or the program. Pro
 
 For a completed run, use [manual regrading](RECOVERY.md#manual-regrades) on a public development example. Provide a reason and a complete replacement plan. The service scores the saved responses and stores a separate report. This does not run another answering harness, change the adopted version or replace the ZIP. Start a new comparison to base a new delivery on a different criterion.
 
-The run database contains private evaluator inputs. Stop the service and [back it up](BACKUP.md) before upgrading to [schema 8](RECOVERY.md#schema-upgrades). Console reports omit script source, raw test submissions and private review workspaces.
+The run database contains private evaluator inputs. Stop the service and [back it up](BACKUP.md) before upgrading to [schema 9](RECOVERY.md#schema-upgrades). Console reports omit script source, raw test submissions and private review workspaces.

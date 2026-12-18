@@ -1,4 +1,4 @@
-import type { Answer } from '../contract.ts'
+import type { ActivityTrace, Answer, ServiceEvidence, TaskComponentReport } from '../contract.ts'
 
 export type ProjectMessage = {
   id: string
@@ -41,6 +41,32 @@ export interface DependencyLock {
   sha256: string
 }
 
+export interface TrialFileEntry {
+  path: string
+  source: 'artifact' | 'repository'
+  kind: 'file' | 'modify' | 'add' | 'delete'
+  bytes?: number
+  sha256?: string
+  binary?: boolean
+}
+
+export interface TrialEvidence {
+  manifest: TrialFileEntry[]
+  missing: string[]
+  extraArtifactCount?: number
+  service?: Pick<ServiceEvidence, 'calls' | 'state'> & {
+    browser?: { actions: ({ action: 'observe' } | { action: 'click'; button: number; label: string; call: number })[] }
+  }
+  taskEnvironment?: {
+    id: string
+    components: (Pick<TaskComponentReport, 'id' | 'type' | 'status' | 'reason'> & {
+      calls: Omit<TaskComponentReport['calls'][number], 'digest'>[]
+      checks?: { total: number; executed: number; failed: number }
+      measurements?: Record<string, number | string | boolean>
+    })[]
+  }
+}
+
 export type Execution = {
   id: string
   side: 'original' | 'candidate'
@@ -64,6 +90,11 @@ export type Execution = {
   failureOrigin?: 'candidate' | 'platform' | 'unknown' | 'cancelled'
   operationId?: string
   trace?: import('./diagnosis-contract.ts').ExecutionTrace
+  // Console snapshot only, derived from the bound public submission.
+  trialSubmission?: 'verified' | 'unverified' | 'not_submitted'
+  trialEvidence?: TrialEvidence
+  // Observations from an attempt without a final component report.
+  trialOperations?: (NonNullable<ActivityTrace['operation']> & { tool: string })[]
   reusedFrom?: { runId: string; id: string }
   // Stored only on the service. An unconfirmed file is never a submitted answer.
   late?: Answer

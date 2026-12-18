@@ -10,6 +10,7 @@ import type { AcceptanceCheck, AcceptanceSpace } from './acceptance-contract.ts'
 import type { Runtime } from './config.ts'
 import { privateContent } from './planner-data.ts'
 import { safeOutbound } from './research-privacy.ts'
+import { consoleAnswer, consoleExecutions } from './console-executions.ts'
 
 // The service keeps drafts, research files and raw tool receipts for recovery.
 // Report links can only point to material already available on the run.
@@ -332,6 +333,8 @@ export function comparisonSnapshot(row: Comparison, full: boolean, space?: Accep
     ...fields
   } = row
   const result: Comparison = { ...fields, check }
+  if (row.original) result.original = consoleAnswer(row.original, check.fileTask)
+  if (row.candidate) result.candidate = consoleAnswer(row.candidate, check.fileTask)
   if (repetitions) result.repetitions = repetitions.map(repeat => comparisonSnapshot(repeat, full, space))
   if (scoring) {
     result.originalVerdict = customVerdict(row.originalVerdict)
@@ -401,12 +404,7 @@ export function consoleSnapshot(run: Run, runtime: Runtime) {
     .flatMap(row => row.seal ? Object.values(row.executionIds ?? {}) : []))
   const measured = actorUsage(run.executionHistory)
   if (measured) view.actorUsage = measured
-  view.executionHistory = run.executionHistory
-    ?.filter((e) => !sealed.has(e.id) && (full || e.scope !== 'validation'))
-    .map(({ unconfirmed: _files, late: _late, trace, ...receipt }) => ({
-      ...receipt,
-      ...(receipt.scope === 'development' && trace && { trace }),
-    }))
+  Object.assign(view, consoleExecutions(run, full, sealed))
   if (!full && run.stage !== 'failed' && run.stage !== 'paused') delete view.assessment
   const project = (row: Comparison) => comparisonSnapshot(row, full, run.acceptance)
   view.unmeasuredProbes = run.unmeasuredProbes?.map(project)
@@ -424,11 +422,12 @@ export function consoleSnapshot(run: Run, runtime: Runtime) {
       run.rounds?.some((round) => hasValidation(round.comparisons)))
   view.attempts = run.attempts?.map((attempt) => {
     const comparisons = attempt.comparisons?.map(project)
-    if (full || (!withheld && !hasValidation(attempt.comparisons))) {
+    if (!comparisons?.[0]?.sealed && (full || (!withheld && !hasValidation(attempt.comparisons)))) {
       const verdict = attempt.comparisons?.[0]?.check.scoring
         ? customVerdict(attempt.verdict)
         : attempt.verdict
-      return { ...attempt, comparisons, verdict }
+      const task = comparisons?.[0]?.check.fileTask ?? run.fileTask
+      return { ...attempt, comparisons, verdict, ...(attempt.answer && { answer: consoleAnswer(attempt.answer, task) }) }
     }
     return {
       ...attempt,
@@ -450,15 +449,18 @@ export function consoleSnapshot(run: Run, runtime: Runtime) {
     }
     if (!full && run.stage !== 'failed' && run.stage !== 'paused') delete view.delivery.assessment
   }
+  // Even after release, a sealed answer must not reappear through an alias.
+  if (withheld || view.comparisons?.[0]?.sealed) {
+    view.original = view.comparisons?.[0]?.original
+    view.candidate = view.comparisons?.[0]?.candidate
+  } else {
+    const task = view.comparisons?.[0]?.check.fileTask ?? run.fileTask
+    if (run.original) view.original = consoleAnswer(run.original, task)
+    if (run.candidate) view.candidate = consoleAnswer(run.candidate, task)
+  }
   if (!full) {
     delete view.coverage
     delete view.evaluationPlan
-    // The first answer and verdict can be duplicated outside the comparison
-    // list. Only show these aliases when backed by a public comparison.
-    if (withheld) {
-      view.original = view.comparisons?.[0]?.original
-      view.candidate = view.comparisons?.[0]?.candidate
-    }
     // A component replay can also store the private outcome in its contrast.
     view.contrasts = run.contrasts?.map(({ candidate, report }) => ({
       candidate,

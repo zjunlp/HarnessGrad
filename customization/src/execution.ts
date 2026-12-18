@@ -207,11 +207,15 @@ export function recoverInterrupted(run: Run) {
       : { action: 'finish', owner: 'service', reason: '交付已中止。' }
     if (run.assessment) run.assessment.next = run.nextAction
   }
+  interruptOpenExecutions(run, Date.now(), '服务中断，未收到终态。继续时未确认的外部请求可能再次计费。')
+}
+
+export function interruptOpenExecutions(run: Run, at: number, reason: string) {
   for (const receipt of run.executionHistory ?? [])
     if (receipt.status === 'running') {
       receipt.status = 'interrupted'
-      receipt.reason = '服务中断，未收到终态。继续时未确认的外部请求可能再次计费。'
-      receipt.endedAt = Date.now()
+      receipt.reason = reason
+      receipt.endedAt = at
     }
 }
 

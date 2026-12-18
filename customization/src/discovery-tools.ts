@@ -9,6 +9,7 @@ import { providers } from './discovery-contract.ts'
 import { rankDiscoveries, recordSearch, sourceOrder } from './discovery-feedback.ts'
 import { discoveryTransport, manualSkillNet } from './discovery-http.ts'
 import { privateContent } from './planner-data.ts'
+import { requestFields } from './research-diagnostics.ts'
 import type { Records } from './records.ts'
 import { availability, verifyInventory } from './registry-inventory.ts'
 import { componentInfo } from './registry-manifest.ts'
@@ -156,7 +157,7 @@ export function discoveryTools({
         return value
       } catch (e) {
         signal.throwIfAborted()
-        return { error: publicError(e) }
+        return { error: publicError(e), ...requestFields(e) }
       }
     },
   })
@@ -199,13 +200,15 @@ export function discoveryTools({
           total: rows.length,
           candidates: rows
             .slice(start, end)
-            .map(({ id, name, description, author, listings, unavailable, feedback }) => {
+            .map(({ id, name, description, author, listing, listings, signals, unavailable, feedback }) => {
               const item = {
                 id,
                 name,
                 description,
                 author,
                 platforms: listings.map((l) => l.provider),
+                ...(unavailable && { metadataOnly: true, upstreamId: listing.id }),
+                ...(typeof signals?.version === 'string' && { version: signals.version }),
                 unavailable,
                 feedback,
               }
@@ -219,10 +222,26 @@ export function discoveryTools({
     ),
     tool(
       'inspect_plugin',
-      '检查搜索结果的固定来源、组件、文件清单、依赖与限制。使用搜索返回的 id。',
+      '使用搜索返回的 id 检查固定来源、组件、文件清单、依赖与限制。metadataOnly 条目只读，无导入凭证。',
       { id: string },
       ['id'],
-      async ({ id }) => discovery.inspect(ctx, String(id)),
+      async ({ id }) => {
+        const item = discovery.metadata(ctx, String(id))
+        if (!item) return discovery.inspect(ctx, String(id))
+        return {
+          id: item.id,
+          name: item.name,
+          description: item.description,
+          author: item.author,
+          provider: item.listing.provider,
+          upstreamId: item.listing.id,
+          version: item.signals?.version,
+          signals: item.signals,
+          metadataOnly: true,
+          unavailable: item.unavailable,
+          next: '如需试用，请在 search_plugins 中选择可导入的其他来源。',
+        }
+      },
     ),
     tool(
       'import_plugin',

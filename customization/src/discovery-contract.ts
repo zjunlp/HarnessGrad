@@ -1,4 +1,5 @@
 import type { RegistryInspection } from './registry-contract.ts'
+import type { RequestIssue } from './research-diagnostics.ts'
 
 export const providers = [
   'skills-sh',
@@ -42,7 +43,7 @@ export type DiscoveryReader = (url: URL) => Promise<unknown>
 export type BinaryReader = (url: URL) => Promise<Buffer>
 export type DiscoverySearch = {
   candidates: DiscoveryCandidate[]
-  providers: { provider: Provider; count: number; error?: string }[]
+  providers: ({ provider: Provider; count: number; error?: string } & Partial<RequestIssue>)[]
 }
 export type DiscoveryInspection = RegistryInspection & {
   candidate: DiscoveryCandidate

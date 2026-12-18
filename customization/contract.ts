@@ -69,14 +69,28 @@ export interface TaskEnvironmentInfo {
   id: string
   title: string
   description: string
-  components: { id: string; type: string }[]
+  components: { id: string; type: string; capabilities?: TaskCapabilities }[]
+}
+export interface TaskCapabilities {
+  operations: string[]
+  tools?: Record<string, string>
+  recovery: string[]
+  limits: string[]
+}
+export interface OperationFacts {
+  httpStatus?: number
+  path?: string
+  effect?: 'confirmed' | 'rejected' | 'unknown' | 'none' | 'blocked'
+  reason?: string
+  recovery?: string[]
 }
 export interface TaskComponentReport {
   id: string
   type: string
   status: 'pass' | 'fail' | 'uncertain'
   reason: string
-  calls: { tool: string; ok: boolean; digest: string; sequence?: number; durationMs?: number }[]
+  // ok is the tool outcome. Only a provider can attest to a business effect.
+  calls: { tool: string; ok: boolean; digest: string; sequence?: number; durationMs?: number; facts?: OperationFacts }[]
   details?: Record<string, unknown>
 }
 export interface TaskReport {
@@ -135,6 +149,10 @@ export interface ResearchJob {
 }
 export interface ResearchAccess {
   host: string
+  bytesReceived?: number
+  totalBytes?: number
+  reason?: string
+  retryAt?: number
   route: 'direct' | 'proxy'
   stage: 'configuration' | 'dns' | 'connect' | 'redirect' | 'http' | 'encoding' | 'format' | 'quota' | 'transfer' | 'storage' | 'complete' | 'cancelled'
   httpStatus?: number
@@ -190,6 +208,7 @@ export interface Status {
 }
 export type Work = 'planner' | 'authoring' | 'review' | 'acceptance' | 'answer' | 'grading' | 'delivery' | 'recovery'
 export interface ActivityTrace {
+  operation?: { sequence: number; ok: boolean; durationMs: number; facts?: OperationFacts }
   work?: Work
   stage?: Stage
   operationId?: string
@@ -452,6 +471,17 @@ export interface Inputs {
   variant?: Variant
 }
 export type StartRequest = Inputs & { operationId?: string }
+// Public development only. Results stay on the original task and receipt.
+export interface TrialJob {
+  id: string
+  stepId: string
+  tool: string
+  startedAt: number
+  endedAt?: number
+  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
+  executions: string[]
+  summary?: string
+}
 export interface AgentStep extends StepDetails {
   tool: string
   summary: string
@@ -544,6 +574,7 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   steps?: AgentStep[]
   sources?: Source[]
   evidence?: ResearchEvidence[]
+  trialJobs?: TrialJob[]
   researchJobs?: ResearchJob[]
   researchCache?: ResearchCache
   phase?: 'agent' | 'evaluation' | 'packaging'

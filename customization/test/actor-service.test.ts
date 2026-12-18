@@ -135,7 +135,7 @@ import json, subprocess
 from pathlib import Path
 assert json.loads(Path('/run/task-operations.json').read_text()) == {'controls': 3}
 cli = ['/bin/node', '/run/task-client.mjs']
-for args in ['GET /stock', 'GET /browser', 'browser click 0', 'browser click 4', 'browser click 2 extra']:
+for args in ['service status', 'GET /stock', 'GET /browser', 'browser click 0', 'browser click 4', 'browser click 2 extra']:
     assert subprocess.run(cli + args.split(), capture_output=True).returncode == 2
 page = json.loads(subprocess.check_output(cli + ['browser', 'observe']))
 assert page['title'] == '库存查询' and page['text'] == '请选择商品'
@@ -177,9 +177,10 @@ PY`, { harness, version: 'fixture', platform: process.platform, arch: process.ar
         '/bin/node /run/task-client.mjs GET /items >> receipt.txt',
         '/bin/node /run/task-client.mjs POST /submit >> receipt.txt',
         '! /bin/node /run/task-client.mjs POST /submit 2>> receipt.txt',
+        `/bin/node /run/task-client.mjs service status | python3 -I -c 'import json,sys; view=json.load(sys.stdin); assert [c["status"] for c in view["calls"]]==[200,200,409] and all(route["method"]!="POST" for route in view["available"]) and "private-" not in str(view)'`,
         '/bin/node /run/task-client.mjs GET /items >> receipt.txt',
       ].join(' && '), { harness, version: 'fixture', platform: process.platform, arch: process.arch }))
-    assert.deepEqual(answer.artifacts, { 'receipt.txt': '订单-货号42已提交任务服务返回 HTTP 409\n已处理' })
+    assert.deepEqual(answer.artifacts, { 'receipt.txt': '订单-货号42已提交任务服务返回 HTTP 409，本次操作未生效。用 service status 查看可用操作和已执行记录。\n已处理' })
     assert.equal(answer.extraArtifactCount ?? 0, 0)
     assert.deepEqual(answer.service, {
       calls: [

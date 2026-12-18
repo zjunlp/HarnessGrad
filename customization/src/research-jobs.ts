@@ -1,10 +1,14 @@
 import { randomUUID } from 'node:crypto'
-import type { ResearchCache, ResearchJob } from '../contract.ts'
+import type { ResearchAccess, ResearchCache, ResearchJob } from '../contract.ts'
 import type { AgentTool } from './planner.ts'
 import { researchSecret } from './research-privacy.ts'
 
 export type CancellableTool = Omit<AgentTool, 'execute'> & {
-  execute: (args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>
+  execute: (
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+    progress?: (access: ResearchAccess) => void,
+  ) => Promise<unknown>
 }
 // The listener can project a settled result onto the originating author step.
 // The job itself never contains a query, parameters or tool output.
@@ -17,7 +21,19 @@ type Options = {
   runId?: string
   restore?: (job: ResearchJob, value: unknown) => unknown
 }
-type Pending = { job: ResearchJob; cancel: AbortController; settled: Promise<void>; result?: unknown }
+type Pending = {
+  job: ResearchJob
+  cancel: AbortController
+  settled: Promise<void>
+  result?: unknown
+  progress?: ResearchAccess
+}
+
+// A live request is visible to the owning session only. Job events and the
+// historical cache never store a reference to a mutable in-flight transfer.
+function snapshot({ job, progress }: Pending) {
+  return { ...job, ...(job.status === 'running' && progress && { progress: structuredClone(progress) }) }
+}
 const waitMs = {
   type: 'integer',
   minimum: 0,
@@ -46,7 +62,7 @@ function retain(job: ResearchJob, value: unknown) {
   if (job.status === 'error' && !('error' in value)) return { error: '上次计算未完成，未保存部分输出。' }
   const fields =
     job.status === 'error'
-      ? ['error', 'access', 'routes']
+      ? ['error', 'access', 'routes', 'provider', 'reason', 'httpStatus', 'retryAfterSeconds', 'retryAt', 'next']
       : job.tool === 'analyze_python'
         ? ['ok', 'stdout', 'evidenceId', 'file']
         : job.tool === 'search_web' || job.tool === 'search_public_web'
@@ -108,8 +124,8 @@ export function researchJobs(input: Options) {
       }
     }
     signal.throwIfAborted()
-    const { job, result } = item
-    return { job: { ...job }, ...(result !== undefined && { result }) }
+    const { result } = item
+    return { job: snapshot(item), ...(result !== undefined && { result }) }
   }
 
   function schedule(tool: CancellableTool): AgentTool {
@@ -148,7 +164,7 @@ export function researchJobs(input: Options) {
         input.onJob?.({ ...job })
         item.settled = (async () => {
           try {
-            const value = await tool.execute(args, stop)
+            const value = await tool.execute(args, stop, (access) => { item.progress = access })
             stop.throwIfAborted()
             item.result = value
             job.status = failed(value) ? 'error' : 'done'
@@ -172,11 +188,11 @@ export function researchJobs(input: Options) {
     {
       name: 'list_research_jobs',
       description:
-        '列出本工作区的后台检索、下载和计算任务，含恢复后的已完成记录。用 wait_research_job 读取结果。',
+        '列出本工作区的后台检索、下载和计算任务，含下载进度和恢复后的已完成记录。用 wait_research_job 读取结果。',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
       async execute() {
         signal.throwIfAborted()
-        return { jobs: Array.from(jobs.values(), ({ job }) => ({ ...job })) }
+        return { jobs: Array.from(jobs.values(), snapshot) }
       },
     },
     ...[false, true].map((cancel): AgentTool => ({

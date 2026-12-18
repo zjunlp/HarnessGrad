@@ -5,11 +5,13 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { json } from 'node:stream/consumers'
-import type { Answer, TaskComponentReport, TaskReport } from '../../contract.ts'
+import type { ActivityTrace, Answer, OperationFacts, TaskComponentReport, TaskReport } from '../../contract.ts'
 import type { ActorFiles } from '../file-task.ts'
 import { ActorUnavailable } from '../trial-failure.ts'
 import { validName, type EnvironmentPlan } from './catalog.ts'
-import { ComponentInputError, type ComponentMount, type LiveComponent, type ObservedOperation } from './component.ts'
+import {
+  ComponentInputError, publicOperationFacts, type ComponentMount, type LiveComponent, type ObservedOperation,
+} from './component.ts'
 import type { ExecutionSession } from './engine.ts'
 import type { Attempt } from './runner.ts'
 import { EnvironmentIntegrityError, type EnvironmentEvent } from './protocol.ts'
@@ -51,22 +53,47 @@ async function transport(active: Active[], session: ExecutionSession, history: O
       const start = { id: item.id, tool, input: hash(input) }
       session.record('component-request-' + id, start)
       const started = Date.now()
-      const handle = async () => {
-        try { return await invoke(tool, input) } catch (err) {
-          if (!(err instanceof ComponentInputError)) throw err
-          return { error: err.message }
+      const elapsed = () => Math.max(0, Date.now() - started)
+      let operation: ActivityTrace['operation']
+      const progress: Progress = (text, trace) => {
+        // A dispatched operation with no acknowledgement cannot be replayed.
+        // Keep its failure visible even when no final report can be sealed.
+        if (trace?.state === 'failed') operation = {
+          sequence: id, ok: false, durationMs: elapsed(), facts: { effect: 'unknown', reason: 'response_lost' },
         }
+        notify?.(text, operation ? { ...trace, operation } : trace)
+      }
+      const handle = async () => {
+        let result: unknown
+        let supplied: OperationFacts | undefined
+        try {
+          result = await invoke(tool, input)
+        } catch (err) {
+          if (!(err instanceof ComponentInputError)) throw err
+          result = { error: err.message }
+          supplied = err.facts ?? { effect: 'blocked', reason: 'invalid_input' }
+        }
+        const ok = !rejected(result)
+        // Never infer a business effect from an HTTP status, successful tool
+        // invocation, or a facts object echoed from the request.
+        const observed = publicOperationFacts(supplied ?? item.live.facts?.(tool, result), item.live.tools)
+        const facts = !ok && !observed?.reason ? { ...observed, reason: 'tool_error' } : observed
+        // The top-level facts field is reserved. Drop unverified values from
+        // the actor's view as well as the journal, preserving other fields.
+        if (result && typeof result === 'object' && !Array.isArray(result) && (facts || Object.hasOwn(result, 'facts')))
+          result = { ...result, facts }
+        operation = { sequence: id, durationMs: elapsed(), ok, ...(facts && { facts }) }
+        const call = { ...operation, tool, digest: hash([start, result]) }
+        session.record('component-response-' + id, call)
+        item.calls.push(call)
+        history.push({ component: item.id, tool, ok, ...(facts && { facts: structuredClone(facts) }) })
+        return result
       }
       const name = item.id + '.' + tool
       const result = notify
-        ? await observe(notify, { tool: name }, '执行任务环境操作 ' + name, handle, rejected)
+        ? await observe(progress, { tool: name }, '执行任务环境操作 ' + name, handle, rejected)
         : await handle()
-      const ok = !rejected(result)
-      const call = { sequence: id, durationMs: Math.max(0, Date.now() - started), tool, ok, digest: hash([start, result]) }
-      session.record('component-response-' + id, call)
-      item.calls.push(call)
-      history.push({ component: item.id, tool, ok })
-      send(ok ? 200 : 400, result)
+      send(rejected(result) ? 400 : 200, result)
     }
     pending = perform().catch(() => {
       failure = true

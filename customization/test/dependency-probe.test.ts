@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { hash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,6 +8,7 @@ import type { Skill } from '../contract.ts'
 import { authorComponent } from '../src/designer-components.ts'
 import { probeScript, probeScriptTool } from '../src/dependency-probe.ts'
 import { DependencyError, resolveDependencies, skillPackageMounts } from '../src/dependency-runtime.ts'
+import { modelJSON } from '../src/planner-data.ts'
 
 const native = { skip: process.env.HG_BWRAP_BIN || process.env.HG_CODEX_BIN ? false : 'Set HG_BWRAP_BIN for Bubblewrap' }
 const path = 'scripts/main.py'
@@ -89,7 +91,24 @@ test('author may request pre-provisioned packages for a new tool without invokin
   )
   assert.deepEqual(author('sample-data==2').runtime, { packages: ['sample-data==2'] })
   assert.throws(() => author('unknown'), /未核验/)
-  assert.throws(() => author('sample-data'), /未核验/)
+  assert.throws(() => author('sample-data'), /未核验.*多个预供包.*1、2.*==/)
+  assert.throws(() => author('sample-data>=3'), /版本要求不匹配.*1、2/)
+  assert.throws(() => author('sample-data[extra]'), /只支持发行包名和数字版本要求/)
+})
+
+test('script probes identify valid entries and dependency conflicts without listing operator paths', async t => {
+  const { root } = fixture(t)
+  const sample = skill('raise RuntimeError("never run")', 'sample', 'sample-data')
+  const wrong = await probeScript([sample], { ...request, path: 'guess.py' }, t.signal)
+  assert.equal(wrong.reason, 'entry')
+  assert.deepEqual(wrong.availableEntries, [request])
+  const ambiguous = await probeScript([sample], request, t.signal)
+  assert.match(ambiguous.error!, /多个预供包.*1、2.*==/)
+  const mismatch = await probeScript([skill('print(1)', 'sample', 'sample-data>=3')], request, t.signal)
+  assert.match(mismatch.error!, /版本要求不匹配.*1、2/)
+  assert.ok(!modelJSON([wrong, ambiguous, mismatch]).includes(root))
+  const conflict = { ...sample, runtime: { packages: ['sample-data==1', 'sample_data==2'] } }
+  assert.match((await probeScript([conflict], request, t.signal)).error!, /版本要求冲突/)
 })
 
 test('probe exercises only a registered entry with a fresh read-only input and selected package scope', native, async t => {
@@ -182,4 +201,42 @@ Path('out.txt').write_text(Path('in.txt').read_text())`)
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE/)
   for (const change of [{ example: 2 }, { example: 0 }, { inputs: {} }, { outputs: [] }])
     assert.equal((await tool.execute({ ...args, ...change }) as { ok: boolean }).ok, false)
+})
+
+test('script probes stage public binary inputs and return fingerprints only for binary artifacts', native, async t => {
+  const bytes = Buffer.from([0, 255, 120, 13, 10, 0, 127])
+  const body = bytes.toString('base64')
+  const sample = skill(`from pathlib import Path
+assert not Path('parsed.raw').exists()
+data = Path('sample.raw').read_bytes()
+assert data[0] == 0 and data[1] == 255
+Path('parsed.raw').write_bytes(data)
+Path('report.txt').write_text(str(len(data)))`)
+  const row = {
+    kind: 'development' as const, source: 'user' as const, check: {
+      label: 'example', purpose: 'probe', prompt: 'read', match: 'exact' as const, expected: 'PRIVATE',
+      fileTask: {
+        inputs: { 'sample.raw': body }, outputs: { 'report.txt': 'PRIVATE' },
+        deliverables: ['report.txt', 'parsed.raw'],
+        encodings: { 'sample.raw': 'base64' as const, 'parsed.raw': 'base64' as const },
+      },
+    },
+  }
+  const tool = probeScriptTool({
+    signal: t.signal, skills: () => [sample], publicCases: [row, { ...row, kind: 'validation' }],
+  })
+  const args = { candidate: 1, example: 1, ...request }
+  const serialized = modelJSON(await tool.execute(args))
+  assert.doesNotMatch(serialized, /PRIVATE/)
+  assert.ok(!serialized.includes(body))
+  assert.partialDeepStrictEqual(JSON.parse(serialized), {
+    ok: true, artifacts: { 'report.txt': String(bytes.length) },
+    binaryArtifacts: { 'parsed.raw': { bytes: bytes.length, sha256: hash('sha256', bytes) } },
+  })
+  for (const change of [{ example: 2 }, { encodings: {} }, { inputs: {} }, { outputs: [] }])
+    assert.equal((await tool.execute({ ...args, ...change }) as { ok: boolean }).ok, false)
+  row.check.fileTask.inputs['sample.raw'] = Buffer.from('{"api_key":"hidden"}').toString('base64')
+  const blocked = await tool.execute(args)
+  assert.partialDeepStrictEqual(blocked, { ok: false, error: '输入文件含受保护内容，未运行脚本。' })
+  assert.doesNotMatch(modelJSON(blocked), /hidden|api_key/)
 })

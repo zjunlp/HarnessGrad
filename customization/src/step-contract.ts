@@ -21,6 +21,10 @@ export interface StepDetails {
   // A background tool request can finish before its job. Use researchJobs
   // for job status and duration, including after a cancellation or restart.
   jobId?: string
+  // Public trials are separate from background research jobs. Link to a
+  // projected receipt rather than copying tool responses or diagnostic code.
+  trialJobId?: string
+  trialExecution?: string
   evidenceIds?: string[]
   sourceIds?: string[]
   query?: string

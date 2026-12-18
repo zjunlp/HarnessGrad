@@ -53,7 +53,13 @@ test('search probe exercises the selected adapter directly and returns only stat
   mode = 'empty'
   assert.equal(await probeSearch(config, t.signal), '搜索服务连接正常，本次查询无结果。')
   const diagnostic = { message: '搜索测试未完成，请检查服务配置、访问权限和网络连接。' }
-  for (mode of ['redirect', 'error']) await assert.rejects(probeSearch(config, t.signal), diagnostic)
+  for (mode of ['redirect', 'error']) {
+    await assert.rejects(probeSearch(config, t.signal), (error: Error) => {
+      assert.match(error.message, mode === 'redirect' ? /重定向.*HTTP 302/ : /接口格式.*HTTP 200/)
+      assert.ok(!error.message.includes(marker))
+      return true
+    })
+  }
   await assert.rejects(probeSearch(config, AbortSignal.abort(marker)), diagnostic)
   mode = 'pending'
   const controller = new AbortController()

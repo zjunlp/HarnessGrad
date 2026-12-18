@@ -8,6 +8,7 @@ import { isNodeHelper, isPythonHelper } from './bundle-files.ts'
 import { type Distribution, lockDistribution, readMetadata, sha256 } from './dependency-files.ts'
 import { fixedFileDigest } from './fixed-runtime.ts'
 import { customizationHome } from './state-paths.ts'
+import { researchSecret } from './research-privacy.ts'
 
 // A symlink like python3.10 omits the patch release. Probe only the fixed
 // actor interpreter, without site hooks, plugin code or the operator's PATH.
@@ -165,8 +166,9 @@ function inventory() {
   }
 }
 
-function inspect(packages: string[], runtime: ReturnType<typeof inventory>, selected?: Map<string, Distribution>) {
+function inspect(packages: string[], runtime: ReturnType<typeof inventory>, selected = new Map<string, Distribution>()) {
   const matched: { requirement: string; version: string }[] = []
+  const issues: { requirement: string; reason: 'missing' | 'mismatch' | 'ambiguous' | 'conflict'; versions: string[] }[] = []
   const missing: string[] = [],
     available: string[] = [],
     invalid: string[] = []
@@ -179,15 +181,44 @@ function inspect(packages: string[], runtime: ReturnType<typeof inventory>, sele
       continue
     }
     const key = normalized(match[1])
-    const candidates = runtime?.get(key)?.filter((item) => check(item.version))
+    const prepared = runtime?.get(key) ?? []
+    const candidates = prepared.filter((item) => check(item.version))
     // A second matching store would silently make directory order a resolver.
-    if (candidates?.length === 1 && (!selected?.has(key) || selected.get(key) === candidates[0])) {
+    if (candidates.length === 1 && (!selected.has(key) || selected.get(key) === candidates[0])) {
       available.push(request)
-      selected?.set(key, candidates[0])
+      selected.set(key, candidates[0])
       matched.push({ requirement: request, version: candidates[0].version })
-    } else missing.push(request)
+    } else {
+      missing.push(request)
+      const reason = !prepared.length ? 'missing' : !candidates.length ? 'mismatch' :
+        candidates.length > 1 ? 'ambiguous' : 'conflict'
+      // Only versions of the named package. Never list host locations, file
+      // names, the unrelated package inventory, or raw operator errors.
+      const versions = (reason === 'ambiguous' ? candidates : prepared)
+        .map((item) => item.version).filter((version) => !researchSecret(version))
+      issues.push({ requirement: request, reason, versions })
+    }
   }
-  return { missing, available, invalid, matched, configured: !!runtime }
+  return { missing, available, invalid, matched, issues, configured: !!runtime }
+}
+
+export function packageProblems(result: ReturnType<typeof inspect>) {
+  if (!result.configured && result.issues.length) {
+    const names = result.issues.map(({ requirement }) => requirement).filter((s) => !researchSecret(s))
+    return ['无法读取预供第三方包 ' + names.join('、') + '。请检查 HG_CUSTOMIZATION_SKILL_PACKAGES，或改用 Python 标准库。']
+  }
+  return result.issues.map(({ requirement, reason, versions }) => {
+    const name = researchSecret(requirement) ? '指定的第三方包' : requirement
+    const unique = [...new Set(versions)]
+    const list = unique.length ? '可见版本 ' + unique.join('、') + '。' : ''
+    if (reason === 'conflict')
+      return name + ' 与本组件的其他版本要求冲突。请统一同一发行包的版本。' + list
+    if (reason === 'ambiguous')
+      return name + ' 匹配多个预供包。' + list + (unique.length > 1
+        ? '请核实兼容性后用 == 指定唯一版本。' : '请管理员检查预供包是否重复。')
+    if (reason === 'mismatch') return name + ' 版本要求不匹配。' + list + '请核实兼容性或更换依赖。'
+    return '隔离环境缺少匹配的第三方包 ' + name + '。请改用已提供的依赖或请管理员准备此包。'
+  })
 }
 
 export function inspectPackages(packages: string[]) {
@@ -226,8 +257,9 @@ function build(skills: Skill[], destination?: string) {
       if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) throw new DependencyError('组件名无效。')
       if (!runtime) throw new Error(packageError)
       const selected = new Map<string, Distribution>()
-      const { missing } = inspect(requests, runtime, selected)
-      if (missing.length) throw new DependencyError(name + ' 缺少匹配的包 ' + missing.join('、') + '。' + packageError)
+      const result = inspect(requests, runtime, selected)
+      if (result.missing.length)
+        throw new DependencyError(name + ' ' + (packageProblems(result).join(' ') || packageError))
       const suffix = count === 1 ? '' : '/' + name
       const owned = new Set<string>()
       for (const key of [...selected.keys()].sort()) {

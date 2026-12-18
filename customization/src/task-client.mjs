@@ -21,6 +21,7 @@ const browser = !Array.isArray(operations)
 function operation(index, component) {
   if (!Number.isSafeInteger(index) || index < 0) return
   if (component) return tools[index] && { method: 'POST', path: tools[index] }
+  if (!browser && operations.length && index === operations.length) return { method: 'OPTIONS', path: '/' }
   if (!browser) return operations[index]
   if (index === 0) return { method: 'GET', path: '/browser' }
   if (index <= operations.controls) return { method: 'POST', path: '/browser/' + index }
@@ -29,6 +30,7 @@ function operation(index, component) {
 function commandIndex(args) {
   const [method, path, id] = args
   if (method === 'env' && (args.length === 3 || args.length === 4)) return tools.indexOf('/' + path + '/' + id)
+  if (!browser && method === 'service' && path === 'status' && args.length === 2) return operations.length
   if (!browser) return args.length === 2 ? operations.findIndex(op => op.method === method && op.path === path) : -1
   if (method === 'browser') {
     if (path === 'observe' && args.length === 2) return 0
@@ -135,30 +137,41 @@ if (import.meta.main) {
   const op = operation(index, component)
   const input = component ? args[3] ?? '{}' : undefined
   if (!op) {
-    console.error(component ? '请使用 env 组件名 工具名，后接可选 JSON 参数。'
+    console.error(component ? '请使用 env 组件名 工具名，后接可选 JSON 参数。' +
+      (tools.length ? '可用命令有 ' + tools.map(path => 'env ' + path.slice(1).replace('/', ' ')).join('、') : '未提供组件工具。')
       : browser ? '请使用 browser observe，或用 browser click 加上可见按钮的 id。'
       : '请选择题面列出的任务服务方法和路径，无需请求体。')
     process.exitCode = 2
   } else {
+    let dispatched = false
     try {
       if (component) JSON.parse(input)
+      dispatched = true
       const result = existsSync('/run/actor-bridge.ts') ? await relayed(index, input) : await call(op, input)
       if (!result) throw new Error()
       if (result.status === 200 || (component && result.status >= 400 && result.status < 500)) {
         if (bytes && result.status === 200) {
           const { dataBase64 } = JSON.parse(result.body)
-          if (typeof dataBase64 !== 'string') throw new Error()
-          process.stdout.write(Buffer.from(dataBase64, 'base64'))
+          const data = typeof dataBase64 === 'string' && Buffer.from(dataBase64, 'base64')
+          if (!data || data.toString('base64') !== dataBase64) {
+            console.error('工具已返回，结果缺少有效的 dataBase64，无法使用 --bytes。请先核对操作结果。')
+            process.exitCode = 1
+          } else process.stdout.write(data)
         } else if (bytes) process.stderr.write(result.body)
         else process.stdout.write(result.body)
         if (result.status !== 200) process.exitCode = 1
       } else {
-        console.error('任务服务返回 HTTP ' + result.status)
+        const hint = component || result.status >= 500 ? '，操作结果未知，请核实状态，避免重复提交。'
+          : result.status !== 409 ? ''
+          : browser ? '，请等待当前操作完成，再用 browser observe 查看可用按钮。'
+          : '，本次操作未生效。用 service status 查看可用操作和已执行记录。'
+        console.error('任务服务返回 HTTP ' + result.status + hint)
         process.exitCode = 1
       }
     } catch (error) {
-      const invalid = component && error instanceof SyntaxError
-      console.error(invalid ? '环境工具的参数必须是有效的 JSON。' : '未收到任务服务响应。')
+      const invalid = !dispatched && error instanceof SyntaxError
+      console.error(invalid ? '环境工具的参数必须是有效的 JSON。' :
+        '未能确认任务服务响应，请先核实状态，避免重复提交。')
       process.exitCode = invalid ? 2 : 1
     }
   }

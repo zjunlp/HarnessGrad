@@ -5,7 +5,9 @@ import https, { type RequestOptions } from 'node:https'
 import { Readable } from 'node:stream'
 import { test, type TestContext } from 'node:test'
 import { searchSelection, searchStatus } from '../src/search-config.ts'
-import { researchTools } from '../src/research.ts'
+import { researchSession, researchTools } from '../src/research.ts'
+import { modelJSON } from '../src/planner-data.ts'
+import type { ResearchCache } from '../contract.ts'
 
 const token = 'credential-for-transport-fixture'
 const key = { HG_CUSTOMIZATION_SEARCH_API_KEY: token }
@@ -186,6 +188,98 @@ test('SearXNG accepts the configured private endpoint, protects queries and refu
   controller.abort()
   await assert.rejects(flight, { name: 'AbortError' })
   assert.ok(!JSON.stringify(f.activity).includes(token))
+})
+
+test('safe actionable failures survive foreground, background and session restore across research tools', async (t) => {
+  setup(t, { ...key, HG_CUSTOMIZATION_SEARCH_PROVIDER: 'brave' })
+  const cache: ResearchCache = { owner: 'test' }
+  const options = {
+    runId: cache.owner, cache, signal: t.signal,
+    onActivity() {}, onSource: () => assert.fail('failed reads cannot create evidence'),
+  }
+  let status = 401
+  let retry = token
+  let requests = 0
+  t.mock.method(https, 'get', (_req: RequestOptions, receive: Function) => {
+    requests++
+    const event = new EventEmitter()
+    queueMicrotask(() => {
+      if (!status) {
+        event.emit('error', Object.assign(new Error(token), { code: 'ETIMEDOUT' }))
+        return
+      }
+      receive(Object.assign(Readable.from([Buffer.from(token)]), {
+        statusCode: status,
+        headers: { 'content-type': 'application/json', 'retry-after': retry, location: token },
+      }))
+    })
+    return event
+  })
+  let session = researchSession(options)
+  t.after(() => session.close())
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const value = modelJSON(await session.tools.find((tool) => tool.name === name)!.execute(args))
+    assert.ok(!value.includes(token))
+    return JSON.parse(value)
+  }
+  const query = { query: 'weather radar' }
+  const unauthorized = await call('search_public_web', query)
+  assert.partialDeepStrictEqual(unauthorized, { provider: 'Brave', httpStatus: 401, reason: 'authentication' })
+  assert.ok(!('retryAt' in unauthorized))
+  assert.match(unauthorized.next, /配置/)
+  status = 429
+  retry = '120'
+  const before = Date.now()
+  const { job } = await call('search_public_web', { ...query, background: true })
+  const failure = await call('wait_research_job', { id: job.id })
+  assert.equal(failure.job.status, 'error')
+  assert.partialDeepStrictEqual(failure.result, { httpStatus: 429, reason: 'rate_limit', retryAfterSeconds: 120 })
+  assert.ok(failure.result.retryAt >= before + 120000 && failure.result.retryAt <= Date.now() + 120000)
+  assert.match(failure.result.next, /再试/)
+  status = 503
+  retry = new Date(Date.now() + 60000).toUTCString()
+  const offline = await call('search_web', query)
+  assert.partialDeepStrictEqual(offline, {
+    provider: 'Crossref', httpStatus: 503, reason: 'upstream', retryAt: Date.parse(retry),
+  })
+  status = 403
+  retry = ''
+  const blocked = await call('download_source', { url: publicSite })
+  assert.partialDeepStrictEqual(blocked, { httpStatus: 403, reason: 'forbidden', access: { stage: 'http' } })
+  status = 200
+  const malformed = await call('search_public_web', query)
+  assert.partialDeepStrictEqual(malformed, { httpStatus: 200, reason: 'invalid_response' })
+  status = 0
+  const timeout = await call('search_public_web', query)
+  assert.equal(timeout.reason, 'timeout')
+  assert.ok(!('httpStatus' in timeout))
+  await session.close()
+  assert.ok(!JSON.stringify(cache).includes(token))
+  session = researchSession({ ...options, cache: structuredClone(cache) })
+  assert.deepEqual(await call('wait_research_job', { id: job.id }), failure)
+  assert.equal(requests, 6)
+})
+
+test('download polling reports only the public host, route and live stage without mutating earlier observations', async (t) => {
+  setup(t, {})
+  const session = researchSession({
+    signal: t.signal, runId: 'test', onActivity() {}, onSource: () => assert.fail(),
+  })
+  t.after(() => session.close())
+  t.mock.method(https, 'get', (req: RequestOptions) => {
+    const event = new EventEmitter()
+    req.signal!.addEventListener('abort', () => event.emit('error', req.signal!.reason))
+    return event
+  })
+  const call = async (name: string, args: Record<string, unknown>) =>
+    JSON.parse(modelJSON(await session.tools.find((tool) => tool.name === name)!.execute(args)))
+  const { job } = await call('download_source', { url: publicSite, waitMs: 0 })
+  assert.partialDeepStrictEqual(job, { progress: { stage: 'connect', host: 'example.org', route: 'direct' } })
+  assert.doesNotMatch(JSON.stringify(job), /forecast/)
+  assert.deepEqual((await call('list_research_jobs', {})).jobs, [job])
+  const done = await call('cancel_research_job', { id: job.id })
+  assert.equal(done.job.status, 'cancelled')
+  assert.ok(!('progress' in done.job))
 })
 
 test('POST search sends only public terms and the search credential, hides sensitive response metadata', async (t) => {

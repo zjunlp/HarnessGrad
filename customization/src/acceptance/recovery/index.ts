@@ -14,10 +14,14 @@ const nextSteps = {
 function inspect(run: Run, space: AcceptanceSpace, c: AcceptanceCondition) {
   const args = { conditionIds: [c.id] }
   if (c.kind === 'execution') {
-    const comparison = (run.comparisons ?? []).findIndex(row =>
-      !row.error && (space.candidate ? row.candidate : row.original)) + 1
+    const rows = run.comparisons ?? []
+    const side = space.candidate ? 'candidate' : 'original'
+    const comparison = rows.findIndex(row => !row.error && !row.seal && !row.sealed && row[side]) + 1
     if (comparison)
-      return step('inspect_execution', { ...args, comparison }, '核对选定版本已留存的执行记录和实际读取情况。')
+      return step('inspect_execution', { ...args, comparison },
+        rows[comparison - 1].kind === 'development' && rows[comparison - 1][side]?.environment
+          ? '只查公开环境操作可加 view=operations。按 sequence 核对恢复操作和最终回执，无法确认生效时保留缺口。'
+          : '核对选定版本已留存的执行记录和实际读取情况。')
   }
   if (c.kind === 'artifact') {
     if (c.artifactScope === 'internal') return

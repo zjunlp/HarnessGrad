@@ -1,3 +1,4 @@
+import { attachTrialExecution, trialSignal } from './trial-control.ts'
 import type { PlannerMetrics } from '../contract.ts'
 import { EnvironmentPending, EnvironmentIntegrityError, runTask } from './environments/index.ts'
 import { hasFileReference } from './file-contract.ts'
@@ -256,6 +257,7 @@ export async function runExperiment(
   const grading = {
     ...request,
     grade: engines.grade,
+    get signal() { return trialSignal(request.signal) },
     get receipts() { return run.executionHistory },
   }
   const ensurePlan = async (c: Comparison) => {
@@ -268,8 +270,10 @@ export async function runExperiment(
   const projectId = run.projectId ?? run.id
   const root = records.environmentRoot
   const ask = async (c: Comparison, side: 'original' | 'candidate', skills: Skill[], fresh = false) => {
+    const signal = trialSignal(request.signal)
     signal.throwIfAborted()
     await ensurePlan(c)
+    signal.throwIfAborted()
     const start = Date.now()
     // The answering process only sees the public task, never the expected answer or project notes.
     const { ticket, plan, error: preflight } = prepareExecution(run, runtime, c, side, skills)
@@ -277,6 +281,7 @@ export async function runExperiment(
     const saved = receipts.get(c.executionIds?.[side] ?? '')
     const register = (bind = true) => {
       history.push(ticket)
+      attachTrialExecution(ticket)
       receipts.set(ticket.id, ticket)
       if (bind) c.executionIds = { ...c.executionIds, [side]: ticket.id }
     }
@@ -295,6 +300,7 @@ export async function runExperiment(
     }
     if (c[side] && matchingAnswer(saved, ticket, c[side])) {
       verifySubmission(root, projectId, saved!, c[side])
+      attachTrialExecution(saved!)
       log(side, '继续使用已保存的答卷', { trace: { work: 'answer', ...target(c), state: 'resumed' } })
       return c[side]
     }
@@ -348,7 +354,11 @@ export async function runExperiment(
           signal.throwIfAborted()
           const result = await runTask({
             plan,
-            onComponent: (text, trace) => progress(side)(text, { ...span, ...trace, parentId: span.operationId }),
+            onComponent: (text, trace) => {
+              const { operation, ...event } = trace ?? {}
+              progress(side)(text, { ...span, ...event, parentId: span.operationId,
+                ...(ticket.scope === 'development' && operation && { operation }) })
+            },
             root, projectId, operationId: ticket.id, attemptId: ticket.id,
             version: ticket.version, prompt: c.check.prompt, files: publicFiles(c.check), signal,
             service: c.check.fileTask?.service,
@@ -413,6 +423,7 @@ export async function runExperiment(
     )
   }
   const evaluate = async (c: Comparison, sides: ('candidate' | 'original')[]) => {
+    const signal = trialSignal(request.signal)
     signal.throwIfAborted()
     sides = sides.filter((side) => !c[side === 'candidate' ? 'candidateVerdict' : 'originalVerdict'])
     if (!sides.length) return
@@ -616,6 +627,7 @@ export async function runExperiment(
     }
     const candidate = async (c: Comparison, skills: Skill[]) => {
       const result = await ask(c, 'candidate', skills)
+      trialSignal(signal).throwIfAborted()
       if (
         !c.check.fileTask &&
         !c.check.scoring?.criteria.some((m) => m.trace) &&

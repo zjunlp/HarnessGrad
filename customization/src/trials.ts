@@ -1,3 +1,4 @@
+import { trialSignal } from './trial-control.ts'
 import { digest } from './execution.ts'
 import { currentGrading, prepareGrading } from './evaluation/engine.ts'
 import { environmentMethod } from './evaluation/environment.ts'
@@ -137,16 +138,18 @@ export function trials(
   previous: Run | undefined,
   records: Records,
   engines: Engines,
-  request: Request,
+  source: Request,
   report: Progress,
 ) {
-  const { signal } = request
+  // One factory serves both authoring and independent review. Resolve the
+  // signal inside the operation rather than when the session was created.
+  const request = { ...source, get signal() { return trialSignal(source.signal) } }
   const projectId = run.projectId ?? run.id
   // Development analyses may contain worked solutions. The evaluator derives
   // its answer independently from the user's reference and source documents.
   const inputs = async (validation: boolean, ids?: string[], review = false) => {
-    const library = review ? reviewLibrary(signal) : undefined
-    const research = await researchReference(run, signal, validation, ids, library)
+    const library = review ? reviewLibrary(request.signal) : undefined
+    const research = await researchReference(run, request.signal, validation, ids, library)
     const reference = [run.reference, research].filter(Boolean).join('\n\n') || undefined
     return { ...request, goal: run.goal, reference, ...(library?.size && { reviewLibrary: library }) }
   }
@@ -196,7 +199,7 @@ export function trials(
     requested?: string[],
     draft?: IndependentDraft,
   ): Promise<Comparison> => {
-    signal.throwIfAborted()
+    request.signal.throwIfAborted()
     const userProvided = source === 'user'
     const validation = kind === 'validation'
     if (run.protocol) check = { ...check, protocol: run.protocol }
@@ -302,7 +305,7 @@ export function trials(
       (!draft.scoringFailure || validation) ? draft.reviewed : undefined
     let review: Awaited<ReturnType<Engines['reviewTask']>> =
       cached ? structuredClone(cached.review) : await inspectDraft(draft?.review?.focus)
-    signal.throwIfAborted()
+    request.signal.throwIfAborted()
     // A matching quote identifies the location, not whether it is wrong.
     // Recheck the untouched draft without the first reviewer's conclusion.
     if (!draft?.review && !userProvided && review.status === 'revise' && review.counterexample) {
@@ -311,7 +314,7 @@ export function trials(
       if (draft) draft.review = { focus, verification: {} }
       review = await inspectDraft(focus)
     }
-    signal.throwIfAborted()
+    request.signal.throwIfAborted()
     if (
       requested?.length &&
       !(userProvided && check.scoring) &&
@@ -474,7 +477,7 @@ export function trials(
               ...request,
               goal: run.goal,
               reference: run.reference,
-              research: await researchReference(run, signal, false, evidenceIds),
+              research: await researchReference(run, request.signal, false, evidenceIds),
               trial,
               expected,
               exact: run.exact,
@@ -556,7 +559,7 @@ export function trials(
     { purpose, prior, draft, check: submitted, input, requirements }: IndependentRequest,
     kind: 'validation' | 'development',
   ): Promise<Comparison> => {
-    signal.throwIfAborted()
+    request.signal.throwIfAborted()
     const validation = kind === 'validation'
     const label = validation ? '独立验收' : '补测'
     const contextDigest = createHash('sha256')
@@ -606,14 +609,14 @@ export function trials(
           resumeInput: draft.input,
           answerFeedback: draft.input && draft.issue,
           onInput(input) {
-            signal.throwIfAborted()
+            request.signal.throwIfAborted()
             draft.input = input
             draft.stage = 'answer'
             delete draft.issue
             report(label + '输入已保存，等待独立推导答案')
           },
         })
-        signal.throwIfAborted()
+        request.signal.throwIfAborted()
         draft.check = check
         draft.stage = 'review'
         delete draft.issue
@@ -638,7 +641,7 @@ export function trials(
       delete draft.issue
       return result
     } catch (error) {
-      signal.throwIfAborted()
+      request.signal.throwIfAborted()
       // Infrastructure failures propagate unchanged. A malformed submission
       // is retryable at this step. Only an actual rejection retires the draft.
       if (error instanceof ScoringIssue && draft.check) {
@@ -727,7 +730,7 @@ export function trials(
   // A pending slot is always identified by its position in the user's set,
   // even if an earlier slot had no valid review when the run was paused.
   const inspectReserved = async (index: number, prior: Check[]) => {
-    signal.throwIfAborted()
+    request.signal.throwIfAborted()
     const c = reserved[index - 1]
     if (!Number.isSafeInteger(index) || !c) throw new CheckIssue('请指定已有的预留输入编号。')
     const check = specified(c.prompt, c.expected ?? '', c.exact,
@@ -766,7 +769,7 @@ export function trials(
     try {
       return await inspectReserved(index, [...unique.values()])
     } catch (error) {
-      signal.throwIfAborted()
+      request.signal.throwIfAborted()
       if (!(error instanceof SubmissionIssue)) throw error
       throw new CheckIssue('预留题未取得有效验题结论，已保留进度。相同材料反复提交无效时请保留此项缺口。')
     }
@@ -847,11 +850,11 @@ export function trials(
           const plan = await observe(report, { work: 'acceptance' }, '规划独立验收', () =>
             engines.planEvidence!(assessment),
           )
-          signal.throwIfAborted()
+          request.signal.throwIfAborted()
           run.evaluationPlan = { ...plan, contextDigest }
           report('已按需求和公开案例整理验收要求。')
         } catch (e) {
-          signal.throwIfAborted()
+          request.signal.throwIfAborted()
           if (!(e instanceof SubmissionIssue)) throw e
           run.evaluationPlan = {
             contextDigest,
@@ -873,7 +876,7 @@ export function trials(
         try {
           rows.push(await inspectReserved(index, [...publicChecks, ...rows.map(row => row.check)]))
         } catch (error) {
-          signal.throwIfAborted()
+          request.signal.throwIfAborted()
           if (!privateReview || !(error instanceof CheckIssue || error instanceof SubmissionIssue)) throw error
           ;(run.pendingReviews ??= []).push(index)
           report('一份预留输入的验题尚未完成，已保留进度，继续核对其余任务。')
@@ -910,7 +913,7 @@ export function trials(
           report('已保存独立验题结果')
           feedback = undefined
         } catch (e) {
-          signal.throwIfAborted()
+          request.signal.throwIfAborted()
           if (e instanceof NeedsClarification) throw new NeedsClarification(clarifyValidation)
           if (!(e instanceof CheckIssue || e instanceof SubmissionIssue)) throw e
           if (!run.evaluationPlan) {

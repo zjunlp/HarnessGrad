@@ -61,6 +61,8 @@ async function review(session: SessionInput) {
   await call('add_conditions', { conditions: [condition] })
   const result = await call('inspect_component', { component: 'format', conditionIds: ['C1'] })
   assert.ok(result.proof && !('operationId' in result.proof))
+  const receipt = await call('acceptance_state', { proofId: result.proof.id })
+  assert.ok(receipt.proof.detail && !('operationId' in receipt.proof))
   assert.deepEqual((await call('record_assessment', { results: [pass] })).saved, ['C1'])
   return call
 }

@@ -2,7 +2,7 @@
 
 CLI 和 Console 使用同一服务、项目历史和交付包。命令只通过当前用户的 Unix 套接字访问 `/api/customization`。已运行 Console 时，可直接使用同一用户和同一 `HG_CUSTOMIZATION_DIR` 执行 CLI。客户端无需模型密钥。
 
-**升级前先停服并做[离线备份](BACKUP.md)。** 新版首次打开运行库时会将其升级到[架构版本 8](RECOVERY.md#schema-upgrades)。[方法库](MEMORY.md)升级到版本 5 后，需重新指定共享项目，外部项目需重新试用脚本。需切回旧版时，在新目录恢复升级前的备份。
+**升级前先停服并做[离线备份](BACKUP.md)。** 新版首次打开运行库时会将其升级到[架构版本 9](RECOVERY.md#schema-upgrades)。[方法库](MEMORY.md)升级到版本 5 后，需重新指定共享项目，外部项目需重新试用脚本。需切回旧版时，在新目录恢复升级前的备份。
 
 ## 检查环境与启动
 

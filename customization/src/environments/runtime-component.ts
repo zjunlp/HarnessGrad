@@ -1,9 +1,9 @@
-import { execFile } from 'node:child_process'
+import { execFile, type ExecFileException } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import type { TaskReport } from '../../contract.ts'
+import type { OperationFacts, TaskReport } from '../../contract.ts'
 import { pythonVersion } from '../dependency-runtime.ts'
 import { fixedFileDigest } from '../fixed-runtime.ts'
 import { nativeBubblewrap } from '../sandbox-launcher.ts'
@@ -197,8 +197,25 @@ function argumentsFor(input: unknown) {
   if (!fields(input, ['args', 'stdin']) || !Array.isArray(params.args) ||
       params.args.some(a => typeof a !== 'string' || a.includes('\0')) ||
       (params.stdin !== undefined && typeof params.stdin !== 'string'))
-    throw new ComponentInputError('请提供 args 字符串数组和可选的 stdin 文本。')
+    throw new ComponentInputError('请提供 args 字符串数组和可选的 stdin 文本。',
+      { effect: 'blocked', reason: 'invalid_input', recovery: ['run'] })
   return params
+}
+
+// A managed command runs offline with only ephemeral writable storage.
+// Report the failure class, never stderr, stdin, paths or the command line.
+function commandError(error: unknown) {
+  const { code, signal, killed } = error as ExecFileException
+  const issue = (reason: string, message: string) =>
+    new ComponentInputError(message, { effect: 'none', reason, recovery: ['run'] })
+  if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
+    return issue('command_output_limit', '受管命令输出过大，请减少输出后重试。')
+  if (killed && signal === 'SIGKILL' && analysisLimits().timeout)
+    return issue('command_timeout', '受管命令执行超时，请减少单次处理量后重试。')
+  if (signal) return issue('command_signalled', '受管命令被信号中断，请检查输入和资源占用。')
+  if (typeof code === 'number')
+    return issue('command_failed', '受管命令退出码为 ' + code + '，请核对参数、标准输入和依赖。')
+  return error
 }
 
 export const runtimeProvider: TaskProvider = options => {
@@ -227,8 +244,10 @@ export const runtimeProvider: TaskProvider = options => {
           instructions: instructions(item),
           ...(produce && {
             tools: { run: '必须通过下列受管命令生成 ' + produce +
-              '。参数为 {"args":["参数"],"stdin":"可选输入"}，仅传入口之后的参数。把 JSON 参数放在单引号内，命令末尾追加 --bytes > /work/' +
-              produce + '。只在终端直接运行工具无法提供调用凭据。' },
+              '。参数为 {"args":["参数"],"stdin":"可选输入"}，仅传入口之后的参数。把 JSON 参数放在单引号内，命令末尾追加 ' +
+              '--bytes > /tmp/' + id + '.out && cat /tmp/' + id + '.out > /work/' + produce +
+              '。失败时查看标准错误中的提示。只在终端直接运行工具无法提供调用凭据。' },
+            facts: (): OperationFacts => ({ effect: 'none' }),
             async invoke(_tool: string, value: unknown) {
               const input = argumentsFor(value)
               try {
@@ -237,8 +256,7 @@ export const runtimeProvider: TaskProvider = options => {
                 return { dataBase64: bytes.toString('base64') }
               } catch (error) {
                 signal?.throwIfAborted()
-                if (typeof (error as {code?: unknown})?.code !== 'number') throw error
-                throw new ComponentInputError('受管工具退出错误，请核对参数、标准输入和依赖。')
+                throw commandError(error)
               }
             },
           }),

@@ -70,7 +70,29 @@ export HG_CUSTOMIZATION_ENVIRONMENTS="$demo/profiles.json"
 
 验收和受管调用在隔离进程中进行，清空环境变量，禁用外网，程序及依赖只读。临时目录大小、单路输出上限和进程超时分别使用 `HG_CUSTOMIZATION_ANALYSIS_SCRATCH_MIB`、`HG_CUSTOMIZATION_ANALYSIS_OUTPUT_BYTES`、`HG_CUSTOMIZATION_ANALYSIS_TIMEOUT_MS`。临时目录默认为 64 MiB，单路输出默认采用 Node 的二进制流缓冲区大小。未设置超时时仅受上层取消或截止时间控制。单独运行 CLI 时可用正整数毫秒数指定超时。
 
-未配置 `probe` 时只检查运行时完整性，记录中的 `probe` 为 `not-configured`。离线 `verify` 只验证声明的工具和探针。启用 `produce` 后，实际答题时还会检查受管调用记录。答题者可以使用 `/bin/node /run/task-client.mjs env supply run '{"args":[]}' --bytes > /work/result.txt` 保存原始输出。仅直接运行脚本无法得到这份调用记录。判定业务答案是否正确还需要独立的交付物或任务验收条件。
+未配置 `probe` 时只检查运行时完整性，记录中的 `probe` 为 `not-configured`。离线 `verify` 只验证声明的工具和探针。环境目录的 `capabilities` 说明组件提供只读数据、终端命令或受管 `run` 工具。查询目录不会运行探针，也不会公开本机来源和私有验收参数。
+
+### 调用受管命令和处理错误
+
+要在上面的库存示例中启用 `run`，先在组件的 `config` 里加上 `"produce": "result.txt"`，并在任务交付清单中声明 `result.txt`。答题者可以在终端执行下列命令。先写临时文件，等命令成功后再覆盖交付文件。
+
+```bash
+/bin/node /run/task-client.mjs env supply run '{"args":[]}' --bytes > /tmp/stock-result &&
+  cat /tmp/stock-result > /work/result.txt
+```
+
+省略 `--bytes` 时，标准输出中的 JSON 在成功时含 `dataBase64` 和公开操作事实 `facts`，工具拒绝调用时含 `error` 和 `facts`。使用 `--bytes` 时，客户端只将解码后的原始字节写到标准输出，失败诊断写到标准错误。两种模式失败时都以非零状态退出。客户端发现 JSON 语法错误会在发送请求前退出，平台不会记录一次工具调用。
+
+平台记录受管调用的成功状态、耗时和原因码，保留参数和结果的摘要。调用记录不包含原始命令行、标准输入或程序的标准错误。
+
+| `facts.reason` | 处理方式 |
+| --- | --- |
+| `invalid_input` | 检查 `args` 是否为字符串数组、可选的 `stdin` 是否为文本。 |
+| `command_failed` | 根据返回的退出码检查参数、输入和依赖。 |
+| `command_output_limit` | 减少单次输出量，包括程序写到标准错误的内容。 |
+| `command_timeout`、`command_signalled` | 检查单次工作量和资源占用。 |
+
+若 `facts.recovery` 含 `run`，可修正输入后重新调用。受管进程只写临时空间，`facts.effect` 为 `none` 时仍可能已生成合格的输出。系统将交付文件与成功受管调用的标准输出逐字节核对，直接运行脚本无法获得这份调用记录。业务答案是否正确还需要独立的内容验收。
 
 ## 交付与离线还原
 

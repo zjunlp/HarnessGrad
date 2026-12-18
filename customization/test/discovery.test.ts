@@ -1,4 +1,6 @@
 import { discoveryTransport } from '../src/discovery-http.ts'
+import { EventEmitter } from 'node:events'
+import https from 'node:https'
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -9,6 +11,7 @@ import type { Workflow } from '../src/workflow.ts'
 import type { Run } from '../contract.ts'
 import { Discovery, defaults, combine, validateSettings } from '../src/discovery.ts'
 import { discoveryTools } from '../src/discovery-tools.ts'
+import { modelJSON } from '../src/planner-data.ts'
 import { Records } from '../src/records.ts'
 import { registerRegistry } from '../src/registry.ts'
 import { RunCatalog } from '../src/run-catalog.ts'
@@ -148,6 +151,92 @@ function agentImport(records: Records, run: Run, origin: ReturnType<typeof fixtu
     (await tools.find((t) => t.name === name)!.execute(args)) as any
   return { call, catalog }
 }
+
+test('Agent can distinguish and inspect same-title MCP listings without receiving an install ticket', async (t) => {
+  const records = recordsFor(t)
+  records.saveDiscoverySettings({ enabled: ['mcp'], marketplaces: [] })
+  const remote = fixtureOrigin()
+  const run = { id: 'offline', stage: 'planning', goal: 'inspect public utility' } as Run
+  records.put(run)
+  const ids = ['io.github.example/sort', 'io.github.example/check']
+  let calls = 0
+  remote.io.read = async () => {
+    calls++
+    return {
+      servers: ids.map((name, index) => ({
+        server: {
+          name, title: 'Table', description: 'Public utility', version: '1.' + (calls - 1) + '.' + index,
+          remotes: [{ url: 'hidden-address' }], packages: [{ command: 'hidden-command' }],
+        },
+        _meta: { 'io.modelcontextprotocol.registry/official': {
+          isLatest: true, status: 'active', updatedAt: '2026-01-01T00:00:00Z',
+        } },
+      })),
+    }
+  }
+  const { call, catalog } = agentImport(records, run, remote)
+  const page = modelJSON(await call('search_plugins', { query: 'table' }))
+  assert.doesNotMatch(page, /https:|hidden-/)
+  const { candidates } = JSON.parse(page)
+  assert.equal(candidates.length, 2)
+  for (const row of candidates) {
+    const index = ids.indexOf(row.upstreamId)
+    assert.notEqual(index, -1)
+    assert.equal(row.version, '1.0.' + index)
+    assert.equal(row.metadataOnly, true)
+    const raw = modelJSON(await call('inspect_plugin', { id: row.id }))
+    assert.doesNotMatch(raw, /https:|hidden-|inspectionId/)
+    const view = JSON.parse(raw)
+    assert.equal(view.upstreamId, row.upstreamId)
+    assert.equal(view.version, row.version)
+    assert.equal(view.metadataOnly, true)
+    assert.equal(view.signals.updatedAt, '2026-01-01T00:00:00.000Z')
+    assert.ok((await call('import_plugin', { inspectionId: view.id })).error)
+  }
+  const refreshed = await call('search_plugins', { query: 'table' })
+  const previous = candidates[0]
+  const latest = refreshed.candidates.find((row: { upstreamId: string }) => row.upstreamId === previous.upstreamId)
+  assert.notEqual(previous.id, latest.id)
+  assert.equal((await call('inspect_plugin', { id: previous.id })).version, previous.version)
+  assert.equal((await call('inspect_plugin', { id: latest.id })).version, latest.version)
+  records.saveDiscoverySettings({ enabled: [], marketplaces: [] })
+  assert.ok((await call('inspect_plugin', { id: candidates[0].id })).error)
+  assert.equal(calls, 2)
+  assert.deepEqual(catalog.entries(), [])
+})
+
+test('catalog throttling returns the retry window even while a second request is held locally', async (t) => {
+  const records = recordsFor(t)
+  records.saveDiscoverySettings({ enabled: ['mcp', 'skills-sh'], marketplaces: [] })
+  const remote = fixtureOrigin()
+  const transport = discoveryTransport(t.signal)
+  const fakeRead = remote.io.read
+  remote.io.read = (url) => url.hostname === 'skills.sh' ? fakeRead(url) : transport.read(url)
+  const run = { id: 'offline', stage: 'planning', goal: 'inspect public utility' } as Run
+  records.put(run)
+  let calls = 0
+  t.mock.method(https, 'get', (_url: URL, _options: unknown, receive: Function) => {
+    calls++
+    receive({ statusCode: 429, headers: { 'retry-after': '120', location: 'hidden' }, destroy() {} })
+    return new EventEmitter()
+  })
+  const { call } = agentImport(records, run, remote)
+  let retryAt
+  for (const query of ['table', 'csv']) {
+    const page = modelJSON(await call('search_plugins', { query }))
+    assert.doesNotMatch(page, /hidden/)
+    const { providers, candidates } = JSON.parse(page)
+    const limited = providers.find((row: { provider: string }) => row.provider === 'mcp')
+    assert.equal(limited.httpStatus, 429)
+    assert.equal(limited.reason, 'rate_limit')
+    assert.ok(limited.retryAfterSeconds > 0 && limited.retryAfterSeconds <= 120)
+    retryAt ??= limited.retryAt
+    assert.equal(limited.retryAt, retryAt)
+    assert.match(limited.next, /再试/)
+    assert.equal(candidates.length, 1)
+  }
+  assert.equal(calls, 1)
+})
 
 test('inspect_plugin prompts a review of the original instructions without assuming required services', async (t) => {
   const records = recordsFor(t)

@@ -8,6 +8,7 @@ import { json } from 'node:stream/consumers'
 import { domainToUnicode } from 'node:url'
 import { publicTerms, safeOutbound } from './research-privacy.ts'
 import { proxyDocument } from './web-proxy.ts'
+import { RequestFailure } from './research-diagnostics.ts'
 import type { ResearchAccess } from '../contract.ts'
 
 const userAgent = 'HarnessGrad/1.0 (public research)'
@@ -49,7 +50,7 @@ export const publicAddress: LookupFunction = (host, _options, done) => {
       !addresses.length ||
       addresses.some(({ address }) => !isIPv4(address) || excluded.check(address))
     ) {
-      return done(new Error(), '')
+      return done(new RequestFailure('dns'), '')
     }
     done(null, addresses[0].address, 4)
   })
@@ -140,7 +141,7 @@ function publicDestination(host: string, signal: AbortSignal) {
     signal.addEventListener('abort', abort, { once: true })
     publicAddress(host, { family: 4 }, (error, address) => {
       signal.removeEventListener('abort', abort)
-      if (error || typeof address !== 'string') reject(new Error())
+      if (error || typeof address !== 'string') reject(new RequestFailure('dns'))
       else resolve(address)
     })
   })
@@ -170,9 +171,13 @@ export async function documentResponse(
     if (proxy) {
       const address = await publicDestination(url.hostname, signal)
       if (attempt) attempt.stage = 'connect'
-      response = await proxyDocument(proxy, url, address, signal, headers)
+      response = await proxyDocument(proxy, url, address, signal, headers).catch((e) => {
+        throw RequestFailure.transport(e)
+      })
     } else {
-      response = await request(url, signal, headers, undefined, false, attempt)
+      response = await request(url, signal, headers, undefined, false, attempt).catch((e) => {
+        throw RequestFailure.transport(e)
+      })
     }
     if (attempt) {
       attempt.httpStatus = response.statusCode
@@ -181,8 +186,9 @@ export async function documentResponse(
     if (response.statusCode === 200 && (response.headers['content-encoding'] ?? 'identity') === 'identity')
       return { response, url }
     response.destroy()
+    if (response.statusCode === 200) throw new Error()
     if (![301, 302, 303, 307, 308].includes(response.statusCode ?? 0) || !response.headers.location)
-      throw new Error()
+      throw RequestFailure.http(response.statusCode, response.headers['retry-after'])
     if (attempt) {
       attempt.stage = 'redirect'
       ;(attempt.redirects ??= []).push({ host: url.hostname, status: response.statusCode! })
@@ -192,7 +198,7 @@ export async function documentResponse(
   throw new Error()
 }
 
-// Never follow redirects from a search API or forward HTTP diagnostics.
+// Never follow redirects from a search API or forward raw HTTP diagnostics.
 async function read<T>(
   url: URL,
   signal: AbortSignal,
@@ -206,11 +212,21 @@ async function read<T>(
     { Accept: 'application/json', ...headers },
     payload,
     configuredServer,
-  )
+  ).catch((e) => {
+    signal.throwIfAborted()
+    throw RequestFailure.transport(e)
+  })
   try {
     const mime = response.headers['content-type']?.split(';')[0].trim() ?? ''
-    if (response.statusCode !== 200 || !/^application\/(?:[\w.-]+\+)?json$/i.test(mime)) throw new Error()
-    const body = await json(response)
+    if (response.statusCode !== 200)
+      throw RequestFailure.http(response.statusCode, response.headers['retry-after'])
+    if (!/^application\/(?:[\w.-]+\+)?json$/i.test(mime))
+      throw new RequestFailure('invalid_response', response.statusCode)
+    const body = await json(response).catch((e) => {
+      signal.throwIfAborted()
+      if (e instanceof SyntaxError) throw new RequestFailure('invalid_response', response.statusCode)
+      throw RequestFailure.transport(e)
+    })
     signal.throwIfAborted()
     return body as T
   } finally {
@@ -221,7 +237,7 @@ async function read<T>(
 async function crossref<T>(path: string, signal: AbortSignal): Promise<T> {
   const url = new URL('https://api.crossref.org/works' + path)
   const body = await read<{ status?: unknown; message?: T }>(url, signal)
-  if (body?.status !== 'ok' || !body.message) throw new Error()
+  if (body?.status !== 'ok' || !body.message) throw new RequestFailure('invalid_response', 200)
   return body.message
 }
 
@@ -244,5 +260,10 @@ export function work(doi: string, signal: AbortSignal) {
 export async function webSearch(config: SearchConfig, query: string, offset: number, signal: AbortSignal) {
   if (!publicTerms(query)) throw new Error()
   const { url, headers, body } = searchRequest(config, query, offset)
-  return parseSearch(config, await read(url, signal, headers, body, config.provider === 'searxng'))
+  const data = await read(url, signal, headers, body, config.provider === 'searxng')
+  try {
+    return parseSearch(config, data)
+  } catch {
+    throw new RequestFailure('invalid_response', 200)
+  }
 }
