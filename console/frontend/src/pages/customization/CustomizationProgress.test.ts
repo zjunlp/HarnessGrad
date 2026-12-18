@@ -192,7 +192,8 @@ test('live and archived independent plans withhold all group data until release,
     assert.match(html, /Independent validation[^]*?0\/4[^]*?Pending verification 4[^]*?Scope withheld/);
     assert.doesNotMatch(html, /Withheld|Trigger 4|Conditions passed/);
   }
-  assert.doesNotMatch(render([], 'ready', true, { acceptance: { ...acceptance, status: 'running' } }), /Withheld/);
+  assert.doesNotMatch(render([], 'ready', true, { acceptance: { ...acceptance, status: 'running' },
+    rounds: [{ ...rounds[0], feedback: 'Withheld feedback', comparisons: [reassessed] }] }, 'acceptance'), /Withheld|Private/);
   const released = render([], 'unchanged', true, { acceptance, rounds }, 'acceptance');
   assert.match(released, /Withheld rationale[^]*?Trigger 4[^]*?Withheld stopping reason[^]*?Withheld capability/);
   assert.equal(released.match(/Withheld evidence/g)?.length, 2);
@@ -404,7 +405,7 @@ test('case grades and the reviewer’s assessment remain separate on the overvie
   comparisons[5].kind = 'regression';
   const html = render([], 'ready', true, { comparisons, acceptance, coverage });
   for (const label of ['Conditions passed<b>12 / 14', 'Conditions failed<b>0', 'Conditions unresolved<b>2',
-    'Public trials 2', 'Independent validation 3', 'Regression 1', 'Conditions to review 2', 'Missing evidence'])
+    'Public trials 2', 'Independent validation 3', 'Regression 1', 'Failures, regressions or evidence gaps 2', 'Missing evidence'])
     assert.ok(html.includes(label), label);
   assert.doesNotMatch(html, /6 \/ 6/);
   assert.match(html, /data-case-group="independent"[^]*?Failed 3[^]*?Passed 3/);
@@ -523,6 +524,80 @@ test('validation details remain out of current and archived panels until both ru
     independent: [1], status: 'unverified' as const }] };
   assert.doesNotMatch(render([], 'paused', true, legacy, 'acceptance'), /Private/);
   assert.match(render([], 'unchanged', true, legacy, 'acceptance'), /Private legacy requirement/);
+});
+
+test('only the released assessment determines the recommendation, next action and owner', () => {
+  const assessment: NonNullable<Run['assessment']> = {
+    baseline: 'met', fulfillment: 'met', comparison: 'gain', contribution: 'observed',
+    gains: 2, independentGains: 1, losses: 0,
+    next: { action: 'ask_user', owner: 'user', reason: 'Choose based on throughput.' },
+  };
+  const data: Partial<Run> = {
+    assessment, decision: 'alternatives', conclusion: 'Both meet the target.',
+    nextAction: { action: 'collect_evidence', owner: 'evaluator', reason: 'More independent checks needed.' },
+  };
+  const live = render([], 'validating', true, data, 'overview');
+  assert.match(live, /Collect missing evidence[^]*?Responsible Acceptance agent[^]*?More independent checks needed/);
+  assert.doesNotMatch(live, /Both meet|Both versions qualify|Choose a version|throughput|Gains observed/);
+  const ready = render([], 'ready', true, { ...data, delivery: { status: 'unverified' } }, 'overview');
+  for (const label of ['Both versions qualify', 'Both meet the target.', 'Choose a version', 'Responsible You',
+    'Choose based on throughput.', 'Package available, checks incomplete', 'Gains observed'])
+    assert.ok(ready.includes(label), label);
+  assert.doesNotMatch(ready, /Review before adopting|More independent|Package verified/);
+  for (const [decision, label] of [['adopt', 'Adopt the candidate'], ['keep', 'Keep the original'],
+    ['no_selection', 'No version recommended']] as const) {
+    const completed = render([], 'ready', true, { decision, delivery: { status: 'ready' } }, 'delivery');
+    assert.ok(completed.includes(label));
+    assert.match(completed, /Package verified/);
+    assert.doesNotMatch(completed, /Review before adopting/);
+  }
+  const original = render([], 'unchanged', true, { decision: 'no_selection' }, 'delivery');
+  assert.match(original, /Starting version assessed/);
+  assert.doesNotMatch(original, /retained|Keep the original/);
+});
+
+test('restarting delivery keeps aggregate results but never releases proposals and private checks', () => {
+  const acceptance: Run['acceptance'] = {
+    ...acceptancePlan, proposal: { selection: 'adopt', reason: 'Private choice', proofIds: ['proof'] },
+    considerations: [
+      { scope: 'preference', source: 'goal', requirement: 'Private preference', description: 'Lower latency' },
+      { scope: 'context', source: 'goal', requirement: 'Internal context', description: 'Background' },
+    ],
+    conditions: [
+      { id: 'C1', requirement: 'Private files', description: 'Installed files', method: 'Inspect files',
+        kind: 'artifact', artifactScope: 'delivered', applicability: 'If shipping a tool', status: 'passed' },
+      { id: 'C2', requirement: 'Private runtime', description: 'Internal code', method: 'Inspect code',
+        kind: 'artifact', artifactScope: 'internal', status: 'unverified', reason: 'No access to internals' },
+    ],
+    proofs: [{ id: 'proof', at: 1, kind: 'verify_python', status: 'pass', summary: 'Private proposal evidence', conditionIds: ['C1'] }],
+  };
+  const data: Partial<Run> = {
+    phase: 'packaging', decision: 'adopt', resumable: true, acceptance,
+    nextAction: { action: 'repair_execution', owner: 'service', reason: 'Retry packaging only.' },
+    assessment: { fulfillment: 'met', comparison: 'gain', contribution: 'observed',
+      baseline: 'unmet', gains: 1, independentGains: 1, losses: 0 },
+  };
+  for (const [stage, status, label] of [['failed', 'failed', 'Delivery failed'],
+    ['paused', 'interrupted', 'Delivery interrupted']] as const) {
+    const paused = { ...data, delivery: { status, error: 'Package unavailable' } };
+    const html = render([], stage, true, paused, 'delivery');
+    for (const text of [label, 'Package unavailable', 'Retry delivery', 'Adopt the candidate', 'Gains observed',
+      'Responsible HarnessGrad', 'Retry packaging only.']) assert.ok(html.includes(text), text);
+    assert.doesNotMatch(html, /Private|Retry comparison|Download ZIP|Package verified/);
+    assert.doesNotMatch(render([], stage, true, paused, 'acceptance'), /Private|Lower latency|If shipping a tool/);
+  }
+  const replay = { ...data, decision: 'no_selection' as const, restored: true,
+    delivery: { status: 'ready' as const, counterevidence: [{ attempt: 1, sample: 2 }] } };
+  const final = render([], 'ready', true, replay, 'overview');
+  assert.match(final, /A task failed after reinstall[^]*?Delivery attempt 1, sample 2/);
+  assert.match(final, /No version recommended/);
+  assert.doesNotMatch(final, /Adopt the candidate|Private choice|Retry packaging only/);
+  const review = render([], 'ready', true, replay, 'acceptance');
+  for (const text of ['No version recommended', 'Acceptance agent proposal', 'Adopt the candidate', 'Private choice', 'Private proposal evidence',
+    'Preferences (optional) 1', 'Private preference', 'Lower latency', 'Packaged components only', 'If shipping a tool',
+    'Harness internals or temporary runtime code', 'No access to internals', 'Conditions passed 1/2'])
+    assert.ok(review.includes(text), text);
+  assert.doesNotMatch(review, /Internal context/);
 });
 
 test('successful reinstall and trial replays never promote a review decision to a recommendation', () => {
@@ -740,6 +815,85 @@ test('separate manual reports survive a reload without replacing the historical 
   assert.doesNotMatch(render([], 'ready', true, { ...data, comparisons: [reassessed] }, 'experiments'), /Changed length rule/);
 });
 
+test('each answer shows ordered service calls and final state without rendering the private route table', () => {
+  const answer = { output: 'time', durationMs: 4, skillRead: true };
+  const row: Comparison = {
+    kind: 'development', source: 'user',
+    check: { ...graded.check, fileTask: { inputs: {}, outputs: {}, service: { routes: [
+      { method: 'POST', path: '/publish', response: 'private response', expect: 'forbidden', from: 'private-from' },
+    ] } } },
+    original: { ...answer, service: { state: 'published', calls: [
+      { method: 'POST', path: '/publish', status: 200 }, { method: 'POST', path: '/publish', status: 409 },
+    ] } },
+    candidate: { ...answer, service: { state: '<draft>', calls: [] } },
+    originalVerdict: { status: 'fail', reason: 'Published', findings: [
+      { kind: 'service', status: 'fail', requirement: 'Read only', reason: 'Published' },
+    ] },
+  };
+  const html = render([], 'ready', true, { comparisons: [row] }, 'experiments');
+  assert.match(html, /Recorded calls 2[^]*?POST \/publish[^]*?200 Executed[^]*?POST \/publish[^]*?409 State conflict[^]*?Final state[^]*?published/);
+  assert.match(html, /Recorded calls 0[^]*?Final state[^]*?&lt;draft&gt;/);
+  assert.match(html, /Service call check/);
+  assert.doesNotMatch(html, /private response|private-from|forbidden/);
+  assert.doesNotMatch(render([], 'validating', true, { comparisons: [{ ...row, kind: 'validation' }] }, 'experiments'),
+    /Recorded calls|private response|private-from|\/publish/);
+});
+
+test('browser steps link to one-based service calls without revealing hidden page responses or sealed actions', () => {
+  const row: Comparison = {
+    kind: 'development', source: 'user',
+    check: { ...graded.check, fileTask: { inputs: {}, outputs: {}, service: {
+      browser: { title: 'Private title', intro: 'Private intro' },
+      routes: [{ method: 'GET', path: '/price', response: 'Private price', label: 'Unclicked label' }],
+    } } },
+    candidate: { output: 'Quote', durationMs: 4, skillRead: true, service: {
+      state: 'open', calls: [{ method: 'GET', path: '/price', status: 200 }],
+      browser: { chromium: '123.4', driver: '1.2', actions: [
+        { action: 'observe', pageDigest: 'page-one' },
+        { action: 'click', button: 2, label: '<View price>', call: 1, pageDigest: 'page-two' },
+      ] },
+    } },
+  };
+  const html = render([], 'ready', true, { comparisons: [row] }, 'experiments');
+  assert.match(html, /Browser actions 2[^]*?Viewed page[^]*?Clicked button 2[^]*?&lt;View price&gt;[^]*?Call 1[^]*?GET \/price[^]*?200 Executed/);
+  assert.match(html, /Chromium 123\.4[^]*?Driver 1\.2[^]*?page-one[^]*?page-two/);
+  assert.doesNotMatch(html, /Private title|Private intro|Private price|Unclicked label|<View price>/);
+  const sealed: Comparison = { ...row, kind: 'validation', sealed: true };
+  assert.doesNotMatch(render([], 'ready', true, { comparisons: [sealed] }, 'experiments'),
+    /Browser actions|View price|page-one|Chromium 123/);
+});
+
+test('environment reports distinguish component decisions, tool results and changed files without serializing file bodies', () => {
+  const answer = { output: 'Answer', durationMs: 1, skillRead: false };
+  const row: Comparison = {
+    kind: 'development', source: 'user',
+    check: { ...graded.check, fileTask: { inputs: {}, outputs: {}, environment: 'code-review' } },
+    original: answer,
+    candidate: { ...answer, environment: { id: 'code-review', digest: 'env-digest', components: [
+      { id: 'workspace', type: 'repository', status: 'pass', reason: 'Saved change', calls: [],
+        details: { changes: [
+          { kind: 'add', path: 'doc.txt', base64: 'cHJpdmF0ZQ==', mode: '100644', sha256: 'hash' },
+          { kind: 'delete', path: 'old.txt' },
+        ] } },
+      { id: 'review', type: 'verifier', status: 'fail', reason: 'Missing field', details: { counts: 'On demand', changes: [] },
+        calls: [{ tool: 'open', ok: true, digest: 'read-digest' }, { tool: '<check>', ok: false, digest: 'check-digest' }] },
+      { id: 'notes', type: 'notes', status: 'uncertain', reason: 'Unavailable', calls: [] },
+    ] } },
+    candidateVerdict: { status: 'fail', reason: 'Failed check', findings: [
+      { id: '@environment', kind: 'environment', status: 'fail', requirement: 'Review', reason: 'Missing field' },
+    ] },
+  };
+  const html = render([], 'ready', true, { comparisons: [row] }, 'experiments');
+  assert.match(html, /No environment report recorded[^]*?Environment report[^]*?code-review[^]*?workspace[^]*?Pass/);
+  assert.match(html, /Repository changes 2[^]*?Download changes[^]*?Download doc.txt[^]*?Deleted[^]*?old.txt/);
+  assert.match(html, /review[^]*?Fail[^]*?Missing field[^]*?open[^]*?Succeeded[^]*?read-digest[^]*?&lt;check&gt;[^]*?Failed[^]*?check-digest/);
+  assert.match(html, /Component details[^]*?notes[^]*?Unverified[^]*?env-digest[^]*?Task environment check/);
+  assert.doesNotMatch(html, /cHJpdmF0ZQ|Download old.txt|On demand|<check>|Repository changes 0/);
+  const sealed: Comparison = { ...row, kind: 'validation', sealed: true };
+  assert.doesNotMatch(render([], 'ready', true, { comparisons: [sealed] }, 'experiments'),
+    /code-review|workspace|check-digest|old.txt|env-digest/);
+});
+
 test('file-specific model evidence cites the requested artifact and never substitutes the chat response', () => {
   const path = 'result.txt';
   const row: Comparison = {
@@ -837,7 +991,7 @@ test('request failures are grouped by their own answer attempt, independently of
 test('controls and per-condition changes retain their own scope, including a passing but non-discriminating case', () => {
   const acceptance: Run['acceptance'] = {
     ...acceptancePlan, casePlan: undefined,
-    basis: { at: 1100, purpose: 'final', conditions: ['Order'], objectives: ['Sort stations'], tradeoffs: [] },
+    basis: { at: 1100, purpose: 'final', conditions: ['C1'], improvementIds: ['C1'], objectives: ['Sort stations'], tradeoffs: [] },
     conditions: [{ id: 'C1', method: 'Compare IDs', requirement: 'Sort', description: 'Station order', status: 'passed',
       comparison: { fixed: [1], regressed: [2], unchanged: [], unknown: [] },
       contrasts: [{ comparison: 1, status: 'indistinguishable' }, { comparison: 2, status: 'joint' }] }],
@@ -850,15 +1004,173 @@ test('controls and per-condition changes retain their own scope, including a pas
   ];
   const changes = { comparisons, acceptance };
   const html = render([], 'ready', true, changes, 'acceptance');
-  assert.match(html, /Final review[^]*?Sort stations/);
+  assert.match(html, /Final review[^]*?Sort stations[^]*?Improvement required/);
   assert.match(html, /Fixed[^]*?Case 1[^]*?Regressed[^]*?Case 2/);
-  assert.match(html, /Correct and faulty behaviors look identical[^]*?Joint check only/);
+  assert.match(html, /Controls produced the same result[^]*?Joint check rejected the control/);
   assert.match(render([], 'ready', true, changes), /Limits of the control checks 1[^]*?Station order/);
   const results = render([], 'ready', true, changes, 'experiments');
   assert.match(results, /Regression only[^]*?Prior review rounds 2/);
   assert.match(results, /Accessible evidence[^]*?artifacts:table.csv[^]*?Reviewer control[^]*?order, scale[^]*?Joint check/);
   for (const tab of ['overview', 'experiments', 'acceptance', 'diagnosis'] as const)
     assert.doesNotMatch(render([], 'paused', true, changes, tab), /Station order|Sort stations|Joint check|artifacts:table.csv/);
+});
+
+test('a failed repeat stays visible when its input did not satisfy the plan, without exposing private grades during revision', () => {
+  const row: Comparison = { ...reassessed, planId: 'V1', repetitions: [
+    { ...reassessed, reassessment: undefined, candidateVerdict: { status: 'fail', reason: 'Repeat grade' } },
+    { ...reassessed, reassessment: undefined, candidateVerdict: { status: 'pass', reason: 'Withdrawn' } },
+  ] };
+  const acceptance: Run['acceptance'] = {
+    ...acceptancePlan, casePlan: {
+      rationale: 'Private scope', items: [{ ...acceptancePlan.casePlan!.items[0], id: 'V1',
+        conditionIds: ['C1', 'C2'], count: 2, together: true, repeats: 1 }],
+      progress: {
+        planned: 2, plannedCalls: 4, measured: 1, remaining: 1, plannedRepeats: 2, measuredRepeats: 0,
+        observedInputs: 3, observedRepeats: 2, failedRepeats: 1, invalidRepeats: 1, passedRepeats: 0,
+        items: [{ id: 'V1', measured: 1, remaining: 1, measuredRepeats: 0, comparisons: [2], missingConditionIds: ['C2'] }],
+        readings: [
+          { comparison: 1, repeat: 1, status: 'fail', failedFor: ['C1'], unresolvedFor: [], measuredFor: ['C1'] },
+          { comparison: 1, repeat: 2, status: 'invalid', failedFor: [], unresolvedFor: [], measuredFor: [] },
+        ],
+      },
+    },
+    conditions: [
+      { id: 'C1', verification: 'stability', kind: 'behavior', requirement: 'Private rule', description: 'Order', method: 'Check', status: 'failed' },
+      { id: 'C2', verification: 'fixed', kind: 'behavior', requirement: 'Private rule', description: 'Whitespace', method: 'Check', status: 'unverified' },
+    ],
+    proofs: [{ id: 'p', kind: 'comparison', at: 1, status: 'pass', summary: 'Private summary', comparison: 1, conditionIds: ['C1'] }],
+  };
+  const run: Partial<Run> = { acceptance, comparisons: [row, { ...row, repetitions: undefined }],
+    coverage: [{ source: 'goal', requirement: 'Private rule', checks: [1], independent: [1], status: 'failed' }] };
+  const html = render([], 'ready', true, run, 'acceptance');
+  assert.match(html, /Distinct inputs answered 3[^]*?Same-input repeats 2[^]*?Failed 1[^]*?Invalid 1[^]*?Plan slots filled[^]*?1\/2[^]*?Repeats counted 0\/2/);
+  assert.match(html, /Must occur on the same input[^]*?Evidence gaps[^]*?C2[^]*?Case 1 · Not counted[^]*?Repeat failed[^]*?Case 2/);
+  assert.match(html, /Stability across runs[^]*?Independent inputs 1[^]*?Graded repeats 1[^]*?Case 1[^]*?Repeat 1[^]*?Failed/);
+  assert.match(html, /Required on each delivery[^]*?Plan gaps V1/);
+  const cases = render([], 'ready', true, run, 'experiments');
+  assert.match(cases, /Repeat 1 · Failed[^]*?Repeat 2 · Invalid/);
+  const progress = acceptance.casePlan!.progress!;
+  const partial = { ...run, acceptance: { ...acceptance, casePlan: {
+    ...acceptance.casePlan!, progress: { ...progress, observedRepeats: 1, invalidRepeats: 0, readings: progress.readings!.slice(0, 1) },
+  } } };
+  const attempts = render([], 'ready', true, partial, 'experiments');
+  assert.match(attempts, /Repeat 1 · Failed[^]*?Repeat 2 · No separate result recorded/);
+  for (const stage of ['paused', 'validating', 'waiting'] as const) {
+    const hidden = render([], stage, true, run, 'acceptance');
+    assert.match(hidden, /Distinct inputs answered 3[^]*?Same-input repeats 2[^]*?Scope withheld/);
+    assert.doesNotMatch(hidden, /Failed 1|Invalid 1|Stability across runs|Private|C2|Plan gaps|Independent inputs/);
+  }
+});
+
+test('a partial plan reports per-condition observations without changing the verdict or revealing live results', () => {
+  const planned = { ...acceptancePlan.casePlan!.items[0], count: 1, conditionIds: ['C1'], repeats: 1, repeatConditionIds: ['C1'] };
+  const checked = { id: 'C1', required: true, comparisons: [1], passed: [1], failed: [], unresolved: [],
+    measured: 1, plannedRepeats: 1, measuredRepeats: 1 };
+  const condition = { requirement: 'Private goal', description: 'Keep order', method: 'Inspect' };
+  const acceptance: Run['acceptance'] = {
+    ...acceptancePlan,
+    casePlan: {
+      rationale: 'Private scope',
+      items: [
+        { ...planned, id: 'V1', capability: 'Private reserved batch', observeIds: ['C2'] },
+        { ...planned, id: 'V2', capability: 'Private new batch' },
+      ],
+      progress: {
+        planned: 2, plannedCalls: 4, measured: 1, remaining: 1, plannedRepeats: 2, measuredRepeats: 1,
+        observedInputs: 1, observedRepeats: 1,
+        items: [
+          { id: 'V1', measured: 1, remaining: 0, measuredRepeats: 1, comparisons: [1], conditions: [
+            checked, { ...checked, id: 'C2', required: false, passed: [], unresolved: [1], plannedRepeats: 0, measuredRepeats: 0 },
+          ] },
+          { id: 'V2', measured: 0, remaining: 1, measuredRepeats: 0, comparisons: [], missingConditionIds: ['C1'],
+            conditions: [{ ...checked, measured: 0, measuredRepeats: 0, comparisons: [], passed: [] }] },
+        ],
+        readings: [{ comparison: 1, repeat: 1, status: 'pass', passedFor: ['C1'], measuredFor: ['C1'],
+          unresolvedFor: ['C2'], failedFor: [] }],
+      },
+    },
+    conditions: [
+      { ...condition, id: 'C1', kind: 'behavior', verification: 'stability', status: 'unverified' },
+      { ...condition, id: 'C2', kind: 'behavior', description: 'Duplicates', status: 'passed' },
+      { ...condition, id: 'C3', kind: 'artifact', artifactScope: 'new', description: 'New code', status: 'not_applicable' },
+    ],
+    risks: [{ id: 'H1', conditionId: 'C1', hypothesis: 'Private error', purpose: 'required', scope: 'isolated', open: true,
+      coverage: 'witness', planIds: ['V1', 'V2'], checks: [{ comparison: 1, criterion: 'Private criterion', status: 'verified', source: 'blind' }] }],
+  };
+  const changes = { acceptance, comparisons: [reassessed] };
+  const html = render([], 'unchanged', true, changes, 'acceptance');
+  assert.match(html, /Conditions passed 1\/2[^]*?Not applicable 1[^]*?Unresolved 1/);
+  assert.match(html, /Additional observations[^]*?C2[^]*?Repeat checks[^]*?C1/);
+  assert.match(html, /Stability across runs[^]*?Private reserved batch[^]*?First answers passed 1[^]*?Repeats passed 1[^]*?customization-case-1/);
+  assert.match(html, /Private new batch[^]*?Checks outstanding 1[^]*?Repeat checks outstanding 1/);
+  assert.match(html, /Check in each group Private reserved batch, Private new batch[^]*?Blinded check/);
+  assert.match(html, /Duplicates[^]*?Additional observation[^]*?First answers unverified 1/);
+  assert.equal(html.match(/Repeats passed 1/g)?.length, 1);
+  assert.doesNotMatch(html, /Plan gaps V2|First answers failed|Private criterion/);
+  const overview = render([], 'unchanged', true, changes, 'overview');
+  assert.match(overview, /Conditions passed<b>1 \/ 2[^]*?Excluded as not applicable 1[^]*?Conditions unresolved<b>1/);
+  assert.match(overview, /Failures, regressions or evidence gaps 1/);
+  assert.doesNotMatch(overview, /New code/);
+  for (const stage of ['validating', 'waiting', 'paused', 'failed'] as const) {
+    for (const tab of ['acceptance', 'overview'] as const)
+      assert.doesNotMatch(render([], stage, true, changes, tab),
+        /Private|Blinded check|Repeats passed|First answers passed|Keep order|Duplicates|Checks outstanding|Not applicable|Additional observation/);
+  }
+});
+
+test('two inputs can fill a single planned slot when separate observations are allowed', () => {
+  const item = { ...acceptancePlan.casePlan!.items[0], id: 'V1', count: 1, conditionIds: ['C1', 'C2'] };
+  const acceptance = { ...acceptancePlan, casePlan: { rationale: 'Combined coverage', items: [item], progress: {
+    planned: 1, plannedCalls: 1, measured: 1, remaining: 0, plannedRepeats: 0, measuredRepeats: 0, observedInputs: 2,
+    items: [{ id: 'V1', measured: 1, remaining: 0, measuredRepeats: 0, comparisons: [1, 2] }],
+  } } };
+  const html = render([], 'ready', true, { acceptance, comparisons: [reassessed, reassessed] });
+  assert.match(html, /Distinct inputs answered 2[^]*?Plan slots filled[^]*?1\/1[^]*?Separate inputs allowed[^]*?Case 1[^]*?Case 2/);
+  assert.doesNotMatch(html, /Not counted toward a slot|Must occur on the same input|Same-input repeats 0/);
+});
+
+test('sealed answers stay outside the case list and coverage links even after the rest of the review is released', () => {
+  const sealed = { ...reassessed, sealed: true as const, check: { ...reassessed.check, label: 'Sealed label', prompt: 'Sealed prompt' } };
+  const acceptance: Run['acceptance'] = {
+    ...acceptancePlan,
+    progress: { conditions: 1, cases: 2, proofs: 0, sealedCases: 1 },
+    cases: [{ id: 'T1', purpose: 'Check repeatability', conditionIds: ['C1'], draft: {}, comparison: 1 }],
+    conditions: [{ id: 'C1', kind: 'behavior', requirement: 'Sort', description: 'Order', method: 'Compare', status: 'unverified' }],
+  };
+  const run = { acceptance, comparisons: [sealed, reassessed] };
+  const experiments = render([], 'unchanged', true, run, 'experiments');
+  assert.match(experiments, /Sealed answers excluded from results 1/);
+  assert.match(experiments, /id="customization-case-2"/);
+  const review = render([], 'unchanged', true, run, 'acceptance');
+  assert.match(review, /Answer sealed/);
+  for (const html of [review, experiments, render([], 'unchanged', true, run, 'overview')])
+    assert.doesNotMatch(html, /Sealed label|Sealed prompt|customization-case-1/);
+});
+
+test('the registered risk scope determines evidence gaps independently of each raw control observation', () => {
+  const acceptance: Run['acceptance'] = {
+    ...acceptancePlan, casePlan: undefined,
+    conditions: [{ id: 'C1', verification: 'scenario', requirement: 'Order', description: 'Cold chain', method: 'Observe',
+      status: 'passed', contrasts: [{ comparison: 1, status: 'joint', riskId: 'H1' },
+        { comparison: 1, status: 'joint', exploratory: true }] }],
+    risks: [{ id: 'H1', conditionId: 'C1', hypothesis: 'Private risk', scope: 'joint', purpose: 'required', status: 'joint', open: false,
+      checks: [{ comparison: 1, status: 'joint', source: 'review', criterion: 'Secret test', version: 'Secret version' }] },
+      { id: 'H2', conditionId: 'C1', hypothesis: 'Extra check', scope: 'isolated', purpose: 'exploratory',
+        status: 'not_applicable', open: false }],
+  };
+  const run = { acceptance, comparisons: [reassessed] };
+  const html = render([], 'ready', true, run, 'acceptance');
+  assert.match(html, /Independent scenario[^]*?Control H1 · Required · Joint check allowed · Joint check rejected the control[^]*?Private risk[^]*?Case 1/);
+  assert.match(html, /Control H2 · Exploratory · Isolation required · Not applicable/);
+  assert.doesNotMatch(html, /Secret|Evidence gap/);
+  assert.equal(html.match(/Control H1/g)?.length, 1);
+  assert.match(html, /Exploratory control[^]*?Joint check rejected the control/);
+  assert.doesNotMatch(render([], 'ready', true, run), /Limits of the control checks/);
+  acceptance.risks![0].scope = 'isolated';
+  acceptance.risks![0].open = true;
+  assert.match(render([], 'ready', true, run), /Limits of the control checks 1/);
+  assert.match(render([], 'ready', true, run, 'acceptance'), /Isolation required · Joint check rejected the control[^]*?Evidence gap/);
+  assert.doesNotMatch(render([], 'paused', true, run, 'acceptance'), /Private|Secret|H1|Joint check|Extra check/);
 });
 
 test('business replay and actual tool verification are separate, with explicit export choices and no silent fallback', () => {

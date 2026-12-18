@@ -10,6 +10,8 @@ function methodName(kind: Finding['kind'], t: Translate) {
     case 'text': return t('Exact text', '逐字比对');
     case 'bytes': return t('Byte comparison', '字节比对');
     case 'files': return t('File inventory', '交付文件清单');
+    case 'service': return t('Service call check', '服务调用核对');
+    case 'environment': return t('Task environment check', '任务环境验收');
     case 'csv': return t('CSV fields', 'CSV 字段比对');
     case 'json': return t('JSON fields', 'JSON 字段比对');
     case 'model': return t('Model review', '模型评审');

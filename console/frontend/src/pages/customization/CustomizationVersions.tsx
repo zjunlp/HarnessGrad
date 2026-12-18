@@ -35,7 +35,7 @@ function statusLabels(t: Translate): Record<CellStatus, string> {
   };
 }
 
-function retained(run: Run, revision: number) {
+function assessed(run: Run, revision: number) {
   return revision === 0 ? run.stage === 'unchanged' : selectedRevision(run) === revision && !run.reuseSkill;
 }
 
@@ -64,7 +64,7 @@ export function VersionSummary({ run, onOpen, onCase }: Props) {
   return <section id="customization-version-summary" className="grid min-w-0 gap-1.5 text-sm">
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
       <button type="button" className="font-medium text-accent-ink hover:underline" aria-haspopup="dialog"
-        onClick={() => onOpen(revision)}>{retained(run, revision) ? t('Selected', '已选中')
+        onClick={() => onOpen(revision)}>{assessed(run, revision) ? t('Selected for evaluation', '送验')
           : run.stage === 'unchanged' ? t('Last candidate', '末次候选') : t('Candidate', '候选')}
         {' '}{name(run, revision, t)} / {versions.length - 1}</button>
       <span className="text-xs text-muted">{t('Components', '组件')} {attempt.skills.length}</span>
@@ -103,8 +103,8 @@ function Matrix({ run, onOpen, onCase, trials, versions, from, to, selected, ins
           <th scope="row">
             {revision ? <button type="button" onClick={() => onOpen(revision)} aria-haspopup="dialog"
               className="text-accent-ink hover:underline">{title}</button> : title}
-            {retained(run, revision) && <span className="ms-2 text-xs text-ok">
-              {revision ? t('Selected', '已选中') : t('Kept', '保留')}
+            {assessed(run, revision) && <span className="ms-2 text-xs text-muted">
+              {revision ? t('Selected for evaluation', '送验版本') : t('Assessed', '已评测')}
             </span>}
             {version === from && <span className="ms-2 text-xs text-muted">{t('Reference', '参照')}</span>}
             {version.attempt && <span className="line-clamp-2 text-xs font-normal text-muted">
@@ -191,7 +191,6 @@ function RevisionNotes({ run, version, onOpen, onCase, trials }: Props & { versi
       {choice && choice !== attempt.reason && <><dt>{t('Why submitted', '送验理由')}</dt><dd>{choice}</dd></>}
       {!!rounds?.length && <><dt>{t('Review feedback', '返修原因')}</dt>
         <dd>{rounds.map(round => round.feedback).join('\n')}</dd></>}
-      {retained(run, revision) && run.conclusion && <><dt>{t('Conclusion', '最终结论')}</dt><dd>{run.conclusion}</dd></>}
     </dl>
     <Usage version={version} />
   </section>;
@@ -285,7 +284,7 @@ export function CustomizationVersions({ run, onOpen, onCase }: Props) {
       </div> : to.revision > 0 && <span className="text-sm text-muted">{pair}</span>}
     </div>
     {!to.revision ? <div className="flex flex-wrap items-center gap-3 text-sm text-muted">
-      <p>{run.stage === 'unchanged' ? t('The starting version was kept.', '已保留起始版本。')
+      <p>{run.stage === 'unchanged' ? t('Only the starting version was assessed.', '本次仅评测起始版本。')
         : t('No candidate revisions recorded.', '尚无候选版本记录。')}</p>
       {!!components(run).length && <button type="button" className="btn btn--sm" aria-haspopup="dialog" onClick={() => onOpen()}>
         {t('View components', '查看组件')}

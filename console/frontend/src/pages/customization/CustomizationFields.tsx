@@ -1,8 +1,11 @@
 import { useRef, useState } from 'react';
 import { FieldError } from '../../components/primitives/Feedback';
 import { useI18n } from '../../core/preferences';
-import { hasReferences, type Draft } from './customizationInput';
-import { FileFields } from './CustomizationFiles';
+import type { TaskEnvironmentInfo } from '../../../../../customization/contract';
+import { hasReferences, updateTask, type Draft, type FileDraft } from './customizationInput';
+import { FileFields, ReplyField } from './CustomizationFiles';
+import { TaskServiceFields } from './TaskServiceFields';
+import { TaskEnvironmentField } from './TaskEnvironment';
 import { ScoringEditor } from './ScoringEditor';
 
 type Props = {
@@ -19,8 +22,9 @@ function Remove({ onClick, label, disabled }: { onClick: () => void; label: stri
     onClick={onClick}>{t('Remove', '移除')}</button>;
 }
 
-export function CaseFields({ draft, update, busy, remove, autoFocus, validationIndex, required, onTrial, onReading }:
-  Props & { validationIndex?: number; required?: boolean; onTrial?: (value: string) => void; onReading: (value: boolean) => void }) {
+export function CaseFields({ draft, update, busy, remove, autoFocus, validationIndex, required, onTrial, onReading, environments }:
+  Props & { validationIndex?: number; required?: boolean; environments?: TaskEnvironmentInfo[];
+    onTrial?: (value: string) => void; onReading: (value: boolean) => void }) {
   const { t } = useI18n();
   const check = validationIndex === undefined ? undefined : draft.checks[validationIndex];
   const validation = Boolean(check);
@@ -39,6 +43,9 @@ export function CaseFields({ draft, update, busy, remove, autoFocus, validationI
   function updateCheck(patch: Partial<Draft['checks'][number]>) {
     update({ checks: draft.checks.map((row, index) => index === validationIndex ? { ...row, ...patch } : row) });
   }
+  function updateFiles(files?: FileDraft) {
+    (validation ? updateCheck : update)({ files, reuseScoring: false });
+  }
   return <section className="customization-fields" aria-labelledby={questionId + '-label'}>
     <div className="flex flex-wrap items-center gap-2">
       <label className="field__label" id={questionId + '-label'} htmlFor={questionId}>
@@ -48,12 +55,12 @@ export function CaseFields({ draft, update, busy, remove, autoFocus, validationI
         ? t('Remove private check', '移除验收题') + label : t('Remove test input', '移除试用输入')} />}
     </div>
     {ordinal === 1 && <p className="field__hint" id={questionId + '-hint'}>
-      {validation ? t('The customization agent cannot see these checks. The answering model cannot see expected results. You can reuse the prompt with different input files.',
-        '定制 Agent 看不到验收题，答题模型看不到预期结果。输入文件不同时，可以沿用同一题面。')
+      {validation ? t('The customization agent cannot see these checks. The answering model cannot see expected results. Reuse a prompt with different environments, inputs or service responses.',
+        '定制 Agent 看不到验收题，答题模型看不到预期结果。任务环境、输入文件或服务响应不同时，可以沿用同一题面。')
         : draft.policy === 'repair' ? t('Enter the failing task. You can also add a different case that used to pass to check for regressions.',
           '填写出错的任务。也可另加一条原先通过的验收题，检查有无退步。')
-        : files ? t('The answering environment gets the task, inputs and output paths. Expected contents and comparison rules stay private.',
-          '答题环境只收到任务、输入文件和交付路径。预期内容与判定规则对答题模型保密。')
+        : files ? t('Describe the task and what to return. The answering model cannot see expected results or grading rules.',
+          '请说明任务和交付要求。预期内容与判定规则对答题模型保密。')
         : required ? t('Both versions get this input. The example can be used for development. Components stay fixed.',
           '试用题可用于定制。两版收到同一条输入，本次不改组件。')
           : t('The customization agent sees this example and expected result. Leave the input blank to generate one.',
@@ -66,8 +73,14 @@ export function CaseFields({ draft, update, busy, remove, autoFocus, validationI
       onChange={event => validation ? updateCheck({ prompt: event.currentTarget.value, reuseScoring: false }) : onTrial?.(event.currentTarget.value)}
       placeholder={validation ? t('A different input reserved for the final check', '另写一条留给验收的新任务')
         : t('Paste a task you would normally give the agent', '粘贴一条平时会交给 Agent 的任务')} />
-    <FileFields id={questionId} busy={busy} files={files} onReading={onReading}
-      onChange={files => (validation ? updateCheck : update)({ files, reuseScoring: false })} />
+    <TaskEnvironmentField id={questionId + '-environment'} busy={busy} environments={environments} value={files?.environment}
+      onChange={environment => updateFiles(updateTask(files, { environment }))} />
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <FileFields id={questionId} busy={busy} files={files} onReading={onReading} onChange={updateFiles} />
+      <TaskServiceFields id={questionId + '-service'} busy={busy} service={files?.service}
+        onChange={service => updateFiles(updateTask(files, { service }))} />
+    </div>
+    <ReplyField id={questionId} busy={busy} files={files} onChange={updateFiles} />
     {(files?.reply !== 'forbidden' || !!expected) && <>
       <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5">
         <label htmlFor={answerId} className="field__label">{files ? needExpected
@@ -100,8 +113,8 @@ export function CaseFields({ draft, update, busy, remove, autoFocus, validationI
       </summary>
       <div className="mt-2 grid gap-2 rounded-lg border border-line p-3">
         {reuseScoring ? <p className="field__hint">
-          {t('Using the previous scoring plan for this input. Editing the task, expected result or files stops reuse.',
-            '已沿用此题原有的评分方法。修改题面、预期或文件后将停止沿用。')}
+          {t('Using the previous scoring plan for this input. Editing the task, expected result, environment, files or service stops reuse.',
+            '已沿用此题原有的评分方法。修改题面、预期、环境、文件或服务后将停止沿用。')}
         </p> : <ScoringEditor id={questionId + '-scoring'} value={scoring} outputs={files?.outputs.map(row => row.name)}
           busy={busy} onReading={onReading} onChange={value => (validation ? updateCheck : update)({
             scoring: value, ...(value.trim() && { exact: false }),

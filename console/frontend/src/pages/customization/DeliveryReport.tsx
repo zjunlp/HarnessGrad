@@ -1,6 +1,6 @@
 import { useI18n } from '../../core/preferences';
 import type { Run } from '../../../../../customization/contract';
-import type { DeliveryCheck, DeliveryFormat, DeliveryReport } from '../../../../../customization/src/delivery-contract';
+import type { DeliveryAttempt, DeliveryCheck, DeliveryFormat, DeliveryReport } from '../../../../../customization/src/delivery-contract';
 import { harnessName } from './answerHarness';
 import { runsPath } from './service';
 
@@ -34,6 +34,20 @@ function Status({ check }: { check: DeliveryCheck }) {
 
 export function deliveryBlocked(report: DeliveryReport) {
   return checks.some(key => report[key].status === 'fail');
+}
+
+export function DeliveryStatus({ status }: Pick<DeliveryAttempt, 'status'>) {
+  const { t } = useI18n();
+  if (!status) return null;
+  const names = {
+    running: t('Checking the package', '正在核验交付包'),
+    ready: t('Package verified', '交付包已核验'),
+    unverified: t('Package available, checks incomplete', '交付包可下载，尚未完成全部核验'),
+    failed: t('Delivery failed', '交付失败'),
+    interrupted: t('Delivery interrupted', '交付中断'),
+  };
+  const tone = { running: 'text-muted', ready: 'text-ok', unverified: 'text-warn', failed: 'text-bad', interrupted: 'text-warn' };
+  return <span className={'text-xs ' + tone[status]} data-delivery-status={status}>{names[status]}</span>;
 }
 
 export function DeliverySummary({ report, open }: { report: DeliveryReport; open: () => void }) {

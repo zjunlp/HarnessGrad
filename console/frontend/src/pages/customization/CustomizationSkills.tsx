@@ -110,8 +110,7 @@ export default function CustomizationSkills({ run, onClose, onOmit, initialRevis
       }))} />}>
     <div className="grid min-w-0 gap-4 [overflow-wrap:anywhere]">
       {retained && <p className="text-sm text-muted">
-        {run.baselineId ? t('Baseline retained. No candidate was packaged.', '本次保留对照版，候选版本均未打包。')
-          : t('Original retained. No candidate was packaged.', '本次保留原版，候选版本均未打包。')}
+        {t('Only the starting version was assessed. No candidate was packaged.', '本次仅评测起始版本，候选版本均未打包。')}
       </p>}
       {attempt && <section className="grid gap-2 rounded-lg bg-inset p-3">
         <h3 className="font-semibold">{t('Reason for the change', '改动依据')}</h3>

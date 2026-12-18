@@ -3,7 +3,7 @@ import { FieldError } from '../../components/primitives/Feedback';
 import Select from '../../components/primitives/Select';
 import { useI18n } from '../../core/preferences';
 import type { FileEvaluator, FileTask } from '../../../../../customization/contract';
-import type { FileDraft, FileRow } from './customizationInput';
+import { updateTask, type FileDraft, type FileRow } from './customizationInput';
 import { byteCount, changeFileMode, comparisonMode, fileBlob, readUpload } from './fileTransport';
 
 type FileProps = {
@@ -153,29 +153,29 @@ function FileGroup({ id, busy, kind, rows, update, onReading }: Pick<FileProps, 
 
 export function FileFields({ id, busy, files, onChange, onReading }: FileProps) {
   const { t } = useI18n();
-  if (!files) return <button type="button" className="btn btn--sm btn--ghost w-fit text-accent-ink" id={id + '-files'}
-    disabled={busy} onClick={() => onChange({ inputs: [], outputs: [] })}>
-    <span aria-hidden="true">+</span>{t('File task', '文件任务')}
-  </button>;
-  return <section className="grid min-w-0 gap-2 rounded-xl border border-line bg-inset p-3">
+  const [editing, setEditing] = useState(false);
+  if (!files || ((files.environment || files.service) && !files.inputs.length && !files.outputs.length && !editing)) {
+    return <button type="button" className="btn btn--sm btn--ghost w-fit text-accent-ink" id={id + '-files'}
+      disabled={busy} onClick={() => {
+        setEditing(true);
+        if (!files) onChange({ inputs: [], outputs: [] });
+      }}>
+      <span aria-hidden="true">+</span>{t('File task', '文件任务')}
+    </button>;
+  }
+  return <section className="grid w-full min-w-0 gap-2 rounded-xl border border-line bg-inset p-3">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="text-sm font-semibold">{t('File task', '文件任务')}</h3>
-      <button type="button" className="btn btn--ghost btn--sm text-muted" disabled={busy} onClick={() => onChange()}>
+      <button type="button" className="btn btn--ghost btn--sm text-muted" disabled={busy} onClick={() => {
+        setEditing(false);
+        onChange(updateTask(files, { inputs: [], outputs: [], explicitPaths: undefined,
+          reply: files.reply === 'forbidden' ? undefined : files.reply }));
+      }}>
         {t('Remove files', '移除文件任务')}
       </button>
     </div>
-    <p className="field__hint">{t('Add inputs for a written reply, or request files by path. The answering model receives input files and delivery instructions only.',
-      '可只加输入文件并要求正文，也可按路径要求交付文件。答题底座只收到输入和交付要求。')}</p>
-    <div className="flex flex-wrap items-center gap-2 text-sm">
-      <label htmlFor={id + '-reply'}>{t('Written reply', '回答正文')}</label>
-      <Select id={id + '-reply'} value={files.reply ?? 'auto'} disabled={busy}
-        className="input min-w-0 flex-1" options={[
-          { value: 'auto', label: files.outputs.length ? t('Follow the request', '遵循题面') : t('Required by default', '默认需要正文') },
-          { value: 'required', label: t('Required', '必须提交') },
-          { value: 'optional', label: t('Optional', '可选') },
-          { value: 'forbidden', label: t('Files only', '仅交文件，禁止正文') },
-        ]} onValueChange={value => onChange({ ...files, reply: value === 'auto' ? undefined : value as FileTask['reply'] })} />
-    </div>
+    <p className="field__hint">{t('Add inputs for a written reply, or request files by path. Reference files stay private.',
+      '可只加输入文件并要求正文，也可按路径要求交付文件。答题模型看不到参考文件。')}</p>
     <div className="customization-file-columns">
       {(['inputs', 'outputs'] as const).map(kind => <FileGroup key={kind} id={id} busy={busy} kind={kind}
         rows={files[kind]} onReading={onReading} update={rows => onChange({ ...files, [kind]: rows })} />)}
@@ -183,7 +183,22 @@ export function FileFields({ id, busy, files, onChange, onReading }: FileProps) 
   </section>;
 }
 
-function downloadFile(path: string, text: string, binary: boolean) {
+export function ReplyField({ id, busy, files, onChange }: Omit<FileProps, 'onReading'>) {
+  const { t } = useI18n();
+  if (!files) return null;
+  return <div className="flex flex-wrap items-center gap-2 text-sm">
+    <label htmlFor={id + '-reply'}>{t('Written reply', '回答正文')}</label>
+    <Select id={id + '-reply'} value={files.reply ?? 'auto'} disabled={busy}
+      className="input min-w-0 flex-1" options={[
+        { value: 'auto', label: files.outputs.length ? t('Follow the request', '遵循题面') : t('Required by default', '默认需要正文') },
+        { value: 'required', label: t('Required', '必须提交') },
+        { value: 'optional', label: t('Optional', '可选') },
+        { value: 'forbidden', label: t('Files only', '仅交文件，禁止正文'), disabled: !files.outputs.length },
+      ]} onValueChange={value => onChange({ ...files, reply: value === 'auto' ? undefined : value as FileTask['reply'] })} />
+  </div>;
+}
+
+export function downloadFile(path: string, text: string, binary: boolean) {
   const link = document.createElement('a');
   link.download = path.split(/[\\/]/).at(-1) || 'file.txt';
   link.href = URL.createObjectURL(fileBlob(text, binary));

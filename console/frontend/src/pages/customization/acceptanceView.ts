@@ -40,6 +40,35 @@ export function caseGroup(row: Comparison, number: number, policy: Run['policy']
   return scope === 'independent' ? 'independent' : 'validation';
 }
 
+// In a registered review the service decides which risks still block a
+// conclusion. A joint control can be enough, or exploratory only.
+export function controlGap(space: AcceptanceSpace, condition: AcceptanceCondition) {
+  return space.risks
+    ? space.risks.some(risk => risk.conditionId === condition.id && risk.open)
+    : condition.contrasts?.some(item => !item.exploratory && item.status !== 'verified' && item.status !== 'not_applicable');
+}
+
+export function missingGroups(space: AcceptanceSpace, condition: AcceptanceCondition) {
+  return space.casePlan?.progress?.items?.filter(item => item.missingConditionIds?.includes(condition.id))
+    .map(item => item.id) ?? [];
+}
+
+export function needsReview(space: AcceptanceSpace, condition: AcceptanceCondition) {
+  if (condition.status === 'not_applicable') return false;
+  return condition.status !== 'passed' || !!condition.comparison?.regressed.length ||
+    !!controlGap(space, condition) || !!missingGroups(space, condition).length;
+}
+
+// Conditions that apply only to new deliverables may be out of scope
+// when retaining a baseline. Only the service can make that determination.
+export function conditionCounts(conditions: AcceptanceCondition[]) {
+  const passed = conditions.filter(c => c.status === 'passed').length;
+  const failed = conditions.filter(c => c.status === 'failed').length;
+  const excluded = conditions.filter(c => c.status === 'not_applicable').length;
+  const applicable = conditions.length - excluded;
+  return { applicable, excluded, passed, failed, unresolved: applicable - passed - failed };
+}
+
 type Finding = { condition: AcceptanceCondition; proofs: AcceptanceProof[] };
 
 // Each decision belongs to a condition. Proofs can support several conditions,
@@ -48,8 +77,6 @@ export function groupEvidence(space: Pick<AcceptanceSpace, 'conditions' | 'proof
   const requirements = new Map<string, Finding[]>();
   const bySource = space.conditions.some(c => c.source === 'reference' || c.requirementId || c.requirementVersion);
   const used = new Set<AcceptanceProof>();
-  let passed = 0;
-  let failed = 0;
   for (const condition of space.conditions) {
     const matches = space.proofs.filter(proof =>
       condition.proofIds?.includes(proof.id) || proof.conditionIds.includes(condition.id));
@@ -58,13 +85,10 @@ export function groupEvidence(space: Pick<AcceptanceSpace, 'conditions' | 'proof
     const group = requirements.get(key) ?? [];
     group.push({ condition, proofs: matches });
     requirements.set(key, group);
-    if (condition.status === 'passed') passed++;
-    if (condition.status === 'failed') failed++;
   }
   return {
     requirements,
-    passed, failed,
-    unresolved: space.conditions.length - passed - failed,
+    ...conditionCounts(space.conditions),
     other: space.proofs.filter(proof => !used.has(proof)),
   };
 }

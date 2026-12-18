@@ -1,13 +1,18 @@
 import { removedComponents } from '../../../../../customization/src/component-selection.ts';
+import { serviceInput, validateTaskService } from '../../../../../customization/src/service-contract.ts';
 import type { EvaluationPolicy, FileTask, Harness, Run, RunSummary, Skill, StartRequest, Status } from '../../../../../customization/contract';
 import { sameFileBytes } from './fileTransport.ts';
+import { activeService, type ServiceDraft } from './taskServiceInput.ts';
 import { scoringFields, scoringInput } from './scoringInput.ts';
 import { needsCriteriaReview } from './customizationState.ts';
 import { actorWires, legacyHarness, type ActorWire } from './answerHarness.ts';
 
 type FileEvaluator = NonNullable<FileTask['evaluators']>[string];
 export type FileRow = { name: string; content: string; encoding?: 'base64'; evaluator?: FileEvaluator; noReference?: true };
-export type FileDraft = { inputs: FileRow[]; outputs: FileRow[]; reply?: FileTask['reply']; explicitPaths?: boolean };
+export type FileDraft = {
+  inputs: FileRow[]; outputs: FileRow[]; explicitPaths?: boolean; reply?: FileTask['reply'];
+  service?: ServiceDraft; environment?: string;
+};
 
 function editable(task?: FileTask): FileDraft | undefined {
   const rows = (files: Record<string, string>, paths = Object.keys(files)): FileRow[] => paths.map(name => ({
@@ -17,6 +22,8 @@ function editable(task?: FileTask): FileDraft | undefined {
   }));
   return task && {
     inputs: rows(task.inputs), outputs: rows(task.outputs, task.deliverables),
+    ...(task.environment && { environment: task.environment }),
+    ...(task.service && { service: structuredClone(task.service) }),
     ...(task.deliverables && { explicitPaths: true }), ...(task.reply && { reply: task.reply }),
   };
 }
@@ -29,6 +36,8 @@ function fileTask(files: FileDraft, withText: boolean): FileTask {
   const evaluators = Object.fromEntries(references.filter(row => row.evaluator).map(row => [row.name, row.evaluator!]));
   return {
     inputs: record(files.inputs), outputs: record(references),
+    ...(files.environment && { environment: files.environment }),
+    ...(files.service && { service: activeService(files.service) }),
     ...((files.explicitPaths || references.length !== files.outputs.length) && { deliverables: files.outputs.map(row => row.name) }),
     ...((files.reply || withText) && { reply: files.reply ?? 'required' }),
     ...(Object.keys(encodings).length && { encodings }),
@@ -37,11 +46,25 @@ function fileTask(files: FileDraft, withText: boolean): FileTask {
 }
 
 export function hasReferences(files?: FileDraft) {
-  return !!files?.outputs.some(row => !row.noReference);
+  return !!files?.environment || !!files?.outputs.some(row => !row.noReference) || !!files?.service?.routes.some(row => row.expect);
 }
 
-function fileIssue(files: FileDraft, expected: string) {
-  if (!files.outputs.length && !files.inputs.length) return 'output';
+// Removing one part of a case must retain its other inputs and reply mode.
+export function updateTask(files: FileDraft | undefined, patch: Partial<FileDraft>): FileDraft | undefined {
+  const next = { inputs: [], outputs: [], ...files, ...patch };
+  return next.environment || next.service || next.inputs.length || next.outputs.length ? next : undefined;
+}
+
+export function serviceIssue(service: ServiceDraft | undefined, t?: (en: string, zh: string) => string) {
+  if (!service) return;
+  try { validateTaskService(activeService(service), t); }
+  catch (error) { return error instanceof Error ? error.message : 'Invalid service'; }
+}
+
+function fileIssue(files: FileDraft, expected: string, environments?: Status['environments']) {
+  if (files.environment && environments && !environments.some(item => item.id === files.environment)) return 'environment';
+  if (serviceIssue(files.service)) return 'service';
+  if (!files.outputs.length && !files.inputs.length && !files.service && !files.environment) return 'output';
   if (files.reply === 'forbidden' && (expected.trim() || !files.outputs.length)) return 'reply';
   const names = new Set<string>();
   for (const { name, content, evaluator, encoding } of [...files.inputs, ...files.outputs]) {
@@ -116,8 +139,18 @@ export function initialInput({ parent, omitSkill, reuseSkill, clarify }: Edit) {
 export type Draft = ReturnType<typeof initialInput>;
 
 // Match the service's caseKey. Expected outputs and grading rules aren't inputs.
-function sameInputs(left: FileRow[], right: FileRow[]) {
-  if (left.length !== right.length) return false;
+function sameInputs(a?: FileDraft, b?: FileDraft) {
+  const left = a?.inputs ?? [], right = b?.inputs ?? [];
+  if (a?.environment !== b?.environment || left.length !== right.length) return false;
+  if (a?.service !== b?.service) {
+    if (!a?.service || !b?.service) return false;
+    try {
+      if (JSON.stringify(serviceInput(activeService(a.service))) !== JSON.stringify(serviceInput(activeService(b.service)))) return false;
+    } catch {
+      // A partially typed path is not a valid service input yet.
+      return false;
+    }
+  }
   const files = new Map(left.map(row => [row.name, row]));
   return right.every(row => {
     const prior = files.get(row.name);
@@ -125,14 +158,19 @@ function sameInputs(left: FileRow[], right: FileRow[]) {
   });
 }
 
-export function checkIssue({ checks, trial, files, policy, expected, scoring, reuseScoring }: Draft) {
+export function checkIssue({ checks, trial, files, policy, expected, scoring, reuseScoring }: Draft,
+  browser?: Status['browser'], environments?: Status['environments']) {
+  if (browser?.available === false) {
+    const needsBrowser = (item?: FileDraft) => item?.service?.browser && !item.service.apiOnly;
+    if (needsBrowser(files) || policy !== 'trial' && checks.some(check => needsBrowser(check.files))) return 'browser';
+  }
   if (scoring.trim()) {
     if (!trial.trim()) return 'scoringTrial';
     if (scoringInput(scoring, files?.outputs.map(row => row.name)).issue) return 'scoring';
   }
   if (files) {
     if (!trial.trim()) return 'trial';
-    const issue = fileIssue(files, expected);
+    const issue = fileIssue(files, expected, environments);
     if (issue) return issue;
   }
   if (policy === 'trial') return;
@@ -141,19 +179,18 @@ export function checkIssue({ checks, trial, files, policy, expected, scoring, re
     if (policy === 'specified' && !(trial.trim() && (expected.trim() || reuseScoring || scoring.trim() || hasReferences(files)))) return 'specified';
     return;
   }
-  const seen = new Map<string, FileRow[][]>([[trial, [files?.inputs ?? []]]]);
+  const seen = new Map<string, (FileDraft | undefined)[]>([[trial, [files]]]);
   for (const check of checks) {
     if (check.scoring.trim() && scoringInput(check.scoring, check.files?.outputs.map(row => row.name)).issue) return 'scoring';
-    if (!check.prompt.trim() || (!check.expected.trim() && !hasReferences(check.files) && !check.scoring.trim() && !check.reuseScoring))
-      return 'incomplete';
     if (check.files) {
-      const issue = fileIssue(check.files, check.expected);
+      const issue = fileIssue(check.files, check.expected, environments);
       if (issue) return issue;
     }
+    if (!check.prompt.trim() || (!check.expected.trim() && !hasReferences(check.files) && !check.scoring.trim() && !check.reuseScoring))
+      return 'incomplete';
     const prior = seen.get(check.prompt) ?? [];
-    const inputs = check.files?.inputs ?? [];
-    if (prior.some(rows => sameInputs(rows, inputs))) return 'duplicate';
-    prior.push(inputs);
+    if (prior.some(files => sameInputs(files, check.files))) return 'duplicate';
+    prior.push(check.files);
     seen.set(check.prompt, prior);
   }
 }
@@ -172,15 +209,17 @@ export function changeTrial(original: Draft, current: Draft, trial: string): Par
 // change. Preserve inherited material for review, including empty files.
 export function inheritedExpectations(original: Draft, current: Draft, review = false) {
   type Case = Pick<Draft, 'files' | 'expected' | 'reuseScoring'>;
-  const affected: { check?: number; text: boolean; scoring: boolean; paths: string[] }[] = [];
+  const affected: { check?: number; text: boolean; scoring: boolean; paths: string[]; service?: boolean }[] = [];
   const revised = review || original.goal !== current.goal || original.reference !== current.reference || !!current.reply.trim();
   function compare(before: Case, after: Case, changed: boolean, check?: number) {
-    if (!revised && !changed && sameInputs(before.files?.inputs ?? [], after.files?.inputs ?? [])) return;
+    if (!revised && !changed && sameInputs(before.files, after.files)) return;
     const text = !!before.expected.trim() && before.expected === after.expected;
     const scoring = before.reuseScoring && after.reuseScoring;
     const paths = after.files?.outputs.filter(row => !row.noReference && before.files?.outputs.some(previous =>
       !previous.noReference && previous.name === row.name && sameFileBytes(previous, row))).map(row => row.name) ?? [];
-    if (text || scoring || paths.length) affected.push({ check, text, scoring, paths });
+    const service = after.files?.service?.routes.some(row => row.expect && before.files?.service?.routes.some(previous =>
+      previous.method === row.method && previous.path === row.path && previous.expect === row.expect));
+    if (text || scoring || paths.length || service) affected.push({ check, text, scoring, paths, ...(service && { service }) });
   }
   compare(original, current, original.trial !== current.trial);
   if (current.policy !== 'trial') current.checks.forEach((item, index) => {

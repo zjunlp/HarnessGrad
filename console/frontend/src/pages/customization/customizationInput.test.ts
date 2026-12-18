@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import type { Run, Skill, Status } from '../../../../../customization/contract';
+import type { Run, Skill, Status, TaskService } from '../../../../../customization/contract';
 import { thinkingIssue } from './modelThinking.ts';
 
-const { initialInput, startRequest, changeTrial, checkIssue, inheritedExpectations, harnessOptions, baselines, requiredBy, unusedTools } =
+const { initialInput, startRequest, changeTrial, checkIssue, inheritedExpectations, harnessOptions, baselines, requiredBy,
+  unusedTools, updateTask } =
   await import(new URL('./customizationInput.ts', import.meta.url).href) as typeof import('./customizationInput');
 
 const version = 'test-codex';
@@ -223,6 +224,110 @@ test('file tasks preserve names and line endings and isolate private files from 
   const replay = startRequest(initialInput(omit), omit, version, '');
   assert.deepEqual(replay.fileTask, trialFiles);
   assert.ok(!('validation' in replay));
+});
+
+const draftService: TaskService = { initial: 'draft', routes: [
+  { method: 'GET', path: '/draft', response: '会议\r\n', expect: 'required' },
+  { method: 'POST', path: '/publish', response: '', from: 'draft', to: 'published', expect: 'forbidden' },
+] };
+
+test('service tasks preserve files, text, private cases and state transitions during editing and submission', () => {
+  const fileTask = { inputs: {}, outputs: {}, service: draftService };
+  const privateTask = { ...privateFiles, service: { routes: [{ ...draftService.routes[0], response: 'private reply' }] } };
+  const validation = { prompt: 'Private prompt', expected: '', fileTask: privateTask };
+  const other = { prompt: 'Other prompt', expected: '', fileTask };
+  const edit = { parent: { ...parent, fileTask, validation, additionalValidations: [other] }, clarify: true };
+  const draft = initialInput(edit);
+  assert.equal(checkIssue(draft), undefined);
+  const { validation: first, additionalValidations, ...submitted } = startRequest(draft, edit, version, '');
+  assert.deepEqual(first, validation);
+  assert.deepEqual(additionalValidations, [other]);
+  assert.deepEqual(submitted.fileTask, { ...fileTask, reply: 'required' });
+  assert.equal(submitted.expected, parent.expected);
+  assert.doesNotMatch(JSON.stringify(submitted), /private/i);
+  draft.checks[0].files!.service!.routes[0].path = '/report';
+  assert.equal(startRequest(draft, edit, version, '').validation?.fileTask?.service?.routes[0].path, '/report');
+  assert.equal(privateTask.service.routes[0].path, '/draft');
+  assert.doesNotMatch(JSON.stringify(startRequest({ ...draft, policy: 'trial' }, edit, version, '')), /private|report/i);
+});
+
+test('operation checks alone support specified checks, and case identity ignores route order and grading rules', () => {
+  const files = { inputs: [], outputs: [], service: draftService };
+  const draft = { ...initialInput({}), trial: 'Read', policy: 'specified' as const, files };
+  assert.equal(checkIssue(draft), undefined);
+  const routes = draftService.routes.map(row => ({ ...row, expect: undefined })).reverse();
+  const other = { ...files, service: { ...draftService, routes } };
+  assert.equal(checkIssue({ ...draft, files: other }), 'specified');
+  const check = { key: 1, prompt: draft.trial, files: other, expected: 'time', exact: false, scoring: '', reuseScoring: false };
+  assert.equal(checkIssue({ ...draft, checks: [check] }), 'duplicate');
+  routes[0].response = 'changed';
+  assert.equal(checkIssue({ ...draft, checks: [check] }), undefined);
+  assert.equal(checkIssue({ ...draft, checks: [{ ...check, expected: '' }] }), 'incomplete');
+  assert.equal(checkIssue({ ...draft, checks: [{ ...check, expected: '', files, prompt: 'Another task' }] }), undefined);
+});
+
+test('editing services validates partial paths and conflicting states without losing the retained checks', () => {
+  const draft = { ...initialInput({}), trial: 'Read', files: { inputs: [], outputs: [], service: draftService } };
+  const route = draftService.routes[1];
+  for (const path of ['', '//host', '/a/../b', 'https://example.invalid', '/a?secret']) {
+    const files = { ...draft.files, service: { routes: [{ ...route, path }] } };
+    assert.equal(checkIssue({ ...draft, files }), 'service');
+    assert.doesNotThrow(() => inheritedExpectations(draft, { ...draft, files }));
+  }
+  const files = { ...draft.files, service: { ...draftService, routes: [route, { ...route }] } };
+  assert.equal(checkIssue({ ...draft, files }), 'service');
+  files.service.routes[1].from = 'published';
+  assert.equal(checkIssue({ ...draft, files }), undefined);
+  assert.deepEqual(inheritedExpectations(draft, { ...draft, files }),
+    [{ check: undefined, text: false, scoring: false, service: true, paths: [] }]);
+});
+
+test('an environment alone provides a check, preserves the environment ID and can be cleared', () => {
+  const files = updateTask(undefined, { environment: 'workspace' })!;
+  const draft = { ...initialInput({}), policy: 'specified' as const, trial: 'Inspect', files };
+  const environments = [{ id: 'workspace', title: 'Workspace', description: 'Internal setup', components: [{ id: 'repo', type: 'git' }] }];
+  assert.equal(checkIssue(draft, undefined, environments), undefined);
+  const request = startRequest(draft, {}, version, '');
+  assert.deepEqual(request.fileTask, { environment: 'workspace', inputs: {}, outputs: {} });
+  assert.equal(checkIssue({ ...draft, trial: '' }), 'trial');
+  assert.equal(checkIssue({ ...draft, files: { ...files, reply: 'forbidden' } }), 'reply');
+  assert.equal(checkIssue(draft, undefined, []), 'environment');
+  const edit = { parent: { ...parent, fileTask: request.fileTask } };
+  const prior = initialInput(edit);
+  assert.deepEqual(prior.files, files);
+  assert.equal(inheritedExpectations(prior, { ...prior, files: { ...files, environment: 'backup' } })[0].text, true);
+  assert.equal(updateTask(files, { environment: undefined }), undefined);
+});
+
+test('private checks distinguish environments, keep their own ID and stay out of trial-only submissions', () => {
+  const fileTask = { environment: 'public-env', inputs: {}, outputs: {} };
+  const validation = { prompt: parent.trial!, expected: '', fileTask: { ...fileTask, environment: 'held-out-env' } };
+  const edit = { parent: { ...parent, validation, fileTask }, clarify: true };
+  const draft = initialInput(edit);
+  assert.equal(checkIssue(draft), undefined);
+  const environments = [{ id: 'public-env', title: 'Public', description: '', components: [] }];
+  assert.equal(checkIssue(draft, undefined, environments), 'environment');
+  assert.deepEqual(startRequest(draft, edit, version, '').validation, validation);
+  draft.policy = 'trial';
+  assert.equal(checkIssue(draft, undefined, environments), undefined);
+  assert.doesNotMatch(JSON.stringify(startRequest(draft, edit, version, '')), /held-out-env/);
+  draft.checks[0].files!.environment = fileTask.environment;
+  assert.equal(checkIssue({ ...draft, policy: 'specified' }), 'duplicate');
+});
+
+test('file, service and environment controls preserve each other when combined or removed', () => {
+  const fileTask = { ...trialFiles, service: draftService, environment: 'workspace', reply: 'optional' as const };
+  const draft = initialInput({ parent: { ...parent, fileTask } });
+  assert.deepEqual(startRequest(draft, {}, version, '').fileTask, fileTask);
+  const files = updateTask(draft.files, { inputs: [], outputs: [] });
+  assert.deepEqual(startRequest({ ...draft, files }, {}, version, '').fileTask, { ...fileTask, inputs: {}, outputs: {} });
+  const alone = updateTask(files, { service: undefined });
+  assert.equal(alone?.environment, 'workspace');
+  assert.equal(alone?.reply, 'optional');
+  const remaining = updateTask(draft.files, { environment: undefined });
+  assert.equal(remaining?.environment, undefined);
+  assert.deepEqual(remaining?.service, draftService);
+  assert.deepEqual(remaining?.outputs, draft.files!.outputs);
 });
 
 test('duplicate detection ignores output changes and input order but allows different file contents', () => {

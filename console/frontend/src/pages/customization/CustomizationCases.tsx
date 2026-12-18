@@ -3,6 +3,7 @@ import { Copyable } from '../../components/primitives/Feedback';
 import { useI18n } from '../../core/preferences';
 import type { Answer, Comparison, ManualRegrade, Run, Skill, Verdict } from '../../../../../customization/contract';
 import type { DeliveryAttempt } from '../../../../../customization/src/delivery-contract';
+import type { RepeatReading } from '../../../../../customization/src/case-plan-contract';
 import { invalidFor, score } from '../../../../../customization/src/assessment-score';
 import { comparisonOutcome, metricPairs } from '../../../../../customization/src/contrast-contract';
 import { requiresIndependentCase } from '../../../../../customization/src/evaluation-contract';
@@ -12,6 +13,7 @@ import { caseId, reviewComplete, visibleCases } from './caseLinks';
 import { CustomizationAcceptance } from './CustomizationAcceptance';
 import { finished } from './service';
 import { FileContents } from './CustomizationFiles';
+import { TaskEnvironmentReport } from './TaskEnvironment';
 import { caseAnswer } from './caseDiff';
 import { CaseDifferences } from './CaseDifferences';
 import { Grade, ProtocolDetails, Reassessment, verdictLabel } from './EvaluationDetails';
@@ -19,7 +21,7 @@ import { ScoringDetails } from './ScoringDetails';
 import { RegradeCase } from './RegradeCase';
 import { MetricChanges } from './MetricChanges';
 import { ExecutionDetails } from './RunAssessment';
-import { DeliveryEvidence, deliveryBlocked } from './DeliveryReport';
+import { DeliveryEvidence, deliveryBlocked, DeliveryStatus } from './DeliveryReport';
 
 type Translate = ReturnType<typeof useI18n>['t'];
 
@@ -113,8 +115,8 @@ function Execution({ answer, skills }: { answer: Answer; skills?: Skill[] }) {
     {answer.skillReads?.length ? answer.skillReads.map((name, i) => <span key={i} data-component-used={name}>
       {usageLabel(skills?.find(item => item.name === name), t)} <code>{name}</code>
     </span>)
-      : answer.skillRead === true ? <span>{t('Component use confirmed', '已确认使用组件')}</span>
-      : answer.skillRead === false && !answer.executions?.length && <span>{t('No confirmed component use', '未确认使用组件')}</span>}
+      : answer.skillRead === true ? <span>{t('Agent component use confirmed', '已确认使用 Agent 组件')}</span>
+      : answer.skillRead === false && !answer.executions?.length && <span>{t('No confirmed agent component use', '未确认使用 Agent 组件')}</span>}
     {answer.executions?.map(({ kind, component, entry, status }, i) => <div key={i}
       data-execution={kind} data-status={status} className="flex min-w-0 flex-wrap items-baseline gap-1.5">
       <span>{kind === 'mcp' ? t('MCP tool', 'MCP 工具') : kind === 'node' ? t('Node.js script', 'Node.js 脚本')
@@ -141,12 +143,63 @@ function Execution({ answer, skills }: { answer: Answer; skills?: Skill[] }) {
   </div>;
 }
 
-export function AnswerBody({ answer, verdict, id, skills, original = false, reassessed, expected }: {
+function ServiceActivity({ service }: Pick<Answer, 'service'>) {
+  const { t } = useI18n();
+  if (!service) return null;
+  const { browser, calls } = service;
+  const linked = new Set(browser?.actions.flatMap(step => step.action === 'click' ? [step.call] : []));
+  function callResult(number: number) {
+    const call = calls[number - 1];
+    if (!call) return <span className="text-warn">{t('Call not recorded', '缺少调用记录')}</span>;
+    const { method, path, status } = call;
+    return <>
+      <code className="me-2 break-all">{method} {path}</code>
+      <span className={status === 200 ? 'text-muted' : 'text-warn'}>
+        {status} {status === 200 ? t('Executed', '已执行') : status === 409 ? t('State conflict', '状态不符') : null}
+      </span>
+    </>;
+  }
+  return <section className="mt-3 grid min-w-0 gap-1.5 rounded-lg bg-inset p-2 text-xs">
+    <h4 className="flex flex-wrap items-center gap-x-2 font-medium">
+      {browser ? t('Browser actions', '浏览器操作') + ' ' + browser.actions.length : t('Local service', '本地交互服务')}
+      <span className="font-normal text-muted">{t('Recorded calls', '调用记录')} {calls.length}</span>
+    </h4>
+    {!!browser?.actions.length && <ol className="grid max-h-56 list-decimal gap-1.5 overflow-auto ps-6">
+      {browser.actions.map((step, index) => <li key={index}>
+        {step.action === 'observe' ? t('Viewed page', '查看页面') : <>
+          {t('Clicked button', '点击按钮')} {step.button} <strong className="font-medium [overflow-wrap:anywhere]">{step.label}</strong>
+          <div className="mt-0.5">
+            <span className="me-2 text-muted">{t('Call', '调用')} {step.call}</span>{callResult(step.call)}
+          </div>
+        </>}
+      </li>)}
+    </ol>}
+    {calls.some((_, i) => !linked.has(i + 1)) && <ol className="grid max-h-44 list-decimal gap-1 overflow-auto ps-6">
+      {calls.map((_, i) => !linked.has(i + 1) && <li key={i} value={i + 1}>{callResult(i + 1)}</li>)}
+    </ol>}
+    {service.state !== undefined && <p className="text-muted">{t('Final state', '最终状态')} <code className="break-all">{service.state}</code></p>}
+    {browser && <details className="customization-goal-details min-w-0 text-muted">
+      <summary>Chromium {browser.chromium}</summary>
+      <p className="mt-1">{t('Driver', '驱动版本')} {browser.driver}</p>
+      {!!browser.actions.length && <>
+        <p>{t('Page digests by action', '各操作的页面摘要')}</p>
+        <ol className="max-h-32 list-decimal overflow-auto ps-6">
+          {browser.actions.map(({ pageDigest }, index) => <li key={index}><code className="break-all">{pageDigest}</code></li>)}
+        </ol>
+      </>}
+    </details>}
+  </section>;
+}
+
+export function AnswerBody({ answer, verdict, id, skills, original = false, reassessed, expected, repeatRecord }: {
   answer: Answer; verdict?: Verdict; id?: string; skills?: Skill[]; original?: boolean; reassessed?: Comparison; expected?: string;
+  repeatRecord?: boolean;
 }) {
   const { t, language } = useI18n();
   return <>
     <div className="text-sm/6 whitespace-pre-wrap" id={id}>{answer.output}</div>
+    {answer.environment && <TaskEnvironmentReport report={answer.environment} />}
+    <ServiceActivity service={answer.service} />
     <FileContents files={answer.artifacts} encodings={answer.artifactEncodings} label={t('Actual output files', '实际交付文件')} actual />
     {!!answer.extraArtifactCount && <p className="mt-2 text-xs text-warn">
       {t(`${answer.extraArtifactCount} additional files`, `另有 ${answer.extraArtifactCount} 个未要求的文件`)}
@@ -154,7 +207,7 @@ export function AnswerBody({ answer, verdict, id, skills, original = false, reas
     {reassessed?.reassessment?.outcome === 'unresolved' ? <p className="mt-3 border-t border-line pt-3 text-warn">
       {t('Criterion unverified', '判据未核实')}
     </p> : verdict && <div className="mt-3 border-t border-line pt-3">
-      {reassessed && <h4 className="mb-1 text-xs text-muted">
+      {repeatRecord ? <h4 className="mb-1 text-xs text-muted">{t('Recorded grade', '原始判定')}</h4> : reassessed && <h4 className="mb-1 text-xs text-muted">
         {invalidFor(reassessed) ? t('Excluded from scoring', '本题不计分') : t('Effective grade', '生效判定')}
       </h4>}
       <Grade verdict={verdict} reassessed={reassessed} answer={answer.output} expected={expected}
@@ -176,35 +229,40 @@ export function AnswerBody({ answer, verdict, id, skills, original = false, reas
   </>;
 }
 
-function RepeatResult({ run, row, skills, round, number }: {
-  run: Run; row: Comparison; skills?: Skill[]; round?: number; number: number;
+function RepeatResult({ run, row, skills, round, number, reading }: {
+  run: Run; row: Comparison; skills?: Skill[]; round?: number; number: number; reading?: RepeatReading | null;
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const running = !round && !finished(run.stage) && run.executionHistory?.some(entry =>
     entry.status === 'running' && entry.id === row.executionIds?.[entry.side]);
   return <details className="min-w-0 border-t border-line py-2" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>{t('Repeat ', '复测 ')}{number} · {running
-      ? t('Running', '作答中') : <Outcome row={row} active={false} originalOnly={!row.candidate} />}</summary>
+    <summary>{t('Repeat ', '复答 ')}{number} · {running ? t('Running', '作答中') : reading
+      ? { pass: t('Passed', '通过'), fail: t('Failed', '未通过'), uncertain: t('Unverified', '未核实'),
+        invalid: t('Invalid', '无效') }[reading.status]
+      : reading === null ? t('No separate result recorded', '未单独计数')
+      : <Outcome row={row} active={false} originalOnly={!row.candidate} />}</summary>
     {open && (row.original || row.candidate
-      ? <Pair run={run} row={{ ...row, repetitions: undefined, candidateOnly: !row.original }} skills={skills} archived round={round} />
+      ? <Pair run={run} row={{ ...row, repetitions: undefined, candidateOnly: !row.original }}
+          skills={skills} archived round={round} repeatRecord={reading !== undefined} />
       : row.error && <p className="error">{row.error}</p>)}
   </details>;
 }
 
-export function Pair({ run, row, skills, archived = false, delivery = false, revisions, round, number, onRegraded }: {
+export function Pair({ run, row, skills, archived = false, delivery = false, revisions, round, number, repeatRecord, onRegraded }: {
   run: Run; row?: Comparison; skills?: Skill[]; archived?: boolean; delivery?: boolean; round?: number;
-  number?: number;
+  number?: number; repeatRecord?: boolean;
   onRegraded?: (report: ManualRegrade) => void;
   revisions?: { before: string; after: string; beforeSkills?: Skill[] };
 }) {
   const { t } = useI18n();
   const report = round ? run.rounds?.[round - 1] : run;
-  const released = reviewComplete(run.stage, report?.acceptance);
-  if (row?.kind === 'validation' && !released) return null;
+  const released = reviewComplete(run.stage, run.acceptance) && reviewComplete(run.stage, report?.acceptance);
+  if (row?.sealed || (row?.kind === 'validation' && !released)) return null;
   const ablation = row?.kind === 'ablation' || Boolean(run.omitSkill || run.variant);
   const prompt = row ? row.check.prompt : run.trial;
   const files = row ? row.check.fileTask : run.fileTask;
+  const hasInputs = files && Object.keys(files.inputs).length > 0;
   // A legacy file check stores the delivery description in check.expected.
   // Only a text criterion gives an exact reference for the written reply.
   const fileOnly = row && files && row.check.match === 'exact' &&
@@ -219,9 +277,19 @@ export function Pair({ run, row, skills, archived = false, delivery = false, rev
     ? t('Baseline', '对照版') + ' #' + run.baselineId.slice(0, 7) : t('Before customization', '定制前');
   const candidateOnly = !original && (delivery || !revisions && row?.candidateOnly);
   const originalOnly = !candidateOnly && !revisions && !candidate && (archived && !!original || !archived && checkingOriginal(run));
-  const repeats = row?.repetitions?.filter(sample => sample.kind === row.kind);
-  const failedRepeats = repeats?.filter(sample => (!sample.review || sample.review.status === 'accept') &&
-    (sample.candidate || sample.original) && score(sample, sample.candidate ? sample.candidateVerdict : sample.originalVerdict) === 'fail').length;
+  // A repeat can be withdrawn or conflict with another grade. Only the
+  // service has the full grading contract and all execution receipts.
+  const progress = number && row && report?.comparisons?.[number - 1] === row ?
+    (row.kind === 'validation' ? report.acceptance?.casePlan : row.kind === 'development' && !round ? run.trialPlan : undefined)
+      ?.progress : undefined;
+  const readings = progress?.readings?.filter(item => item.comparison === number) ??
+    (progress?.observedRepeats === 0 ? [] : undefined);
+  const repeats = row?.repetitions?.flatMap((sample, index) => sample.kind === row.kind ?
+    [{ sample, number: index + 1, reading: readings && (readings.find(item => item.repeat === index + 1) ?? null) }] : []);
+  const failedRepeats = readings?.filter(item => item.status === 'fail').length ??
+    repeats?.filter(({ sample }) => (!sample.review || sample.review.status === 'accept') &&
+      (sample.candidate || sample.original) && score(sample, sample.candidate ? sample.candidateVerdict : sample.originalVerdict) === 'fail').length;
+  const uncertainRepeats = readings?.filter(item => item.status === 'uncertain').length;
   const after = delivery ? t('Reinstalled version', '重装后') : run.variant ? t('After adjustment', '调整后') : ablation
     ? t('Without', '移除') + ' ' + (run.omitSkill || t('one component', '一个组件'))
       + (run.pruneUnusedTools ? t(' and unused tools or services', ' 及不再被引用的工具或服务') : '')
@@ -275,7 +343,10 @@ export function Pair({ run, row, skills, archived = false, delivery = false, rev
         <div className="max-h-44 overflow-auto text-sm/6 whitespace-pre-wrap" id={archived ? undefined : 'customization-expected-result'}>{expected}</div>
       </div>}
     </div>
-    {files && <div className={Object.keys(files.inputs).length ? 'customization-file-columns' : undefined}>
+    {files?.environment && <p className="text-xs text-muted">
+      {t('Task environment', '任务环境')} <code className="break-all">{files.environment}</code>
+    </p>}
+    {files && (hasInputs || !!Object.keys(files.outputs).length) && <div className={hasInputs ? 'customization-file-columns' : undefined}>
       <FileContents files={files.inputs} encodings={files.encodings} label={t('Input files', '输入文件')} />
       <FileContents files={files.outputs} encodings={files.encodings} evaluators={files.evaluators} label={t('Expected output files', '预期交付文件')} />
     </div>}
@@ -309,8 +380,12 @@ export function Pair({ run, row, skills, archived = false, delivery = false, rev
             <ExecutionDetails entry={entry} inline />
             {!answer && entry.reason && <p className="text-warn">{entry.reason}</p>}
           </div>}
+          {answer && files?.environment && answer.environment?.id !== files.environment && <p className="mb-2 text-xs text-warn">
+            {answer.environment ? t('The report names a different environment.', '报告中的环境与本题环境不同。')
+              : t('No environment report recorded.', '未记录环境实测报告。')}
+          </p>}
           {answer ? <AnswerBody id={archived ? undefined : index ? 'customization-candidate' : 'customization-original'}
-            answer={answer} expected={expected} original={!index}
+            answer={answer} expected={expected} original={!index} repeatRecord={repeatRecord}
             verdict={verdict} reassessed={released && (row?.grading || row?.reassessment) ? row : undefined}
             skills={index ? skills : revisions?.beforeSkills} />
             : <p className="py-6 text-center text-sm text-muted" role="status">
@@ -324,12 +399,13 @@ export function Pair({ run, row, skills, archived = false, delivery = false, rev
         </article>;
       })}
     </div>
-    {!!repeats?.length && <details className="customization-goal-details min-w-0 text-sm">
-      <summary className="text-accent-ink">{t('Same-input repeats', '同一输入的额外复测')} {repeats.length}
+    {!!repeats?.length && <details className="customization-goal-details min-w-0 text-sm" open={!!failedRepeats || !!uncertainRepeats}>
+      <summary className="text-accent-ink">{t('Same-input repeats', '同题复答')} {readings?.length ?? repeats.length}
         {!!failedRepeats && <span className="ms-3 text-bad">{t('Failed', '未通过')} {failedRepeats}</span>}
+        {!!uncertainRepeats && <span className="ms-3 text-warn">{t('Unverified', '未核实')} {uncertainRepeats}</span>}
       </summary>
-      <p className="my-2 text-xs text-muted">{t('All runs of this input count as one case.', '同一输入的多次答题合计为一个用例。')}</p>
-      {repeats.map((repeat, index) => <RepeatResult key={index} run={run} row={repeat} skills={skills} round={round} number={index + 1} />)}
+      {repeats.map(({ sample, number, reading }) => <RepeatResult key={number} run={run} row={sample}
+        skills={skills} round={round} number={number} reading={reading} />)}
     </details>}
     {released && row && number && onRegraded &&
       <RegradeCase run={run} row={row} labels={labels} number={number} onRegraded={onRegraded} />}
@@ -349,7 +425,8 @@ export function RevisionCases({ run, rows, skills }: { run: Run; rows: Compariso
 function SavedCases({ run, rows, skills, round }: { run: Run; rows: Comparison[]; skills?: Skill[]; round?: number }) {
   const { t } = useI18n();
   const report = round ? run.rounds?.[round - 1] : run;
-  return <>{visibleCases(run.stage, rows, report?.acceptance).map(({ row, number }) => <details key={number}
+  const review = reviewComplete(run.stage, run.acceptance) ? report?.acceptance : run.acceptance;
+  return <>{visibleCases(run.stage, rows, review).map(({ row, number }) => <details key={number}
       id={round ? caseId(number, round) : undefined} className="customization-revision-case">
       <summary>
         <span>{round && number + '. '}{caseGroupLabel(caseGroup(row, number, run.policy, report?.coverage), t)}</span>
@@ -376,7 +453,8 @@ export function ReviewRounds({ run, standalone = false }: { run: Run; standalone
           <span>{candidate === 0 ? t('Baseline', '对照版本') : t(`Revision ${candidate}`, `候选第 ${candidate} 版`)}</span>
           <time className="text-xs text-muted">{time.format(at)}</time>
         </div>
-        {reviewComplete(run.stage, acceptance) && feedback && <p className="whitespace-pre-wrap text-muted">{feedback}</p>}
+        {reviewComplete(run.stage, run.acceptance) && reviewComplete(run.stage, acceptance) && feedback &&
+          <p className="whitespace-pre-wrap text-muted">{feedback}</p>}
         {acceptance && <CustomizationAcceptance run={run} space={acceptance} round={index + 1} />}
         <SavedCases run={run} rows={comparisons} round={index + 1} skills={run.attempts?.[candidate - 1]?.skills} />
       </li>)}
@@ -385,7 +463,8 @@ export function ReviewRounds({ run, standalone = false }: { run: Run; standalone
 }
 
 function deliveryFailed(run: Run, attempt: DeliveryAttempt) {
-  return (attempt.report && deliveryBlocked(attempt.report)) || attempt.install === 'fail' || attempt.smoke === 'fail' || attempt.remove === 'fail' ||
+  return attempt.status === 'failed' || (attempt.report && deliveryBlocked(attempt.report)) ||
+    attempt.install === 'fail' || attempt.smoke === 'fail' || attempt.remove === 'fail' ||
     visibleCases(run.stage, attempt.trials, run.acceptance).some(({ row }) => score(row, row.candidateVerdict) === 'fail');
 }
 
@@ -404,6 +483,8 @@ function DeliveryRecord({ run, attempt, previous }: { run: Run; attempt: Deliver
   const digests = [[t('Archive', '压缩包'), attempt.report?.archiveSha256 ? undefined : archiveSha256], [t('Package contents', '交付内容'), packageSha256],
     [t('Environment', '运行环境'), environmentSha256]].filter(([, value]) => value);
   return <>
+    {attempt.error && (previous || (run.error && run.error !== attempt.error)) &&
+      <p className="mt-1 whitespace-pre-wrap text-bad">{attempt.error}</p>}
     {attempt.report && <DeliveryEvidence report={attempt.report} />}
     <div className="mt-3 flex flex-wrap items-center gap-3">
       {!attempt.report && (['install', 'smoke', 'remove'] as const).map(name => {
@@ -483,7 +564,8 @@ export function DeliveryChecks({ run, standalone = false }: { run: Run; standalo
       const failed = deliveryFailed(run, attempt);
       return <details className="mt-3 border-t border-line pt-2" key={index} data-delivery-attempt={index + 1}>
         <summary>{t('Earlier attempt', '历史检查')} #{index + 1}
-          {failed && <span className="ms-2 text-bad">{t('Failed', '未通过')}</span>}
+          {attempt.status ? <span className="ms-2"><DeliveryStatus status={attempt.status} /></span>
+            : failed && <span className="ms-2 text-bad">{t('Failed', '未通过')}</span>}
         </summary>
         <DeliveryRecord run={run} attempt={attempt} previous />
       </details>;

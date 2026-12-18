@@ -1,7 +1,7 @@
 import type { Attempt, Comparison, Run } from '../../../../../customization/contract';
 import { comparisonOutcome, metricPairs, type ContrastReport } from '../../../../../customization/src/contrast-contract.ts';
 import { invalidFor, score } from '../../../../../customization/src/assessment-score.ts';
-import { reviewComplete } from './caseLinks.ts';
+import { reviewComplete, unsealedCase } from './caseLinks.ts';
 
 export type Contrast = NonNullable<Run['contrasts']>[number];
 export const outcomes = ['gain', 'loss', 'bothPass', 'bothFail', 'unresolved'] as const;
@@ -39,7 +39,7 @@ export function contrastCases(run: Run, { candidate, report }: Contrast): Contra
   const trials = report.control ? current.filter(row => row.kind === 'development') : current;
   return report.checks.flatMap<ContrastCase>(item => {
     const index = item.example - 1;
-    const trial = trials[index];
+    const trial = unsealedCase(trials, item.example);
     if (!trial || !released && trial.kind === 'validation') return [];
     if (!report.control) return [{ ...item, comparison: trial }];
 

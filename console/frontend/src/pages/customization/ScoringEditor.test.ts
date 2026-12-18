@@ -6,6 +6,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { runnerImport } from 'vite';
 import { initialInput, type Draft } from './customizationInput.ts';
 import { scoringTemplates } from './scoringInput.ts';
+import { browserExample } from './taskService.fixture.ts';
+import type { TaskEnvironmentInfo } from '../../../../../customization/contract';
 
 const config = {
   plugins: [{
@@ -26,9 +28,9 @@ const { module: { CaseFields } } = await runnerImport<typeof import('./Customiza
 const { module: { regrade, checkRegrade } } = await runnerImport<typeof import('./RegradeCase')>(
   fileURLToPath(new URL('./RegradeCase.tsx', import.meta.url)), config);
 
-function fields(draft: Draft, validationIndex?: number) {
+function fields(draft: Draft, validationIndex?: number, environments?: TaskEnvironmentInfo[]) {
   return renderToStaticMarkup(createElement(CaseFields, {
-    draft, validationIndex, update() {}, busy: false, onReading() {},
+    draft, validationIndex, environments, update() {}, busy: false, onReading() {},
   }));
 }
 
@@ -40,6 +42,72 @@ test('advanced plans are collapsed by default with an editable JSON template and
   const link = html.match(/data:application\/json;charset=utf-8,([^"]+)/)?.[1];
   assert.ok(link);
   assert.deepEqual(JSON.parse(decodeURIComponent(link)), scoringTemplates.text);
+});
+
+test('a case chooses one configured environment and shows its components without an empty file editor', () => {
+  const draft = initialInput({});
+  const environments = [{
+    id: 'repo', title: 'Code review', description: 'Check <source> files',
+    components: [{ id: 'tree', type: 'repository' }, { id: 'check', type: 'verifier' }],
+  }];
+  assert.doesNotMatch(fields(draft), /customization-trial-environment/);
+  draft.checks.push({
+    key: 0, prompt: 'Private trial', expected: '', exact: false, scoring: '', reuseScoring: false,
+    files: { environment: 'repo', inputs: [], outputs: [] },
+  });
+  const trial = fields(draft, undefined, environments);
+  assert.match(trial, /customization-trial-environment/);
+  assert.doesNotMatch(trial, /Check &lt;source&gt;|verifier/);
+  const html = fields(draft, 0, environments);
+  assert.match(html, /customization-validation-prompt-environment[^]*?value="repo" selected/);
+  assert.match(html, /Check &lt;source&gt; files[^]*?tree[^]*?repository[^]*?check[^]*?verifier/);
+  assert.doesNotMatch(html, /data-files="inputs"|id="customization-validation-expected"[^>]*required/);
+  assert.match(fields(draft, 0, []), /value="repo"[^]*?no longer available/);
+});
+
+test('the service editor starts collapsed and scopes named operation fields to their own case', () => {
+  const draft = initialInput({});
+  draft.checks.push({
+    key: 0, prompt: 'Private trial', expected: '', exact: false, scoring: '', reuseScoring: false,
+    files: { inputs: [], outputs: [], service: { initial: 'draft', routes: [
+      { method: 'PATCH', path: '/doc', response: 'private <response>', from: 'draft', to: 'ready', expect: 'required' },
+    ] } },
+  });
+  const trial = fields(draft);
+  assert.match(trial, /Local service/);
+  assert.match(trial, /customization-trial-service-add/);
+  assert.doesNotMatch(trial, /customization-trial-service-example/);
+  assert.doesNotMatch(trial, /private &lt;response|\/doc|customization-trial-service-0-path|<details[^>]*\bopen=/);
+  const html = fields(draft, 0);
+  const id = 'customization-validation-prompt-service';
+  assert.match(html, /id="customization-validation-prompt-service"[^>]*open=/);
+  for (const suffix of ['initial', '0-method', '0-path', '0-response', '0-from', '0-to', '0-expect', 'add', 'remove'])
+    assert.ok(html.includes('id="' + id + '-' + suffix + '"'), suffix);
+  assert.match(html, /PATCH[^]*?value="\/doc"[^]*?private &lt;response&gt;[^]*?value="draft"[^]*?value="ready"/);
+  assert.doesNotMatch(html, /id="customization-validation-expected"[^>]*required|data-files="inputs"/);
+  draft.checks[0].files!.service!.routes[0].path = '/bad?query';
+  assert.match(fields(draft, 0), /role="alert"[^]*?Use a path/);
+});
+
+test('browser page fields render only in the selected case and preserve the public service editor', () => {
+  const draft = initialInput({});
+  const { trial, files } = browserExample(en => en);
+  draft.checks.push({ key: 0, prompt: trial, files, expected: '', exact: false, scoring: '', reuseScoring: false });
+  const trialHtml = fields(draft);
+  assert.match(trialHtml, /customization-trial-service-browser/);
+  assert.doesNotMatch(trialHtml, /Try a draft review example/);
+  assert.doesNotMatch(trialHtml, /Supplier quotes|View offer|quote\.csv/);
+  const html = fields(draft, 0);
+  const id = 'customization-validation-prompt-service';
+  for (const suffix of ['browser', 'title', 'intro', '0-label', '1-label', '2-label']) {
+    assert.ok(html.includes('id="' + id + '-' + suffix + '"'), suffix);
+  }
+  assert.match(html, /Browser page[^]*?Supplier quotes[^]*?Choose a supplier[^]*?View offer A[^]*?Place order/);
+  const preview = () => fields(draft, 0).split('id="' + id + '-preview"')[1].split('</details>')[0];
+  assert.match(preview(), /View offer A[^]*?View offer B[^]*?Place order/);
+  files.service.initial = 'ordered';
+  assert.doesNotMatch(preview(), /Place order/);
+  assert.doesNotMatch(html, /model sees methods and paths|id="customization-validation-expected"[^>]*required/);
 });
 
 test('a private plan replaces exact matching and standalone expectations only for the selected case', () => {

@@ -2,7 +2,7 @@ import type { Run } from '../../../../../customization/contract';
 import { useI18n } from '../../core/preferences';
 import { Evidence } from './CustomizationAcceptance';
 import { SourceLink } from './CustomizationFindings';
-import { reviewComplete } from './caseLinks';
+import { reviewComplete, unsealedCase } from './caseLinks';
 import { runHref } from './service';
 import type { ProcessItem, ProcessTab } from './processView';
 import type { ProcessLabels } from './processLabels';
@@ -68,15 +68,16 @@ export function ProcessDetails({ item, items, labels, time, onSelect, onOpen, on
   const children = items.filter(x => x.parent === item.id);
   const version = candidate ? run.attempts?.[candidate - 1] : undefined;
   const archived = item.round ? run.rounds?.[item.round - 1] : undefined;
-  const record = caseNo ? (archived ?? run).comparisons?.[caseNo - 1] : undefined;
+  const record = unsealedCase((archived ?? run).comparisons, caseNo);
   const space = (archived ?? run).acceptance;
-  const visible = record && (record.kind !== 'validation' || reviewComplete(run.stage, space));
+  const released = reviewComplete(run.stage, run.acceptance) && reviewComplete(run.stage, space);
+  const visible = record && (record.kind !== 'validation' || released);
   const sameVersion = item.role === 'original' || !candidate || (archived?.candidate ?? run.selectedAttempt ?? 0) === candidate;
   const reason = step?.detail;
   const action = item.events[0]?.trace;
   const delivery = item.work === 'delivery' || action?.stage === 'packaging';
   const firstByte = item.events.find(e => e.trace?.state === 'receiving')?.trace?.durationMs;
-  const proofs = reviewComplete(run.stage) && space?.status === 'completed'
+  const proofs = released && space?.status === 'completed'
     ? space.proofs.filter(proof => proof.operationId === item.id) : [];
   const review = step?.reviewId == null ? undefined : run.implementationReviews?.find(row => row.id === step.reviewId);
   const finding = step?.findingId ? run.findings?.find(row => row.id === step.findingId) : undefined;

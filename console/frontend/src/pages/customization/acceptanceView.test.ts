@@ -17,6 +17,7 @@ test('requirements, conditions and evidence keep separate counts, including a pa
     { ...common, id: '4', status: 'error', requirement: 'Run offline' },
     { ...common, id: '5', status: 'unverified', requirement: 'Run offline' },
     { ...common, id: '6', status: 'clarify', requirement: 'Run offline' },
+    { ...common, id: '7', status: 'not_applicable', requirement: 'Run offline', kind: 'artifact', artifactScope: 'new' },
   ];
   const proof: AcceptanceProof = {
     id: 'example', at: 1, kind: 'comparison', status: 'pass', summary: 'Example', comparison: 2, conditionIds: ['1', '2'],
@@ -26,7 +27,7 @@ test('requirements, conditions and evidence keep separate counts, including a pa
       proof, { ...proof, id: '1', conditionIds: [] }, { ...proof, id: 'additional', conditionIds: ['2'] },
     ],
   });
-  assert.deepEqual(counts, { passed: 1, failed: 1, unresolved: 4 });
+  assert.deepEqual(counts, { applicable: 6, excluded: 1, passed: 1, failed: 1, unresolved: 4 });
   assert.deepEqual([...requirements.keys()], ['Keep all records', 'Run offline']);
   assert.deepEqual(requirements.get(common.requirement)?.map(row => row.proofs.map(p => p.id)),
     [['example'], ['example', 'additional'], []]);

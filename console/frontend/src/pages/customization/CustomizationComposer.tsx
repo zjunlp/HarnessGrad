@@ -107,7 +107,8 @@ export default function CustomizationComposer(props: ComposerProps) {
   const contrast = componentRequest(edit, draft.pruneUnusedTools);
   const allowChecks = !contrast && draft.policy !== 'trial';
   const withCheck = allowChecks && draft.checks.length > 0;
-  const issue = !contrast && checkIssue(draft);
+  const environments = status.data && (status.data.environments ?? []);
+  const issue = !contrast && checkIssue(draft, status.data?.browser, environments);
   const review = clarify && needsCriteriaReview(parent);
   const inherited = !contrast && parent ? inheritedExpectations(original, draft, review) : [];
   const history = useResource<RunSummary[]>(runsPath, { enabled: !!parent && !contrast });
@@ -119,7 +120,6 @@ export default function CustomizationComposer(props: ComposerProps) {
   const [pending, setPending] = useState(false);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState('');
-  const goalField = useRef<HTMLTextAreaElement>(null);
   const request = useRef<AbortController | null>(null);
   const leaving = useRef(false);
   const config = status.data;
@@ -164,9 +164,13 @@ export default function CustomizationComposer(props: ComposerProps) {
         specified: t('Add a private check or a trial with an expected result.', '请添加验收题，或填写试用输入和预期结果。'),
         repair: t('Enter the task that previously failed.', '请在试用输入中填写需要修复的任务。'),
         incomplete: t('Fill in the private input and expected result.', '请填写验收题的输入和预期结果。'),
-        duplicate: t('A check repeats a trial or another check. Change the prompt or input files. Changing only the expected result still repeats the input.',
-          '验收题与试用题或另一条验收题输入相同。请更换题面或输入文件，只改预期结果仍是同一输入。'),
-        trial: t('Describe the file task.', '请在试用输入中说明要完成的文件任务。'),
+        duplicate: t('This input is repeated. Change the prompt, environment, input files or service behavior. Changing only the expected result still repeats the input.',
+          '题目输入重复。请更换题面、任务环境、输入文件或服务行为，只改验收要求仍是同一输入。'),
+        environment: t('A saved task environment is unavailable. Choose another environment or clear the selection.',
+          '原任务环境不可用，请更换环境或取消选择。'),
+        trial: t('Describe the task in the test input.', '请在试用输入中说明要完成的任务。'),
+        service: t('Check the local service settings for each input.', '请核对各题的本地服务设置。'),
+        browser: [t('Chromium is unavailable.', '当前环境无法使用 Chromium。'), config?.browser?.reason].filter(Boolean).join(' '),
         scoringTrial: t('Add a test input for the custom scoring plan.', '请为自定义评分填写试用输入。'),
         scoring: t('Check the custom scoring plan for each input.', '请核对各题的自定义评分方法。'),
         output: t('Add an input file or a deliverable.', '请添加输入文件或交付文件。'),
@@ -246,14 +250,7 @@ export default function CustomizationComposer(props: ComposerProps) {
     }
   }
 
-  function fillExample() {
-    if (!config?.example) return;
-    update({ goal: config.example.goal, trial: config.example.trial });
-    setWithTrial(true);
-    goalField.current?.focus();
-  }
-
-  const fields = { draft, update, busy, onReading: setReading };
+  const fields = { draft, update, busy, environments, onReading: setReading };
   const dialog = useDialog(Boolean(parent));
   const form = <form autoComplete="off" aria-busy={busy} onSubmit={start} onKeyDown={event => {
     if (event.key !== 'Enter' || (!event.metaKey && !event.ctrlKey) || event.altKey || event.shiftKey ||
@@ -265,7 +262,7 @@ export default function CustomizationComposer(props: ComposerProps) {
       {!reuseSkill && <label className="grid min-w-0 gap-1.5">
         <span className={parent ? 'field__label' : 'sr-only'}>{t('Customization goal', '定制需求')}</span>
         <textarea id="customization-goal" className={parent ? 'textarea text-sm' : 'customization-goal'} rows={clarify ? 2 : 4}
-          ref={goalField} autoFocus={Boolean(parent && !clarify)} required readOnly={busy} value={draft.goal}
+          autoFocus={Boolean(parent && !clarify)} required readOnly={busy} value={draft.goal}
           placeholder={t(`Describe the task, the rules ${label} should follow and the result you want.`,
             `写下你希望 ${label} 做的事、要遵守的规则和期望的输出格式…`)}
           onChange={event => update({ goal: event.currentTarget.value })} />
@@ -345,9 +342,10 @@ export default function CustomizationComposer(props: ComposerProps) {
         <p className="font-medium">{t('The requirements or input changed. Check the previous expectations below.',
           '需求或输入已改变，请核对以下沿用的预期。')}</p>
         <ul className="grid gap-1 [overflow-wrap:anywhere]">
-          {inherited.map(({ check, text, paths, scoring }) => <li key={check ?? 0}>
+          {inherited.map(({ check, text, paths, scoring, service }) => <li key={check ?? 0}>
             <strong className="me-2">{check ? t('Private check ', '验收题 ') + check : t('Test input', '试用输入')}</strong>
-            {[text && t('Expected text', '预期正文'), ...paths, scoring && t('Scoring plan', '评分方法')].filter(Boolean).join(t(', ', '、'))}
+            {[text && t('Expected text', '预期正文'), ...paths, service && t('Service checks', '服务调用要求'),
+              scoring && t('Scoring plan', '评分方法')].filter(Boolean).join(t(', ', '、'))}
           </li>)}
         </ul>
         <label className="flex items-center gap-2">
@@ -432,15 +430,6 @@ export default function CustomizationComposer(props: ComposerProps) {
       </div>
     </div>
     <div className="mt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-muted [overflow-wrap:anywhere]">
-      {!parent && !draft.goal && !draft.trial && !draft.expected && !draft.reference && !draft.files && !withCheck && config?.example &&
-        <button type="button" id="customization-example" className="btn btn--ghost btn--sm rounded-full text-accent-ink"
-          disabled={busy} onClick={fillExample}>
-          <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none"
-            stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M8 13c-1.4-1.2-3-1.5-6-1.5V3c3 0 4.6.3 6 1.5C9.4 3.3 11 3 14 3v8.5c-3 0-4.6.3-6 1.5ZM8 4.5V13" />
-          </svg>
-          {t('Try an example', '填入示例')}
-        </button>}
       {config && <Models config={config} />}
       {config?.timeoutMs != null && <span>
         {t(`Time limit per start or resume: ${config.timeoutMs / 1000}s`, `每次启动或继续运行限时 ${config.timeoutMs / 1000} 秒`)}

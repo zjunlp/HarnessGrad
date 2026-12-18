@@ -40,6 +40,19 @@ test('fulfillment, overlapping task counts and component use are independent of 
   assert.doesNotMatch(html, /4 tasks|Recommended|Reinstall verified/);
 });
 
+test('fulfillment of each version and missing evidence are distinct from gains', () => {
+  const a: Assessment = { ...assessment, baseline: 'unverified', fulfillment: 'met', comparison: 'notCompared',
+    gains: 0, losses: 0, contribution: 'notCompared', gaps: ['Missing baseline', 'No paired task', 'Missing baseline'] };
+  const html = render({ selectedAttempt: 2, decision: 'no_selection', assessment: a });
+  assert.match(html, /Starting version[^]*?Unverified[^]*?Revision 2[^]*?Met[^]*?Not compared/);
+  assert.match(html, /Evidence gaps[^]*?Missing baseline[^]*?Other gaps 1[^]*?No paired task/);
+  assert.equal(html.match(/Missing baseline/g)?.length, 1);
+  assert.doesNotMatch(html, /Gains observed|No change in results|Tasks with losses/);
+  const only = render({ baselineId: 'earlier', stage: 'unchanged', assessment: a });
+  assert.match(only, /Baseline[^]*?Met/);
+  assert.doesNotMatch(only, /Candidate|Unverified|Comparison/);
+});
+
 test('only recorded assessments are reported and original-only runs show fulfillment alone', () => {
   assert.equal(render({ decision: 'recommend', restored: true }), '');
   const original: Assessment = {
@@ -79,6 +92,24 @@ test('the aggregate assessment remains private while the run or its acceptance r
   };
   assert.equal(render({ assessment, acceptance }), '');
   assert.match(render({ assessment, acceptance: { ...acceptance, status: 'completed' } }), /Run assessment/);
+});
+
+test('paired first-answer means distinguish observations, locked objectives and missing trade-off evidence', () => {
+  const measured: Assessment = { ...assessment, efficiency: [
+    { metric: 'durationMs', role: 'objective', scope: 'initial', target: '10%', status: 'met', pairs: 2, missing: 0,
+      before: 240, after: 180, delta: -60 },
+    { metric: 'requests', role: 'observation', scope: 'initial', status: 'observed', pairs: 1, missing: 1,
+      before: 2, after: 2.5, delta: 0.5 },
+  ] };
+  const html = render({ assessment: measured });
+  assert.match(html, /Paired first answers[^]*?Duration \(ms\)[^]*?240 → 180 \(-60\)[^]*?Objective · Reduce by at least 10%[^]*?Met/);
+  assert.match(html, /Initial validation pairs 2[^]*?Model requests[^]*?2 → 2.5 \(\+0.5\)[^]*?Observation only[^]*?Missing pairs 1/);
+  const unknown = render({ assessment: { ...assessment, efficiency: [
+    { metric: 'requests', scope: 'initial', role: 'tradeoff', target: '1', status: 'unverified', pairs: 0, missing: 3 },
+  ] } });
+  assert.match(unknown, /Trade-off · Increase by at most 1[^]*?Unverified[^]*?Initial validation pairs 0[^]*?Missing pairs 3/);
+  assert.doesNotMatch(unknown, /0 → 0|NaN|undefined/);
+  assert.equal(render({ stage: 'paused', assessment: measured }), '');
 });
 
 function history(patch: Partial<Run>) {

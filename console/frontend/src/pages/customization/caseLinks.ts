@@ -6,9 +6,15 @@ export function reviewComplete(stage: Stage, space?: Run['acceptance']) {
 }
 
 export function visibleCases(stage: Stage, rows: Comparison[] = [], space?: Run['acceptance']) {
-  // Check numbers refer to the original list, including any withheld rows.
+  // Check numbers refer to the original list. An answer that remains sealed
+  // has no visible case even when the rest of the review has been released.
   return rows.flatMap((row, index) =>
-    row.kind === 'validation' && !reviewComplete(stage, space) ? [] : [{ row, number: index + 1 }]);
+    row.sealed || (row.kind === 'validation' && !reviewComplete(stage, space)) ? [] : [{ row, number: index + 1 }]);
+}
+
+export function unsealedCase(rows: Comparison[] | undefined, number?: number) {
+  const row = number ? rows?.[number - 1] : undefined;
+  return row?.sealed ? undefined : row;
 }
 
 export function caseId(number: number, round?: number) {

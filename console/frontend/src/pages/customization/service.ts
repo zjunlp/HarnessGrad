@@ -40,7 +40,7 @@ export function stageLabel(stage: Stage, t: (en: string, zh: string) => string) 
     validating: t('Checking additional cases', '正在验证新用例'),
     packaging: t('Checking the package', '正在检查交付包'),
     waiting: t('Needs your input', '等待你补充信息'),
-    unchanged: t('Starting version retained', '保留起始版本'),
+    unchanged: t('Starting version assessed', '起始版评测结束'),
     ready: t('Complete', '已完成'),
     failed: t('Failed', '运行失败'),
     cancelled: t('Cancelled', '已取消'),

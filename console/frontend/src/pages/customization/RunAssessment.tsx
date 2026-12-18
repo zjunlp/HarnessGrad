@@ -1,11 +1,58 @@
 import { useI18n } from '../../core/preferences';
 import type { Run } from '../../../../../customization/contract';
+import type { Assessment, EfficiencyComparison, Selection } from '../../../../../customization/src/decision-contract';
 import type { Execution } from '../../../../../customization/src/project-contract';
 import { reviewComplete } from './caseLinks';
 import { activityLabels } from './processLabels';
 import { runHref } from './service';
 import { ExecutionEvidence } from './ExecutionEvidence';
 import { visibleEntries } from './diagnosisView';
+
+export function selectionLabels(t: ReturnType<typeof useI18n>['t'], run: Run) {
+  return {
+    adopt: t('Adopt the candidate', '建议采用候选版'),
+    keep: run.baselineId ? t('Keep the baseline', '建议保留对照版') : t('Keep the original', '建议保留原版'),
+    alternatives: t('Both versions qualify', '两版均达标，可按偏好选择'),
+    no_selection: run.policy === 'trial' ? t('Trial only', '仅供试用') : t('No version recommended', '暂无推荐版本'),
+  } satisfies Record<Selection, string>;
+}
+
+// A package retry preserves the public assessment. Its private evidence and
+// the reviewer's proposal stay sealed until the entire run is complete.
+export function deliveryRetry(run: Run) {
+  return run.phase === 'packaging' && (run.stage === 'failed' || run.stage === 'paused') &&
+    (run.delivery?.status === 'failed' || run.delivery?.status === 'interrupted') &&
+    (!run.acceptance || run.acceptance.status === 'completed');
+}
+
+export function NextAction({ run }: { run: Run }) {
+  const { t } = useI18n();
+  const done = reviewComplete(run.stage, run.acceptance);
+  const next = done ? run.assessment?.next : run.nextAction;
+  if (!next || run.conversation?.nextRunId || run.stage === 'cancelled' ||
+    (next.action === 'deliver' && (done || deliveryRetry(run)))) return null;
+  const reason = ![run.question, run.conclusion, run.error].includes(next.reason) && next.reason;
+  if (next.action === 'finish') return reason ? <details className="text-xs text-muted" data-next-action="finish">
+    <summary>{t('Why the run ended', '结束原因')}</summary>
+    <p className="mt-1 whitespace-pre-wrap">{reason}</p>
+  </details> : null;
+  const actions = {
+    collect_evidence: t('Collect missing evidence', '补充验收依据'),
+    resolve_dispute: t('Resolve conflicting findings', '核对有争议的结果'),
+    improve: t('Revise the candidate', '改进候选版本'),
+    repair_execution: t('Resolve the execution issue', '处理执行故障'),
+    ask_user: run.decision === 'alternatives' ? t('Choose a version', '选择版本') : t('Confirm requirements', '确认需求'),
+    deliver: t('Verify the package', '核验交付包'),
+  };
+  const owners = { evaluator: t('Acceptance agent', '验收 Agent'), author: t('Customization agent', '定制 Agent'),
+    service: 'HarnessGrad', user: t('You', '你') };
+  return <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm" data-next-action={next.action}>
+    <span className="text-xs text-muted">{t('Next step', '下一步')}</span>
+    <strong className="font-medium">{actions[next.action]}</strong>
+    <span className="text-xs text-muted">{t('Responsible', '负责人')} {owners[next.owner]}</span>
+    {reason && <p className="flex-[1_1_22rem] whitespace-pre-wrap text-muted">{reason}</p>}
+  </div>;
+}
 
 export function changeLabels(t: ReturnType<typeof useI18n>['t']) {
   return {
@@ -14,14 +61,58 @@ export function changeLabels(t: ReturnType<typeof useI18n>['t']) {
   };
 }
 
-export function RunAssessment({ run }: { run: Run }) {
+function Efficiency({ rows }: { rows: EfficiencyComparison[] }) {
+  const { t, language } = useI18n();
+  const roles = { observation: t('Observation only', '仅作观察'), objective: t('Objective', '目标'), tradeoff: t('Trade-off', '取舍') };
+  const statuses = {
+    met: t('Met', '已达标'), unmet: t('Unmet', '未达标'), unverified: t('Unverified', '未核实'),
+  };
+  const format = (value: number, signed = false) => value.toLocaleString(language, {
+    maximumSignificantDigits: 6, signDisplay: signed ? 'exceptZero' : 'auto',
+  });
+  return <>
+    <dt className="text-xs text-muted">{t('Answer efficiency', '答题效率')}</dt>
+    <dd className="grid min-w-0 gap-1 text-xs text-muted tabular-nums">
+      <p>{t('Paired first answers · Baseline mean → Candidate mean · Lower is better',
+        '同题首答均值 · 起始版 → 候选版 · 越低越好')}</p>
+      {rows.map(({ metric, role, status, pairs, missing, before, after, delta, scope, target }) =>
+        <div key={metric} className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <strong className="font-medium text-ink">{metric === 'durationMs' ? t('Duration (ms)', '耗时（毫秒）') : t('Model requests', '模型请求次数')}</strong>
+          {pairs > 0 && before != null && after != null && <span className="text-ink">
+            {format(before)} → {format(after)}{delta != null && ' (' + format(delta, true) + ')'}
+          </span>}
+          <span>{roles[role]}{target && role !== 'observation' && (role === 'objective'
+            ? t(' · Reduce by at least ', ' · 至少减少 ') : t(' · Increase by at most ', ' · 最多增加 ')) + target}</span>
+          {status !== 'observed' && <strong className={
+            status === 'met' ? 'text-ok' : status === 'unmet' ? 'text-bad' : 'text-warn'}>{statuses[status]}</strong>}
+          <span>{scope === 'initial' ? t('Initial validation pairs', '初始验收计划配对') : t('All comparable pairs', '全部可比配对')} {pairs}</span>
+          {missing > 0 && <span className="text-warn">{t('Missing pairs', '缺少配对')} {missing}</span>}
+        </div>)}
+    </dd>
+  </>;
+}
+
+function Fulfillment({ status, title }: { status: Assessment['fulfillment']; title?: string }) {
   const { t } = useI18n();
-  if (!run.assessment || !reviewComplete(run.stage, run.acceptance)) return null;
-  const { fulfillment, comparison, contribution, scope, gains, losses, independentGains, requirements } = run.assessment;
-  const fulfilled = {
+  const labels = {
     met: t('Met', '已满足'), unmet: t('Unmet', '未满足'),
     unverified: t('Unverified', '未核实'), notAssessed: t('Not assessed', '未评估'),
-  }[fulfillment];
+  };
+  const tones = { met: 'text-ok', unmet: 'text-bad', unverified: 'text-warn', notAssessed: 'text-muted' };
+  return <span className="inline-flex items-baseline gap-2">
+    {title && <span>{title}</span>}
+    <strong className={'font-medium ' + tones[status]}>{labels[status]}</strong>
+  </span>;
+}
+
+export function RunAssessment({ run }: { run: Run }) {
+  const { t } = useI18n();
+  if (!run.assessment || (!reviewComplete(run.stage, run.acceptance) && !deliveryRetry(run))) return null;
+  const { fulfillment, baseline, comparison, contribution, scope, gains, losses, independentGains, requirements } = run.assessment;
+  const start = run.baselineId ? t('Baseline', '对照版') : t('Starting version', '起始版');
+  const selected = run.selectedAttempt ?? run.acceptance?.candidate;
+  const current = run.stage === 'unchanged' ? start : selected
+    ? t('Revision ' + selected, '候选第 ' + selected + ' 版') : t('Candidate', '候选版');
   const change = {
     gain: t('Gains observed', '有改善'), loss: t('Losses observed', '有退步'),
     mixed: t('Both gains and losses', '既有改善也有退步'), tie: t('No change in results', '结果持平'),
@@ -42,12 +133,18 @@ export function RunAssessment({ run }: { run: Run }) {
     unchanged: t('No component changes', '组件无改动'),
   }[scope];
   const compared = run.stage !== 'unchanged' && comparison !== 'notCompared';
+  const gaps = [...new Set(run.assessment.gaps?.filter(Boolean))];
   return <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-2 text-sm"
     aria-label={t('Run assessment', '运行评估')}>
     <dt className="text-xs text-muted">{t('Requirements', '需求满足情况')}</dt>
-    <dd className={'font-medium ' + ({ met: 'text-ok', unmet: 'text-bad', unverified: 'text-warn', notAssessed: 'text-muted' })[fulfillment]}>
-      {fulfilled}
+    <dd className="flex flex-wrap items-baseline gap-x-5 gap-y-1">
+      {baseline && run.stage !== 'unchanged' && <Fulfillment title={start} status={baseline} />}
+      <Fulfillment title={current} status={fulfillment} />
     </dd>
+    {!compared && baseline && run.stage !== 'unchanged' && <>
+      <dt className="text-xs text-muted">{t('Comparison', '版本对比')}</dt>
+      <dd>{change}</dd>
+    </>}
     {compared && <>
       {requirements && <>
         <dt className="text-xs text-muted">{t('Changes by requirement', '逐项要求对比')}</dt>
@@ -77,6 +174,17 @@ export function RunAssessment({ run }: { run: Run }) {
         <span>{usage}</span>
         {scopeLabel && !(scope === 'unchanged' && contribution === 'unchanged') &&
           <span className="text-xs text-muted">{scopeLabel}</span>}
+      </dd>
+    </>}
+    {!!run.assessment.efficiency?.length && <Efficiency rows={run.assessment.efficiency} />}
+    {!!gaps.length && <>
+      <dt className="text-xs text-muted">{t('Evidence gaps', '证据缺口')}</dt>
+      <dd className="min-w-0 text-warn">
+        <p className="whitespace-pre-wrap">{gaps[0]}</p>
+        {gaps.length > 1 && <details className="mt-1 text-xs">
+          <summary>{t('Other gaps', '其他缺口')} {gaps.length - 1}</summary>
+          <ul className="mt-1 grid list-disc gap-1 ps-5">{gaps.slice(1).map(item => <li key={item}>{item}</li>)}</ul>
+        </details>}
       </dd>
     </>}
   </dl>;

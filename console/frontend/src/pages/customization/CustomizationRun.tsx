@@ -7,7 +7,7 @@ import type { ManualRegrade, Run } from '../../../../../customization/contract';
 import { finished, problem, runHref, runsPath, stageLabel, type RunControl } from './service';
 import { canResume, needsCriteriaReview, runClock } from './customizationState';
 import { CustomizationCoverage } from './CustomizationCoverage';
-import { caseGroup } from './acceptanceView';
+import { caseGroup, conditionCounts, controlGap, needsReview } from './acceptanceView';
 import { trialScores } from './contrastView';
 import { Methods as ScoringMethods } from './ScoringDetails';
 import { ProtocolDetails } from './EvaluationDetails';
@@ -16,8 +16,8 @@ import { CustomizationAnalysis } from './CustomizationAnalysis';
 import { CustomizationFindings } from './CustomizationFindings';
 import { RunConversation, type SendMessage } from './RunConversation';
 import { AnswerProgress, CasePlans } from './CasePlans';
-import { ExecutionHistory, RunAssessment } from './RunAssessment';
-import { DeliverySummary, PackageOptions } from './DeliveryReport';
+import { deliveryRetry, ExecutionHistory, NextAction, RunAssessment, selectionLabels } from './RunAssessment';
+import { DeliveryStatus, DeliverySummary, PackageOptions } from './DeliveryReport';
 import { Diagnosis } from './Diagnosis';
 import DiscoverySource from './DiscoverySource';
 import { listingUrl, providerName } from './discovery';
@@ -76,18 +76,21 @@ function Elapsed({ run }: { run: Run }) {
 function Progress({ run, control, pending, controlError }: Pick<RunProps, 'run' | 'control' | 'pending' | 'controlError'>) {
   const { t } = useI18n();
   const active = !finished(run.stage);
+  const retry = deliveryRetry(run);
   return <>
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <div className="flex items-center gap-2" role="status" id="customization-stage" data-stage={run.stage}>
         <TimelineMarker tone={active ? 'live' : run.stage === 'failed' ? 'bad' : run.stage === 'waiting' || run.stage === 'paused' ? 'warn' : run.stage === 'cancelled' ? 'muted' : 'ok'} />
         <span className="text-sm font-semibold">
           {run.conversation?.nextRunId ? t('Continued in a new version', '已转入新版本')
-            : run.baselineId && run.stage === 'unchanged' ? t('Baseline retained', '保留对照版')
+            : retry ? <DeliveryStatus status={run.delivery?.status} />
+            : run.baselineId && run.stage === 'unchanged' ? t('Baseline assessed', '对照版评测结束')
             : run.baselineId && run.stage === 'baseline' ? t('Testing baseline', '正在试用对照版') : stageLabel(run.stage, t)}
         </span>
       </div>
       <Elapsed run={run} />
-      {run.stage === 'ready' && run.restored !== undefined && !run.delivery?.report && <span className="text-xs text-muted">
+      {run.stage === 'ready' && <DeliveryStatus status={run.delivery?.status} />}
+      {run.stage === 'ready' && run.restored !== undefined && !run.delivery?.status && !run.delivery?.report && <span className="text-xs text-muted">
         {run.restored ? t('Reinstall verified', '重装已核实') : t('Reinstall unverified', '重装未核实')}
       </span>}
       {active && <div className="ms-auto flex items-center gap-2">
@@ -102,10 +105,18 @@ function Progress({ run, control, pending, controlError }: Pick<RunProps, 'run' 
       </div>}
       {canResume(run) && !run.conversation?.nextRunId && <button type="button" className="btn btn--primary ms-auto" id="customization-resume"
         onClick={() => control('resume')} disabled={!!pending}>
-        {pending === 'resume' ? t('Resuming…', '正在继续…') : t('Resume from checkpoint', '从断点继续')}
+        {pending === 'resume' ? t('Resuming…', '正在继续…') : retry
+          ? t('Retry delivery', '重试交付') : t('Resume from checkpoint', '从断点继续')}
       </button>}
     </div>
-    {run.error && <p role="alert" className="error">{run.error}</p>}
+    <NextAction run={run} />
+    {(run.error || run.delivery?.error) && <p role="alert" className="error">{run.error || run.delivery?.error}</p>}
+    {!!run.delivery?.counterevidence?.length && <div className="flex flex-wrap gap-x-3 text-sm text-bad">
+      <strong className="font-medium">{t('A task failed after reinstall', '重装后业务复测未通过')}</strong>
+      {run.delivery.counterevidence.map(({ attempt, sample }) => <span key={attempt + '-' + sample}>
+        {t('Delivery attempt ' + attempt + ', sample ' + sample, '第 ' + attempt + ' 次交付，用例 ' + sample)}
+      </span>)}
+    </div>}
     {run.rejectedGrading && <ScoringMethods grading={run.rejectedGrading} />}
     {controlError && <p role="alert" className="error">{problem(controlError, t('Could not update this run.', '未能更改运行状态。'))}</p>}
   </>;
@@ -235,13 +246,14 @@ function Requirements({ run }: { run: Run }) {
 function Recommendation({ run }: { run: Run }) {
   const { t } = useI18n();
   const decision = run.decision && {
+    ...selectionLabels(t, run),
     recommend: t('Recommended for trial', '推荐试用'),
-    keep: run.baselineId ? t('Keep the baseline', '建议保留对照版') : t('Keep the original', '建议保留原版'),
     review: run.policy === 'trial' ? t('Trial only', '仅供试用') : t('Review before adopting', '采用前需复核'),
     clarify: t('Clarification needed', '需要你确认'),
   }[run.decision];
   if (!decision) return null;
-  return <h3 className={'text-base font-semibold ' + (run.decision === 'review' ? 'text-warn' : 'text-accent-ink')}>
+  const deferred = run.decision === 'review' || run.decision === 'no_selection';
+  return <h3 className={'text-base font-semibold ' + (deferred ? 'text-warn' : 'text-accent-ink')}>
     {run.decision !== 'clarify' && <span className="me-2 text-xs font-normal text-muted">{t('Recommendation', '采用建议')}</span>}
     {decision}
   </h3>;
@@ -250,12 +262,13 @@ function Recommendation({ run }: { run: Run }) {
 function Decision({ run }: { run: Run }) {
   const { t } = useI18n();
   const released = reviewComplete(run.stage, run.acceptance);
-  if (!run.question && (!released || (!run.decision && !run.conclusion && !run.limitations?.length))) return null;
+  const assessed = released || deliveryRetry(run);
+  if (!run.question && (!assessed || (!run.decision && !run.conclusion && !run.limitations?.length))) return null;
   return <section id="customization-decision" className="grid gap-2 border-t border-line pt-3">
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
       {run.conversation?.nextRunId && run.question
         ? <span className="text-xs text-muted">{t('Previous question', '当时的问题')}</span>
-        : (released || run.decision === 'clarify') && <Recommendation run={run} />}
+        : (assessed || run.decision === 'clarify') && <Recommendation run={run} />}
       {(run.question || run.conclusion) && <p className="flex-[1_1_20rem] text-sm/6 whitespace-pre-wrap">
         {run.question || run.conclusion}
       </p>}
@@ -298,7 +311,7 @@ function CaseSummary({ run, onCase }: Pick<Inspect, 'run' | 'onCase'>) {
   return <table className="w-full table-fixed text-start text-sm" aria-label={t('Case results by source', '按来源统计用例结果')}>
     <thead className="text-xs text-muted">
       <tr>
-        <th className="pb-1 text-start" scope="col">{t('Cases', '用例')}</th>
+        <th className="pb-1 text-start" scope="col">{t('Cases · first answers', '用例 · 首答')}</th>
         <th className="pb-1 text-start" scope="col">{t('Starting version', '起始版')}</th>
         {candidate && <th className="pb-1 text-start" scope="col">{t('Candidate', '候选版')}</th>}
       </tr>
@@ -324,29 +337,30 @@ function CaseSummary({ run, onCase }: Pick<Inspect, 'run' | 'onCase'>) {
 function Overview({ run, onCase, onTab, onOpen }: Inspect) {
   const { t } = useI18n();
   const complete = reviewComplete(run.stage, run.acceptance);
-  const conditions = complete && run.acceptance?.status === 'completed' ? run.acceptance.conditions : undefined;
-  const concerns = conditions?.filter(c => c.status !== 'passed');
-  const gaps = conditions?.filter(c => c.contrasts?.some(item => item.status !== 'verified'));
-  const failed = concerns?.filter(c => c.status === 'failed').length ?? 0;
-  const count = conditions?.length ?? run.acceptance?.progress?.conditions;
+  const acceptance = complete ? run.acceptance : undefined;
+  const conditions = acceptance?.conditions;
+  const concerns = acceptance && conditions?.filter(c => needsReview(acceptance, c));
+  const gaps = acceptance?.conditions.filter(c => controlGap(acceptance, c));
+  const counts = conditions?.length ? conditionCounts(conditions) : undefined;
   const explanation = run.steps?.find(item => item.understanding)?.understanding;
   return <section className="card grid min-w-0 gap-4 text-sm">
-    {!run.question && <Decision run={run} />}
     <RunAssessment run={run} />
     <div className="hg-run-metrics">
       <button type="button" onClick={() => onTab('versions')}>
         {t('Revisions', '候选版本')}<b>{run.attempts?.length ?? 0}</b>
       </button>
       <button type="button" onClick={() => onTab('acceptance')}>
-        {conditions?.length ? t('Conditions passed', '验收条件通过') : t('Acceptance conditions', '验收条件')}
-        <b>{conditions?.length ? conditions.filter(c => c.status === 'passed').length + ' / ' + count : count ?? '—'}</b>
+        {counts?.applicable ? t('Conditions passed', '验收条件通过') : t('Acceptance conditions', '验收条件')}
+        <b>{counts ? counts.applicable ? counts.passed + ' / ' + counts.applicable : t('Not applicable', '不适用')
+          : run.acceptance?.progress?.conditions ?? '—'}</b>
+        {!!counts?.excluded && <span className="text-xs">{t('Excluded as not applicable', '不适用项已排除')} {counts.excluded}</span>}
       </button>
-      {!!conditions?.length && <>
+      {!!counts?.applicable && <>
         <button type="button" onClick={() => onTab('acceptance')}>
-          {t('Conditions failed', '验收条件未通过')}<b>{failed}</b>
+          {t('Conditions failed', '验收条件未通过')}<b>{counts.failed}</b>
         </button>
         <button type="button" onClick={() => onTab('acceptance')}>
-          {t('Conditions unresolved', '验收条件待核实')}<b>{(concerns?.length ?? 0) - failed}</b>
+          {t('Conditions unresolved', '验收条件待核实')}<b>{counts.unresolved}</b>
         </button>
       </>}
     </div>
@@ -358,14 +372,14 @@ function Overview({ run, onCase, onTab, onOpen }: Inspect) {
         {t('Limits of the control checks', '反例识别仍有限制')} {gaps.length} ↗
       </button>
       <p className="text-xs text-warn">{gaps[0].description || gaps[0].requirement} · {t(
-        'At least one input did not independently verify that this error would be caught.',
-        '至少有一份输入尚不能单独证明这项错误会被识别。')}</p>
+        'Check whether the scoring method can catch the specified error.',
+        '需核实评分方法能否识别指定的错误。')}</p>
     </section>}
     {!!concerns?.length && <details className="customization-goal-details">
-      <summary className="text-warn">{t('Conditions to review', '待复核的条件')} {concerns.length}</summary>
+      <summary className="text-warn">{t('Failures, regressions or evidence gaps', '未通过、出现退步或证据不足的条件')} {concerns.length}</summary>
       <ul className="mt-2 grid list-disc gap-2 ps-5">
         {concerns.map(c => <li key={c.id}>
-          <ConditionStatus status={c.status} deferred={run.acceptance?.deferred?.includes(c.id)} /> {c.description || c.requirement}
+          <ConditionStatus condition={c} space={acceptance} /> {c.description || c.requirement}
           {c.reason && <p className="text-xs text-muted">{c.reason}</p>}</li>)}
       </ul>
       <button type="button" className="mt-2 text-accent-ink hover:underline" onClick={() => onTab('acceptance')}>
@@ -395,13 +409,12 @@ function Delivery({ run, onOpen }: Pick<Inspect, 'run' | 'onOpen'>) {
   const configs = deliveryConfigs(run);
   const skills = components(run);
   return <section className="card grid min-w-0 gap-4 text-sm">
-    {reviewComplete(run.stage, run.acceptance) && <Recommendation run={run} />}
     <RunAssessment run={run} />
     {(run.stage === 'ready' || run.delivery) && <p className="text-muted">
       {t('Target harness', '目标底座')} {runHarnessLabel(run)}
     </p>}
     <PackageOptions run={run} />
-    {run.stage === 'unchanged' ? <p>{t('The starting version was retained. No new package was generated.', '本次保留起始版本，没有生成新包。')}</p>
+    {run.stage === 'unchanged' ? <p>{t('Only the starting version was assessed. No new package was generated.', '本次仅评测起始版本，没有生成新包。')}</p>
       : run.stage === 'ready' ? <>
         <h3 className="font-semibold">{t('Packaged components', '交付组件')} {skills.length}</h3>
         <ul className="grid gap-2">{skills.map(item => <li key={item.name} className="flex flex-wrap items-baseline gap-x-3">
@@ -479,7 +492,7 @@ export default function CustomizationRun({ run, initialTab, onCreated, activate,
         <div className="flex flex-wrap items-center gap-2">
           {done && !run.conversation?.nextRunId && run.stage !== 'waiting' && <button className="btn btn--ghost" id="customization-refine" type="button" aria-haspopup="dialog"
             onClick={() => setDialog({ reuseSkill: false })}>{t('Refine requirements', '修改需求')}</button>}
-          {done && !run.conversation?.nextRunId && !retained && !!skills.length && run.stage !== 'waiting' && <button id="customization-retry" type="button"
+          {done && !run.conversation?.nextRunId && !retained && !deliveryRetry(run) && !!skills.length && run.stage !== 'waiting' && <button id="customization-retry" type="button"
             className="btn" aria-haspopup="dialog" onClick={() => setDialog({ reuseSkill: true })}>
             {run.stage === 'failed' || run.stage === 'cancelled' ? t('Retry comparison', '重新对比') : t('Try another input', '换个输入')}
           </button>}
@@ -531,7 +544,7 @@ export default function CustomizationRun({ run, initialTab, onCreated, activate,
         {run.parentId && run.parentId !== run.baselineId && run.parentId !== run.conversation?.previousRunId &&
           <a className="ms-auto" href={runHref(run.parentId)}>{t('Previous run', '上一次运行')}</a>}
       </div>
-      {run.question && <Decision run={run} />}
+      <Decision run={run} />
       {activationError && <p role="alert" className="error">
         {problem(activationError, t('Could not select this version.', '未能选用此版本。'))}
       </p>}
@@ -566,6 +579,9 @@ export default function CustomizationRun({ run, initialTab, onCreated, activate,
       {key === 'diagnosis' && tab === key && <Diagnosis {...inspect} />}
       {key === 'experiments' && tab === key && <>
         <RunAssessment run={run} />
+        {!!run.acceptance?.progress?.sealedCases && <p className="text-sm text-muted">
+          {t('Sealed answers excluded from results', '密封答卷尚未计入结果')} {run.acceptance.progress.sealedCases}
+        </p>}
         <ExecutionHistory run={run} />
         <div className="hg-experiment-tools flex min-w-0 flex-wrap gap-4">
           <CustomizationAnalysis run={run} />

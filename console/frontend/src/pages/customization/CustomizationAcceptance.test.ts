@@ -65,12 +65,37 @@ test('live and archived reviews show counts and the latest check type without pr
 test('private progress distinguishes the two versions without disclosing individual results', () => {
   const progress = { conditions: 9, cases: 3, proofs: 12, answers: { original: 1, candidate: 2 }, executedCases: 2 };
   const html = render('validating', { ...review, status: 'running', progress });
-  assert.match(html, /Answers received · Baseline 1 · Revision 1 received 2/);
+  assert.match(html, /First answers received · Baseline 1 · Revision 1 received 2/);
   assert.doesNotMatch(html, /Private|Conditions passed|Answers received 2/);
   const baseline = render('validating', { ...review, candidate: 0, status: 'running',
+    casePlan: { rationale: 'Private', items: [], progress: { planned: 1, measured: 1, remaining: 0,
+      plannedCalls: 3, plannedRepeats: 2, measuredRepeats: 1, observedRepeats: 2 } },
     progress: { ...progress, answers: { original: 1, candidate: 0 } } });
-  assert.match(baseline, /Answers received · Baseline 1/);
+  assert.match(baseline, /First answers received · Baseline 1/);
+  assert.match(baseline, /Same-input repeats 2/);
   assert.doesNotMatch(baseline, /Revision 0/);
+});
+
+test('ungraded sealed answers and unfinished reserved cases remain separate from verified cases', () => {
+  const progress = { conditions: 5, cases: 4, proofs: 1, pendingReviews: 2, sealedCases: 1, gradedCases: 1 };
+  for (const stage of ['validating', 'paused', 'unchanged'] as const) {
+    const html = render(stage, { ...review, progress });
+    assert.match(html, /Reserved cases awaiting review 2/);
+    assert.match(html, /Answers sealed pending grading 1/);
+    assert.match(html, /Cases graded 1/);
+    if (stage !== 'unchanged') assert.doesNotMatch(html, /Private|Conditions passed|text-ok/);
+  }
+  assert.doesNotMatch(render('validating', { ...review, progress: { ...progress, sealedCases: 0, pendingReviews: 0 } }),
+    /Answers sealed|Reserved cases awaiting/);
+});
+
+test('a condition out of scope is neither passed nor awaiting verification', () => {
+  const skipped = { ...review.conditions[0], status: 'not_applicable' as const, kind: 'artifact' as const, artifactScope: 'new' as const };
+  const html = render('unchanged', { ...review, conditions: [skipped] });
+  assert.match(html, /Not applicable 1/);
+  assert.match(html, /Only new or changed components/);
+  assert.doesNotMatch(html, /Conditions passed|Unresolved|0\/0|text-ok/);
+  assert.doesNotMatch(render('paused', { ...review, conditions: [skipped] }), /Not applicable|Only new or changed/);
 });
 
 test('compact progress hides private fields and disappears when a review is released', () => {
@@ -124,6 +149,12 @@ test('a read-only source access record leaves the condition verdict to the revie
   assert.match(html, /Unverified/);
   assert.match(html, /Conditions passed 0\/1/);
   assert.doesNotMatch(html, /does not confirm|text-ok/);
+});
+
+test('a missing verdict is distinct from a check with no evidence', () => {
+  const space: AcceptanceSpace = { ...review, conditions: [{ ...review.conditions[0], status: 'missing' }] };
+  assert.match(render('ready', space), /No verdict/);
+  assert.doesNotMatch(render('ready', space), /Not checked/);
 });
 
 test('stopping further tests does not change the condition verdict or replace its explanation', () => {

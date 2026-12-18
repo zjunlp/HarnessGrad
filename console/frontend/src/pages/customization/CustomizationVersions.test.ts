@@ -145,7 +145,9 @@ test('single-version, retained, paused and pre-trial views never promote a worki
     for (const summary of [true, false])
       assert.doesNotMatch(render({ ...single, stage }, summary), /Selected|Private check|hidden answer/);
   }
-  assert.match(render({ stage: 'unchanged', attempts: [] }), /starting version was kept/);
+  assert.match(render({ stage: 'unchanged', attempts: [] }), /Only the starting version was assessed/);
+  assert.doesNotMatch(render({ stage: 'unchanged', decision: 'no_selection' }), /Kept|Selected/);
+  assert.match(render({ decision: 'keep' }), /Selected for evaluation/);
   assert.match(render({ stage: 'planning', attempts: [], comparisons: [] }), /No candidate revisions/);
   assert.equal(render({ attempts: [] }, true), '');
 });
