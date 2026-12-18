@@ -46,7 +46,6 @@ jobs:
       - run: pnpm --dir customization typecheck
       - name: Test the service and its Console entry points offline
         env:
-          HG_PLUGIN_CATALOG_OFFLINE: '1'
           PYTHONDONTWRITEBYTECODE: '1'
         run: |
           cd "$RUNNER_TEMP"

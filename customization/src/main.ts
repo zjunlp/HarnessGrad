@@ -80,9 +80,6 @@ for (const key of [
   'HG_HARNESS_BINDINGS_ROOT',
   'HG_HARNESS_RUNTIME_ROOT',
   'HG_CONSOLE_HARNESS_INSTALL_ROOT',
-  'HG_CONSOLE_PLUGIN_ENV_FILE',
-  'HG_PLUGIN_LIBRARY',
-  'HG_PLUGIN_CATALOG_OFFLINE',
 ]) {
   publicEnv[key] = process.env[key]
 }

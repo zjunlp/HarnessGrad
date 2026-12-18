@@ -2,7 +2,6 @@
 
 import pytest
 
-from test_console_plugins_browser import STANDALONE_LIBRARY
 from test_console_ux_browser import BASE, chromium, desktop, playwright
 
 
@@ -34,13 +33,9 @@ def test_customization_settings_dialog_preserves_focus_with_or_without_motion(de
 def test_notification_dismissal_respects_motion_preference(desktop, reduced_motion):
     page = desktop
     page.emulate_media(reduced_motion=reduced_motion)
-    page.goto(BASE + STANDALONE_LIBRARY)
-    page.get_by_role("button", name="View details for ocean-notes", exact=True).click()
-    drawer = page.get_by_role("dialog", name="ocean-notes", exact=True)
-    drawer.get_by_role("button", name="Copy plugin reference").click()
+    page.goto(BASE + "/harness.html?mode=build&candidate=theme-copy")
+    page.get_by_role("button", name="Copy file path", exact=True).click()
     playwright.expect(page.get_by_text("Copied to clipboard", exact=True)).to_be_visible()
-    page.keyboard.press("Escape")
-    playwright.expect(drawer).to_be_hidden()
 
     page.evaluate("""() => {
         window.consoleToastTransition = false;

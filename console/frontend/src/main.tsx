@@ -11,7 +11,6 @@ import HarnessPage from './pages/harness/HarnessPage';
 import TracePage from './pages/observability/TracePage';
 import VersionPage from './pages/observability/VersionPage';
 import EvolvePage from './pages/personal/EvolvePage';
-import PluginLibraryPage from './pages/plugins/PluginLibraryPage';
 import RunsPage from './pages/runs/RunsPage';
 import Shell from './shell/Shell';
 import './styles.css';
@@ -26,7 +25,6 @@ const pages: Record<ConsolePage, ComponentType> = {
   launch: LaunchWorkspace,
   plugins: CustomizationLibraryPage,
   runs: RunsPage,
-  standalone: PluginLibraryPage,
   submit: LaunchWorkspace,
   trace: TracePage,
   version: VersionPage,

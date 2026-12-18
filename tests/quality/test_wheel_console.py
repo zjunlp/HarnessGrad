@@ -49,13 +49,14 @@ def test_wheel_console_without_checkout(tmp_path):
         names = set(archive.namelist())
         assert {"console/server.py", "console/runs/record_reader.py", "console/submission/service.py",
                 "console/runs/evidence_service.py", "console/customization/proxy.py",
-                "harnessgrad/entrypoints/customization_plugins.py", "harnessgrad/customization/text_edit/patch.py",
+                "harnessgrad/customization/text_edit/patch.py",
                 "console/static/dist/index.html", "console/static/dist/third-party-licenses.md",
                 "console/static/dist/echarts-notice.txt", "console/static/personal.html", "console/LICENSE-DSH"} <= names
         assert {name for name in names if name.startswith("console/customization/")} == {
             "console/customization/proxy.py",
         }
         assert "harnessgrad/entrypoints/domain_customization.py" not in names
+        assert "harnessgrad/entrypoints/customization_plugins.py" not in names
         assert not any(name.startswith(("harnessgrad/customization/workflow/",
                                         "harnessgrad/customization/tool_environment/")) for name in names)
         expected_static = {p.relative_to(ROOT).as_posix() for p in (ROOT / "console/static").rglob("*")
@@ -184,7 +185,7 @@ thread.start()
 try:
     base = "http://127.0.0.1:%s" % httpd.server_port
     pages = []
-    for path in ("/", "/domain.html", "/plugins.html", "/plugins.html?library=standalone",
+    for path in ("/", "/domain.html", "/plugins.html",
                  "/harness.html?mode=build", "/trace.html?run=fixture&round=0",
                  "/evolve.html", "/launch.html", "/submit.html", "/evidence.html"):
         with urllib.request.urlopen(base + path) as response:

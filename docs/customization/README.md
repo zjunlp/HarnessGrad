@@ -108,7 +108,7 @@ Treat the Console as a trusted single-user interface. Anyone able to use this se
 
 ## Choosing components
 
-The sidebar and command palette open the [plugin library](http://127.0.0.1:4460/plugins.html) for customization. Browse files and notices, or choose **Import & manage** to inspect a source, check dependencies, import drafts and publish reviewed versions. Pick a run to include components shared with that project. The [standalone package browser](http://127.0.0.1:4460/plugins.html?library=standalone) shows the packages used by the [standalone plugin CLI](../harness-plugins.md).
+The sidebar and command palette open the [plugin library](http://127.0.0.1:4460/plugins.html) for customization. Browse files and notices, or choose **Import & manage** to inspect a source, check dependencies, import drafts and publish reviewed versions. Pick a run to include components shared with that project.
 
 Open **Available components** below the prompt to filter the catalog by type. The answering harness determines which components the agent can use. The agent can select a published version, adapt it or create a component for the task. Console shows the version, entry file, dependencies and observed use. Use **Compare without this component** for a separate check when no other component requires it.
 

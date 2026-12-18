@@ -192,22 +192,13 @@ def _check_binding(record: dict, argv: list[str], expected_version: str) -> None
         raise ValueError(f"CLI binding differs from the selected launch command: {argv}")
 
 
-def _codex_uses_marketplaces(manifest: dict) -> bool:
-    capabilities = manifest.get("plugin_capabilities")
-    skill = capabilities.get("skill") if isinstance(capabilities, dict) else None
-    return isinstance(skill, dict) and skill.get("installation") == "codex-marketplace"
-
-
 def _codex_template_needs_refresh(installed: Path, template: Path) -> bool:
     previous = json.loads((installed / "harness.json").read_text())
     current = json.loads((template / "harness.json").read_text())
     previous_version, current_version = previous.get("version"), current.get("version")
     if not isinstance(previous_version, str) or not isinstance(current_version, str):
         raise ValueError("Codex adapter manifest needs a version")
-    previous_key, current_key = _version_key(previous_version), _version_key(current_version)
-    if previous_key != current_key:
-        return previous_key < current_key
-    return _codex_uses_marketplaces(current) and not _codex_uses_marketplaces(previous)
+    return _version_key(previous_version) < _version_key(current_version)
 
 
 def _refresh_codex_template(template: Path, installed: Path, receipt_path: Path, receipt: dict,

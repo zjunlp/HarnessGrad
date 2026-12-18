@@ -116,8 +116,7 @@ TOML parsing, and shell hooks can use `$CODEX_HOME`. Platform model and sandbox
 settings are reserved. Staging a prompt or output style makes it available to the
 task. Its use depends on the selected CLI's configuration and instructions.
 
-See the [plugin guide](../../docs/harness-plugins.md#codex-marketplace-installation)
-for plugins installed through HarnessGrad. For manual configuration, place
+To configure a native Codex plugin, place
 `.agents/plugins/marketplace.json` under a staged directory such as `plugins/`.
 Declare its `[marketplaces.<name>]` with `source_type = "local"` and a `source`
 pointing to that staged directory, such as `${HARNESS_ROOT}/plugins`. Enable the

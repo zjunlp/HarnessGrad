@@ -62,8 +62,8 @@ python -m pytest tests/quality/test_console_ux_browser.py
 
 The page matrix checks light, dark and ink themes in compact and spacious
 density at 1152×900 and 1800×900. It checks horizontal overflow on Runs, Edit
-Harness, Plugins, a customization run and Launch, and viewport bounds for the
-plugin drawer, Launch select popup, Settings and command palette.
+Harness, the plugin library, a customization run and Launch, and viewport bounds
+for the component drawer, Launch select popup, Settings and command palette.
 
 For pixel comparisons, capture reference PNGs for the selected theme, density
 and width combinations from the design you want to preserve. Run both commands
@@ -92,10 +92,9 @@ one instance of each; separately spec-loaded apps have independent caches.
 private JSON file atomically. Its redacted projection serves the UI. The
 [customization launcher](../docs/customization/README.md#run-locally) starts
 both the Node.js service and Console. Open `/domain.html` to customize a harness
-and `/plugins.html` to browse its components. A standalone Python Console
-returns HTTP 503 for customization requests and can still serve the independent
-package browser at `/plugins.html?library=standalone`. The Node.js service
-manages model and network overrides in `HG_CUSTOMIZATION_DIR/settings.json`.
+and `/plugins.html` to browse its components. The Python Console returns HTTP
+503 for customization requests when started without the service. The Node.js
+service manages model and network overrides in `HG_CUSTOMIZATION_DIR/settings.json`.
 Model tests require an explicit request.
 
 Launch preflight checks shared capacity without reserving a run namespace or

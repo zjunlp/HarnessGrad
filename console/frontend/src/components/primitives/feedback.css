@@ -166,11 +166,6 @@
 }
 .feedback-skeleton-shape > i:first-child { inline-size: 46%; }
 .feedback-skeleton-shape > i:last-child { inline-size: 62%; }
-.feedback-skeleton-card {
-  gap: .75rem;
-  border-radius: .75rem;
-}
-.feedback-skeleton-card i { background: var(--n-100); }
 .feedback-skeleton[data-kind="chart"] .feedback-skeleton-shape {
   min-block-size: 5rem;
   border: 1px solid var(--n-200);

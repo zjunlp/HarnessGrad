@@ -254,11 +254,7 @@ def run(task: dict, workdir: Path) -> int:
         try:
             resources = _resources()
             resource_identity = resources.stage(candidate, native_home)
-            installed = resources.installed_plugin_receipts(candidate)
-            effective = resources.configuration(
-                native_home, config,
-                plugin_servers=resources.installed_mcp_servers(candidate, native_home, receipts=installed),
-                plugin_receipts=installed)
+            effective = resources.configuration(native_home, config)
         except (OSError, ValueError, TypeError, KeyError, ImportError):
             return _activation_failed(workdir, "resource_preparation_failed")
         try:

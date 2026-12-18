@@ -48,7 +48,6 @@ function fixture(t: TestContext, useDefault = false) {
         TMPDIR: root,
         HG_CUSTOMIZATION_DIR: useDefault ? undefined : home,
         HG_CUSTOMIZATION_PYTHON: python,
-        HG_PLUGIN_CATALOG_OFFLINE: '1',
       },
     })
     let stdout = ''
@@ -151,7 +150,7 @@ test('Console serves customization and its registry without the Python workflow'
     await service.started()
     assert.ok(existsSync(descriptor))
     const get = (path: string) => fetch(`http://127.0.0.1:${port}${path}`)
-    for (const path of ['/domain.html', '/plugins.html', '/plugins.html?library=standalone']) {
+    for (const path of ['/domain.html', '/plugins.html']) {
       const reply = await get(path)
       assert.equal(reply.status, 200, path)
       assert.match(await reply.text(), /id="console-root"/)
@@ -168,7 +167,7 @@ test('Console serves customization and its registry without the Python workflow'
       assert.ok(body && typeof body === 'object')
       if (path === '/api/settings') assert.equal('domain_models' in body, false)
     }
-    for (const path of ['/api/domain', '/api/domain/base-harnesses']) {
+    for (const path of ['/api/domain', '/api/domain/base-harnesses', '/api/plugins', '/api/plugins/detail']) {
       const reply = await get(path)
       assert.equal(reply.status, 404, path)
       await reply.body?.cancel()

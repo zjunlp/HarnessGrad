@@ -18,7 +18,6 @@ const pageShortcuts: Partial<Record<ConsolePage, readonly Shortcut[]>> = {
   evidence: [focusSearch],
   runs: [focusSearch, [['Move between rows in the runs table', '在实验列表中切换焦点行'], 'j / k']],
   plugins: [focusSearch],
-  standalone: [focusSearch],
   trace: [focusSearch],
   version: [focusSearch],
   harness: [

@@ -99,13 +99,15 @@ def test_cross_site_or_ambiguous_origin_never_reaches_sensitive_handlers(console
     assert not console.calls
 
 
-def test_retired_domain_routes_are_absent_while_customization_proxy_remains(console, monkeypatch):
+def test_retired_routes_are_absent_while_customization_proxy_remains(console, monkeypatch):
     monkeypatch.delenv("HG_CUSTOMIZATION_SOCKET", raising=False)
-    for path in ("/api/domain", "/api/domain/base-harnesses", "/api/domain/fixture/records"):
+    for path in ("/api/domain", "/api/domain/base-harnesses", "/api/domain/fixture/records",
+                 "/api/plugins", "/api/plugins/detail?ref=demo%2Frecord%401.0.0"):
         assert request(console, "GET", path)[0] == 404
     for path in ("/api/domain", "/api/domain/preview", "/api/domain/fixture/pause"):
         assert request(console, "POST", path, JSON_HEADERS, b"{}")[0] == 404
-    assert request(console, "GET", "/api/customization/runs")[0] == 503
+    for path in ("/api/customization/runs", "/api/customization/catalog", "/api/customization/library"):
+        assert request(console, "GET", path)[0] == 503
     assert not console.calls
 
 
@@ -123,11 +125,15 @@ def test_customization_requests_use_only_the_local_service(console, monkeypatch)
     monkeypatch.setenv("HG_CUSTOMIZATION_BODY_BYTES", "1")
     assert request(console, "POST", "/api/customization/runs", JSON_HEADERS, b"{}")[0] == 413
     monkeypatch.setenv("HG_CUSTOMIZATION_BODY_BYTES", "2")
-    assert request(console, "GET", "/api/customization/runs?limit=1") == (200, b'{"source":"fixture"}')
+    for path in ("/api/customization/runs?limit=1", "/api/customization/catalog?id=demo%2Frecord%401.0.0",
+                 "/api/customization/library"):
+        assert request(console, "GET", path) == (200, b'{"source":"fixture"}')
     assert request(console, "POST", "/api/customization/runs", JSON_HEADERS, b"{}") == (200, b'{"source":"fixture"}')
     assert request(console, "POST", "/api/domain", JSON_HEADERS, b"{}")[0] == 404
     assert connection.request.call_args_list == [
         call("GET", "/api/customization/runs?limit=1", body=None, headers={}),
+        call("GET", "/api/customization/catalog?id=demo%2Frecord%401.0.0", body=None, headers={}),
+        call("GET", "/api/customization/library", body=None, headers={}),
         call("POST", "/api/customization/runs", body=b"{}", headers={"Content-Type": "application/json"}),
     ]
     assert not console.calls

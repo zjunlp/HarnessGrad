@@ -113,15 +113,16 @@ def test_unknown_command_exits_non_zero_and_is_named():
     assert "frobnicate" in result.stderr
 
 
-def test_customization_help_exposes_text_edit_plugins_and_test_time():
+def test_customization_help_exposes_text_edit_and_test_time():
     top = _cli("--help")
     customize = _cli("customize", "--help")
     assert top.returncode == customize.returncode == 0
-    assert "customize workflow" not in top.stdout
-    assert "workflow" not in customize.stdout
-    removed = _cli("customize", "workflow", "--help")
-    assert removed.returncode == 2 and "invalid choice" in removed.stderr
-    for command in ("inspect", "plugins", "test-time"):
+    for command in ("workflow", "plugins"):
+        assert f"customize {command}" not in top.stdout
+        assert command not in customize.stdout
+        removed = _cli("customize", command, "--help")
+        assert removed.returncode == 2 and "invalid choice" in removed.stderr
+    for command in ("inspect", "test-time"):
         assert f"harnessgrad customize {command}" in top.stdout
         assert command in customize.stdout
 

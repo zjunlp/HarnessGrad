@@ -50,14 +50,12 @@ The refactor moves implementations into focused packages and gradually removes o
 | `harnessgrad.splits` | `harnessgrad.experiment.splits` | Dataset partition commands |
 | `harnessgrad.customization.contracts` | `harnessgrad.improvement.contracts` | Shared feedback and surface contracts |
 | `harnessgrad.customization.inputs`, `model`, `patch`, `proposals`, `review` | Matching `harnessgrad.customization.text_edit` module | Standalone text-edit proposal and review |
-| `harnessgrad.customization.plugins` | `harnessgrad.plugins.library` | Plugin packages and library |
-| `harnessgrad.customization.plugin_manifest`, `plugin_import`, `plugin_install`, `plugin_workbench` | `harnessgrad.plugins.manifest`, `importer`, `install`, `workbench` respectively | Plugin manifest, conversion, installation and static workbench |
 
 For example, replace `from harnessgrad import components` with `from harnessgrad.core import components`. The component vocabulary and attribution rules remain unchanged. A small refusal guard at the old path prevents Python from silently loading an older editable installation from another checkout; it raises an import error with the replacement path and is not a compatibility alias. The source tree and therefore the recorded platform content identity do change; existing baseline or cache admission rules still apply.
 
 Some historical descriptions embedded in preserved Harness artifacts may name the older source path. They describe the version in which they were recorded and are not runtime imports. Other compatibility aliases remain temporarily; their removal needs separate review of their callers and, where relevant, scoring-source and subprocess contracts.
 
-Use `harnessgrad.plugins.assembly.assemble` for [standalone plugin installation](harness-plugins.md). The CLI commands, package references and installation receipts retain their format. [Harness customization](customization/README.md) manages its own [component library](customization/LIBRARY.md) through the TypeScript service.
+The TypeScript [customization service](customization/README.md) manages the [component library](customization/LIBRARY.md). See [catalog and publishing](customization/CATALOG.md) for component imports and [project delivery](customization/DELIVERY.md) for installation.
 
 For the split command, replace `python -m harnessgrad.splits ...` with `python -m harnessgrad.experiment.splits ...` or `harnessgrad split ...`. The partition operations and their output are unchanged.
 

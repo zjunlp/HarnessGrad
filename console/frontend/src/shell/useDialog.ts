@@ -5,9 +5,10 @@ export function useDialog(open: boolean) {
   const dialog = useRef<HTMLDialogElement>(null)
   useLayoutEffect(() => {
     const node = dialog.current
-    if (!node) return
-    if (open && !node.open) node.showModal()
-    if (!open && node.open) node.close()
+    if (!node || !open) return
+    if (!node.open) node.showModal()
+    // Close before unmount so the browser can restore focus to the opener.
+    return () => node.close()
   }, [open])
   return dialog
 }

@@ -4,13 +4,12 @@ from pathlib import Path
 import pytest
 
 from console.web.transport import static_path
-from test_console_plugins_browser import STANDALONE_LIBRARY
 from test_console_theme_browser import CUSTOMIZATION_SETTINGS, CUSTOMIZATION_STATUS
 
 playwright = pytest.importorskip("playwright.sync_api")
 STATIC = Path(__file__).resolve().parents[2] / "console" / "static"
 PAGES = ("/", "/#/trace", "/#/version", "/trace.html", "/harness.html",
-         "/launch.html", "/submit.html", "/domain.html", "/evidence.html", "/evolve.html", "/plugins.html", STANDALONE_LIBRARY)
+         "/launch.html", "/submit.html", "/domain.html", "/evidence.html", "/evolve.html", "/plugins.html")
 
 
 def test_shell_fits_mobile_in_both_languages():
@@ -35,7 +34,6 @@ def test_shell_fits_mobile_in_both_languages():
                                 '/api/customization/runs': [],
                                 '/api/customization/catalog': [],
                                 '/api/launch/form': {'datasets': [{'name': 'demo'}], 'harnesses': ['loop']},
-                                '/api/plugins': {'plugins': []},
                             }.get(path, {}))
                             return
                         file = static_path(path, root=STATIC)

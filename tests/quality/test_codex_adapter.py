@@ -172,7 +172,7 @@ if argv[:1] == ['plugin']:
         market_root = Path(argv[3])
         marketplace = json.loads((market_root / '.agents/plugins/marketplace.json').read_text())
         market = marketplace['name']
-        assert market_root == home / 'plugins/.harnessgrad-marketplaces' / market
+        assert market_root == home / 'plugins' / market
         configured_market = settings['marketplaces'][market]
         assert configured_market['source_type'] == 'local'
         assert configured_market['source'] == str(market_root)
@@ -211,7 +211,7 @@ if os.environ.get('HG_AGENT_EXPECT_CODEX_ISOLATION'):
                    and key != 'CODEX_HOME' for key in os.environ)
     assert os.environ['HG_AGENT_API_KEY'] == 'task-fixture-key'
     assert os.environ['CODEX_HOME'] != os.environ['HG_AGENT_PERSONAL_HOME_FIXTURE']
-if os.environ.get('HG_AGENT_EXPECT_PLUGIN_MCP'):
+if os.environ.get('HG_AGENT_EXPECT_MCP'):
     server = settings['mcp_servers']['local_fixture']
     assert server['required'] and server['command'] == 'python3'
     assert Path(server['args'][0]).read_text() == '# Local fixture\\n'
@@ -235,7 +235,33 @@ print(json.dumps({"type": "turn.completed",
 '''
 
 
-def _invoke_fake(codex, tmp_path, monkeypatch, *, writes_answer=False, skill_library=None, mcp=False,
+def _native_marketplaces(harness, monkeypatch):
+    expected = {}
+    with (harness / 'config.toml').open('a') as config:
+        for market, names in (('alpha', ['prepare-readings', 'compare-readings']), ('beta', ['compare-readings'])):
+            root = harness / 'plugins' / market
+            index = root / '.agents/plugins/marketplace.json'
+            index.parent.mkdir(parents=True)
+            config.write(f'\n[marketplaces.{market}]\nsource_type = "local"\n'
+                         f'source = "${{HARNESS_ROOT}}/plugins/{market}"\n')
+            entries = []
+            for name in names:
+                plugin = f'{name}@{market}'
+                config.write(f'[plugins."{plugin}"]\nenabled = true\n')
+                entries.append({'name': name, 'source': {'source': 'local', 'path': f'./packages/{name}'}})
+                package = root / 'packages' / name
+                manifest = package / '.codex-plugin/plugin.json'
+                manifest.parent.mkdir(parents=True)
+                manifest.write_text(json.dumps({'name': name, 'version': '1.0.0'}))
+                skill = package / 'skills' / name / 'SKILL.md'
+                skill.parent.mkdir(parents=True)
+                expected[plugin] = f'Fixture instructions for {plugin}.'
+                skill.write_text(f'---\nname: {name}\ndescription: A synthetic Skill.\n---\n\n{expected[plugin]}\n')
+            index.write_text(json.dumps({'name': market, 'plugins': entries}))
+    monkeypatch.setenv('HG_AGENT_EXPECT_PLUGINS', json.dumps(expected))
+
+
+def _invoke_fake(codex, tmp_path, monkeypatch, *, writes_answer=False, marketplaces=False, mcp=False,
                  initial_answer=None):
     if shutil.which("bwrap") is None:
         pytest.skip("preparing Codex requires bubblewrap")
@@ -243,39 +269,17 @@ def _invoke_fake(codex, tmp_path, monkeypatch, *, writes_answer=False, skill_lib
         fake = Path(directory) / "fake-codex.py"
         fake.write_text(FAKE_CODEX)
         harness = tmp_path / "candidate"
-        if skill_library is not None or mcp:
-            from harnessgrad.plugins import library as plugin_library
-            from harnessgrad.plugins.assembly import assemble
-            refs = []
-            library = skill_library if skill_library is not None else tmp_path / 'library'
-            if skill_library is not None:
-                refs.append('unit-check@1.0.0')
-                expected = {'unit-check@local': 'normalize quantities'}
-                for publisher, name in (('k-dense', 'prepare-readings'), ('k-dense', 'compare-readings'),
-                                        ('another-publisher', 'compare-readings')):
-                    source = tmp_path / publisher / name
-                    source.mkdir(parents=True)
-                    body = f'Fixture instructions for {publisher}/{name}.'
-                    (source / 'SKILL.md').write_text(
-                        f'---\nname: {name}\ndescription: A synthetic Skill.\n---\n\n{body}\n')
-                    package = plugin_library.import_package(source, library, publisher=publisher)
-                    refs.append(package.receipt()['ref'])
-                    expected[f'{name}@{publisher}'] = body
-                monkeypatch.setenv('HG_AGENT_EXPECT_PLUGINS', json.dumps(expected))
-            if mcp:
-                source = tmp_path / 'package'
-                source.mkdir()
-                (source / 'fixture.py').write_text('# Local fixture\n')
-                (source / 'plugin.json').write_text(json.dumps({
-                    'schema': 'harnessgrad.plugin.v1', 'name': 'mcp-fixture',
-                    'components': [{'kind': 'mcp', 'name': 'local_fixture', 'path': 'fixture.py',
-                                    'config': {'command': 'python3'}}],
-                }))
-                refs.append(plugin_library.import_package(source, library).receipt()['ref'])
-                monkeypatch.setenv('HG_AGENT_EXPECT_PLUGIN_MCP', '1')
-            assemble(HARNESS, harness, refs, library=library)
-        else:
-            shutil.copytree(HARNESS, harness)
+        shutil.copytree(HARNESS, harness)
+        if marketplaces:
+            _native_marketplaces(harness, monkeypatch)
+        if mcp:
+            script = harness / 'servers/fixture.py'
+            script.parent.mkdir(exist_ok=True)
+            script.write_text('# Local fixture\n')
+            with (harness / 'config.toml').open('a') as config:
+                config.write('\n[mcp_servers.local_fixture]\nrequired = true\ncommand = "python3"\n'
+                             'args = ["${HARNESS_ROOT}/servers/fixture.py"]\n')
+            monkeypatch.setenv('HG_AGENT_EXPECT_MCP', '1')
         raw = shlex.join([sys.executable, str(fake)])
         configure(harness, command=raw, env={"PATH": "/usr/bin:/bin"})
         monkeypatch.setattr(codex, "__file__", str(harness / "agent.py"))
@@ -317,14 +321,13 @@ def test_a_task_written_answer_txt_is_kept_and_wins(codex, tmp_path, monkeypatch
     assert on_disk == "42", "the task's own deliverable is not overwritten by the CLI"
 
 
-def test_installed_skills_load_from_private_codex_marketplaces(codex, tmp_path, monkeypatch, unit_check_library):
-    submitted, _ = _run_with_fake(codex, tmp_path, monkeypatch, writes_answer=False,
-                                  skill_library=unit_check_library)
+def test_native_skills_load_from_private_codex_marketplaces(codex, tmp_path, monkeypatch):
+    submitted, _ = _run_with_fake(codex, tmp_path, monkeypatch, marketplaces=True)
     assert submitted['submitted'] is True
 
 
-def test_installed_mcp_is_registered_in_the_private_codex_config(codex, tmp_path, monkeypatch):
-    submitted, _ = _run_with_fake(codex, tmp_path, monkeypatch, writes_answer=False, mcp=True)
+def test_native_mcp_is_registered_in_the_private_codex_config(codex, tmp_path, monkeypatch):
+    submitted, _ = _run_with_fake(codex, tmp_path, monkeypatch, mcp=True)
     assert submitted['submitted'] is True
 
 

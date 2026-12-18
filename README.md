@@ -264,7 +264,7 @@ To inspect a harness manifest or propose a patch to selected files, [install the
 
 ### From a benchmark harness to an interactive agent
 
-Choose a task that shows what the harness does well, then expose the inputs, evidence and result a user needs. In the Ocean Harness demo above, a user asks an ocean-science question and can inspect the sources behind the answer. A browser workbench can present a domain-specific interaction like this. The Console also provides an editor for the harness itself. [Browser workbench plugins](docs/harness-plugins.md#package-a-plugin) · [Console editor](console/WORKBENCH.md)
+Choose a task that shows what the harness does well, then expose the inputs, evidence and result a user needs. In the Ocean Harness demo above, a user asks an ocean-science question and can inspect the sources behind the answer. Use the [Console editor](console/WORKBENCH.md) to refine the harness itself.
 
 <p align="center"><a href=".github/assets/console-gallery/editor.png"><img src=".github/assets/console-gallery/editor.png" alt="Harness editor view" width="720"></a><br><strong>Harness editor</strong></p>
 

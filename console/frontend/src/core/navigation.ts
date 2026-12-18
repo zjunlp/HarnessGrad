@@ -3,7 +3,7 @@ import { confirmDiscard, settleConfirmation } from './confirmation';
 import { cancelThemeTransition } from './motion';
 
 export type ConsolePage = 'runs' | 'trace' | 'version' | 'domain' | 'harness'
-  | 'launch' | 'submit' | 'evidence' | 'evolve' | 'plugins' | 'standalone';
+  | 'launch' | 'submit' | 'evidence' | 'evolve' | 'plugins';
 
 const documents: Readonly<Record<string, ConsolePage | undefined>> = {
   '/domain.html': 'domain',
@@ -17,7 +17,6 @@ const documents: Readonly<Record<string, ConsolePage | undefined>> = {
 };
 
 export function consolePage(url: URL): ConsolePage | undefined {
-  if (url.pathname === '/plugins.html' && url.searchParams.get('library') === 'standalone') return 'standalone';
   if (url.pathname === '/' || url.pathname === '/index.html') {
     const hash = url.hash.replace(/^#\/?/, '');
     if (/^trace(?:\?|$)/.test(hash)) return 'trace';

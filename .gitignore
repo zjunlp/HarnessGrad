@@ -303,7 +303,6 @@ harnessgrad_work/
 /docs/customization/*
 !/docs/customization/*.md
 !/docs/harness-text-editing.md
-!/docs/harness-plugins.md
 !/docs/import-direction.md
 !/docs/import-migration.md
 !/docs/provenance-separation-design.md

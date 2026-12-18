@@ -1,23 +1,19 @@
-import { useRef, type RefObject } from 'react';
+import { useRef } from 'react';
 import { useI18n } from '../../core/preferences';
 import { useSearchShortcut } from '../../core/search-shortcut';
 import { ShellIcon } from '../../shell/ShellIcon';
 
-export default function SearchInput({ id, label, placeholder, value, onChange, onClear, disabled,
-  className = '', inputRef }: {
+export default function SearchInput({ id, label, placeholder, value, onChange, disabled, className = '' }: {
   id?: string;
   label: string;
   placeholder?: string;
   value: string;
   onChange: (value: string) => void;
-  onClear?: () => void;
   disabled?: boolean;
   className?: string;
-  inputRef?: RefObject<HTMLInputElement | null>;
 }) {
   const { t } = useI18n();
-  const localRef = useRef<HTMLInputElement>(null);
-  const input = inputRef ?? localRef;
+  const input = useRef<HTMLInputElement>(null);
   useSearchShortcut(input, !disabled);
 
   return <div className={'group relative min-w-0 ' + className}>
@@ -32,8 +28,7 @@ export default function SearchInput({ id, label, placeholder, value, onChange, o
       <button type="button" className="btn btn--ghost btn--sm absolute end-1 top-1/2 size-7 -translate-y-1/2 p-0"
         aria-label={t('Clear search', '清空搜索')} disabled={disabled}
         onClick={() => {
-          if (onClear) onClear();
-          else onChange('');
+          onChange('');
           input.current?.focus();
         }}>
         <svg aria-hidden="true" focusable="false" width="14" height="14" viewBox="0 0 16 16"

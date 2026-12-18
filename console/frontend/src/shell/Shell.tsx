@@ -100,9 +100,9 @@ export default function Shell({ children, page }: { children: ReactNode; page: C
 
   useLayoutEffect(() => {
     const item = navSections.flatMap(section => section.items).find(item => item.href === active)
-    const label = page === 'standalone' ? t('Standalone plugin library', '独立插件库') : item && t(...item.label)
+    const label = item && t(...item.label)
     document.title = label ? 'HarnessGrad · ' + label : 'HarnessGrad Console'
-  }, [active, page, t])
+  }, [active, t])
 
   useLayoutEffect(() => {
     if (main.current) main.current.scrollTop = 0

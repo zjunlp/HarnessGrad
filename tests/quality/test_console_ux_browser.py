@@ -8,7 +8,6 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from console.uat.dropdowns import choose_option, dropdown_popup
-from test_console_plugins_browser import OCEAN, OCEAN_DETAIL, PLUGINS, STANDALONE_LIBRARY
 from test_console_theme_browser import BASE, CUSTOMIZATION_SETTINGS, CUSTOMIZATION_STATUS, RUN, serve_console
 
 playwright = pytest.importorskip('playwright.sync_api')
@@ -17,6 +16,10 @@ PREVIEW = {
     'argv': ['python3', 'driver.py', '--dataset', 'fixture', '--harness', 'loop'],
     'scope': {'dataset': 'fixture', 'side': 'train', 'sampling': 'all', 'task_count': 12,
               'solver': {'backend': 'mock', 'model': 'mock'}, 'editor': {'method': 'none', 'active': False}},
+}
+COMPONENT = {
+    'id': 'demo/ocean-notes@1.0.0', 'version': '1.0.0', 'name': 'ocean-notes',
+    'source': 'customization/catalog/ocean-notes', 'description': 'Review sea-level readings.',
 }
 CUSTOMIZATION_SUMMARY = {
     'id': 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'title': 'Review ocean observation data.',
@@ -63,12 +66,6 @@ def desktop(chromium):
         if url.netloc == 'console.test':
             if url.path == '/api/launch/preview' and route.request.method == 'POST':
                 return route.fulfill(json=PREVIEW)
-            if url.path == '/api/plugins':
-                assert route.request.method == 'GET'
-                return route.fulfill(json={'plugins': PLUGINS, 'refreshing': False})
-            if url.path == '/api/plugins/detail' and parse_qs(url.query).get('ref') == [OCEAN['ref']]:
-                assert route.request.method == 'GET'
-                return route.fulfill(json={'plugin': OCEAN_DETAIL})
             if url.path == '/api/customization/runs':
                 assert route.request.method == 'GET'
                 return route.fulfill(json=[CUSTOMIZATION_SUMMARY])
@@ -76,7 +73,10 @@ def desktop(chromium):
                 assert route.request.method == 'GET'
                 return route.fulfill(json=CUSTOMIZATION_RUN)
             if url.path == '/api/customization/catalog':
-                return route.fulfill(json=[])
+                if url.query:
+                    assert parse_qs(url.query) == {'id': [COMPONENT['id']]}
+                    return route.fulfill(json={'markdown': 'Check measurement units.'})
+                return route.fulfill(json=[COMPONENT])
         return serve_console(route)
 
     context.route('**/*', serve)
@@ -200,7 +200,7 @@ def test_customization_preserves_opencode_version_when_testing_both_chat_targets
     expect(page.locator('#customization-history').get_by_role('link')).to_contain_text('OpenCode 2.5.0')
 
 
-def test_customization_service_outage_keeps_the_draft_and_standalone_library_available(desktop):
+def test_customization_service_retry_preserves_the_draft_and_restores_the_library(desktop):
     page = desktop
     expect = playwright.expect
     unavailable = True
@@ -229,17 +229,11 @@ def test_customization_service_outage_keeps_the_draft_and_standalone_library_ava
     expect(page.locator('#customization-library-title')).to_have_text('Plugin library')
     expect(alert).to_contain_text('node customization/src/main.ts 4460')
     expect(page.locator('#customization-manage')).to_be_disabled()
-    page.get_by_role('link', name='Standalone plugin library', exact=True).click()
-    expect(page).to_have_url(BASE + STANDALONE_LIBRARY)
-    expect(page.locator('#plugin-library-title')).to_have_text('Standalone plugin library')
-    expect(page.locator('#plugin-results li[data-plugin-ref]')).to_have_count(len(PLUGINS))
-    page.locator('#console-main').get_by_role('link', name='Plugin library', exact=True).click()
-    expect(page).to_have_url(BASE + '/plugins.html')
-    expect(alert).to_be_visible()
     unavailable = False
     alert.get_by_role('button', name='Retry').click()
     expect(alert).to_be_hidden()
     expect(page.locator('#customization-manage')).to_be_enabled()
+    expect(page.locator('[data-component]')).to_contain_text(COMPONENT['name'])
 
 
 def assert_no_page_overflow(page):
@@ -365,14 +359,14 @@ def test_desktop_page_visual_matrix(desktop, visual_snapshot, width, theme, dens
     assert_no_page_overflow(page)
     visual_snapshot(page, width, theme, density, 'harness')
 
-    page.goto(BASE + STANDALONE_LIBRARY)
-    entries = page.locator('#plugin-results li[data-plugin-ref]')
-    expect(entries).to_have_count(len(PLUGINS))
+    page.goto(BASE + '/plugins.html')
+    entry = page.locator('[data-component]')
+    expect(entry).to_contain_text(COMPONENT['name'])
     assert_no_page_overflow(page)
     visual_snapshot(page, width, theme, density, 'plugins')
-    entries.first.get_by_role('button', name='View details for ocean-notes', exact=True).click()
-    drawer = page.get_by_role('dialog', name='ocean-notes', exact=True)
-    expect(drawer.get_by_text(OCEAN_DETAIL['description'], exact=True)).to_be_visible()
+    entry.click()
+    drawer = page.get_by_role('dialog', name=COMPONENT['name'], exact=True)
+    expect(drawer.locator('pre')).to_have_text('Check measurement units.')
     assert_floater_contained(drawer)
     visual_snapshot(page, width, theme, density, 'plugin-details')
 
@@ -744,7 +738,7 @@ def test_launch_keeps_preflight_visible_while_editing_a_long_form(desktop):
 
 
 @pytest.mark.parametrize('route,selector', [
-    ('/plugins.html', '#customization-library-search'), (STANDALONE_LIBRARY, '#plugin-search'), ('/#/runs', '#f-q'),
+    ('/plugins.html', '#customization-library-search'), ('/#/runs', '#f-q'),
 ])
 def test_search_shortcut_preserves_typing_and_is_inactive_in_modal(desktop, route, selector):
     page = desktop
@@ -773,59 +767,20 @@ def test_search_shortcut_preserves_typing_and_is_inactive_in_modal(desktop, rout
     expect(field).not_to_be_focused()
 
 
-def test_plugin_search_view_and_detail_restore_from_history(desktop):
-    page = desktop
-    page.goto(BASE + STANDALONE_LIBRARY)
-    expect = playwright.expect
-    field = page.locator('#plugin-search')
-    entries = page.locator('#plugin-results li[data-plugin-ref]')
-    expect(entries).to_have_count(len(PLUGINS))
-    field.fill('sea-level')
-    expect(entries).to_have_count(1)
-    page.locator('#plugin-view').get_by_role('button', name='List', exact=True).click()
-    page.locator('#plugin-results').get_by_role('button', name='View details for ocean-notes', exact=True).click()
-    detail = page.get_by_role('dialog', name='ocean-notes', exact=True)
-    expect(detail.get_by_text(OCEAN_DETAIL['description'], exact=True)).to_be_visible()
-    assert parse_qs(urlsplit(page.url).query) == {
-        'library': ['standalone'], 'q': ['sea-level'], 'view': ['list'], 'ref': [OCEAN['ref']],
-    }
-    shared_link = page.url
-
-    page.evaluate('history.back()')
-    expect(detail).to_be_hidden()
-    expect(field).to_have_value('sea-level')
-    expect(page.locator('#plugin-results')).to_have_attribute('data-view', 'list')
-    page.evaluate('history.forward()')
-    expect(detail).to_be_visible()
-    expect(page).to_have_url(shared_link)
-
-    page.reload()
-    expect(field).to_have_value('sea-level')
-    expect(page.locator('#plugin-results')).to_have_attribute('data-view', 'list')
-    expect(entries).to_have_count(1)
-    expect(detail.get_by_text(OCEAN_DETAIL['description'], exact=True)).to_be_visible()
-
-
-def test_wide_plugin_grid_keeps_drawer_heading_and_close_control_visible(desktop):
+def test_component_drawer_keeps_heading_and_close_control_visible(desktop):
     page = desktop
     page.set_viewport_size({'width': 1800, 'height': 900})
     page.emulate_media(reduced_motion='no-preference')
     usage = '\n'.join(f'Observation step {index}' for index in range(80))
-    page.route('**/api/plugins/detail?*', lambda route: route.fulfill(json={'plugin': {**OCEAN_DETAIL, 'usage': usage}}))
-    page.goto(BASE + STANDALONE_LIBRARY)
+    page.route('**/api/customization/catalog?id=*', lambda route: route.fulfill(json={'markdown': usage}))
+    page.goto(BASE + '/plugins.html')
     expect = playwright.expect
-    entries = page.locator('#plugin-results li[data-plugin-ref]')
-    expect(entries).to_have_count(len(PLUGINS))
-    boxes = [entry.bounding_box() for entry in entries.all()]
-    assert all(box['y'] == pytest.approx(boxes[0]['y'], abs=1) for box in boxes[:4])
-    assert boxes[4]['y'] > boxes[0]['y']
-
-    opener = entries.first.get_by_role('button', name='View details for ocean-notes', exact=True)
+    opener = page.locator('[data-component]')
     opener.click()
-    drawer = page.get_by_role('dialog', name='ocean-notes', exact=True)
-    heading = drawer.get_by_role('heading', name='ocean-notes', exact=True)
-    close = drawer.get_by_role('button', name='Close plugin details')
-    expect(drawer.get_by_role('heading', name='Usage', exact=True)).to_be_visible()
+    drawer = page.get_by_role('dialog', name=COMPONENT['name'], exact=True)
+    heading = drawer.get_by_role('heading', name=COMPONENT['name'], exact=True)
+    close = drawer.get_by_role('button', name='Close', exact=True)
+    expect(drawer.locator('pre')).to_have_text(usage)
     drawer.evaluate('dialog => Promise.all(dialog.getAnimations().map(animation => animation.finished))')
     assert 'display' in drawer.evaluate('dialog => getComputedStyle(dialog).transitionProperty')
     before = heading.bounding_box()

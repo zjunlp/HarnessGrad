@@ -18,8 +18,6 @@ Start with the [installation and offline checks](getting-started.md), then choos
 - [Trial diagnostics](customization/DIAGNOSIS.md), [component comparisons](customization/CONTRASTS.md) and [acceptance evidence](customization/EVIDENCE.md).
 - [Harness authoring](writing_a_harness.md) and [bring your own harness](bring-your-own-harness.md).
 - [Standalone text editing](harness-text-editing.md) — propose a patch from selected feedback.
-- [Standalone plugin CLI](harness-plugins.md) — package and install Skills, tools, hooks and workbenches into a Harness copy.
-- [Interactive workbenches](harness-plugins.md#package-a-plugin) — expose a harness capability through a browser interface.
 - [Test-time evolving](personal-evolution.md) — select session feedback, inspect the proposed change and review the [baseline and candidate checks](personal-evolution-review.md).
 
 ## Architecture and interfaces

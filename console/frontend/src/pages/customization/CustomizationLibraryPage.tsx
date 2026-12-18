@@ -75,9 +75,6 @@ export default function CustomizationLibraryPage() {
         ? t('Review public plugins and import selected components as drafts.', '搜索公开插件，检查后将所选组件导入为草稿。')
         : t('Components available to the customization agent.', '定制 Harness 时，Agent 可以从这里选择组件。')}
       actions={<>
-        <a className="btn btn--ghost text-muted" href="/plugins.html?library=standalone">
-          {t('Standalone plugin library', '独立插件库')}
-        </a>
         <a className="btn" href={customizationHref}>{t('New customization', '新建定制')}</a>
         <button type="button" className="btn btn--primary" id="customization-manage" disabled={unavailable}
           onClick={() => setPanel('manage')}>{manage}</button>

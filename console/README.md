@@ -169,7 +169,6 @@ node customization/src/main.ts 4460
 | `/launch.html` | 跑实验：填配置、看等效命令与服务端预检查，二次确认后 `POST /api/runs` |
 | `/domain.html` | 定制 Harness，查看运行历史、对比结果和交付包 |
 | `/plugins.html` | 定制的[插件库](../docs/customization/LIBRARY.md)，浏览可用组件、发现插件、导入与管理 |
-| `/plugins.html?library=standalone` | [独立插件库](../docs/harness-plugins.md)，查看包详情或复制版本引用 |
 | `/harness.html` | 编辑：版本条 + 文件树 + 代码 + patch 面板，右侧是与助手的对话（可续接会话）。旧链接的 `mode=build` 参数也能打开同一个编辑器 |
 | `/#/runs` | 实验列表：研究（多轮）/ 单点测量 / 无曲线 / 全部；benchmark、harness、状态、搜索筛选 |
 | `/#/runs/<id>` | 深链接到某个 run；刷新、新标签页都保持同一 run |
@@ -187,7 +186,7 @@ node customization/src/main.ts 4460
 
 顶栏右侧可快速切换语言和浅色、深色主题。打开 **设置 → 通用设置** 可立即切换「跟随浏览器」「English」或「中文」，也可选择高对比度、调整界面密度和字号。重新打开设置会回到最近使用的分区。宽屏下可拖动实验页、轨迹页、版本页和 Harness 编辑页的分隔线调整面板。聚焦分隔线后也可用方向键调整，双击恢复默认大小。聚焦实验列表中的一行后，按 `j` 下移焦点，按 `k` 上移焦点。
 
-实验列表和独立插件库的筛选状态保存在链接中。独立插件库显示筛选命中数。打开插件详情后，可用上一项、下一项按钮或左右方向键浏览当前筛选结果。插件库链接也可保留网格或列表视图及正在查看的插件。运行实验和证据导出页在宽屏上把预览与操作放到右侧，编辑参数时仍可查看。离开有未提交改动的表单前会提示确认。
+实验列表和插件库的筛选状态保存在链接中。在插件库点击组件卡片可查看来源和文件。运行实验和证据导出页在宽屏上把预览与操作放到右侧，编辑参数时仍可查看。离开有未提交改动的表单前会提示确认。
 
 实验轮次记录支持 `#/harness/<run>/<round>` 深链接。
 
@@ -212,19 +211,13 @@ Console 通过本机 Unix 套接字将 `/api/customization/` 请求转发给定�
 | 入口 | 用途 |
 | --- | --- |
 | `GET /api/customization/status` | 查看服务状态、可用底座和组件 |
+| `GET /api/customization/catalog` | 列出可用组件，传入 `id` 可读取组件文件 |
 | `GET /api/customization/library` | 查看定制插件库中的条目 |
 | `GET /api/customization/settings`、`POST /api/customization/settings` | 读取或保存模型和联网设置 |
 | `GET /api/customization/runs`、`POST /api/customization/runs` | 列出或创建定制运行 |
 | `GET /api/customization/runs/<id>` | 读取运行详情。追加 `/events` 可订阅实时更新（SSE） |
 | `POST /api/customization/runs/<id>/pause`、`/resume`、`/cancel` | 暂停、继续或停止运行 |
 | `GET /api/customization/runs/<id>/download` | 下载已通过重装检查的交付 ZIP |
-
-### 独立插件库 API
-
-[独立插件库](../docs/harness-plugins.md)使用 `HG_PLUGIN_LIBRARY`，相对路径以平台目录为准。Console 默认从平台根目录的 `.env` 读取独立插件库配置，也可通过 `HG_CONSOLE_PLUGIN_ENV_FILE` 指定其他文件的绝对路径。文件中的值优先于进程环境变量。定制服务的组件通过上表中的 `/api/customization/` 接口管理。
-
-- `GET /api/plugins` 返回官方目录与本地包的版本元数据。可用 `?refresh=1` 请求刷新，或用 `?status=1` 查询进度。设置 `HG_PLUGIN_CATALOG_OFFLINE=1` 后仅访问本地包、缓存及随项目附带的目录。
-- `GET /api/plugins/detail?ref=...` 读取指定版本的组件、来源和使用说明。请对完整版本引用（如 `publisher/name@1.0.0`）进行 URL 编码。引用格式错误返回 400，找不到版本时返回 404。
 
 ### `GET /api/runs/<id>/history?from=1&to=N`
 

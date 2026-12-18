@@ -53,12 +53,9 @@ from console.runs.record_reader import (
 )
 from console.submission import controller as submission_controller
 from console.web import routes as http_routes, submission as submission_http, transport as http_transport
-from harnessgrad.plugins import catalog as plugin_catalog
-from harnessgrad.plugins.library import parse_reference as parse_plugin_reference
 
 # Composition binds configured roots and authorization at request time.
 _run_queries = run_query.RunQueryService()
-_plugin_catalog_refresh = plugin_catalog.OfficialCatalogRefresh()
 boot_time = run_query.boot_time
 kind_counts = run_query.kind_counts
 method_of_run = run_query.method_of_run
@@ -278,44 +275,9 @@ def _evidence_export(manifest):
     return evidence_service.execute(RUNS, manifest, is_export=True)
 
 
-def _plugin_library():
-    from harnessgrad.env_file import read_env_file
-
-    configured = os.environ.get('HG_CONSOLE_PLUGIN_ENV_FILE')
-    source = pathlib.Path(configured) if configured else PLATFORM_ROOT / '.env'
-    if configured or source.exists():
-        if not source.is_absolute() or not source.is_file():
-            raise ValueError('Plugin environment file is unavailable')
-        values = read_env_file(source)
-    else:
-        values = {}
-    # Keep endpoint profiles and other unrelated credentials out of the catalog.
-    keys = ('HG_PLUGIN_LIBRARY', 'HG_PLUGIN_CATALOG_OFFLINE', 'XDG_DATA_HOME', 'HOME')
-    env = {key: values.get(key, os.environ.get(key, '')) for key in keys}
-    location = env.get('HG_PLUGIN_LIBRARY')
-    path = PLATFORM_ROOT / pathlib.Path(location).expanduser() if location else None
-    root = plugin_catalog.library_path(path, env=env)
-    return root, not plugin_catalog.offline_mode(env)
-
-
-def _plugins(*, force=False, status_only=False):
-    root, online = _plugin_library()
-    if status_only:
-        return [], _plugin_catalog_refresh.is_refreshing(root)
-    return _plugin_catalog_refresh.list_plugins(root, online=online, force=force)
-
-
-def _plugin_detail(ref):
-    root, _ = _plugin_library()
-    return plugin_catalog.plugin_detail(root, ref)
-
-
 def _read_endpoints():
     return (
         (http_routes.model_service_get, None),
-        (http_routes.plugins_get, _plugins),
-        (http_routes.plugin_detail_get,
-         http_routes.PluginDetailGetEndpoints(parse_reference=parse_plugin_reference, get_detail=_plugin_detail)),
         (http_routes.workbench_capabilities_get,
          http_routes.WorkbenchCapabilitiesEndpoints(capabilities=workbench_capabilities)),
         (http_routes.query_collection_get,

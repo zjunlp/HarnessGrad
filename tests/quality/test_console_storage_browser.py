@@ -6,14 +6,13 @@ import pytest
 
 from console.uat.dropdowns import choose_option
 from console.web.transport import static_path
-from test_console_plugins_browser import STANDALONE_LIBRARY
 from test_console_theme_browser import CUSTOMIZATION_SETTINGS, CUSTOMIZATION_STATUS
 
 playwright = pytest.importorskip('playwright.sync_api')
 STATIC = Path(__file__).resolve().parents[2] / 'console' / 'static'
 BASE = 'http://console.test'
 PAGES = ['/', '/trace.html', '/submit.html', '/domain.html', '/harness.html', '/launch.html',
-         '/plugins.html', STANDALONE_LIBRARY]
+         '/plugins.html']
 
 
 def serve_console(route):
@@ -31,7 +30,6 @@ def serve_console(route):
             '/api/customization/catalog': [],
             '/api/health': {'disk_free_gb': 42.5, 'customization': True,
                             'running': [{'run_id': 'fixture-active', 'elapsed_s': 42}]},
-            '/api/plugins': {'plugins': []},
         }.get(path, {}))
     file = static_path(path, root=STATIC)
     if file is None:
@@ -430,7 +428,6 @@ def test_desktop_sidebar_persists_and_keeps_the_current_route():
             ('/domain.html', '/domain.html'),
             ('/harness.html?mode=build&candidate=fixture', '/harness.html'),
             ('/plugins.html', '/plugins.html'),
-            (STANDALONE_LIBRARY, '/plugins.html'),
             ('/evolve.html', '/evolve.html'),
         ]
         quick_start = BASE + '/evolve.html#local-quickstart'

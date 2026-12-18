@@ -449,8 +449,7 @@ def test_codex_npm_checks_linux_payload_before_installing(tmp_path, monkeypatch,
 
 
 @pytest.mark.parametrize("failure", [None, "probe", "receipt"])
-@pytest.mark.parametrize("refresh_for", ["marketplace", "version"])
-def test_codex_same_release_refreshes_adapter_without_reinstalling(monkeypatch, failure, refresh_for):
+def test_codex_same_release_refreshes_adapter_without_reinstalling(monkeypatch, failure):
     version = "0.172.0"
     installs, preparations = [], []
     fail_refresh = False
@@ -511,11 +510,6 @@ def test_codex_same_release_refreshes_adapter_without_reinstalling(monkeypatch, 
         monkeypatch.setattr(install_harness, "ROOT", platform_root)
         old_manifest = {"name": "codex", "version": "0.5.0", "entrypoint": "agent.py",
                         "external_adapter": "codex", "env_kinds": ["files"]}
-        marketplace = {
-            "skill": {"format": "agent-skills", "directory": "skills", "installation": "codex-marketplace"},
-        }
-        if refresh_for == "version":
-            old_manifest["plugin_capabilities"] = marketplace
         manifest_path = template / "harness.json"
         manifest_path.write_text(json.dumps(old_manifest))
         (template / "agent.py").write_text("# legacy adapter\n")
@@ -561,9 +555,8 @@ def test_codex_same_release_refreshes_adapter_without_reinstalling(monkeypatch, 
         assert receipt.read_bytes() == initial_receipt
         lock = old.parent / "package/package-lock.json"
         initial_lock = lock.read_bytes()
-        adapter_version = "0.10.0" if refresh_for == "version" else old_manifest["version"]
-        manifest_path.write_text(json.dumps({**old_manifest, "version": adapter_version,
-                                             "plugin_capabilities": marketplace}))
+        adapter_version = "0.10.0"
+        manifest_path.write_text(json.dumps({**old_manifest, "version": adapter_version}))
         (template / "agent.py").write_text("# refreshed adapter\n")
 
         store = install_harness.installation_store
