@@ -23,6 +23,8 @@ The Python analysis check needs Bubblewrap with `--disable-userns` and `--size`,
 
 If either option is missing, set `HG_BWRAP_BIN` to the absolute path of a compatible launcher and rerun the deployment check. A Codex installation also supplies a launcher under `codex-resources/bwrap`.
 
+To offer [composable task environments](ENVIRONMENTS.md), supply an operator-owned registry in `HG_CUSTOMIZATION_ENVIRONMENTS`. Only register test accounts and systems authorized for repeated submissions. For [browser tasks](BROWSER.md), install Playwright Core and its matching Chromium shell separately. Set `HG_CUSTOMIZATION_PLAYWRIGHT` and `PLAYWRIGHT_BROWSERS_PATH` in the service environment. Use `node customization/src/cli.ts doctor` to check discovery and the [offline tests](BROWSER.md#运行离线测试) to verify that Chromium can actually launch with its sandbox enabled.
+
 Local MCP services on Codex, Pi, OpenCode and DeepSeek Harness require Bubblewrap with `--disable-userns`, system Python 3 at `/bin/python3`, its standard library under `/usr/lib` and `libseccomp.so.2`. The [UTC example](CATALOG.md#try-the-examples) requires Python 3.10 or newer. Each service runs in a separate sandbox with its own component mounted read-only. It receives tool arguments over stdio and has no access to the model bridge, task files or other components.
 
 The deployment check does not start MCP servers. During a trial each selected service must expose at least one tool through the answering CLI. If discovery fails, check the launcher, the Python entry point and the replies to `initialize` and `tools/list`. The exported configuration resolves `bwrap` on the recipient's `PATH`. Repeat the [installation and permission checks](DELIVERY.md#安装本地-mcp-服务) on the destination machine.

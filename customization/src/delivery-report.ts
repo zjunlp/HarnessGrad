@@ -43,7 +43,7 @@ export function summarizeEntries(report: DeliveryReport, executions: Answer['exe
     const calls = executions.filter((call) => row.component === call.component && row.kind === call.kind &&
       (row.kind === 'mcp' || call.entry === row.entry))
     if (calls.some(call => call.status === 'failed')) row.tool = check('fail', '复测时入口调用失败，请检查该工具。')
-    else if (row.tool.status === 'uncertain' && calls.some(call => call.status === 'succeeded'))
+    else if (!row.probeSha256 && row.tool.status === 'uncertain' && calls.some(call => call.status === 'succeeded'))
       row.tool = check('uncertain', '复测时调用成功，缺少独立的工具输出核对。')
   }
   if (report.entries.length) {

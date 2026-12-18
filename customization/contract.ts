@@ -500,6 +500,7 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   evaluationPlan?: EvaluationPlan
   findings?: ResearchFinding[]
   rounds?: ReviewRound[]
+  deliveryProbes?: import('./src/delivery-contract.ts').DeliveryProbeBinding[]
   delivery?: import('./src/delivery-contract.ts').Delivery
   planner: string
   actor: string

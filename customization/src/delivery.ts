@@ -1,3 +1,4 @@
+import { ActorUnavailable } from './trial-failure.ts'
 import { EnvironmentIntegrityError, EnvironmentPending } from './environments/protocol.ts'
 import { isNodeHelper, isPythonHelper, validText } from './bundle-files.ts'
 import { projectInstructions } from './project-instructions.ts'
@@ -18,7 +19,7 @@ import { check, recordCheck, summarizeEntries } from './delivery-report.ts'
 import { fixedFileDigest, fixedNativeDigest } from './fixed-runtime.ts'
 import { exportOptions } from './delivery-export.ts'
 import type { DeliveryReport } from './delivery-contract.ts'
-import type { Probe } from './delivery-probe.ts'
+import type { InstallProbe } from './delivery-probe.ts'
 
 export type Install = {
   project: string
@@ -36,10 +37,18 @@ export type Reinstall = ((input: Install) => Promise<void>) & {
   verifyRemoved?: (input: Install) => Promise<void>
 }
 
+export type DeliveryEnvironment = {
+  id: string
+  digest: string
+  components: { id: string; type: string }[]
+  runtimes: ReturnType<typeof import('./environments/runtime-component.ts').runtimeManifest>
+}
+
 type DeliveryInfo = {
   report?: DeliveryReport
+  taskEnvironments?: DeliveryEnvironment[]
   expectedDependencies?: string[]
-  probes?: Probe[]
+  probes?: InstallProbe[]
   nativeProbes?: boolean
   executions?: () => Answer['executions']
   harness?: Harness
@@ -134,6 +143,7 @@ function instructions(skills: Skill[], version: string, info?: DeliveryInfo) {
     '如需导回 HarnessGrad，请保留完整 ZIP。单独复制已安装的子目录会丢失清单中的类型、来源和依赖。',
     ...(info ? [deploymentGuide,
       '准备好清单中的依赖后，在可信仓库运行 `node customization/src/deploy.ts verify 本包.zip --json`。该命令在空白项目中启动固定底座并执行隔离检查，不调用线上模型。受管终端的权限限制不会随安装包转移至用户项目。',
+      '清单中的 decision 记录任务对照结论。安装、权限和各个工具入口的核验结果请查看交付报告。',
       '清单的 plugins 列出本次采用的插件版本。components 是已适配并交付的组件，gaps 记录未适配能力。不要直接执行上游扩展、钩子或启动命令。'] : []),
     ...(info
       ? [
@@ -141,6 +151,12 @@ function instructions(skills: Skill[], version: string, info?: DeliveryInfo) {
         ]
       : []),
     '',
+    ...(info?.taskEnvironments?.length ? [
+      '任务环境',
+      '',
+      'manifest.json 的 taskEnvironments 保存公开组件和运行时锁。轻量包不含业务凭据、私有测试、仓库和仿真资产。请在目标环境中准备对应资源。',
+      '',
+    ] : []),
     '手动安装步骤',
     '',
     '1. 在目标项目根目录创建 `.agents/skills/`。',
@@ -352,7 +368,7 @@ async function smoke(info: DeliveryInfo, restored: Skill[], signal: AbortSignal)
     status = verdict.status
   } catch (error) {
     signal.throwIfAborted()
-    if (error instanceof EnvironmentIntegrityError || error instanceof EnvironmentPending) throw error
+    if (error instanceof EnvironmentIntegrityError || error instanceof EnvironmentPending || error instanceof ActorUnavailable) throw error
     throw new Error('重装后执行代表性任务时出错，请查看交付检查记录并重试。')
   } finally {
     if (!signal.aborted) info.onCheck?.('smoke', status)
@@ -405,6 +421,7 @@ async function publish(
       plugins: pluginPlan(skills, harness),
       components: skills.map(component),
       dependencyLock: lock,
+      ...(info.taskEnvironments?.length && { taskEnvironments: info.taskEnvironments }),
       harnessSha256: info.harnessBin && info.report ? fixedNativeDigest(harness, info.harnessBin) : undefined,
       policy,
       decision,
@@ -467,7 +484,7 @@ export async function verifyArchive(
     matchRuntime(skills)
     if (report) {
       if (lock) report.target.dependencySha256 = lock.sha256
-      if (report.format === 'lightweight') exportOptions(skills, report, info?.harnessBin)
+      if (report.format === 'lightweight') exportOptions(skills, report, info?.harnessBin, info?.taskEnvironments)
     }
     project = await mkdtemp(join(tmpdir(), 'hg-reinstall-'))
     await mkdir(join(project, '.agents/skills'), { recursive: true })
@@ -520,6 +537,8 @@ export async function verifyArchive(
     }
     if (report && [report.terminal, report.tools, report.permissions].some(item => item.status === 'fail'))
       throw new Error('重装后的终端、权限或工具检查失败。任务成绩已单独记录，请查看交付报告。')
+    if (info?.decision === 'recommend' && report?.entries.length && report.tools.status !== 'pass')
+      throw new Error('部分工具缺少独立的调用及输出核对结果，无法发布采用建议。')
     signal.throwIfAborted()
     return archive
   } catch (error) {

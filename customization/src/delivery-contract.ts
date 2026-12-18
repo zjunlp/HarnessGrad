@@ -1,6 +1,28 @@
 import type { Comparison, Harness, Verdict } from '../contract.ts'
+import type { Selection } from './decision-contract.ts'
+
+// A host-only reference to a public development case. No example contents,
+// answer, or scoring code are copied into this record or the installation.
+export interface DeliveryProbeBinding {
+  candidate: number
+  example: number
+  component: string
+  entry: string
+  argv: string[]
+  sha256: string
+}
+
+export interface DeliverySummary {
+  decision: Selection
+  conclusion: string
+  limitations: string[]
+  checked: number
+  passed: number
+}
 
 export interface DeliveryAttempt {
+  status?: 'running' | 'ready' | 'unverified' | 'failed' | 'interrupted'
+  error?: string
   report?: DeliveryReport
   startedAt?: number
   endedAt?: number
@@ -18,7 +40,11 @@ export interface DeliveryAttempt {
 export interface Delivery extends DeliveryAttempt {
   trial?: Comparison
   history?: DeliveryAttempt[]
-  assessment?: { decision: 'recommend' | 'review'; conclusion: string }
+  // Preserve the original task result across installation-only retries.
+  assessment?: DeliverySummary | { decision: 'recommend' | 'review'; conclusion: string }
+  // One-based attempt and public sample. Never inferred from installation,
+  // entry checks, a missing answer or an interrupted regrade.
+  counterevidence?: { attempt: number; sample: number }[]
 }
 
 export type DeliveryFormat = 'lightweight' | 'environment' | 'standalone'

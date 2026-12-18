@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import type { FileTask, Harness, Skill } from '../contract.ts'
 import type { Install } from './delivery.ts'
+import type { BoundScript } from './delivery-bindings.ts'
 import type { DeliveryEntry, DeliveryReport } from './delivery-contract.ts'
 import { gradeFiles, validateFileTask } from './file-task.ts'
 import { mcpServerId, portableMcpConfig } from './mcp.ts'
@@ -19,6 +20,7 @@ type Script = Pick<FileTask, 'inputs' | 'outputs' | 'evaluators' | 'encodings'> 
 }
 type Mcp = { component: string; tool: string; arguments: Record<string, unknown>; expectedText: string }
 export type Probe = Script | Mcp
+export type InstallProbe = Probe | BoundScript
 
 export function parseProbes(value: unknown, report: DeliveryReport): Probe[] {
   const invalid = new Error('请按部署文档提供每个已登记入口的独立探针和预期结果。')
@@ -117,12 +119,13 @@ async function probeMcp(input: Install, args: string[], probe: Mcp) {
     result.content[0].text === probe.expectedText
 }
 
-export async function probeEntries(input: Install, report: DeliveryReport, probes: Probe[] = []) {
+export async function probeEntries(input: Install, report: DeliveryReport, probes: InstallProbe[] = []) {
   await probeTerminal(input, report)
   for (const row of report.entries) {
     input.signal.throwIfAborted()
     const probe = probes.find(p => p.component === row.component && ('tool' in p || p.entry === row.entry))
-    if (probe) row.probeSha256 = createHash('sha256').update(JSON.stringify(probe)).digest('hex')
+    if (probe) row.probeSha256 = 'sha256' in probe ? probe.sha256
+      : createHash('sha256').update(JSON.stringify(probe)).digest('hex')
     const skill = input.skills!.find(s => s.name === row.component)!
     if (row.kind === 'mcp') {
       const args = portableArgs(skill, report.target.harness)
@@ -131,7 +134,9 @@ export async function probeEntries(input: Install, report: DeliveryReport, probe
       row.permissions = safe ? check('pass', '便携 MCP 命令允许读取组件，禁止改写、读取其他项目文件和创建网络套接字。')
         : check('fail', '便携 MCP 隔离探针失败，已停止该服务的工具检查。')
       if (!safe || !probe || !('tool' in probe)) continue
-      row.tool = await probeMcp(input, args, probe).catch(() => false)
+      const passed = await probeMcp(input, args, probe).catch(() => false)
+      input.signal.throwIfAborted()
+      row.tool = passed
         ? check('pass', '已通过便携 stdio 命令调用 MCP 工具 ' + probe.tool + ' 并核对返回文本。')
         : check('fail', 'MCP 工具 ' + probe.tool + ' 调用失败或返回文本不符。')
     } else {
@@ -141,12 +146,24 @@ export async function probeEntries(input: Install, report: DeliveryReport, probe
         '.agents/skills/' + row.component + '/' + row.entry, ...(probe.argv ?? [])].join(' ')
       // Only expose the public file contract to the terminal. Reuse the same
       // host-side comparators as normal grading for the expected artifacts.
-      const files = { inputs: probe.inputs, outputs: Object.keys(probe.outputs), encodings: probe.encodings }
+      const files = 'files' in probe ? probe.files
+        : { inputs: probe.inputs, outputs: Object.keys(probe.outputs), encodings: probe.encodings }
       const answer = await terminalCommand(input, files, () => command, report.target).catch(() => undefined)
-      const invoked = answer?.executions?.some(call => call.kind === row.kind &&
-        call.component === row.component && call.entry === row.entry && call.status === 'succeeded')
-      row.tool = invoked && answer && gradeFiles({ fileTask: probe }, answer).status === 'pass'
-        ? check('pass', '底座已调用脚本，输出文件逐一匹配。') : check('fail', '底座调用脚本失败或输出文件不符。')
+      input.signal.throwIfAborted()
+      const calls = answer?.executions?.filter(call => call.kind === row.kind &&
+        call.component === row.component && call.entry === row.entry)
+      if (!answer || !calls?.length || calls.some(call => call.status !== 'succeeded')) {
+        row.tool = check('fail', '未确认底座成功调用指定脚本。')
+      } else {
+        const status = 'verifyArtifacts' in probe ? await probe.verifyArtifacts(answer).catch(() => 'uncertain' as const)
+          : gradeFiles({ fileTask: probe }, answer).status
+        input.signal.throwIfAborted()
+        row.tool = check(status, {
+          pass: '底座已调用脚本，输出文件逐一匹配。',
+          fail: '底座已调用脚本，输出文件未通过核对。',
+          uncertain: '底座已调用脚本，未能确认全部文件的核对结果。',
+        }[status])
+      }
     }
     input.signal.throwIfAborted()
   }

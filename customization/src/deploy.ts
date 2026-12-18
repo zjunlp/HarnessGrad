@@ -19,7 +19,8 @@ import { mcpServerId } from './mcp.ts'
 import { componentDigest, validateStoredComponents } from './components.ts'
 import { projectFiles, projectHarness, verifyArchive, verifyDependencyLock } from './delivery.ts'
 import type { DeliveryFormat } from './delivery-contract.ts'
-import { checkExpandedSize, exportOptions, readExpansion } from './delivery-export.ts'
+import { checkExpandedSize, exportTarget, readExpansion } from './delivery-export.ts'
+import { deliveryProfiles, registeredRuntime } from './environments/runtime-archive.ts'
 import { check, deliveryReport } from './delivery-report.ts'
 import { checkRuntime } from './deploy-runtime.ts'
 import { HARNESSES, isHarness, mcpPaths } from './harness.ts'
@@ -73,9 +74,10 @@ export function inspectZip(bytes: Uint8Array) {
   }
   const text = read('manifest.json')
   read('README.md')
-  const { harness, harnessVersion, dependencyLock } = parseMetadata(text) as {
-    harness?: Harness; harnessVersion?: string; dependencyLock?: unknown
+  const { harness, harnessVersion, dependencyLock, taskEnvironments } = parseMetadata(text) as {
+    harness?: Harness; harnessVersion?: string; dependencyLock?: unknown; taskEnvironments?: unknown
   }
+  const profiles = deliveryProfiles(taskEnvironments)
   if (harness !== undefined && !isHarness(harness)) throw new Error(invalid)
   if (
     harnessVersion !== undefined &&
@@ -102,7 +104,8 @@ export function inspectZip(bytes: Uint8Array) {
     native[path === mcp.archive ? mcp.project : path] = expected
   }
   if (names.size) throw new Error(invalid)
-  return { skills, harness, harnessVersion, target, native, dependencyLock, files, sha256: createHash('sha256').update(bytes).digest('hex') }
+  return { skills, harness, harnessVersion, target, native, dependencyLock, profiles, files,
+    sha256: createHash('sha256').update(bytes).digest('hex') }
 }
 
 // Do not load the target's configuration. An existing file requires a manual
@@ -177,6 +180,8 @@ function deploy(archive: string, project: string, action: 'check' | 'install' | 
     return { ok: true, action, harness, harnessVersion, paths, errors: [], warnings: [] }
   }
   const { errors, warnings } = checkRuntime(skills, target, harnessVersion)
+  if (bundle.profiles.length)
+    warnings.push('轻量包只附带任务环境清单，请另行准备登记的运行时和其他环境组件并复验。')
   try {
     verifyDependencyLock(skills, bundle.dependencyLock)
   } catch {
@@ -218,13 +223,22 @@ export function checkDeployment(archive: string, project: string) {
 export async function verifyDeployment(archive: string, probesFile?: string, format: DeliveryFormat = 'lightweight') {
   const expansion = format === 'lightweight' ? undefined : readExpansion(regular(archive, true), format, checkBytes)
   const bytes = expansion?.original ?? regular(archive)
-  const { skills, harness, harnessVersion, sha256, files, dependencyLock } = inspectZip(bytes)
+  const { skills, harness, harnessVersion, sha256, files, dependencyLock, profiles } = inspectZip(bytes)
   if (!harness || !harnessVersion) throw new Error('独立复验需要锁定底座和版本的完整交付包。')
   validateStoredComponents(skills, harness)
   const report = deliveryReport(harness, harnessVersion, skills)
   report.build = expansion ? check('uncertain', '等待核对完整环境。') : check('pass', '已核对原始 ZIP 文件与清单。')
   report.archiveSha256 = expansion?.sha256 ?? sha256
   report.format = format
+  const tools = profiles.flatMap(({ id: profile, runtimes }) => runtimes.map(lock => ({ profile, lock })))
+  if (!expansion) {
+    try {
+      for (const ref of tools) registeredRuntime(ref)
+    } catch {
+      report.build = check('fail', '本机登记的任务工具、依赖或解释器与轻量包的锁不符。')
+      return { ok: false, report }
+    }
+  }
   const { parseProbes } = await import('./delivery-probe.ts')
   const probes = probesFile ? parseProbes(JSON.parse(decoder.decode(regular(probesFile))), report) : []
   const { answerRuntimes, launcherFor } = await import('./answer-runtimes.ts')
@@ -237,7 +251,7 @@ export async function verifyDeployment(archive: string, probesFile?: string, for
   }
   if (expansion) {
     try {
-      exportOptions(skills, report, harnessBin)
+      exportTarget(skills, report, harnessBin, profiles)
       verifyDependencyLock(skills, dependencyLock)
       if (dependencyLock) report.target.dependencySha256 = (dependencyLock as { sha256: string }).sha256
       expansion.check(skills, report.target, harnessBin)
@@ -253,9 +267,14 @@ export async function verifyDeployment(archive: string, probesFile?: string, for
   try {
     await verifyArchive(skills, harnessVersion, signal, answerAdapters[harness].verify, bytes, files, {
       report, nativeProbes: true, probes, harness, harnessBin,
+      taskEnvironments: profiles,
       checkedLauncher: () => launcherFor(runtime, harness, harnessVersion),
-      decision: 'review', checked: 0, passed: 0, limitations: [],
+      decision: 'no_selection', checked: 0, passed: 0, limitations: [],
     })
+    if (tools.length)
+      report.build.detail += '已核对任务工具、依赖和解释器的公开锁，未执行任务工具或私有测试。'
+    if (profiles.some(p => p.components.some(c => c.type !== 'runtime')))
+      report.build.detail += '其他任务环境组件需另行准备和验收。'
     return { ok: true, report }
   } catch {
     return { ok: false, report }
