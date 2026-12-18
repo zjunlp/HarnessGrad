@@ -1,7 +1,8 @@
 import { isDeepStrictEqual } from 'node:util'
-import type { Check } from '../contract.ts'
+import type { Check, TaskService } from '../contract.ts'
 import type { AcceptanceSpace } from './acceptance-contract.ts'
 import { conditionTitle } from './acceptance-contract.ts'
+import { resolveEvaluationScripts } from './evaluation/library.ts'
 import { scoringSchema } from './evaluation/authoring.ts'
 import {
   bindScoring,
@@ -12,6 +13,7 @@ import {
 } from './evaluation/plan.ts'
 import { digest } from './execution.ts'
 import { deliveryPaths } from './file-contract.ts'
+import { serviceChecks, serviceInput } from './service-contract.ts'
 import { SubmissionIssue } from './planner.ts'
 import type { CaseRevision, IndependentDraft } from './task-draft.ts'
 import { CheckIssue } from './trials.ts'
@@ -23,6 +25,7 @@ type Issue = NonNullable<CaseRevision['issue']>
 export const editable = [
   'prompt',
   'inputFiles',
+  'service',
   'deliverables',
   'reply',
   'evidenceIds',
@@ -43,6 +46,15 @@ export function proposal(args: Fields) {
 
 export function changes(before: Fields, after: Fields) {
   return editable.filter((key) => !isDeepStrictEqual(before[key], after[key]))
+}
+
+function serviceChanged(before: unknown, after: unknown) {
+  if (before === undefined || after === undefined) return before !== after
+  try {
+    return !isDeepStrictEqual(serviceInput(before as TaskService), serviceInput(after as TaskService))
+  } catch (e) {
+    throw new CheckIssue(e instanceof Error ? e.message : '请核对本题的任务服务。')
+  }
 }
 
 // Restrict nested writes to tests and criteria. List indices always refer to
@@ -87,7 +99,8 @@ export function patched(before: Fields, args: Fields) {
   if (removed.size && object(next.scoring) && Array.isArray(next.scoring.criteria))
     next.scoring.criteria = next.scoring.criteria.filter((_, i) => !removed.has(i))
   const difference = changes(before, next)
-  if (difference.some((key) => ['prompt', 'inputFiles', 'deliverables', 'reply'].includes(key))) {
+  if (difference.some((key) => ['prompt', 'inputFiles', 'deliverables', 'reply'].includes(key)) ||
+      (difference.includes('service') && serviceChanged(before.service, next.service))) {
     const stale = ['expected', 'expectedFile', 'outputFiles', 'scoring'].filter(
       (key) => Object.hasOwn(before, key) && !keys.includes(key),
     )
@@ -152,9 +165,14 @@ export function stamp(revision: CaseRevision, submitted: Check | NonNullable<Ind
     inputs: input?.inputs,
     deliverables: files ? deliveryPaths(files) : input?.deliverables,
     reply: input?.reply,
+    ...(input?.environment && { environment: input.environment }),
+    service: input?.service && serviceInput(input.service),
   })
   if (check) {
-    revision.referenceDigest = digest({ expected: check.expected, outputs: files?.outputs })
+    revision.referenceDigest = digest({
+      expected: check.expected, outputs: files?.outputs,
+      serviceChecks: files?.service && serviceChecks(files.service),
+    })
     if (check.scoring && revision.fields.scoring === undefined) revision.scoringDigest = digest(check.scoring)
   }
 }
@@ -212,7 +230,7 @@ export function attachScoring(
   if (raw === undefined) return
   if (!check) return { path: 'scoring', error: '请将 scoring 与本题输入、预期结果一起提交。' }
   try {
-    const plan = readScoring(raw)
+    const plan = readScoring(resolveEvaluationScripts(space, raw))
     const behavior = space.conditions.filter((c) => c.kind === 'behavior')
     for (const [index, item] of plan.criteria.entries()) {
       const c = behavior.find((c) => item.requirement === c.id || item.requirement === conditionTitle(c))

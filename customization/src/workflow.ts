@@ -8,7 +8,9 @@ import { validateComponents } from './components.ts'
 import { Records, terminal, caseKey, stopClock } from './records.ts'
 import { supportsThinking, type Runtime } from './config.ts'
 import { validateFileTask } from './file-task.ts'
-import { hasFileReference } from './file-contract.ts'
+import { checkEnvironmentOutputs, planEnvironment, type EnvironmentPlan } from './environments/catalog.ts'
+import { taskBrowserStatus } from './environments/task-browser.ts'
+import { deliveryPaths, hasFileReference } from './file-contract.ts'
 import type { AcceptanceCase, Comparison, Run, StartRequest, Harness, Status } from '../contract.ts'
 import { bindScoring, controlMethods, validateControls } from './evaluation/plan.ts'
 import { verifySubmission } from './sealed-submission.ts'
@@ -163,9 +165,22 @@ function validate(input: StartRequest, previous: Run | undefined, runtime: Runti
   if (!input.goal.trim()) throw new RequestError(400, '请填写定制需求')
   if (input.parentId && !previous) throw new RequestError(404, '未找到原始定制记录')
   if (previous && !terminal(previous.stage)) throw new RequestError(409, '前一次运行仍在进行')
+  const taskLocks = new Map<string, string>()
+  const plans = new Map<string, EnvironmentPlan>()
   try {
     for (const row of [input, input.validation, ...(input.additionalValidations ?? [])]) {
       if (row?.fileTask !== undefined) validateFileTask(row.fileTask)
+      const env = row?.fileTask?.environment
+      if (env && row.fileTask) {
+        const plan = plans.get(env) ?? planEnvironment(env)
+        checkEnvironmentOutputs(plan, deliveryPaths(row.fileTask))
+        plans.set(env, plan)
+        taskLocks.set(env, plan.digest)
+      }
+      if (row?.fileTask?.service?.browser) {
+        const browser = taskBrowserStatus()
+        if (!browser.available) throw new Error(browser.reason || '未安装浏览器环境。')
+      }
       if (row?.fileTask?.reply === 'forbidden' && row.expected?.trim())
         throw new Error('禁止提交正文时不能另填正文期望。')
       if (row?.fileTask && row.expected?.trim() && !row.fileTask.reply && !row.scoring)
@@ -174,7 +189,8 @@ function validate(input: StartRequest, previous: Run | undefined, runtime: Runti
   } catch (error) {
     throw new RequestError(400, error instanceof Error ? error.message : '文件格式有误')
   }
-  if (input.fileTask && !input.trial?.trim()) throw new RequestError(400, '请说明要对文件执行的操作')
+  if (input.fileTask && !input.trial?.trim()) throw new RequestError(400,
+    input.fileTask.environment || input.fileTask.service ? '请说明需要完成的交互任务' : '请说明要对文件执行的操作')
   if (input.expected?.trim() && !input.trial?.trim())
     throw new RequestError(400, '请填写期望答案对应的试用输入')
   if (input.exact && !input.fileTask && !input.expected?.trim())
@@ -293,7 +309,7 @@ function validate(input: StartRequest, previous: Run | undefined, runtime: Runti
       throw new RequestError(400, err instanceof Error ? err.message : '所选组件不满足安装要求')
     }
   }
-  return { version, project, harness, actorWireApi, variantSkills }
+  return { version, project, harness, actorWireApi, variantSkills, taskLocks }
 }
 
 export class Workflow {
@@ -569,7 +585,7 @@ export class Workflow {
   private prepare(input: StartRequest, previous?: Run): Run {
     const { status } = this.runtime
     input = resolveScoring(input, previous, this.runtime)
-    const { version, project, harness, actorWireApi, variantSkills } = validate(input, previous, this.runtime, this.records)
+    const { version, project, harness, actorWireApi, variantSkills, taskLocks } = validate(input, previous, this.runtime, this.records)
     const now = Date.now(),
       id = randomUUID()
     const prepared: Run = {
@@ -593,6 +609,7 @@ export class Workflow {
       goal: input.goal,
       harness,
       fileTask: input.fileTask,
+      ...(taskLocks.size && { taskEnvironments: Object.fromEntries(taskLocks) }),
       phase: 'agent',
       resumable: true,
       elapsedMs: 0,
@@ -732,7 +749,9 @@ export class Workflow {
     run.activities.push({
       role: 'service',
       trace: { work: 'recovery', state: 'resumed', stage: 'queued' },
-      text: '已排队等待继续，复用已完成的回答和评分',
+      text: run.phase === 'packaging' && run.delivery?.status
+        ? '已排队重试交付，保留已完成的验收结果。'
+        : '已排队等待继续，复用已完成的回答和评分',
       at: run.updatedAt,
     })
     if (!this.records.claimResume(run, stage, updatedAt))

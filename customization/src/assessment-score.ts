@@ -1,5 +1,6 @@
 import type { Answer, Comparison, Verdict } from '../contract.ts'
 import { deliveryPaths, replyMode } from './file-contract.ts'
+import { environmentMethod } from './evaluation/environment.ts'
 import type { Finding, GradingRecord, Metric } from './evaluation/types.ts'
 
 type Side = 'original' | 'candidate'
@@ -108,6 +109,10 @@ function readings(row: Comparison, verdict: Verdict) {
       const status = f ? statusOf(f) : 'uncertain'
       items.set(id, { requirement, method, status, metric: f?.metric })
     }
+  } else if (verdict.findings?.some(f => f.kind === 'service' || f.kind === 'environment')) {
+    // A whole delivery (including its required operations) still measures
+    // the reviewed task as a unit. The individual checks are diagnostics.
+    items.set('', { status: aggregate(verdict.findings.map(statusOf)) })
   } else if (verdict.findings) {
     const covered = row.review?.covers ?? row.check.requirements
     const requirements = covered?.length ? covered : verdict.findings.map((f) => f.requirement)
@@ -120,10 +125,49 @@ function readings(row: Comparison, verdict: Verdict) {
   return items
 }
 
+// A profile binds configured inputs. Stateful providers can additionally
+// attest the reset they observed, before either harness performed an action.
+// Calls, final state and success belong to each answer and may differ.
+function sameStart(profile: string | undefined, left: Answer, right: Answer) {
+  const a = left.environment, b = right.environment
+  if (!a && !b) return !profile
+  if (!a || !b || !a.id || a.id !== b.id || (profile && a.id !== profile) ||
+      !a.digest || a.digest !== b.digest || !a.components?.length ||
+      a.components.length !== b.components?.length) return false
+  return a.components.every((item, i) => {
+    const other = b.components[i]
+    if (!item?.id || !item.type || item.id !== other?.id || item.type !== other.type) return false
+    const reset = item.details?.resetDigest
+    if (reset !== other.details?.resetDigest) return false
+    return reset === undefined ? item.type !== 'simulation' : typeof reset === 'string' && !!reset
+  })
+}
+
+export function differentStart(row: Comparison) {
+  return !!row.original && !!row.candidate && !sameStart(row.check.fileTask?.environment, row.original, row.candidate)
+}
+
 // Compare only inputs visible to this method. In particular a Python test
 // with trace access sees ordered kinds and statuses, not names or timestamps.
 function sameInput(row: Comparison, method: Method | undefined, a: Answer, b: Answer) {
   const files = row.check.fileTask
+  if (!sameStart(files?.environment, a, b)) return false
+  if (method?.kind === 'environment' || (!method && files?.environment)) {
+    // Latency is measured separately. It cannot justify a scoring difference.
+    const observed = (answer: Answer) => JSON.stringify(answer.environment?.components.map(({ calls, details }) => ({
+      details, calls: calls.map(({ sequence, tool, ok, digest }) => ({ sequence, tool, ok, digest })),
+    })))
+    if (!a.environment || !b.environment || observed(a) !== observed(b)) return false
+    if (method) return true
+  }
+  if (method?.kind === 'service' || (!method && files?.service?.routes.some(r => r.expect))) {
+    const left = a.service?.calls
+    const right = b.service?.calls
+    if (!left || !right || left.length !== right.length ||
+        left.some((c, i) => c.method !== right[i].method || c.path !== right[i].path || c.status !== right[i].status))
+      return false
+    if (method) return true
+  }
   const paths = files ? deliveryPaths(files) : []
   if (files && (!method || method.kind === 'files') &&
       replyMode({ outputs: paths, reply: files.reply }) !== 'optional' &&
@@ -192,7 +236,8 @@ export function conflicts(rows: Comparison[]) {
         const buckets = byTest.get(id) ?? new Map<string, Prior[]>()
         byTest.set(id, buckets)
         const path = method ? method.path : row.check.fileTask && deliveryPaths(row.check.fileTask)[0]
-        const key = method?.kind === 'files' ? '' : path ? (answer.artifacts?.[path] ?? '') : answer.output
+        const key = method?.kind === 'files' || method?.kind === 'service' || method?.kind === 'environment'
+          ? '' : path ? (answer.artifacts?.[path] ?? '') : answer.output
         const choices = buckets.get(key) ?? []
         buckets.set(key, choices)
         const previous = choices.find((p) => sameInput(row, method, p.answer, answer))
@@ -221,6 +266,7 @@ export function scoringConflict(row: Comparison) {
 // The paired comparison must not count a missing test as a gain. A test
 // inapplicable to both answers is omitted without creating a gap.
 export function differentScope(row: Comparison) {
+  if (differentStart(row)) return true
   if (!row.grading || !row.originalVerdict || !row.candidateVerdict) return false
   const omitted = (v: Verdict) =>
     new Set(
@@ -233,10 +279,35 @@ export function differentScope(row: Comparison) {
   return before.size !== after.size || [...before].some((id) => !after.has(id))
 }
 
-function effective(row: Comparison, verdict?: Verdict, requirement?: string): Status | undefined {
+function effective(row: Comparison, verdict?: Verdict, requirement?: string, disputes?: Set<string>): Status | undefined {
   if (!verdict || invalidFor(row, requirement)) return
   if (unavailable(row)) return 'uncertain'
-  const disputed = row.original && row.candidate ? conflicts([row]).get(row) : undefined
+  const disputed = disputes ?? (row.original && row.candidate ? conflicts([row]).get(row) : undefined)
+  // Only the reviewer's explicit binding locates a task-environment
+  // requirement. A sibling file or reply failure says nothing about it.
+  if (requirement !== undefined && row.review?.origins?.some(o =>
+    o.requirement === requirement && o.delivery === environmentMethod.id)) {
+    const { id, kind } = environmentMethod
+    const binding = verdict.binding
+    const side = row.originalVerdict === verdict ? 'original' : 'candidate'
+    const report = row[side]?.environment
+    const findings = verdict.findings?.filter(f => f.id === id)
+    if (!report?.components.length || report.id !== row.check.fileTask?.environment ||
+        !binding?.executionId || binding.side !== side || binding.integrity !== 'verified' ||
+        binding.executionId !== row.executionIds?.[side] || !binding.observations.some(o => o.id === id) ||
+        row.grading?.status !== 'validated' || verdict.version !== row.grading.version ||
+        !row.grading.methods.some(m => m.id === id && m.kind === kind) ||
+        disputed?.has(id) || disputed?.has('') || findings?.length !== 1 ||
+        findings[0].kind !== kind || findings[0].requirement !== environmentMethod.requirement)
+      return 'uncertain'
+    const status = statusOf(findings[0])
+    if (status !== 'pass') return status
+    const states: (Status | undefined)[] = [status]
+    for (const [key, reading] of readings(row, verdict))
+      if (key !== id && reading.requirement === requirement)
+        states.push(disputed?.has(key) ? 'uncertain' : reading.status)
+    return aggregate(states)
+  }
   const items = readings(row, verdict)
   const states: (Status | undefined)[] = []
   for (const [id, reading] of items) {
@@ -251,8 +322,8 @@ function effective(row: Comparison, verdict?: Verdict, requirement?: string): St
   return aggregate(states)
 }
 
-export function effectiveStatus(row: Comparison, side: Side, requirement?: string) {
-  return effective(row, side === 'original' ? row.originalVerdict : row.candidateVerdict, requirement)
+export function effectiveStatus(row: Comparison, side: Side, requirement?: string, disputes?: Set<string>) {
+  return effective(row, side === 'original' ? row.originalVerdict : row.candidateVerdict, requirement, disputes)
 }
 
 // The Console also passes a verdict directly when displaying stored results.
@@ -275,6 +346,7 @@ export function metricPairs(row: Comparison): MetricPair[] {
     !row.originalVerdict ||
     !row.candidateVerdict ||
     !row.grading ||
+    differentStart(row) ||
     unavailable(row) ||
     invalidFor(row) ||
     (row.review && !['accept', 'overlap'].includes(row.review.status))

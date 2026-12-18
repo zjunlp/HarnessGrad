@@ -141,8 +141,8 @@ test('independence and exploration each select a subset of the actual coverage',
   const requirements = ['按状态标记', '保留编号']
   const task = { ...review, kind: 'validation', requirements }
   const mixed = await reviewTask(task, async ({ tool }) => {
-    assert.ok((tool.parameters.required as string[]).includes('novelCoverage'))
-    assert.ok((tool.parameters.required as string[]).includes('independentCoverage'))
+    assert.ok(!(tool.parameters.required as string[]).includes('novelCoverage'))
+    assert.ok((tool.parameters.required as string[]).includes('origins'))
     return { ...accepted, covers: [1, 2], independentCoverage: [2], novelCoverage: [1] }
   })
   assert.deepEqual(mixed.novelCoverage, [requirements[0]])

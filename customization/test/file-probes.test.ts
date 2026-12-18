@@ -139,7 +139,7 @@ test('file protocol only reaches derivation and review, where independence is ch
     { ...probe, check: file, protocol, requirements },
     async ({ context, tool }) => {
       assert.partialDeepStrictEqual(context, { protocol })
-      assert.ok((tool.parameters.required as string[]).includes('independentCoverage'))
+      assert.ok((tool.parameters.required as string[]).includes('origins'))
       return {
         ...accepted, covers: [1, 2], independentCoverage: [1], novelCoverage: [],
         origins: [{ requirement: 1, method: 'original', records: [

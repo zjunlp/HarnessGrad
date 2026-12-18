@@ -343,13 +343,6 @@ test(
             check: { ...row().check, purpose, prompt: '工单 #0008 取货并复核', expected: 'H' },
           }
         },
-        validation: async () => [
-          {
-            kind: 'validation',
-            source: 'user',
-            check: { ...row().check, prompt: 'private-holdout', expected: 'private-key' },
-          },
-        ],
       },
       async original(c) {
         c.original = { output: '取货', skillRead: null, durationMs: 1 }
@@ -369,8 +362,10 @@ test(
     const checks = await coordinate(ctx)
     assert.deepEqual(
       checks.map((c) => c.kind),
-      ['development', 'development', 'validation'],
+      ['development', 'development'],
     )
+    assert.equal(ctx.run.pendingSelection, 2)
+    assert.equal(ctx.run.phase, 'evaluation')
     assert.equal(uses, calls.length)
     assert.equal(requests.length, calls.length)
     for (const [i, [method]] of calls.entries()) {

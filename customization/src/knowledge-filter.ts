@@ -3,6 +3,7 @@ import type { Answer, Comparison, FileTask, Run, Verdict } from '../contract.ts'
 import type { KnowledgeText } from './knowledge-contract.ts'
 import type { Control, ScoringPlan } from './evaluation/types.ts'
 import { isGenericCommandLabel } from './command-label.ts'
+import { originContrasts } from './evidence-overlap.ts'
 import { privateContent } from './planner-data.ts'
 import { normalize, type Records } from './records.ts'
 
@@ -87,11 +88,11 @@ function privateCheck(row: Comparison) {
     row.check.label,
     row.check.purpose,
     ...check(row),
+    ...(row.repeatRequests ?? []).map(r => r.reason),
+    ...(row.repetitions ?? []).flatMap(r => [...privateReasons(r.originalVerdict), ...privateReasons(r.candidateVerdict)]),
     ...evaluatorText(row.check.scoring),
     ...controls(row.review?.controls),
-    ...(row.review?.origins ?? []).flatMap(({ contrast }) =>
-      contrast ? [contrast.hypothesis, contrast.derivation] : [],
-    ),
+    ...(row.review?.origins ?? []).flatMap(originContrasts).flatMap((c) => [c.hypothesis, c.derivation]),
     row.reassessment?.reason,
     ...privateReasons(row.reassessment?.original),
     ...privateReasons(row.reassessment?.candidate),

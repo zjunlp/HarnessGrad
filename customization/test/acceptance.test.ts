@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import type { Run } from '../contract.ts'
 import { verifyAcceptance } from '../src/acceptance.ts'
 import { conditionTitle } from '../src/acceptance-contract.ts'
-import { addConditions, workspace } from '../src/acceptance-evidence.ts'
+import { acceptanceCoverage, addConditions, workspace } from '../src/acceptance-evidence.ts'
 import { NeedsClarification } from '../src/checks.ts'
 import { resultSummary } from '../src/decision.ts'
 import { requestRevision } from '../src/review-round.ts'
@@ -41,10 +41,10 @@ function fixture(): Run {
   }
 }
 
-function verify(run: Run, session: (s: SessionInput) => Promise<void>) {
+function verify(run: Run, session: (s: SessionInput) => Promise<void>, baseline?: Run['skills']) {
   const model = { model: 'fixture', baseUrl: '', apiKey: 'offline-fixture-key' }
   const request = { model, signal: new AbortController().signal }
-  return verifyAcceptance({ run, request, session, log: () => {} }, runner)
+  return verifyAcceptance({ run, request, session, baseline, log: () => {} }, runner)
 }
 
 function tools(session: SessionInput) {
@@ -64,6 +64,104 @@ async function review(session: SessionInput) {
   assert.deepEqual((await call('record_assessment', { results: [pass] })).saved, ['C1'])
   return call
 }
+
+test('an inspected empty baseline only excludes conditional changes, never the whole implementation or a mandatory deliverable', async () => {
+  const run = fixture()
+  delete run.selectedAttempt
+  delete run.skills
+  const requirements = ['新增工具不得写死示例。', '整体实现不得写死示例。', '必须交付核算程序。']
+  run.goal = requirements.join('')
+  const conditions = ['new', 'implementation', 'required'].map((artifactScope, i) => ({
+    ...condition, requirement: requirements[i], description: requirements[i], artifactScope,
+  }))
+  const prepared = workspace(run, true)
+  addConditions(run, prepared, conditions)
+  prepared.status = 'prepared'
+  await verify(run, async session => {
+    const call = tools(session)
+    const ids = ['C1', 'C2', 'C3']
+    const submit = (id: string, status: string, proofIds: string[]) => call('record_assessment', {
+      results: [{ id, status, proofIds, reason: '已核对锁定清单和规则适用范围。' }],
+    })
+    assert.match((await submit('C1', 'not_applicable', [])).error, /清单/)
+    const list = await call('inspect_component', { conditionIds: ids })
+    assert.deepEqual(list.components, [])
+    assert.deepEqual(list.addedOrModified, [])
+    assert.deepEqual((await call('acceptance_state', {})).proofs[0].notApplicableFor, ['C1'])
+    const proof = [list.proof.id]
+    assert.deepEqual((await submit('C1', 'not_applicable', proof)).saved, ['C1'])
+    for (const id of ['C2', 'C3']) {
+      assert.ok((await submit(id, 'not_applicable', proof)).error)
+      assert.ok((await submit(id, 'passed', proof)).error)
+    }
+    assert.deepEqual((await submit('C2', 'unverified', proof)).saved, ['C2'])
+    assert.deepEqual((await submit('C3', 'failed', proof)).saved, ['C3'])
+    await call('submit_assessment', {})
+  })
+  assert.deepEqual(run.coverage?.map(c => c.status), ['not_applicable', 'unverified', 'failed'])
+  assert.match(run.acceptance!.summary!, /不适用 1 项/)
+  const replay = structuredClone(run)
+  replay.acceptance!.proofs[0].artifact = undefined
+  assert.equal(acceptanceCoverage(replay, replay.acceptance!)[0].status, 'unverified')
+})
+
+test('an unknown baseline cannot attest absence, and a locked existing installation can be inspected', async () => {
+  for (const visible of [false, true]) {
+    const run = fixture()
+    const baseline = run.skills
+    delete run.skills
+    delete run.selectedAttempt
+    run.baselineId = 'previous'
+    await verify(run, async session => {
+      const call = tools(session)
+      const implementation = { ...condition, artifactScope: 'implementation' }
+      const optional = { ...condition, description: '若有新增组件', artifactScope: 'new' }
+      await call('add_conditions', { conditions: [implementation, optional] })
+      const changed = await call('add_conditions', { conditions: [{ ...implementation, artifactScope: 'new' }] })
+      assert.match(changed.error, /适用范围/)
+      const list = await call('inspect_component', { conditionIds: ['C1', 'C2'] })
+      assert.equal(list.inventoryKnown, visible)
+      assert.deepEqual(list.addedOrModified, visible ? [] : null)
+      const attempted = await call('record_assessment', { results: [
+        { ...pass, proofIds: [list.proof.id] },
+        { ...pass, id: 'C2', status: 'not_applicable', proofIds: [list.proof.id] },
+      ] })
+      assert.deepEqual(attempted.saved, visible ? ['C2'] : [])
+      if (visible) {
+        const file = await call('inspect_component', { component: 'format', conditionIds: ['C1'] })
+        await call('submit_assessment', { results: [{ ...pass, proofIds: [file.proof.id] }] })
+      } else {
+        await call('submit_assessment', { results: ['C1', 'C2'].map(id => ({
+          id, status: 'unverified', proofIds: [list.proof.id], reason: '无法取得本次交付清单。',
+        })) })
+      }
+    }, visible ? baseline : undefined)
+    assert.deepEqual(run.acceptance?.conditions.map(c => c.status),
+      visible ? ['passed', 'not_applicable'] : ['unverified', 'unverified'])
+    assert.equal(run.coverage?.[0].status, visible ? 'passed' : 'unverified')
+  }
+})
+
+test('the actual selection after blind preparation determines whether an implementation is in scope', async () => {
+  const run = fixture()
+  const prepared = workspace(run, true)
+  addConditions(run, prepared, [{ ...condition, artifactScope: 'new' }])
+  prepared.status = 'prepared'
+  const baseline = run.skills!.map(skill => ({ ...skill, markdown: 'old implementation' }))
+  await verify(run, async session => {
+    const call = tools(session)
+    const conditionIds = ['C1']
+    const list = await call('inspect_component', { conditionIds })
+    assert.deepEqual(list.addedOrModified, ['format'])
+    for (const status of ['passed', 'not_applicable']) {
+      const rejected = await call('record_assessment', { results: [{ ...pass, status, proofIds: [list.proof.id] }] })
+      assert.deepEqual(rejected.pending, conditionIds)
+    }
+    const file = await call('inspect_component', { component: 'format', conditionIds })
+    await call('submit_assessment', { results: [{ ...pass, proofIds: [file.proof.id] }] })
+  }, baseline)
+  assert.equal(run.coverage?.[0].status, 'passed')
+})
 
 test('finite behavior can stop at public observations without inventing a case or approving a version', async () => {
   const run = fixture()
@@ -101,7 +199,7 @@ test('finite behavior can stop at public observations without inventing a case o
   ])
   assert.equal(requestRevision(run), false)
   const summary = resultSummary(run.comparisons, 'independent', run.coverage)
-  assert.equal(summary.decision, 'review')
+  assert.equal(summary.decision, 'no_selection')
   assert.doesNotMatch(JSON.stringify(summary), /偏好|甲|乙/)
 })
 
@@ -211,7 +309,7 @@ test('an inspection cannot transfer a failed grade to a condition discovered aft
       ['passed', []],
     ],
   )
-  assert.equal(resultSummary(run.comparisons, 'independent', run.coverage).decision, 'review')
+  assert.equal(resultSummary(run.comparisons, 'independent', run.coverage).decision, 'no_selection')
   assert.equal(requestRevision(run), false)
 })
 

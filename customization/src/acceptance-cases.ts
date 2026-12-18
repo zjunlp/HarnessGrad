@@ -1,11 +1,20 @@
+import { checkReferenceFiles } from './evaluation/library.ts'
+import { plannedRepeats } from './case-plan.ts'
+import { blindControlsSchema, blindControls } from './evaluation/blind-controls.ts'
+import { blindWork, outstandingControls, prepareSeal } from './acceptance-seal.ts'
+import { controlProgress } from './evaluation/control-progress.ts'
+import { currentGrading, type GradingContext } from './evaluation/engine.ts'
 import { currentActivity } from './activity.ts'
 import { isDeepStrictEqual } from 'node:util'
-import type { Check, Comparison, Run } from '../contract.ts'
+import type { Check, Comparison, Run, TaskService } from '../contract.ts'
 import { conditionTitle, type AcceptanceSpace } from './acceptance-contract.ts'
 import { members, proofIndex, recordResults, text } from './acceptance-evidence.ts'
 import { evaluationFile } from './acceptance-resources.ts'
 import { binary, independentCases, independentRequirements } from './evidence-overlap.ts'
 import { deliveryPaths, retainedEvaluators } from './file-contract.ts'
+import {
+  inheritServiceChecks, readServiceInput, serviceChecks, serviceInput, taskServiceSchema, validateTaskService,
+} from './service-contract.ts'
 import type { IndependentDraft } from './task-draft.ts'
 import { scoringInstructions } from './evaluation/authoring.ts'
 import { scoringInputs } from './evaluation/plan.ts'
@@ -25,11 +34,15 @@ import { researchSecret } from './research-privacy.ts'
 import { evidenceIds, evidenceSelection, researchReference } from './research-review.ts'
 import { privateContent } from './planner-data.ts'
 import { awaitingPlan, plannedCase, privateProgress, requirePlan } from './private-plan.ts'
-import { NeedsClarification } from './checks.ts'
+import { browserAuthoring, checkBrowserMode, NeedsClarification } from './checks.ts'
+import { taskBrowserStatus } from './environments/task-browser.ts'
+import { environmentInstructions } from './task-environment-context.ts'
 import { SubmissionIssue, type AgentTool } from './planner.ts'
 import { CheckIssue, type trials } from './trials.ts'
 
 export interface Runner {
+  reviewReserved?: ReturnType<typeof trials>['reviewReserved']
+  grading?: GradingContext
   checkIndependent: ReturnType<typeof trials>['checkIndependent']
   execute: (row: Comparison) => Promise<void>
 }
@@ -39,10 +52,28 @@ const ids = { type: 'array', items: str, minItems: 1, uniqueItems: true }
 const writes = new WeakMap<AcceptanceSpace, Promise<void>>()
 
 type Input = NonNullable<IndependentDraft['input']>
+
+function submittedService(run: Run, value: unknown, complete: boolean) {
+  try {
+    const service = complete ? structuredClone(value) as TaskService : readServiceInput(value)
+    if (complete) validateTaskService(service)
+    const required = !!run.fileTask?.service?.browser || !!run.comparisons?.some(c => c.check.fileTask?.service?.browser)
+    checkBrowserMode(service, required, taskBrowserStatus().available)
+    if (!complete) return service
+    // Bind the same user constraints before stamping a draft and on review.
+    const first = run.comparisons?.[0]?.check
+    const original = (first?.serviceSource ?? first?.inputSource) === 'user' && run.fileTask?.service
+    return original ? inheritServiceChecks(service, serviceChecks(original)) : service
+  } catch (e) {
+    throw new CheckIssue(e instanceof Error ? e.message : '请核对本题的任务服务。')
+  }
+}
+
 function submitted(run: Run, space: AcceptanceSpace, purpose: string, a: Args): Check | Input | undefined {
-  const lookup = (id: unknown) => {
+  const lookup = (id: unknown, output = false) => {
     const f = evaluationFile(space, text(id))
     if (!f || f.encoding) throw new CheckIssue('请使用本验收工作区内已保存的文本文件。')
+    if (f.referenceId && !output) throw new CheckIssue('参考实现的结果只能作为本题的 outputFiles。')
     return f
   }
   if (
@@ -51,6 +82,7 @@ function submitted(run: Run, space: AcceptanceSpace, purpose: string, a: Args): 
       'expected',
       'expectedFile',
       'inputFiles',
+      'service',
       'outputFiles',
       'match',
       'deliverables',
@@ -65,6 +97,7 @@ function submitted(run: Run, space: AcceptanceSpace, purpose: string, a: Args): 
   const base = { purpose, prompt, label: purpose }
   if (
     run.fileTask ||
+    a.service !== undefined ||
     a.inputFiles !== undefined ||
     a.outputFiles !== undefined ||
     a.deliverables !== undefined ||
@@ -79,21 +112,35 @@ function submitted(run: Run, space: AcceptanceSpace, purpose: string, a: Args): 
     const reply = a.reply ?? run.fileTask?.reply
     if (reply !== undefined && reply !== 'optional' && reply !== 'required' && reply !== 'forbidden')
       throw new CheckIssue('请明确正文交付要求。')
-    const files = (ids: unknown) => {
+    const files = (ids: unknown, output = false) => {
       if (!Array.isArray(ids)) throw new CheckIssue('请提交验收工作区文件编号数组。')
-      const entries = ids.map(lookup)
+      const entries = ids.map((id) => lookup(id, output))
       if (new Set(entries.map((f) => f.name)).size !== entries.length)
         throw new CheckIssue('同名文件只能选择一个版本。')
       return Object.fromEntries(entries.map((f) => [f.name, f.content]))
     }
-    if (a.inputFiles === undefined)
+    const environment = run.fileTask?.environment
+    const noAttachments = environment && !Object.keys(run.fileTask?.inputs ?? {}).length
+    if (a.inputFiles === undefined && !noAttachments)
       throw new CheckIssue('请明确选择 inputFiles，无附件时填 []。不会沿用首例文件。')
-    const inputs = files(a.inputFiles)
-    const outputs = a.outputFiles === undefined ? {} : files(a.outputFiles)
+    if (run.fileTask?.service && a.service === undefined)
+      throw new CheckIssue('请用 service 明确提供本题的任务服务，不会沿用首例服务。')
+    const written = a.expected !== undefined || a.expectedFile !== undefined
+    const complete = written || a.outputFiles !== undefined || a.scoring !== undefined
+    const service = a.service === undefined ? undefined : submittedService(run, a.service, complete)
+    const inputs = files(a.inputFiles === undefined ? [] : a.inputFiles)
+    const outputs = a.outputFiles === undefined ? {} : files(a.outputFiles, true)
+    checkReferenceFiles(space, a.outputFiles, prompt, inputs)
     const declared = a.deliverables as string[] | undefined
     const paths = declared ?? (run.fileTask ? deliveryPaths(run.fileTask) : Object.keys(outputs))
+    const emptyOutputs = a.outputFiles !== undefined && !Object.keys(outputs).length
+    if (emptyOutputs && !service && !environment) throw new CheckIssue('没有参考文件时请省略 outputFiles。')
+    const operationsOnly = emptyOutputs && !written && a.scoring === undefined
+    if (operationsOnly && paths.length) throw new CheckIssue('只核对操作时请用 deliverables=[]，不要声明未核对的交付文件。')
+    if (operationsOnly && !environment && !service?.routes.some(r => r.expect))
+      throw new CheckIssue('仅核对服务操作时请用 deliverables=[]、outputFiles=[]，并在 service 中声明 expect。')
     const evaluators = retainedEvaluators(run.fileTask?.evaluators, paths)
-    const delivery: Pick<Input, 'deliverables' | 'reply'> = {
+    const delivery: Pick<Input, 'deliverables' | 'reply' | 'service' | 'environment'> = {
       ...(declared ||
       !run.fileTask ||
       run.fileTask.deliverables ||
@@ -101,21 +148,22 @@ function submitted(run: Run, space: AcceptanceSpace, purpose: string, a: Args): 
         ? { deliverables: paths }
         : {}),
       ...(reply && { reply }),
+      ...(environment && { environment }),
+      ...(service && { service }),
     }
-    const written = a.expected !== undefined || a.expectedFile !== undefined
     if (written && (reply === 'forbidden' || (a.expected !== undefined && a.expectedFile !== undefined)))
       throw new CheckIssue('请核对正文要求并只提供一份正文预期。')
     const expected = a.expectedFile === undefined ? a.expected : lookup(a.expectedFile).content
     if (written && (typeof expected !== 'string' || !expected.trim()))
       throw new CheckIssue('请提供有效的正文预期。')
-    if (!written && a.outputFiles === undefined && a.scoring === undefined)
-      return { prompt, inputs, ...delivery }
-    if (!paths.length && !Object.keys(inputs).length && typeof expected === 'string')
+    if (!complete) return { prompt, inputs, ...delivery }
+    if (!environment && !service && !paths.length && !Object.keys(inputs).length && typeof expected === 'string')
       return { ...base, match: a.match === 'exact' ? 'exact' : 'rubric', expected }
+    const reference = !paths.length ? '按评分方案逐项核对。' : '逐项核对交付文件。'
     return {
       ...base,
       match: paths.length ? 'exact' : 'rubric',
-      expected: typeof expected === 'string' ? expected : '逐项核对交付文件。',
+      expected: typeof expected === 'string' ? expected : operationsOnly ? '' : reference,
       fileTask: {
         inputs,
         outputs,
@@ -152,9 +200,10 @@ export function caseTools(
   log: (s: string) => void,
   modelKey: string,
 ): AgentTool[] {
+  const { available: browserAvailable } = taskBrowserStatus()
   const options = {
     requestId: { ...str, description: '可选，重复请求沿用同一编号，修订请换新编号。' },
-    executeWhenReady: { type: 'boolean', description: '默认验题通过且没有已知计划覆盖缺口时执行。false 只验题。true 允许部分覆盖时仍执行，不补记缺失的证据。' },
+    executeWhenReady: { type: 'boolean', description: '默认在可补充独立证据时执行，同题验证须覆盖整组。false 只验题。true 允许部分覆盖时仍执行，不补记缺失的证据。' },
   }
   const runCase: AgentTool = {
     name: 'run_case',
@@ -162,7 +211,10 @@ export function caseTools(
       '已登记计划时须给 planId，同组多个独立输入用 sample 指定序号。重试同一序号沿用原目的、条件和任务。已执行但未覆盖计划条件时可写 replacementReason 换题，旧结果仍保留。' +
       '在锁定的版本上执行独立任务。只给 purpose、conditionIds 时委托独立会话设计输入并推导答案。也可自己给输入，由看不到候选和答卷的独立会话推导结果，或连同独立核算的期望一起提交。文本题给 prompt，自拟期望时另给 match 和原样 expected 或 expectedFile（文件编号）。自拟 exact 仅作建议，事前依据未明确要求逐字匹配时改用 rubric。自拟文件题须给完整 prompt 和 inputFiles（文件编号数组，无附件填 []）。不会沿用首例输入。自拟交付时另给 outputFiles，沿用既有路径及判据。独立验题通过才执行。沿用同一目的和条件重试只补未完成的步骤。已执行结果不可覆盖。自行提交完整题面及预期时可附 scoring，requirement 填已登记的 behavior 条件编号。\n' +
       '可用 deliverables 指定本题交付路径，reply 说明是否提交正文。只读附件后回答时 deliverables 填 []，expected 为正文判据。仅交付路径也可按 path 设计评分方案。\n' +
-      scoringInstructions,
+      '自拟交互题须给 service、prompt 和 inputFiles（无附件填 []）。service.routes 声明每个操作的 method、path、response 和可选状态变化 from、to。原任务含服务时请提供新场景，不沿用首例数据。只提交输入交给独立会话推导时禁止填 expect。自行提交完整题时可用 expect 指定必须成功的操作 required 或禁止成功的操作 forbidden。只核对操作时填 deliverables=[]、outputFiles=[] 并声明 expect，正文可省略时填 reply=optional。正文和文件内容须另给判据。\n' +
+      (run.fileTask?.environment ? environmentInstructions +
+        '仅核对环境结果时给 prompt、inputFiles、deliverables=[] 和 outputFiles=[]，无附件时 inputFiles=[]。\n' : '') +
+      browserAuthoring(browserAvailable) + '\n' + scoringInstructions,
     parameters: {
       type: 'object',
       required: [
@@ -190,9 +242,10 @@ export function caseTools(
         evidenceIds: evidenceSelection,
         match: { type: 'string', enum: ['exact', 'rubric'] },
         inputFiles: { type: 'array', items: str },
+        service: taskServiceSchema(true, browserAvailable),
         deliverables: { type: 'array', items: str },
         reply: { type: 'string', enum: ['required', 'forbidden', 'optional'] },
-        outputFiles: ids,
+        outputFiles: { type: 'array', items: str, uniqueItems: true },
         // Pi validates the outer envelope before dispatch. Validate the nested
         // scorer on the host, after saving the independent inputs and reference.
         scoring: { description: '评分方案对象，含 criteria 和可选 scripts、tests。由服务逐项校验。' },
@@ -269,7 +322,10 @@ export function caseTools(
   // A planning turn may submit multiple tool calls. Resolve the version and
   // plan slot only after the preceding write has published its result.
   function write(args: Args, edit: boolean) {
-    const reply = (writes.get(space) ?? Promise.resolve()).then(() => perform(args, edit))
+    return enqueue(() => perform(args, edit))
+  }
+  function enqueue<T>(action: () => Promise<T>) {
+    const reply = (writes.get(space) ?? Promise.resolve()).then(action)
     writes.set(
       space,
       reply.then(
@@ -296,6 +352,8 @@ export function caseTools(
   }
   async function perform(args: Args, edit: boolean) {
     authorize(args)
+    if ('environment' in args || 'fileTask' in args)
+      throw new CheckIssue('任务环境由用户指定，系统自动沿用。')
     const id = args.requestId === undefined ? undefined : text(args.requestId)
     const fingerprint = id && digest({ edit, args })
     const existing = id
@@ -379,6 +437,9 @@ export function caseTools(
     const submission = submitted(run, space, purpose, fields)
     let check = submission && 'expected' in submission ? submission : undefined
     let input = submission && !('expected' in submission) ? submission : undefined
+    if (submission && (task?.draft.check?.fileTask?.service?.browser || task?.draft.input?.service?.browser) &&
+        !(check?.fileTask?.service?.browser || input?.service?.browser))
+      throw new CheckIssue('修订本题时请保留 service.browser 网页交互方式。')
     // Generated answers are private objects in this task, not files from
     // the public example. A scorer patch can reuse a derived reference.
     if (
@@ -402,7 +463,9 @@ export function caseTools(
       const prior = rows[task.comparison - 1].check
       if (
         prior.prompt !== submission.prompt ||
+        (input?.environment ?? check?.fileTask?.environment) !== prior.fileTask?.environment ||
         !isDeepStrictEqual(input?.inputs ?? check?.fileTask?.inputs, prior.fileTask?.inputs) ||
+        (input && !isDeepStrictEqual(input.service, prior.fileTask?.service && serviceInput(prior.fileTask.service))) ||
         (check &&
           (check.expected !== prior.expected || !isDeepStrictEqual(check.fileTask, prior.fileTask))) ||
         fields.scoring !== undefined ||
@@ -515,13 +578,16 @@ export function caseTools(
       // The review can rule out a planned measurement before either side runs.
       // A positive review alone can never establish a pass or fill a plan slot.
       if (planned) {
-        const independent = independentCases([...rows, row]).has(row) ? independentRequirements(row) : []
+        const independent = independentCases([...rows, row]).has(row) ? independentRequirements(row, space.conditions, 'preflight') : []
         const missing = controls
           .filter((c) => planned.group.conditionIds?.includes(c.id) && !independent?.includes(conditionTitle(c)))
           .map((c) => c.id)
         if (missing.length) revision.missingIndependentFor = missing
       }
-      if (args.executeWhenReady === false || (revision.missingIndependentFor && args.executeWhenReady !== true)) {
+      const partial = planned && !planned.group.together && controls.some(c =>
+        planned.group.conditionIds?.includes(c.id) && !revision.missingIndependentFor?.includes(c.id))
+      if (args.executeWhenReady === false ||
+          (revision.missingIndependentFor && !partial && args.executeWhenReady !== true)) {
         log('验题完成，已保留评分检查，尚未执行。')
         return finish({
           ...describeCase(task),
@@ -548,6 +614,10 @@ export function caseTools(
     if (!row) throw new Error('验收任务与执行记录不一致。')
     if (!(space.candidate ? row.candidateVerdict : row.originalVerdict)) await runner.execute(row)
     signal.throwIfAborted()
+    if (row.seal) return finish({
+      ...describeCase(task), ...blindWork(run), ...privateProgress(run, space),
+      executed: true, graded: false, actions: ['inspect_sealed', 'complete_controls'],
+    })
     recordResults(run, space, { comparison: task.comparison, operationId: currentActivity()?.operationId })
     const index = proofIndex(run, space)
     const proof = index.find((p) => p.kind === 'comparison' && p.comparison === task.comparison)
@@ -589,7 +659,141 @@ export function caseTools(
       remainingConditions: controls.filter((c) => !c.stopReason && !settled.has(c.id)).map((c) => c.id),
     })
   }
-  return [runCase, update, inspect]
+  const repeat: AgentTool = {
+    name: 'repeat_case',
+    description: '对已验收计划内的输入，按原评分规则追加选定版本的同题复答。total 是累计额外次数，不含首答。说明担心的波动及对结论的影响。',
+    parameters: {
+      type: 'object', additionalProperties: false, required: ['comparison', 'total', 'reason'],
+      properties: {
+        comparison: { type: 'integer', minimum: 1 },
+        total: { type: 'integer', minimum: 1 }, reason: str,
+      },
+    },
+    execute: args => enqueue(async () => {
+      authorize(args)
+      const { comparison, total } = args
+      const reason = text(args.reason)
+      if (typeof comparison !== 'number' || !Number.isSafeInteger(comparison) || comparison < 1 ||
+          typeof total !== 'number' || !Number.isSafeInteger(total) || total < 1)
+        throw new CheckIssue('请指定已有题号和正整数累计复答次数。')
+      const row = run.comparisons?.[comparison - 1]
+      const group = space.casePlan?.items.find(item => item.id === row?.planId)
+      const verdict = space.candidate ? 'candidateVerdict' : 'originalVerdict'
+      if (!group || !row || row.kind !== 'validation' || row.source === 'history' || row.error ||
+          row.review?.status !== 'accept' || !row[verdict] ||
+          (row.reassessment && (row.reassessment.outcome !== 'confirmed' ||
+            row.reassessment.pendingGrade || row.reassessment.pendingRuling)) ||
+          ['reviewing', 'approved', 'unresolved'].includes(row.revisions?.at(-1)?.status ?? '') ||
+          (run.selectedAttempt ?? 0) !== space.candidate)
+        throw new CheckIssue('只能复答本轮已核实、已有首答的验收任务。')
+      const requested = row.repeatRequests?.at(-1)?.total ?? plannedRepeats(group, row, space)
+      if (total < requested) throw new CheckIssue('不能减少已申请的复答次数。')
+      if (total > requested) (row.repeatRequests ??= []).push({ total, reason })
+      if ((row.repetitions?.length ?? 0) < total || row.repetitions?.some(r => !r[verdict])) {
+        log('验收 Agent 正在核对选定版本的同题稳定性。')
+        await runner.execute(row)
+      }
+      signal.throwIfAborted()
+      const proof = proofIndex(run, space).find(p => p.kind === 'comparison' && p.comparison === comparison)
+      return { ...privateProgress(run, space), proof }
+    }),
+  }
+  const tools = [runCase, update, inspect, repeat]
+  const indexSchema = { type: 'integer', minimum: 1 }
+  async function report(index: number, row: Comparison) {
+    await runner.execute(row)
+    signal.throwIfAborted()
+    if (!row.seal) recordResults(run, space, { comparison: index, operationId: currentActivity()?.operationId })
+    return {
+      comparison: index, graded: !row.seal,
+      ...blindWork(run), ...privateProgress(run, space),
+      proof: proofIndex(run, space).find(p => p.kind === 'comparison' && p.comparison === index),
+    }
+  }
+  if (runner.reviewReserved && run.pendingReviews?.length) tools.push({
+    name: 'review_reserved',
+    description: '继续私有验题尚未完成的用户预留输入。index 取自 pendingReviews，不改变输入或评分规则。',
+    parameters: {
+      type: 'object', additionalProperties: false, required: ['index'], properties: { index: indexSchema },
+    },
+    execute: args => enqueue(async () => {
+      authorize(args)
+      const index = Number(args.index)
+      if (!Number.isSafeInteger(index) || !run.pendingReviews?.includes(index))
+        throw new CheckIssue('请指定尚未核实的预留输入编号。')
+      const row = await runner.reviewReserved!(index)
+      signal.throwIfAborted()
+      authorize(args)
+      const position = run.comparisons!.push(row)
+      run.pendingReviews = run.pendingReviews.filter(n => n !== index)
+      if (!run.pendingReviews.length) {
+        delete run.pendingReviews
+        delete run.reservedDrafts
+      }
+      log('已补齐一份预留输入的独立审核，沿用本次选版。')
+      return report(position, row)
+    }),
+  })
+  function sealed(args: Args) {
+    authorize(args)
+    const index = Number(args.comparison)
+    const row = run.comparisons?.[index - 1]
+    if (!Number.isSafeInteger(index) || !row?.seal || !runner.grading || !currentGrading(row, runner.grading) ||
+        (run.selectedAttempt ?? 0) !== space.candidate || space.status !== 'running' || row.kind !== 'validation')
+      throw new CheckIssue('仅可为当前版本仍处于密封状态的独立任务补对照。')
+    prepareSeal(run, row)
+    return { row, index, pending: outstandingControls(row, space) }
+  }
+  if (runner.grading && space.risks?.length) tools.push({
+    name: 'inspect_sealed',
+    description: '只查密封题的原题、参考答案、判项和待补风险，不会返回底座答卷或分数。',
+    parameters: {
+      type: 'object', additionalProperties: false, required: ['comparison'], properties: { comparison: indexSchema },
+    },
+    execute: args => enqueue(async () => {
+      const { row, index, pending } = sealed(args)
+      return {
+        comparison: index, pending, version: row.grading!.version, check: row.check,
+        methods: row.grading!.methods, issues: row.review?.pendingEvidence,
+      }
+    }),
+  }, {
+    name: 'complete_controls',
+    description: '在未见答卷时为已锁定的风险补充一组核验。填 inspect_sealed 的 comparison、version、riskId 和推导 derivation。内置文件任务用 changes，其他任务用 criterion 与正反对照 tests、positive、negative。全部补齐后按原规则拆封评分。',
+    parameters: {
+      type: 'object', additionalProperties: false, required: ['comparison', 'version', 'riskId', 'derivation'],
+      properties: { ...blindControlsSchema, comparison: indexSchema, version: str },
+    },
+    execute: args => enqueue(async () => {
+      const { row, index, pending } = sealed(args)
+      if (args.version !== row.grading!.version || !pending.includes(String(args.riskId)))
+        throw new CheckIssue('只能补齐本题锁定版本中尚未验证的风险。')
+      const seal = row.seal!
+      const verify = () => {
+        const current = sealed(args)
+        if (current.row !== row || row.seal !== seal || !current.pending.includes(String(args.riskId)) ||
+            row.grading!.version !== args.version)
+          throw new CheckIssue('题目或评分版本已变化，不能沿用原答卷。')
+      }
+      const progress = controlProgress(seal, {
+        seal: seal.binding, index, version: args.version, riskId: args.riskId,
+      }, verify, log)
+      const result = await blindControls(structuredClone(row), space, args, runner.grading!, progress)
+      verify()
+      if (result.grading.version !== args.version ||
+          !currentGrading({ ...row, ...result }, runner.grading!))
+        throw new CheckIssue('题目或评分版本已变化，不能沿用原答卷。')
+      const remaining = outstandingControls({ ...row, ...result }, space)
+      if (remaining.includes(String(args.riskId))) throw new CheckIssue('本次对照仍不能区分该错误。')
+      row.review = result.review
+      row.grading = result.grading
+      progress.clear()
+      log('已按原评分版本验证补充对照。')
+      if (remaining.length) return { comparison: index, ...blindWork(run) }
+      return report(index, row)
+    }),
+  })
+  return tools
 }
 
 export function caseTool(...args: Parameters<typeof caseTools>): AgentTool {

@@ -71,6 +71,16 @@ const failures = {
 // failures must never be presented to the coordinator as evidence about it.
 export class SubmissionIssue extends Error {}
 
+// Let a private reviewer distinguish a stopped SDK submission from a provider
+// failure without parsing an error message or forwarding raw rejected arguments.
+export class SessionSubmissionError extends Error {
+  readonly repeated: boolean
+  constructor(failure: 'repeated' | 'submission' | 'unfinished') {
+    super(failures[failure])
+    this.repeated = failure === 'repeated'
+  }
+}
+
 export type PlannerReply = { usage?: DecisionUsage; hint?: string } & (
   { result: Record<string, unknown> } | { failure: keyof typeof failures }
 )
@@ -245,6 +255,9 @@ export async function runSession(input: SessionInput): Promise<void> {
         input,
       )
       if (isDone()) return
+      if ('failure' in reply &&
+          (reply.failure === 'repeated' || reply.failure === 'submission' || reply.failure === 'unfinished'))
+        throw new SessionSubmissionError(reply.failure)
       if ('failure' in reply) throw new Error(failures[reply.failure] +
         (reply.failure === 'provider' ? relay.failureDetail() : ''))
       throw new Error(failures.submission)

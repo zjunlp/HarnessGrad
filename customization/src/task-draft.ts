@@ -8,7 +8,7 @@ export type Verification = {
   failedCalculation?: { code: string; error: string }
 }
 
-type DraftInput = { prompt: string } & Partial<Pick<FileTask, 'inputs' | 'deliverables' | 'reply'>>
+type DraftInput = { prompt: string } & Partial<Pick<FileTask, 'inputs' | 'deliverables' | 'reply' | 'service' | 'environment'>>
 type Stage = 'input' | 'answer' | 'review'
 export interface Counterexample {
   dimension: string
@@ -36,6 +36,18 @@ export interface CaseRevision {
   issue?: { path: string; error: string; actualType?: string; allowed?: string[]; reads?: string[] }
 }
 
+export type ReviewDetail = { code: string; path: string; relatedPath?: string; allowed?: (string | number)[] }
+// Host-private checkpoint. A reviewer's proposed tool arguments are not a
+// validated review and must never be projected into another role's context.
+export interface ReviewAttempt {
+  identity: string
+  revision: number
+  fields: Record<string, unknown>
+  issue: ReviewDetail & { error: string }
+  seen: string[]
+  stopped?: true
+}
+
 // Never pass this object to a model. Only the input is needed to resume
 // derivation. A complete draft still needs a fresh, independent review.
 export interface IndependentDraft {
@@ -45,6 +57,8 @@ export interface IndependentDraft {
   reviewed?: { digest: string; review: TaskReview & Pick<Check, 'scoring'>; grading?: GradingRecord }
   scoringFailure?: { reason: string; grading?: GradingRecord }
   evidenceIds?: string[]
+  // Only the private submission checker may resume proposed review fields.
+  reviewAttempt?: ReviewAttempt
   review?: { focus: ReviewFocus; verification: Verification }
   contextDigest?: string
   input?: DraftInput

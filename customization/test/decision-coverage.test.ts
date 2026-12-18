@@ -11,6 +11,7 @@ function measured(kind: 'development' | 'validation'): Comparison {
     source: 'user',
     check: { label: kind, prompt: kind, expected: 'PRIVATE', purpose: kind, match: 'exact' },
     review: { status: 'accept', reason: 'checked' },
+    original: { output: 'before', durationMs: 1, skillRead: false },
     originalVerdict: { status: 'fail', reason: 'before' },
     candidateVerdict: { status: 'pass', reason: 'after' },
     candidate: { output: 'PRIVATE', durationMs: 1, skillRead: true },
@@ -96,13 +97,15 @@ test('offline script and execution checks can refer to public tasks without a co
   assert.deepEqual(coverage[0].kinds, ['artifact', 'execution'])
   assert.deepEqual(coverage[1].independent, [2])
   const summary = resultSummary(run.comparisons!, 'independent', coverage)
-  assert.equal(summary.decision, 'recommend')
+  assert.equal(summary.decision, 'adopt')
   assert.doesNotMatch(JSON.stringify(summary), /已有场景|缺少独立验证|PRIVATE/)
 
   space.conditions[1].status = 'unverified'
   const incomplete = resultSummary(run.comparisons!, 'independent', acceptanceCoverage(run, space))
-  assert.equal(incomplete.decision, 'review')
+  assert.equal(incomplete.decision, 'no_selection')
   assert.match(incomplete.limitations.join(''), /1 项要求缺测或未能核实/)
+  assert.match(incomplete.conclusion, /首答通过.*1 项要求缺测或未能核实，涉及交付物或实现、执行过程/)
+  assert.doesNotMatch(JSON.stringify(incomplete), /PRIVATE/)
 })
 
 test('only behavior and legacy coverage get case warnings, including in mixed requirements', () => {
@@ -117,10 +120,10 @@ test('only behavior and legacy coverage get case warnings, including in mixed re
   ]
   for (const summarize of [originalSummary, resultSummary]) {
     const summary = summarize([trial, validation], 'independent', coverage)
-    assert.equal(summary.decision, 'review')
+    assert.equal(summary.decision, 'no_selection')
     assert.match(summary.limitations.join(''), /2 项行为要求只在已有场景核对过/)
     const filesOnly = summarize([trial], 'independent', [{ ...linked, kinds: ['artifact'] }])
-    assert.equal(filesOnly.decision, 'review')
+    assert.equal(filesOnly.decision, 'no_selection')
     assert.match(filesOnly.limitations.join(''), /核对范围限于所列实物或记录/)
     assert.doesNotMatch(filesOnly.limitations.join(''), /只在已有场景核对过/)
   }
@@ -131,7 +134,7 @@ test('verified non-behavior conditions need no invented task but cannot hide a c
   const inspected = resultSummary([], 'independent', coverage)
   assert.equal(inspected.assessment.fulfillment, 'met')
   assert.equal(inspected.assessment.comparison, 'inconclusive')
-  assert.equal(inspected.decision, 'review')
+  assert.equal(inspected.decision, 'no_selection')
   const failed = { ...trial, candidateVerdict: { status: 'fail' as const, reason: 'wrong' } }
   assert.equal(resultSummary([failed], 'independent', coverage).assessment.fulfillment, 'unmet')
   const pending = { ...trial, candidateVerdict: undefined }
@@ -145,8 +148,8 @@ test('unrelated independent improvement cannot supply evidence for another condi
     ...validation,
     review: { status: 'accept', reason: 'different requirement', covers: [] },
   }
-  assert.equal(resultSummary([trial, unrelated]).decision, 'review')
-  assert.equal(resultSummary([trial, unrelated], 'independent', [linked]).decision, 'review')
+  assert.equal(resultSummary([trial, unrelated]).decision, 'no_selection')
+  assert.equal(resultSummary([trial, unrelated], 'independent', [linked]).decision, 'no_selection')
   const checked = { ...linked, checks: [2], independent: [2] }
-  assert.equal(resultSummary([trial, unrelated], 'independent', [checked]).decision, 'review')
+  assert.equal(resultSummary([trial, unrelated], 'independent', [checked]).decision, 'no_selection')
 })

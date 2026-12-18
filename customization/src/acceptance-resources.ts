@@ -1,3 +1,5 @@
+import { reservedMaterials } from './acceptance-materials.ts'
+import { gradeFiles } from './file-task.ts'
 import { randomUUID } from 'node:crypto'
 import type { Run } from '../contract.ts'
 import type { AcceptanceSpace } from './acceptance-contract.ts'
@@ -9,18 +11,24 @@ import {
   type EvaluationMethod as Method,
 } from './acceptance-resources-contract.ts'
 import type { AnalysisFile } from './analysis-tool.ts'
+import { controlSchema } from './evaluation/authoring.ts'
+import { diagnostics } from './evaluation/diagnostics.ts'
+import { referenceOutputs, referenceReceipt, usableMethod, validateProgram } from './evaluation/library.ts'
+import { digest } from './execution.ts'
 import { isBase64 } from './file-evaluator.ts'
 import { cleanText, publicText } from './knowledge-filter.ts'
-import type { AgentTool, DecisionInput } from './planner.ts'
+import { SubmissionIssue, type AgentTool, type DecisionInput } from './planner.ts'
 import { methodAccess, type MethodProvider } from './planner-tools.ts'
 import { privateContent } from './planner-data.ts'
 import { researchSession } from './research.ts'
 import { researchSecret } from './research-privacy.ts'
+import { CheckIssue } from './trials.ts'
 export type { AcceptanceResourcesState } from './acceptance-resources-contract.ts'
 
 type Options = {
   run: Run
   space: AcceptanceSpace
+  environmentRoot?: string
   request: Pick<DecisionInput, 'model' | 'signal' | 'onUsage' | 'onMetrics'>
   log: (text: string) => void
 }
@@ -31,7 +39,8 @@ type Args = Record<string, unknown>
 const idPrefix = 'ace-'
 const string = { type: 'string', minLength: 1 }
 const ids = { type: 'array', items: string, uniqueItems: true }
-const target = { id: string, version: { type: 'integer', minimum: 1 } }
+const index = { type: 'integer', minimum: 1 }
+const target = { id: string, version: index }
 const selection = {
   fileIds: { ...ids, description: '仅所选文件进入 workspace，按文件名读取。不同版本同名文件不能同时选择。' },
   saveAs: { ...string, description: '可选的工作区相对文件名。仅完整、成功的非空 stdout 可保存为新版文件。' },
@@ -76,6 +85,7 @@ export function evaluationFile(space: AcceptanceSpace, id: string): File | undef
     !state.evidence.some((e) => e.id === evidenceId && e.kind === 'analysis' && e.excerpt === content)
   )
     return
+  if (file.referenceId && !referenceReceipt(state, file)) return
   if (!researchSecret(file)) return { ...file }
 }
 
@@ -83,11 +93,11 @@ function describeFile({ id, name, content, encoding, evidenceId }: File) {
   return { id, name, encoding, bytes: Buffer.byteLength(content, encoding ?? 'utf8'), evidenceId }
 }
 
-function describeMethod({ id, version, title, script, at }: Method) {
-  return { id, version, title, at, hasScript: !!script }
+function describeMethod({ id, version, title, script, at, kind, tests }: Method) {
+  return { id, version, title, at, hasScript: !!script, ...(kind && { kind, tested: tests?.length }) }
 }
 
-export function acceptanceResources({ run, space, request, log }: Options) {
+export function acceptanceResources({ run, space, request, log, environmentRoot }: Options) {
   const projectId = run.projectId ?? run.id
   const state: AcceptanceResourcesState = (space.resources ??= {
     projectId,
@@ -110,6 +120,7 @@ export function acceptanceResources({ run, space, request, log }: Options) {
   function sameFile(file: File) {
     return state.files.find(
       (f) =>
+        f.referenceId === file.referenceId &&
         f.name === file.name &&
         f.encoding === file.encoding &&
         f.evidenceId === file.evidenceId &&
@@ -187,6 +198,8 @@ export function acceptanceResources({ run, space, request, log }: Options) {
         run.attempts?.[space.candidate - 1]?.skills,
         review,
         state.methods,
+        state.applications,
+        state.diagnostics,
         state.files,
         state.findings,
         state.evidence.filter((e) => e.kind === 'analysis'),
@@ -242,7 +255,13 @@ export function acceptanceResources({ run, space, request, log }: Options) {
           required.some((k) => !Object.hasOwn(args, k))
         )
           return invalid
-        return execute(args)
+        try {
+          return await execute(args)
+        } catch (error) {
+          signal.throwIfAborted()
+          if (error instanceof SubmissionIssue || error instanceof CheckIssue) return { error: error.message }
+          throw error
+        }
       },
     }
   }
@@ -296,16 +315,101 @@ export function acceptanceResources({ run, space, request, log }: Options) {
 
   const files = () => state.files.map(describeFile)
   const methods = () => state.methods.map(describeMethod)
-  const owned = () => !signal.aborted && run.acceptance === space && space.resources === state &&
-    state.runId === run.id && state.spaceId === space.id && state.projectId === (run.projectId ?? run.id)
+  const owned = () =>
+    !signal.aborted &&
+    run.acceptance === space &&
+    space.resources === state &&
+    state.runId === run.id &&
+    state.spaceId === space.id &&
+    state.projectId === (run.projectId ?? run.id)
   const privateMethods: MethodProvider = {
     current: owned,
-    skills: () => [...new Map(state.methods.map((item) => [item.id, item])).values()]
-      .filter((method) => cleanText(method) && !unsafe(method))
-      .map(({ id, version, title }) => ({ scope: 'evaluation', id, version, title })),
+    skills: () =>
+      [...new Map(state.methods.map((item) => [item.id, item])).values()]
+        .filter((method) => usableMethod(state, method) && !unsafe(method))
+        .map(({ id, version, title }) => ({ scope: 'evaluation', id, version, title })),
     permission: () => owned,
   }
   const revision = ({ id, version }: Args) => state.methods.find((m) => m.id === id && m.version === version)
+  const diagnostic = diagnostics({
+    run,
+    space,
+    owned,
+    unsafe,
+    log,
+    environmentRoot,
+    ctx: {
+      ...request,
+      signal,
+      get receipts() {
+        return run.executionHistory
+      },
+    },
+  })
+
+  // A private reference program sees only the task input. No reference
+  // answers, files or execution traces are copied to the evaluator workspace.
+  async function preflightReference(method: Method, reservedIndex: unknown) {
+    if (!owned() || typeof reservedIndex !== 'number' || !Number.isSafeInteger(reservedIndex) ||
+        reservedIndex < 1 || space.status !== 'preparing' || !run.validation) return invalid
+    const entry = reservedMaterials(run, space)[reservedIndex - 1]
+    const { snapshot } = space.materials!
+    if (entry?.reference !== 'pass') return invalid
+    const { prompt, fileTask } = [run.validation, ...(run.additionalValidations ?? [])][reservedIndex - 1]
+    if (!fileTask) return invalid
+    const { id, version } = method
+    const prior = state.applications.find(a => a.id === id && a.version === version &&
+      a.preflight?.snapshot === snapshot && a.preflight.index === reservedIndex)
+    if (prior) return { reference: prior.preflight!.outcome, reused: true }
+    const outputs = await referenceOutputs(method.script!, { prompt, inputs: fileTask.inputs }, signal)
+    signal.throwIfAborted()
+    if (!owned() || !usableMethod(state, method) || !outputs || unsafe(outputs)) return invalid
+    reservedMaterials(run, space)
+    const outcome = gradeFiles({ fileTask }, { output: '', skillRead: null, artifacts: outputs }).status
+    state.applications.push({ id, version, at: Date.now(), result: 'completed',
+      preflight: { index: reservedIndex, snapshot, outcome } })
+    log('已用独立参考实现复算预留文件，尚未验证答题表现。')
+    return { reference: outcome }
+  }
+
+  async function applyReference(method: Method, { prompt, fileIds }: Args) {
+    const selected = workspace(fileIds)
+    if (
+      !text(prompt) ||
+      !selected ||
+      selected.some((file) => file.encoding || state.files.find((f) => f.id === file.id)?.referenceId)
+    )
+      return invalid
+    const inputs = Object.fromEntries(selected.map((file) => [file.name, file.content]))
+    const outputs = await referenceOutputs(method.script!, { prompt, inputs }, signal)
+    signal.throwIfAborted()
+    if (!owned() || !usableMethod(state, method)) return invalid
+    const { id, version } = method
+    const at = Date.now()
+    if (!outputs || unsafe(outputs) || !Object.keys(outputs).every(filename)) {
+      state.applications.push({ id, version, at, result: 'error' })
+      log('参考实现未能生成可信的完整输出，没有保存文件。')
+      return { result: 'error', error: '请检查参考实现和输入，须返回有效文件路径到文本的映射。' }
+    }
+    const receipt = idPrefix + randomUUID()
+    const files = Object.entries(outputs).map(([name, content]) => ({
+      ...snapshot(name, content),
+      referenceId: receipt,
+    }))
+    const inputDigest = digest({ prompt, inputs })
+    const reference = {
+      receipt,
+      inputDigest,
+      fileIds: selected.map((f) => f.id),
+      outputFiles: files.map((f) => f.id),
+      outputDigest: digest({ seal: method.seal, inputDigest, files }),
+    }
+    state.files.push(...files)
+    state.applications.push({ id, version, at, result: 'completed', reference })
+    log('已保存本次参考输出，仍须独立验题。')
+    return { result: 'completed', outputFiles: [...reference.outputFiles], files: files.map(describeFile) }
+  }
+
   const local = [
     tool('list_evaluation_files', '列出本轮验收的输入文件及已保存的各版工作文件。', {}, () => ({
       files: files(),
@@ -337,17 +441,32 @@ export function acceptanceResources({ run, space, request, log }: Options) {
     ),
     tool('list_evaluation_methods', '查看本轮私有验收方法插件的全部版本和使用记录。', {}, () => ({
       methods: methods(),
-      applications: state.applications,
+      applications: structuredClone(state.applications),
+      diagnostics: state.diagnostics?.map(({ tests: _, ...entry }) => structuredClone(entry)),
     })),
-    Object.assign(tool('read_evaluation_method', '核对指定方法的依据、正文和可选脚本。', target, (args) => {
-      const method = revision(args)
-      return method ? { method: { ...method } } : invalid
-    }), { [methodAccess]: privateMethods }),
+    Object.assign(
+      tool('read_evaluation_method', '核对指定方法的依据、正文和可选脚本。', target, (args) => {
+        const method = revision(args)
+        return method && usableMethod(state, method) ? { method: structuredClone(method) } : invalid
+      }),
+      { [methodAccess]: privateMethods },
+    ),
     tool(
       'save_evaluation_method',
-      '编写私有验收方法插件。title 名称，body 步骤与边界，basis 依据。可附离线 Python script，变量同 analyze_python。修订时提交原 id、最新 version 和完整新版，旧版可查。禁止粘贴凭据、题目或答案。',
-      { ...target, title: string, body: string, basis: string, script: string },
-      ({ id, version, title, body, basis, script }) => {
+      '保存本轮私有方法。title 名称，body 步骤与边界，basis 依据。省略 kind 时可附 analyze_python 脚本。修订时提交原 id、最新 version 和完整新版。' +
+        '专用方法须附纯 Python 标准库 script 和 tests 数组，至少两条合成用例，各含 prompt、可选 inputs 文本映射。' +
+        'kind=reference 写 def solve(task)，按 task["prompt"] 和 task["inputs"] 返回文件名到文本的字典，tests 各给独立算出的 expected 文件字典，至少两种输入和结果。' +
+        'kind=grader 写 def grade(task, answer, params)，各用例另填 name、output 或 artifacts 和 expected，逐项检查 pass 和 fail。run_case 的 scoring.scripts 可用 {别名:{id,version}} 复用。禁止粘贴凭据或真实答卷。自测不能代替独立验题。',
+      {
+        ...target,
+        title: string,
+        body: string,
+        basis: string,
+        script: string,
+        kind: { type: 'string', enum: ['grader', 'reference'] },
+        tests: { type: 'array', minItems: 2, items: { type: 'object' } },
+      },
+      async ({ id, version, title, body, basis, script, kind, tests }) => {
         const previous = state.methods.findLast((m) => m.id === id)
         if ((id !== undefined || version !== undefined) && (!previous || previous.version !== version))
           return invalid
@@ -362,7 +481,19 @@ export function acceptanceResources({ run, space, request, log }: Options) {
           basis,
           ...(script && { script }),
         }
-        if (!cleanText(method)) return invalid
+        if (
+          !cleanText(method) ||
+          (!kind && tests !== undefined) ||
+          (kind !== undefined && kind !== 'grader' && kind !== 'reference') ||
+          (previous && previous.kind !== kind)
+        )
+          return invalid
+        if (kind) {
+          method.kind = kind
+          await validateProgram(state, method, tests, signal)
+          signal.throwIfAborted()
+          if (!owned() || previous !== state.methods.findLast((m) => m.id === id)) return invalid
+        }
         state.methods.push(method)
         log('已保存验收方法版本。')
         return { method: describeMethod(method) }
@@ -371,14 +502,42 @@ export function acceptanceResources({ run, space, request, log }: Options) {
     ),
     tool(
       'apply_evaluation_method',
-      '按确切版本试用或应用验收方法。脚本在离线 Python 中执行，sourceIds 选择下载材料。执行成功仅说明得到结果，不能直接证明要求已通过。',
-      { ...target, ...selection, sourceIds: ids },
+      '按确切版本执行。准备阶段可仅传 reservedIndex 盲算用户预留文件，只返回与参考结果是否相符。生成自拟题参考文件时 reference 只传 prompt 和 fileIds（无附件填 []），outputFiles 仅用于同一题面与输入，仍须 run_case 独立验题。' +
+        'grader 传 comparison 和 gradingVersion，可传 repeat 指定第几次复答（从 1 开始）。仅在所选版本的封存答卷上诊断，不修改原判。普通方法可用 sourceIds 选择下载材料。执行成功不能证明要求通过。',
+      {
+        ...target,
+        ...selection,
+        sourceIds: ids,
+        reservedIndex: index,
+        prompt: string,
+        comparison: index,
+        gradingVersion: string,
+        repeat: index,
+      },
       async (args) => {
         const method = revision(args)
-        if (!method || !cleanText(method) || unsafe(method)) return invalid
+        if (!method || !usableMethod(state, method) || unsafe(method)) return invalid
         const { id, version, script } = method
         const { id: _id, version: _version, ...options } = args
-        if (!script && Object.keys(options).length) return invalid
+        if (options.reservedIndex !== undefined)
+          return method.kind === 'reference' && Object.keys(options).length === 1
+            ? preflightReference(method, options.reservedIndex) : invalid
+        if (method.kind === 'reference')
+          return Object.keys(options).length === 2 ? applyReference(method, options) : invalid
+        if (method.kind === 'grader')
+          return Object.keys(options).every((name) =>
+            ['comparison', 'gradingVersion', 'repeat'].includes(name),
+          )
+            ? diagnostic.replay(method, options)
+            : invalid
+        if (
+          options.prompt !== undefined ||
+          options.comparison !== undefined ||
+          options.gradingVersion !== undefined ||
+          options.repeat !== undefined ||
+          (!script && Object.keys(options).length)
+        )
+          return invalid
         const output = script
           ? ((await analysis.execute({ code: script, ...options })) as Args)
           : { ok: true }
@@ -390,6 +549,23 @@ export function acceptanceResources({ run, space, request, log }: Options) {
         return { ...output, result, method: { ...method } }
       },
       ['id', 'version'],
+    ),
+    tool(
+      'check_evaluation_controls',
+      '对已封存任务的锁定评分方案追加模拟交付 tests。comparison 为对照编号，version 为 grading.version。' +
+        '仅诊断验错能力，不能改变原成绩。关联已登记风险时另给 riskId、criterion、derivation 和正反用例 positive、negative 的序号（从 1 开始）。有评分争议用 challenge_criterion。',
+      {
+        comparison: index,
+        version: string,
+        tests: { type: 'array', minItems: 1, items: controlSchema },
+        riskId: string,
+        criterion: string,
+        positive: index,
+        negative: index,
+        derivation: string,
+      },
+      diagnostic.controls,
+      ['comparison', 'version', 'tests'],
     ),
   ]
 

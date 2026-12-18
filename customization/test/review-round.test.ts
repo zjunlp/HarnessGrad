@@ -265,3 +265,76 @@ test('a partially withdrawn key stays in the sealed assessment and out of later 
   assert.equal(fresh.review?.status, 'accept')
   assert.deepEqual(run.rounds, archived)
 })
+
+test('reselecting a completed version restores unresolved reservations to its own plan after restart', async t => {
+  const { run, space, row } = fixture()
+  space.casePlan = {
+    rationale: 'reserve a second observation',
+    items: [{
+      id: 'V2', method: 'selected', count: 2, reservedInputs: [2, 1], conditionIds: ['C1'],
+      category: 'routine', purpose: 'fixture', capability: 'fixture', evidence: 'fixture',
+    }],
+  }
+  row.reservedIndex = 2
+  run.validation = { prompt: 'unreviewed', expected: 'ok', exact: true }
+  run.additionalValidations = [{ prompt: row.check.prompt, expected: row.check.expected, exact: true }]
+  run.pendingReviews = [1]
+  space.revision = [{ id: 'C1', cause: 'incorrect' }]
+  assert.ok(requestRevision(run))
+  const copy = structuredClone(run)
+  const records = new Records(':memory:')
+  t.after(() => records.close())
+  const forbidden = async () => assert.fail('unexpected model call')
+  const trialsFor = (next: Run) => trials(next, undefined, records, {
+    actors: {}, designTool, session: forbidden, acceptanceSession: forbidden,
+    grade: forbidden, designChecks: forbidden, createTask: forbidden,
+    async reviewTask({ check, previous, requirements }) {
+      assert.equal(check.prompt, 'unreviewed')
+      assert.deepEqual(previous, ['private-input'])
+      return { status: 'accept', reason: 'ok', covers: requirements }
+    },
+  }, { signal: t.signal, model: { baseUrl: '', model: 'fixture', apiKey: 'offline' } }, () => {})
+  copy.comparisons = await trialsFor(copy).validation([], 1)
+  assert.deepEqual(copy.pendingReviews, [1])
+  const restored = workspace(copy, false)
+  assert.equal(restored.status, 'running')
+  assert.deepEqual(copy.comparisons[0].usedInReview, [1])
+  const recovered = await trialsFor(structuredClone(copy)).reviewReserved(1)
+  assert.equal(recovered.planId, 'V2')
+  assert.equal(recovered.planSample, 2)
+  assert.equal(recovered.candidateOnly, true)
+  assert.equal(recovered.usedInReview, undefined)
+  assert.equal(copy.rounds![0].acceptance!.status, 'completed')
+})
+
+test('a sealed reservation cannot be dispatched as a replay or silently replaced after revision', async t => {
+  const { run, space, row } = fixture()
+  const unopened: Comparison = {
+    kind: 'validation', source: 'user', reservedIndex: 1,
+    check: { ...row.check, prompt: 'sealed-private-input' },
+    seal: { risks: ['H1'], binding: 'locked', durations: { original: 10, candidate: 20 } },
+    executionIds: { original: 'sealed-original', candidate: 'sealed-candidate' },
+  }
+  run.validation = { prompt: unopened.check.prompt, expected: 'private-expected', exact: true }
+  run.comparisons!.push(unopened)
+  space.revision = [{ id: 'C1', cause: 'incorrect' }]
+  assert.ok(requestRevision(run))
+  const archived = structuredClone(run.rounds)
+  const records = new Records(':memory:')
+  t.after(() => records.close())
+  const forbidden = async () => assert.fail('a sealed row cannot trigger a review')
+  for (const candidate of [1, 2]) {
+    const copy = structuredClone(run)
+    copy.selectedAttempt = candidate
+    const runner = trials(copy, undefined, records, {
+      actors: {}, designTool, session: forbidden, acceptanceSession: forbidden,
+      grade: forbidden, designChecks: forbidden, createTask: forbidden, reviewTask: forbidden,
+    }, { signal: t.signal, model: { baseUrl: '', model: 'fixture', apiKey: 'offline' } }, () => {})
+    copy.comparisons = await runner.validation([], candidate)
+    assert.deepEqual(copy.comparisons.map(c => c.check.prompt), [row.check.prompt])
+    assert.deepEqual(copy.pendingReviews, [1])
+    assert.equal(workspace(copy, false).status, 'running')
+    await assert.rejects(runner.reviewReserved(1), /不能重新派发/)
+    assert.deepEqual(copy.rounds, archived)
+  }
+})

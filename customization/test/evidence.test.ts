@@ -94,6 +94,7 @@ function fixture(t: TestContext, overrides: Partial<Engines> = {}) {
 function measured(c: Comparison): Comparison {
   return {
     ...c,
+    original: { output: 'before', skillRead: false, durationMs: 1 },
     candidate: { output: 'fixture', skillRead: true, durationMs: 1 },
     originalVerdict: { status: 'fail', reason: 'fixture' },
     candidateVerdict: { status: 'pass', reason: 'fixture' },
@@ -337,8 +338,8 @@ test('the reviewer can flag a renamed record without changing a user-supplied ch
   assert.equal(next.review?.status, 'overlap')
   assert.deepEqual(next.check.fileTask, run.validation.fileTask)
   const cases = [measured(first), measured(next)]
-  assert.equal(resultSummary(cases, 'independent').decision, 'review')
-  assert.equal(resultSummary(cases, 'specified').decision, 'recommend')
+  assert.equal(resultSummary(cases, 'independent').decision, 'no_selection')
+  assert.equal(resultSummary(cases, 'specified').decision, 'adopt')
 })
 
 test('a new boundary can have the same output and still receive independent coverage after review', async (t) => {
@@ -364,7 +365,7 @@ test('a new boundary can have the same output and still receive independent cove
   assert.deepEqual(next.review?.novelCoverage, [run.goal])
   assert.equal(independentCases([first, next]).has(next), true)
   assert.equal(independentCases([next, first, { ...first, check: next.check }]).size, 0)
-  assert.equal(resultSummary([measured(first), measured(next)]).decision, 'recommend')
+  assert.equal(resultSummary([measured(first), measured(next)]).decision, 'adopt')
 })
 
 test('specified files need no extra call. Semantic review sees no prior key and reports only approved labels', async (t) => {
@@ -380,7 +381,7 @@ test('specified files need no extra call. Semantic review sees no prior key and 
         assert.equal(tool.name, 'submit_file_review')
         assert.doesNotMatch(JSON.stringify(context), /001,ship/)
         assert.match(JSON.stringify(context), /PRIVATE/)
-        assert.ok((tool.parameters.required as string[]).includes('novelCoverage'))
+        assert.ok(!(tool.parameters.required as string[]).includes('novelCoverage'))
         return {
           ...accepted,
           covers: [1, 3],
@@ -661,8 +662,8 @@ test('a disputed user file still runs and cannot be masked by another independen
     ['clarify', 'accept'],
   )
   const summary = resultSummary([first, ...checks].map(measured))
-  assert.equal(summary.passed, 3)
-  assert.equal(summary.decision, 'review')
+  assert.equal(summary.passed, 2)
+  assert.equal(summary.decision, 'no_selection')
   assert.doesNotMatch(JSON.stringify(summary), /disputed/)
 })
 
@@ -738,7 +739,7 @@ test('planning grounds coverage in public requirements and resumes at the next u
       [[3], [3], 'passed'],
     ],
   )
-  assert.equal(resultSummary(resumed.comparisons, 'independent', coverage).decision, 'recommend')
+  assert.equal(resultSummary(resumed.comparisons, 'independent', coverage).decision, 'adopt')
   assert.doesNotMatch(JSON.stringify([reports, coverage, resumed.evaluationPlan]), /HIDDEN|hidden result/)
   resumed.selectedAttempt = 1
   resumed.comparisons[2].candidateVerdict = { status: 'fail', reason: 'private' }
@@ -750,7 +751,7 @@ test('planning grounds coverage in public requirements and resumes at the next u
     ['unverified', 'unverified', 'unverified', 'unverified'],
   )
   assert.deepEqual(unresolved[0].checks, [1, 2])
-  assert.equal(resultSummary(resumed.comparisons, 'independent', unresolved).decision, 'review')
+  assert.equal(resultSummary(resumed.comparisons, 'independent', unresolved).decision, 'no_selection')
   assert.ok(requestRevision(resumed))
   assert.equal(resumed.evaluationPlan, undefined)
   assert.doesNotMatch(resumed.rounds![0].feedback, /HIDDEN|hidden result|private/)
@@ -1051,7 +1052,7 @@ test('a proposed scenario is not proof of coverage. A missing requirement remain
   const coverage = assessCoverage(run)!
   assert.equal(coverage.at(-1)?.status, 'missing')
   const summary = resultSummary(run.comparisons, 'independent', coverage)
-  assert.equal(summary.decision, 'review')
+  assert.equal(summary.decision, 'no_selection')
   assert.match(summary.limitations.join(''), /缺测/)
   assert.doesNotMatch(JSON.stringify(summary), /Missing information|HIDDEN/)
 })
@@ -1265,3 +1266,48 @@ for (const attached of [false, true]) {
     },
   )
 }
+
+test('only private case review sees registered risks and its cached result is bound to that plan', async (t) => {
+  const visits: string[] = []
+  const { run, open, reports } = fixture(t, {
+    createTask: (input) => createTask(input, async ({ context, tool }) => {
+      assert.doesNotMatch(JSON.stringify(context), /hidden-policy|riskId|"risks"/)
+      if (tool.name === 'submit_input') return { prompt: 'paid shipment B' }
+      return { check: { label: 'paid', expected: 'ship B', purpose: 'dispatch', match: 'rubric' } }
+    }),
+    reviewTask: (input) => reviewTask(input, async ({ context }) => {
+      const review = context as { risks?: { id: string; hypothesis: string; requirement: number }[] }
+      assert.equal(review.risks![0].id, 'H1')
+      assert.equal(review.risks![0].requirement, 1)
+      visits.push(review.risks![0].hypothesis)
+      return {
+        ...accepted, prompt: 'accept', covers: [1], independentCoverage: [1], novelCoverage: [],
+        origins: [{
+          requirement: 1, method: 'original', records: [cite('prompt')],
+          contrast: {
+            riskId: 'H1', hypothesis: 'hidden-policy variant', derivation: 'shipping unchanged',
+            criterion: 'Q1', positive: 1, negative: 1,
+          },
+        }],
+      }
+    }),
+  })
+  const space = workspace(run, false)
+  const [condition] = addConditions(run, space, [{
+    requirement: 'Paid parcels ship.', kind: 'behavior', description: 'dispatch', method: 'check output',
+  }])
+  const draft: IndependentDraft = {}
+  const check = () => open().checkIndependent({
+    purpose: 'dispatch', prior: [question('paid shipment A')], draft, requirements: [conditionTitle(condition)],
+  })
+  space.risks = [{ id: 'H1', conditionId: condition.id, hypothesis: 'hidden-policy 1', purpose: 'required', scope: 'joint' }]
+  const row = await check()
+  assert.equal(row.review?.origins?.[0].contrast?.riskId, 'H1')
+  assert.doesNotMatch(JSON.stringify([row.check, reports]), /hidden-policy/)
+  await check()
+  assert.deepEqual(visits, ['hidden-policy 1'])
+  // Simulate an unrelated draft restored against a different registry.
+  space.risks[0].hypothesis = 'hidden-policy 2'
+  await check()
+  assert.deepEqual(visits, ['hidden-policy 1', 'hidden-policy 2'])
+})

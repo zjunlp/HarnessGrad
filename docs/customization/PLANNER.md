@@ -42,6 +42,14 @@ The host makes at most one automatic retry after 250 ms when a transient DNS or 
 
 HTTP errors, redirects, socket resets and broken response streams do not trigger automatic resubmission. The host reports a safe failure category, HTTP status and any usable retry delay. It keeps raw error bodies, headers and credentials out of the activity log. If a stream stopped partway through, check the run's receipts and provider usage before repeating work. A schema correction is a separate model request and may incur charges.
 
+## Correcting a private review
+
+Pi keeps the text or file reviewer in the same session while the host checks a submission. A field error can include its path, allowed values and a revision number. The reviewer can resubmit only the changed fields with `baseRevision`. For example, `replaceAt: { "origins": 0 }` with a one-element `origins` array replaces the first entry. The host validates the entire result again. Each correction can incur a separate model request.
+
+If the same submission produces the same error again, the service stops that loop. It can set aside an invalid supplemental contrast only if the rest of the review passes all mandatory checks. A missing required contrast still blocks approval. An unfinished user-supplied case remains in the private acceptance workspace while other cases proceed. The acceptance agent can use `review_reserved` to revisit that slot. An unchanged review that already stopped for repetition makes no further model request.
+
+After an interruption, the service can restore proposed fields and the last issue to the same private review when the case, comparison inputs, permissions and model settings still match. The main agent and answering harness receive no private correction details.
+
 ## Continuing a session
 
 A live session runs in a disposable worker. The host exposes a short list of actions and a directory of other operations for that role. Pi can load a definition with `tool_search` or combine permitted reads with `codemode`. Scripts cannot start a trial, author a plugin, change a requirement or submit a decision. Independent reads can finish out of order. A numbered reply goes only to the originating call. State-changing operations run sequentially.

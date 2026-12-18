@@ -398,3 +398,48 @@ test('after Pi compaction an author can inspect a previous result without repeat
   assert.doesNotMatch(JSON.stringify(third.messages), /measured-first-/)
   assert.match(requests[3].messages.at(-1)!.content, /measured-first-/)
 })
+
+test('a real Pi review can repair one invalid source in the same private session', realPi, async t => {
+  const { reviewTask } = await import('../src/task-review.ts')
+  const submit = 'submit_task_review'
+  const origin = { requirement: 1, method: 'original', records: [{ source: 'prompt', lines: [1] }] }
+  const { input, requests, usage } = await simulation(t, [[submit], [submit]], () =>
+    requests.length === 1 ? {
+      evidence: 'accept', prompt: 'accept', information: 'accept', independence: 'accept',
+      answer: 'accept', format: 'accept', origins: [{ ...origin, records: [{ source: 'prompt', lines: [999] }] }],
+    } : {
+      baseRevision: 1, replaceAt: { origins: 0 }, origins: [origin],
+    })
+  const reviewed = await reviewTask({
+    model: input.model, signal: input.signal, onUsage: input.onUsage, requirements: ['code'],
+    goal: 'report order number', userProvided: true, kind: 'validation',
+    check: { label: 'test', purpose: 'report', prompt: 'order 8', expected: '8', match: 'exact' },
+  })
+  assert.equal(reviewed.status, 'accept')
+  assert.deepEqual(reviewed.independentCoverage, ['code'])
+  assert.equal(requests.length, 2)
+  assert.equal(usage.length, 2)
+  assert.deepEqual(requests[0].tools.map(t => t.function.name), [submit])
+  assert.equal(requests[1].messages.at(-1)?.role, 'tool')
+  assert.partialDeepStrictEqual(JSON.parse(requests[1].messages.at(-1)!.content), {
+    revision: 1, path: 'origins.0.records.0.lines', code: 'lines',
+  })
+})
+
+test('repeated Pi schema rejections stop the private review without replaying a malformed call on resume', realPi, async t => {
+  const { reviewTask } = await import('../src/task-review.ts')
+  const { SubmissionIssue } = await import('../src/planner.ts')
+  const submit = 'submit_task_review'
+  const { input, requests } = await simulation(t, [[submit], [submit]], () => ({ unexpected: 'discard-me' }))
+  let saved: import('../src/task-draft.ts').ReviewAttempt | undefined
+  const review = () => reviewTask({
+    model: input.model, signal: input.signal, goal: 'report code', userProvided: true, kind: 'validation',
+    check: { label: 'test', purpose: 'report', prompt: 'code 8', expected: '8', match: 'exact' },
+    repair: { saved, save(state) { saved = state } },
+  })
+  await assert.rejects(review(), SubmissionIssue)
+  assert.equal(saved?.stopped, true)
+  assert.doesNotMatch(JSON.stringify(saved), /discard-me/)
+  await assert.rejects(review(), SubmissionIssue)
+  assert.equal(requests.length, 2)
+})

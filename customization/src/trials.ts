@@ -1,5 +1,7 @@
+import { digest } from './execution.ts'
 import { currentGrading, prepareGrading } from './evaluation/engine.ts'
-import { bindScoring } from './evaluation/plan.ts'
+import { environmentMethod } from './evaluation/environment.ts'
+import { bindScoring, reviewedEnvironmentRequirements } from './evaluation/plan.ts'
 import { remainingComparison } from './evaluation/remaining.ts'
 import { observe, type Progress } from './activity.ts'
 import { researchReference, reviewLibrary } from './research-review.ts'
@@ -9,10 +11,11 @@ import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { checkFileContract, fileExamples, InvalidTaskInput } from './file-probes.ts'
 import { deliveryPaths, hasFileReference } from './file-contract.ts'
+import { serviceInput } from './service-contract.ts'
 import { binary } from './evidence-overlap.ts'
 import { sameRules } from './knowledge-state.ts'
 import { caseKey, type Records } from './records.ts'
-import { NeedsClarification, readCheck } from './checks.ts'
+import { checkBrowserMode, NeedsClarification, readBoundCheck, readCheck } from './checks.ts'
 import { reviewedCheck } from './protocol.ts'
 import { SubmissionIssue, type DecisionInput } from './planner.ts'
 import type { Engines } from './experiment.ts'
@@ -48,14 +51,17 @@ function key(c: Pick<Check, 'prompt' | 'fileTask'>) {
 }
 
 // Recheck full submissions, including those loaded from a previous process.
-function validateDraft(check: Check, prior: Check[]): Check {
+function validateDraft(check: Check, prior: Check[], environment?: string): Check {
   const { fileTask } = check
   try {
-    const fields = readCheck(check)
-    if (!fileTask) return fields
+    if (fileTask?.environment !== environment) throw new CheckIssue('请保留用户指定的任务环境，不能新增、更换或移除。')
+    if (!fileTask) {
+      checkBrowserMode(undefined, prior.some(example => !!example.fileTask?.service?.browser))
+      if (prior[0]?.fileTask?.service) throw new CheckIssue('请保留任务服务，给出本次独立输入。')
+      return readCheck(check)
+    }
     const examples = fileExamples(prior)
-    checkFileContract(check, examples)
-    return { ...fields, fileTask }
+    return readBoundCheck({ ...check, fileTask: checkFileContract(check, examples) }, { environment })
   } catch (error) {
     if (error instanceof SubmissionIssue) throw new CheckIssue(error.message)
     throw error
@@ -97,9 +103,10 @@ function specified(
       label,
       prompt,
       fileTask,
-      expected: hasFileReference(fileTask) ? '交付 ' + deliveryPaths(fileTask).join('、') : '',
+      expected: Object.keys(fileTask.outputs).length ? '交付 ' + deliveryPaths(fileTask).join('、') : '',
       match: 'exact',
-      purpose: '按文件类型逐项核对交付内容',
+      purpose: fileTask.environment ? '核对环境执行结果与交付要求'
+        : fileTask.service ? '核对服务操作和交付要求' : '按文件类型逐项核对交付内容',
     }
   return { label, prompt, expected, match: exact ? 'exact' : 'rubric', purpose: '按用户指定的期望结果核对' }
 }
@@ -107,6 +114,9 @@ function specified(
 // Replay only assertions still supported by the review. A structured
 // plan can retain independent criteria when one assertion is withdrawn.
 export function replayable(row: Comparison): Comparison | undefined {
+  // A sealed submission belongs to its original blind review. Copying its
+  // check without the seal would silently dispatch both actors again.
+  if (row.seal) return
   return remainingComparison(row)
 }
 
@@ -141,14 +151,18 @@ export function trials(
     return { ...request, goal: run.goal, reference, ...(library?.size && { reviewLibrary: library }) }
   }
   const reserved = run.validation ? [run.validation, ...(run.additionalValidations ?? [])] : []
+  // A private check or historical regression can use another profile. It
+  // participates in replay detection, but cannot authorize a generated case.
+  const sameEnvironment = (check: Check) => check.fileTask?.environment === run.fileTask?.environment
   let feedback: string | undefined
   let trialFeedback: string | undefined
   const verifyPlan = async (row: Comparison, prior?: Comparison['grading']) => {
     const { check, review } = row
-    if (!check.scoring && !review?.controls?.length) return row
+    if (!check.scoring && !review?.controls?.length && !review?.pendingEvidence?.length &&
+        !review?.origins?.some(origin => origin.delivery === environmentMethod.id)) return row
     try {
       const aliases = new Map(run.acceptance?.conditions.map((c) => [c.id, conditionTitle(c)]))
-      if (check.scoring) check.scoring = bindScoring(check, review?.covers, aliases)
+      if (check.scoring) check.scoring = bindScoring(check, review, aliases)
     } catch (error) {
       if (error instanceof SubmissionIssue) throw new ScoringIssue(error.message)
       throw error
@@ -191,7 +205,8 @@ export function trials(
     const fixed = userProvided && run.policy === 'specified' && (check.match === 'exact' || !!check.scoring)
     if (fixed || (check.fileTask && userProvided && !validation)) {
       report(
-        check.scoring
+        check.fileTask?.environment ? '核对指定环境中的执行结果与交付要求'
+          : check.fileTask?.service ? '核对指定的服务操作与交付要求' : check.scoring
           ? '核对用户指定的评分方案'
           : check.fileTask
             ? '按用户指定的文件和期望内容核对交付'
@@ -219,6 +234,23 @@ export function trials(
         ? run.evaluationPlan?.requirements.map((r) => r.requirement)
         : undefined) ??
       (validation && userProvided && check.scoring ? [] : undefined)
+    // The input writer and answer derivation never see the private hypotheses.
+    const space = validation ? run.acceptance : undefined
+    const scope = space?.conditions.flatMap((condition) => {
+      const requirement = (requirements?.indexOf(conditionTitle(condition)) ?? -1) + 1
+      return requirement ? [{ condition, requirement }] : []
+    }) ?? []
+    const risks = space?.risks?.flatMap(({ id, conditionId, hypothesis, purpose, scope: level, criterion, targetFiles }) => {
+      const requirement = scope.find(({ condition }) => condition.id === conditionId)?.requirement
+      return requirement ? [{
+        id, requirement, hypothesis, purpose, scope: level, ...(criterion && { criterion }), ...(targetFiles && { targetFiles }),
+      }] : []
+    })
+    const fixedRequirements = scope.filter(({ condition }) => condition.verification === 'fixed').map((s) => s.requirement)
+    const reviewScope = {
+      ...(risks?.length && { risks }),
+      ...(fixedRequirements.length && { fixedRequirements }),
+    }
     const inspectDraft = (focus?: ReviewFocus) =>
       observe(
         report,
@@ -233,8 +265,26 @@ export function trials(
             check,
             userProvided,
             previous: prior.map((c) => c.prompt),
-            ...(check.fileTask && { files: fileExamples(prior) }),
+            ...(check.fileTask && { files: fileExamples(userProvided ? prior : prior.filter(sameEnvironment)) }),
             ...(requirements && { requirements }),
+            ...reviewScope,
+            ...(validation && draft && {
+              repair: {
+                scope: digest([projectId, run.id, run.conversation?.revision, run.acceptance?.id,
+                  run.rounds?.length ?? 0, run.selectedAttempt ?? 0, userProvided, draft.contextDigest]),
+                saved: draft.reviewAttempt,
+                save(attempt) {
+                  if (!attempt) {
+                    delete draft.reviewAttempt
+                    return
+                  }
+                  draft.reviewAttempt = attempt
+                  report(attempt.stopped
+                    ? '独立验题仍有相同问题，已停止重复提交。'
+                    : '已在独立验题会话内保留提交，等待修正。')
+                },
+              },
+            }),
             kind,
           }),
         (review) => review.status === 'revise' || review.status === 'clarify',
@@ -244,6 +294,7 @@ export function trials(
     // reviewer to derive the reference again or invent a fresh set of controls.
     const reviewDigest = draft && createHash('sha256').update(JSON.stringify([
       draft.contextDigest, prior.map((item) => key(item)), requirements,
+      ...(Object.keys(reviewScope).length ? [reviewScope] : []),
       request.model.model, request.model.baseUrl, request.model.wireApi, request.model.thinkingLevel,
       { ...check, scoring: check.scoring && { ...check.scoring, tests: undefined } },
     ])).digest('hex')
@@ -293,7 +344,7 @@ export function trials(
       const complete =
         review.status === 'accept' &&
         bindings.length === criteria.length &&
-        new Set(titles.values()).size === covered.size &&
+        new Set([...titles.values(), ...reviewedEnvironmentRequirements(check, review)]).size === covered.size &&
         criteria.every(({ id, requirement, kind }) => {
           const title = titles.get(id)
           const registered = requirements.includes(requirement) ? requirement : aliases.get(requirement)
@@ -332,6 +383,7 @@ export function trials(
         status: review.status,
         reason: review.reason,
         ...(review.origins && { origins: review.origins }),
+        ...(review.pendingEvidence?.length && { pendingEvidence: review.pendingEvidence }),
         ...(draft?.evidenceIds?.length && { sourceEvidenceIds: [...draft.evidenceIds] }),
         ...(review.controls?.length && { controls: review.controls }),
         ...(literalBasis && { literalBasis }),
@@ -409,9 +461,11 @@ export function trials(
               : run.fileTask
                 ? [
                     ...(expected ? ['核对回答正文'] : []),
-                    ...(hasFileReference(run.fileTask)
+                    ...(run.fileTask.environment ? ['按指定任务环境中各组件的实际执行结果核对'] : []),
+                    ...(run.fileTask.service?.routes.some(r => r.expect) ? ['按完整记录核对要求和禁止的服务操作'] : []),
+                    ...(Object.keys(run.fileTask.outputs).length
                       ? ['核对参考文件 ' + Object.keys(run.fileTask.outputs).join('、')]
-                      : expected ? [] : ['未提供内容判据，仅核对交付形式']),
+                      : expected || hasFileReference(run.fileTask) ? [] : ['未提供内容判据，仅核对交付形式']),
                   ]
                 : ['按给定期望检查试用结果'],
           }
@@ -429,9 +483,12 @@ export function trials(
               ...(trialFeedback && { feedback: trialFeedback }),
             }),
           )
+    if (result.development.fileTask?.environment !== run.fileTask?.environment)
+      throw new CheckIssue('公开试用只能使用用户指定的任务环境。')
     const check: Check = {
       ...result.development,
       inputSource: trial ? 'user' : 'agent',
+      ...(result.development.fileTask?.service && { serviceSource: run.fileTask?.service ? 'user' : 'agent' }),
       ...('protocol' in result && result.protocol && { protocol: result.protocol }),
     }
     if (reserved.some((c) => key(c) === key(check)))
@@ -465,7 +522,12 @@ export function trials(
   ) => {
     if (run.fileTask && prior.some((c) => binary(c.fileTask)))
       throw new CheckIssue('二进制文件不自动出题，请给出独立的验收输入和期望文件。')
-    return observe(report, { work: 'authoring' }, validation ? '生成独立验收任务' : '生成补充试用', async () =>
+    const examples = prior.filter(sameEnvironment)
+    const browserRequired = !!run.fileTask?.service?.browser || examples.some(c => c.fileTask?.service?.browser)
+    const environment = run.fileTask?.environment
+    if (progress.resumeInput?.environment !== undefined && progress.resumeInput.environment !== environment)
+      throw new InvalidTaskInput('已保存的输入与用户指定的任务环境不符。')
+    const check = await observe(report, { work: 'authoring' }, validation ? '生成独立验收任务' : '生成补充试用', async () =>
       engines.createTask({
         ...await inputs(validation, evidenceIds),
         ...(run.protocol && { protocol: run.protocol }),
@@ -480,10 +542,15 @@ export function trials(
         )?.check.scoring,
         ...progress,
         purpose,
-        previous: prior.map((c) => c.prompt),
-        ...(run.fileTask && { files: fileExamples(prior) }),
+        previous: examples.map((c) => c.prompt),
+        ...((run.fileTask || browserRequired) && { files: fileExamples(examples) }),
       }),
     )
+    // Older embedders may provide their own task author and bypass file probes.
+    checkBrowserMode(check.fileTask?.service, browserRequired || !!progress.resumeInput?.service?.browser)
+    if (check.fileTask?.environment !== environment)
+      throw new InvalidTaskInput('请保留用户指定的任务环境，不能新增、更换或移除。')
+    return check
   }
   const prepare = async (
     { purpose, prior, draft, check: submitted, input, requirements }: IndependentRequest,
@@ -502,6 +569,7 @@ export function trials(
       delete draft.check
       delete draft.issue
       delete draft.reviewed
+      delete draft.reviewAttempt
       delete draft.scoringFailure
     }
     draft.contextDigest = contextDigest
@@ -511,6 +579,7 @@ export function trials(
       delete draft.check
       delete draft.issue
       delete draft.reviewed
+      delete draft.reviewAttempt
       delete draft.scoringFailure
     }
     const previousCheck = draft.check
@@ -549,7 +618,7 @@ export function trials(
         draft.stage = 'review'
         delete draft.issue
       }
-      const check = validateDraft(draft.check, prior)
+      const check = validateDraft(draft.check, prior.filter(sameEnvironment), run.fileTask?.environment)
       // Compare the two canonical drafts. Unset optional fields do not
       // survive persistence and must not discard an unfinished review.
       if (submitted && !isDeepStrictEqual(previousCheck, check)) delete draft.review
@@ -608,6 +677,8 @@ export function trials(
           draft.input = {
             prompt,
             ...(fileTask && { inputs: fileTask.inputs }),
+            ...(fileTask?.environment && { environment: fileTask.environment }),
+            ...(fileTask?.service && { service: serviceInput(fileTask.service) }),
             ...(fileTask?.deliverables && { deliverables: fileTask.deliverables }),
             ...(fileTask?.reply && { reply: fileTask.reply }),
           }
@@ -615,6 +686,7 @@ export function trials(
         delete draft.check
         delete draft.review
         delete draft.reviewed
+        delete draft.reviewAttempt
         delete draft.scoringFailure
         report(label + '题稿未通过，已保留未计分的记录')
         if (clarify) throw new NeedsClarification(clarifyValidation)
@@ -646,6 +718,59 @@ export function trials(
     delete run.probeDraft
     return row
   }
+  const privateReview = !!engines.acceptanceSession && (run.policy ?? 'independent') === 'independent'
+  function requireFresh(check: Check, prior: Check[]) {
+    if (prior.some((c) => key(c) === key(check)) ||
+        records.usedForDevelopment(projectId, check.prompt, check.fileTask))
+      throw new CheckIssue('验证输入与已有任务重复，需要另一条独立任务。')
+  }
+  // A pending slot is always identified by its position in the user's set,
+  // even if an earlier slot had no valid review when the run was paused.
+  const inspectReserved = async (index: number, prior: Check[]) => {
+    signal.throwIfAborted()
+    const c = reserved[index - 1]
+    if (!Number.isSafeInteger(index) || !c) throw new CheckIssue('请指定已有的预留输入编号。')
+    const check = specified(c.prompt, c.expected ?? '', c.exact,
+      '用户指定验证' + (reserved.length > 1 ? ' ' + index : ''), c.fileTask, c.scoring)
+    let draft: IndependentDraft | undefined
+    if (privateReview) {
+      const drafts = (run.reservedDrafts ??= reserved.map(() => ({})))
+      draft = (drafts[index - 1] ??= {})
+      draft.stage = 'review'
+      draft.check = check
+      draft.contextDigest = digest([run.id, run.conversation?.revision, run.acceptance?.id, run.goal,
+        (await inputs(true)).reference, run.protocol, index])
+    }
+    requireFresh(check, prior)
+    const requirements = privateReview
+      ? run.acceptance?.conditions.filter((c) => c.kind === 'behavior').map(conditionTitle)
+      : undefined
+    const row = await inspect(check, 'user', prior, 'validation', requirements, draft)
+    if (records.previouslyChecked(projectId, check.prompt, check.fileTask)) row.source = 'history'
+    if (privateReview) row.reservedIndex = index
+    const group = run.acceptance?.casePlan?.items.find(item => item.reservedInputs?.includes(index))
+    if (group) {
+      row.planId = group.id
+      row.planSample = group.reservedInputs!.indexOf(index) + 1
+      if (group.method === 'selected') row.candidateOnly = true
+    }
+    return row
+  }
+  const reviewReserved = async (index: number) => {
+    if (!privateReview || !run.pendingReviews?.includes(index))
+      throw new CheckIssue('请指定本轮待核对的预留输入。')
+    if (reserved[index - 1] && withdrawnChecks().has(key(reserved[index - 1])))
+      throw new CheckIssue('这份预留输入在先前验收中仍密封或已撤回。不能重新派发，请保留未核实状态。')
+    const prior = [...(run.comparisons ?? []), ...(run.unmeasuredProbes ?? []), ...historicalRows(run, previous)]
+    const unique = new Map(prior.map(({ check }) => [key(check), check]))
+    try {
+      return await inspectReserved(index, [...unique.values()])
+    } catch (error) {
+      signal.throwIfAborted()
+      if (!(error instanceof SubmissionIssue)) throw error
+      throw new CheckIssue('预留题未取得有效验题结论，已保留进度。相同材料反复提交无效时请保留此项缺口。')
+    }
+  }
   const validation = async (publicChecks: Check[], candidate = 0): Promise<Comparison[]> => {
     if (run.policy === 'trial') return []
     // Keep the same public order as the final comparison list, which appends
@@ -658,7 +783,7 @@ export function trials(
     const retired = new Map<string, Comparison>()
     const rounds = run.rounds ?? []
     const prior = rounds.findLast((r) => r.candidate === candidate)
-    const locked = prior?.comparisons.filter((c) => c.kind === 'validation') ?? []
+    const locked = prior?.comparisons.filter((c) => c.kind === 'validation' && !c.seal) ?? []
     const known = new Set(locked.map((c) => key(c.check)))
     const withdrawn = withdrawnChecks()
     // Returning to an older candidate also needs regressions discovered
@@ -682,6 +807,15 @@ export function trials(
         })
       }
     }
+    // Feedback retires measured cases, not all user inputs in their batch.
+    // Rebuild outstanding slots from the actual comparisons, even on reselect.
+    // A fresh private review binds them to the active plan after its restoration.
+    if (privateReview && rounds.length) {
+      const held = new Set([...known, ...retired.keys()])
+      const pending = reserved.flatMap((c, i) => held.has(key(c)) ? [] : [i + 1])
+      if (pending.length) run.pendingReviews = pending
+      else delete run.pendingReviews
+    }
     if (prior) {
       // Newly added public probes can change the comparison numbers.
       if (prior.evaluationPlan) {
@@ -697,6 +831,7 @@ export function trials(
       } else delete run.evaluationPlan
       return [...structuredClone(locked), ...retired.values()]
     }
+    if (privateReview && rounds.length) return [...retired.values()]
     const supplied = reserved.length > 0 && !retired.size
     const independent = (run.policy ?? 'independent') === 'independent'
     if (engines.acceptanceSession && independent && !supplied)
@@ -729,54 +864,22 @@ export function trials(
       }
     }
     const rows: Comparison[] = (run.reservedChecks ??= [])
-    const add = async (check: Check, userProvided: boolean, target?: EvaluationPlan['targets'][number]) => {
-      const duplicate =
-        publicChecks.some((c) => key(c) === key(check)) ||
-        rows.some((c) => key(c.check) === key(check)) ||
-        records.usedForDevelopment(projectId, check.prompt, check.fileTask)
-      if (duplicate) throw new CheckIssue('验证输入与已有任务重复，需要另一条独立任务。')
-      const c = await inspect(
-        check,
-        userProvided ? 'user' : 'agent',
-        [...publicChecks, ...rows.map((c) => c.check)],
-        'validation',
-        engines.acceptanceSession && independent && userProvided
-          ? run.acceptance?.conditions.filter((c) => c.kind === 'behavior').map(conditionTitle)
-          : undefined,
-      )
-      if (records.previouslyChecked(projectId, check.prompt, check.fileTask)) c.source = 'history'
-      if (target) {
-        target.status =
-          c.source !== 'history' && target.requirements.every((r) => c.review?.covers?.includes(r))
-            ? 'verified'
-            : 'unverified'
-      }
-      if (userProvided) {
-        const index = rows.length + 1
-        const group = run.acceptance?.casePlan?.items.find(item => item.reservedInputs?.includes(index))
-        if (group) {
-          c.planId = group.id
-          c.planSample = group.reservedInputs!.indexOf(index) + 1
-          if (group.method === 'selected') c.candidateOnly = true
-        }
-      }
-      rows.push(c)
-      report('已保存独立验题结果')
-    }
     if (supplied) {
       for (const [i, c] of reserved.entries()) {
-        if (i < rows.length) continue
-        await add(
-          specified(
-            c.prompt,
-            c.expected ?? '',
-            c.exact,
-            '用户指定验证' + (reserved.length > 1 ? ' ' + (i + 1) : ''),
-            c.fileTask,
-            c.scoring,
-          ),
-          true,
-        )
+        const index = i + 1
+        if (rows.some(row => row.reservedIndex === index ||
+          (row.reservedIndex === undefined && key(row.check) === key(c)))) continue
+        if (privateReview && run.pendingReviews?.includes(index)) continue
+        try {
+          rows.push(await inspectReserved(index, [...publicChecks, ...rows.map(row => row.check)]))
+        } catch (error) {
+          signal.throwIfAborted()
+          if (!privateReview || !(error instanceof CheckIssue || error instanceof SubmissionIssue)) throw error
+          ;(run.pendingReviews ??= []).push(index)
+          report('一份预留输入的验题尚未完成，已保留进度，继续核对其余任务。')
+          continue
+        }
+        report('已保存独立验题结果')
       }
     } else if (run.policy === 'repair' || run.policy === 'specified') {
       return [...retired.values()]
@@ -797,7 +900,14 @@ export function trials(
           const check = await generateCheck(target.purpose, [...publicChecks, ...rows.map((c) => c.check)], {
             feedback,
           })
-          await add(check, false, target)
+          const prior = [...publicChecks, ...rows.map(row => row.check)]
+          requireFresh(check, prior)
+          const row = await inspect(check, 'agent', prior, 'validation')
+          if (records.previouslyChecked(projectId, check.prompt, check.fileTask)) row.source = 'history'
+          target.status = row.source !== 'history' && target.requirements.every((r) => row.review?.covers?.includes(r))
+            ? 'verified' : 'unverified'
+          rows.push(row)
+          report('已保存独立验题结果')
           feedback = undefined
         } catch (e) {
           signal.throwIfAborted()
@@ -820,6 +930,7 @@ export function trials(
     trial,
     probe,
     validation,
+    reviewReserved,
     checkIndependent,
     // Selection can change between development, validation and another revision.
     get history() {

@@ -1,3 +1,6 @@
+import { considerationReport } from './acceptance/requirements/index.ts'
+import { proposalReport } from './acceptance/decision/proposal.ts'
+import { riskState } from './acceptance-risks.ts'
 import { actorUsage } from './experiment-summary.ts'
 import { planProgress } from './case-plan.ts'
 import { independentRequirements } from './evidence-overlap.ts'
@@ -39,7 +42,8 @@ const publicKinds = new Set([
 ])
 
 function released(run: Run, space?: AcceptanceSpace) {
-  return (run.stage === 'ready' || run.stage === 'unchanged') && (!space || space.status === 'completed')
+  return (run.stage === 'ready' || run.stage === 'unchanged') &&
+    (!run.acceptance || run.acceptance.status === 'completed') && (!space || space.status === 'completed')
 }
 
 // During preparation, a zero candidate means selection is still open. Only
@@ -173,7 +177,11 @@ function acceptanceReport(
   const counts = plan && projectedPlan(plan, rows, candidate, status === 'preparing' || status === 'prepared', space)
   const label = (value: string) => safeText(value, space, runtime, rejected) ? value : ''
   const header = {
-    candidate, startedAt, updatedAt, status, progress: progress(space, rows),
+    candidate, startedAt, updatedAt, status, progress: {
+      ...progress(space, rows),
+      ...(space === run.acceptance && run.pendingReviews?.length && { pendingReviews: run.pendingReviews.length }),
+      ...(rows.some(r => r.seal) && { sealedCases: rows.filter(r => r.seal).length }),
+    },
     ...(plan && counts && {
       casePlan: released(run, space)
         ? {
@@ -185,7 +193,13 @@ function acceptanceReport(
             })),
             progress: counts,
           }
-        : { rationale: '', items: [], progress: { ...counts, items: undefined } },
+        : { rationale: '', items: [], progress: {
+            planned: counts.planned, measured: counts.measured, remaining: counts.remaining,
+            plannedCalls: counts.plannedCalls, plannedRepeats: counts.plannedRepeats,
+            measuredRepeats: counts.measuredRepeats, observedInputs: counts.observedInputs,
+            observedRepeats: counts.observedRepeats,
+            ...(counts.projectedCandidate && { projectedCandidate: true }),
+          } },
     }),
   }
   if (!released(run, space)) {
@@ -199,14 +213,26 @@ function acceptanceReport(
   }
   return {
     ...header,
+    ...considerationReport(space, label),
+    ...proposalReport(space, label),
     ...(space.basis && {
       basis: {
         purpose: space.basis.purpose,
         at: space.basis.at,
         conditions: space.basis.conditions.map(label).filter(Boolean),
+        ...(space.basis.improvementIds && { improvementIds: [...space.basis.improvementIds] }),
         objectives: space.basis.objectives.map(label).filter(Boolean),
         tradeoffs: space.basis.tradeoffs.map(label).filter(Boolean),
       },
+    }),
+    ...(space.risks && {
+      risks: riskState(rows, candidate ? 'candidate' : 'original', space).map(
+        ({ id, conditionId, hypothesis, purpose, scope, open, status, checks, coverage, planIds }) => ({
+          id, conditionId, hypothesis: label(hypothesis), purpose, scope, open, status,
+          ...(coverage && { coverage }), ...(planIds && { planIds }),
+          checks: checks.map(({ comparison, status, source }) => ({ comparison, status, source, criterion: '' })),
+        }),
+      ),
     }),
     summary: space.summary,
     deferred: space.deferred,
@@ -286,10 +312,11 @@ function customVerdict(verdict: Verdict | undefined) {
 // Keep one-based links stable without exposing a held-out prompt or verdict.
 // All aliases of a comparison, including delivery and rescore reports, use
 // this projection even after the full set of results has been released.
-export function comparisonSnapshot(row: Comparison, full: boolean): Comparison {
-  if (!full && row.kind === 'validation') {
+export function comparisonSnapshot(row: Comparison, full: boolean, space?: AcceptanceSpace): Comparison {
+  if ((!full || row.seal) && row.kind === 'validation') {
     return {
       kind: row.kind,
+      ...(row.seal && { sealed: true }),
       source: row.source,
       check: { label: '', prompt: '', expected: '', purpose: '', match: row.check.match },
     }
@@ -300,10 +327,12 @@ export function comparisonSnapshot(row: Comparison, full: boolean): Comparison {
     grading,
     revisions,
     repetitions,
+    repeatRequests: _repeatRequests,
+    seal: _seal,
     ...fields
   } = row
   const result: Comparison = { ...fields, check }
-  if (repetitions) result.repetitions = repetitions.map(repeat => comparisonSnapshot(repeat, full))
+  if (repetitions) result.repetitions = repetitions.map(repeat => comparisonSnapshot(repeat, full, space))
   if (scoring) {
     result.originalVerdict = customVerdict(row.originalVerdict)
     result.candidateVerdict = customVerdict(row.candidateVerdict)
@@ -322,7 +351,8 @@ export function comparisonSnapshot(row: Comparison, full: boolean): Comparison {
       status,
       reason,
       literalBasis,
-      independentCoverage: review.origins || row.usedInReview?.length ? independentRequirements(row) : independentCoverage,
+      independentCoverage: review.origins || row.usedInReview?.length || space?.conditions.some(c => c.verification === 'fixed')
+        ? independentRequirements(row, space?.conditions, space?.candidate ? 'candidate' : 'original') : independentCoverage,
       covers,
       novelCoverage,
       ...(sourceEvidenceIds?.length && { sourceEvidenceIds }),
@@ -348,8 +378,11 @@ export function consoleSnapshot(run: Run, runtime: Runtime) {
     responseDigest: _response,
     probeDraft: _draft,
     reservedChecks: _reserved,
+    reservedDrafts: _reservedDrafts,
+    pendingReviews: _pendingReviews,
     manualRegrades: _history,
     researchCache: _research,
+    deliveryProbes: _probes,
     scoring,
     ...view
   } = run
@@ -364,16 +397,18 @@ export function consoleSnapshot(run: Run, runtime: Runtime) {
   const report = (space: Run['acceptance'], cases: Comparison[] = []) =>
     acceptanceReport(run, space, cases, visible, runtime, rejected)
   const full = released(run, run.acceptance)
+  const sealed = new Set([...(run.comparisons ?? []), ...(run.rounds ?? []).flatMap(r => r.comparisons)]
+    .flatMap(row => row.seal ? Object.values(row.executionIds ?? {}) : []))
   const measured = actorUsage(run.executionHistory)
   if (measured) view.actorUsage = measured
   view.executionHistory = run.executionHistory
-    ?.filter((e) => full || e.scope !== 'validation')
+    ?.filter((e) => !sealed.has(e.id) && (full || e.scope !== 'validation'))
     .map(({ unconfirmed: _files, late: _late, trace, ...receipt }) => ({
       ...receipt,
       ...(receipt.scope === 'development' && trace && { trace }),
     }))
   if (!full && run.stage !== 'failed' && run.stage !== 'paused') delete view.assessment
-  const project = (row: Comparison) => comparisonSnapshot(row, full)
+  const project = (row: Comparison) => comparisonSnapshot(row, full, run.acceptance)
   view.unmeasuredProbes = run.unmeasuredProbes?.map(project)
   if (run.trialPlan) view.trialPlan = {
     ...run.trialPlan,
@@ -442,7 +477,7 @@ export function consoleSnapshot(run: Run, runtime: Runtime) {
     acceptance: report(run.acceptance, run.comparisons),
     rounds: run.rounds?.map((round) => ({
       ...round,
-      comparisons: round.comparisons.map((row) => comparisonSnapshot(row, released(run, round.acceptance))),
+      comparisons: round.comparisons.map((row) => comparisonSnapshot(row, released(run, round.acceptance), round.acceptance)),
       ...(!released(run, round.acceptance) && {
         coverage: undefined,
         evaluationPlan: undefined,

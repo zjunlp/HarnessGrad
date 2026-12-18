@@ -6,8 +6,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { test, type TestContext } from 'node:test'
-import type { Run } from '../contract.ts'
+import type { Check, Comparison, Run } from '../contract.ts'
 import type { AcceptanceProof, AcceptanceSpace } from '../src/acceptance-contract.ts'
+import { conditionTitle } from '../src/acceptance-contract.ts'
+import { caseTools } from '../src/acceptance-cases.ts'
+import { attachScoring } from '../src/case-revisions.ts'
+import { reviewedScoring } from '../src/evaluation/authoring.ts'
+import { evaluateAnswers, prepareGrading } from '../src/evaluation/engine.ts'
+import { diagnostics } from '../src/evaluation/diagnostics.ts'
+import { digest } from '../src/execution.ts'
+import { CheckIssue } from '../src/trials.ts'
 import { acceptanceResources, evaluationFile } from '../src/acceptance-resources.ts'
 import type { EvaluationFile, EvaluationMethod } from '../src/acceptance-resources-contract.ts'
 import { researchReference } from '../src/research-review.ts'
@@ -21,6 +29,9 @@ const method = { title: 'Count records', body: 'Count one record per line.', bas
 type Reply = {
   id: string
   files: EvaluationFile[]
+  outputFiles: string[]
+  diagnosticOnly?: boolean
+  outcomes?: { id: string; outcome: string }[]
   file: EvaluationFile
   method: EvaluationMethod
   result: string | Reply
@@ -369,3 +380,389 @@ test(
     assert.equal(evaluationFile(run.acceptance!, result.file.id), undefined)
   },
 )
+
+const reference = {
+  ...method,
+  kind: 'reference',
+  script: `def solve(task):
+    assert sorted(task) == ["inputs", "prompt"]
+    assert sorted(task["inputs"]) == ["log.txt"]
+    n = len(task["inputs"]["log.txt"].splitlines())
+    return {"count.txt": str(n) + "\\n", "double.txt": str(n * 2)}`,
+  tests: [
+    { prompt: 'count', inputs: { 'log.txt': 'a' }, expected: { 'count.txt': '1\n', 'double.txt': '2' } },
+    { prompt: 'count', inputs: { 'log.txt': 'a\nb' }, expected: { 'count.txt': '2\n', 'double.txt': '4' } },
+  ],
+}
+
+test(
+  'reference files are bound to one tested revision, prompt and input set before independent review',
+  native,
+  async (t) => {
+    const { run, log, open } = fixture(t)
+    delete run.fileTask
+    run.comparisons = []
+    const session = open()
+    const save = (args: object) => session.call('save_evaluation_method', { ...reference, ...args })
+    assert.ok((await save({ tests: [reference.tests[0], reference.tests[0]] })).error)
+    assert.ok((await save({ script: 'def solve(task): return {"count.txt":"1","double.txt":"2"}' })).error)
+    assert.ok((await save({ script: 'def solve(task): return {"../escape": "no"}' })).error)
+    assert.equal(session.state.methods.length, 0)
+    const { id, version } = (await save({})).method
+    assert.equal((await save({ id, version, script: reference.script + '\n# revised' })).method.version, 2)
+    assert.ok((await save({ id, version })).error)
+    await session.close()
+
+    const restored = JSON.parse(JSON.stringify(run)) as Run
+    const { state, call } = open(restored)
+    const space = restored.acceptance!
+    const derive = async (content: string) => {
+      const file = (await call('save_evaluation_file', { name: 'log.txt', content })).file
+      const args = { id, version, prompt: 'count', fileIds: [file.id] }
+      const { outputFiles, files } = await call('apply_evaluation_method', args)
+      assert.deepEqual(
+        files.map((f) => f.id),
+        outputFiles,
+      )
+      assert.deepEqual(
+        files.map((f) => evaluationFile(space, f.id)?.content),
+        [content.split('\n').length + '\n', String(content.split('\n').length * 2)],
+      )
+      return { inputFiles: args.fileIds, outputFiles }
+    }
+    const first = await derive('one\ntwo\nthree')
+    const second = await derive('one\ntwo\nthree\nfour')
+    assert.equal(state.applications.length, 2)
+    assert.equal(state.applications[0].version, 1)
+    assert.equal(space.proofs.length, 0)
+    let reviews = 0
+    const [submit] = caseTools(
+      restored,
+      space,
+      {
+        async checkIndependent({ check }) {
+          reviews++
+          assert.deepEqual(check?.fileTask?.outputs, { 'count.txt': '4\n', 'double.txt': '8' })
+          throw new CheckIssue('review rejected')
+        },
+        async execute() {
+          assert.fail('an unreviewed reference cannot authorize execution')
+        },
+      },
+      t.signal,
+      () => {},
+      model.apiKey,
+    )
+    const args = { ...second, purpose: 'count rows', prompt: 'count', conditionIds: ['C2'] }
+    for (const changes of [
+      { prompt: 'other' },
+      { inputFiles: first.inputFiles },
+      { inputFiles: first.outputFiles },
+      { expectedFile: first.outputFiles[0] },
+      { outputFiles: [first.outputFiles[0], second.outputFiles[1]] },
+      { outputFiles: [second.outputFiles[0]] },
+    ])
+      await assert.rejects(submit.execute({ ...args, ...changes }), /参考实现/)
+    assert.equal(reviews, 0)
+    assert.match(JSON.stringify(await submit.execute(args)), /review rejected/)
+    assert.equal(reviews, 1)
+    assert.equal(restored.comparisons?.length, 0)
+    assert.doesNotMatch(JSON.stringify(log), /def solve|double.txt|ace-file-|three/)
+    assert.doesNotMatch(JSON.stringify(consoleSnapshot(restored, {} as Runtime)), /def solve|ace-file-|three/)
+    state.files.find((f) => f.id === first.outputFiles[0])!.content = 'edited'
+    assert.equal(evaluationFile(space, first.outputFiles[1]), undefined)
+    state.methods[0].script += '\n# edited'
+    assert.equal(evaluationFile(space, second.outputFiles[0]), undefined)
+  },
+)
+
+const grader = {
+  ...method,
+  kind: 'grader',
+  script: `def grade(task, answer, params):
+    assert set(task) == {"inputs","prompt","criteria"}
+    assert set(answer) == {"artifacts","output","extraArtifactCount"}
+    ok = answer["output"] == task["prompt"]
+    return {"echo":{"status":"pass" if ok else "fail","reason":"echo","evidence":"compared"}}`,
+  tests: [
+    { name: 'echo', prompt: 'hello', output: 'hello', expected: { echo: 'pass' } },
+    { name: 'other', prompt: 'hello', output: 'changed', expected: { echo: 'fail' } },
+  ],
+}
+
+test(
+  'a grader reference resolves to an exact, immutable script without inheriting self-tests',
+  native,
+  async (t) => {
+    const { run, open } = fixture(t)
+    const { call, state } = open()
+    const save = (args: object) => call('save_evaluation_method', { ...grader, ...args })
+    assert.ok((await save({ tests: [grader.tests[0]] })).error)
+    assert.ok((await save({ script: grader.script.replace('if ok', 'if True') })).error)
+    assert.equal(state.methods.length, 0)
+    const { id, version } = (await save({})).method
+    assert.equal((await save({ id, version, script: grader.script + '\n# updated' })).method.version, 2)
+    const check: Check = {
+      label: 'echo',
+      prompt: 'case 2',
+      expected: 'echo',
+      match: 'rubric',
+      purpose: 'echo',
+    }
+    const use = (ref: object) =>
+      attachScoring(
+        check,
+        {
+          criteria: [{ id: 'echo', kind: 'python', script: 'match', requirement: 'C2' }],
+          scripts: { match: ref },
+        },
+        run.acceptance!,
+      )
+    assert.equal(use({ id, version }), undefined)
+    assert.equal(check.scoring?.scripts?.match, grader.script)
+    assert.equal(check.scoring?.tests, undefined)
+    assert.throws(() => reviewedScoring({}, check), /缺少预期/)
+    assert.doesNotThrow(() => reviewedScoring({ controls: grader.tests.map(({ prompt, ...c }) => c) }, check))
+    assert.ok(use({ id, version: 3 })?.error)
+    assert.ok(use({ id, version, override: true })?.error)
+    assert.ok(use({ id })?.error)
+    const copy = await call('read_evaluation_method', { id, version })
+    copy.method.tests![0].expected.echo = 'fail'
+    assert.equal(state.methods[0].tests![0].expected.echo, 'pass')
+    state.methods[0].script = 'tampered'
+    assert.ok(use({ id, version })?.error)
+    assert.equal(check.scoring?.scripts?.match, grader.script)
+    assert.equal(state.diagnostics?.length ?? 0, 0)
+    assert.equal(run.acceptance!.proofs.length, 0)
+  },
+)
+
+async function sealed(t: TestContext, run: Run) {
+  const title = conditionTitle(run.acceptance!.conditions[1])
+  const row: Comparison = {
+    kind: 'validation',
+    source: 'agent',
+    check: {
+      label: 'echo',
+      prompt: 'requested',
+      expected: 'requested',
+      match: 'exact',
+      purpose: 'echo',
+      scoring: { criteria: [{ id: 'literal', kind: 'text', requirement: title, expected: 'requested' }] },
+    },
+    review: { status: 'accept', reason: 'ok', covers: [title] },
+    candidate: { output: 'incorrect', skillRead: null, durationMs: 1 },
+    executionIds: { candidate: 'sealed' },
+  }
+  run.comparisons = [row]
+  run.executionHistory = [
+    {
+      id: 'sealed',
+      side: 'candidate',
+      at: 1,
+      endedAt: 2,
+      status: 'completed',
+      scope: 'validation',
+      revision: 1,
+      environment: 'fixture',
+      components: 'test',
+      input: 'test',
+      version: 'actor',
+      task: 'echo',
+      answerDigest: digest(row.candidate),
+    },
+  ]
+  const ctx = { model, signal: t.signal, receipts: run.executionHistory }
+  const { version } = await prepareGrading(row, ctx)
+  ;[row.candidateVerdict] = await evaluateAnswers(row, ['candidate'], ctx)
+  return { row, version }
+}
+
+test('supplemental controls check the locked evaluator and never overwrite a sealed failure', async (t) => {
+  const { run, open } = fixture(t)
+  const { row, version } = await sealed(t, run)
+  run.acceptance!.risks = [
+    {
+      id: 'H1',
+      scope: 'isolated',
+      purpose: 'required',
+      hypothesis: 'wrong literal',
+      conditionId: 'C2',
+    },
+  ]
+  const { call, state } = open()
+  const before = structuredClone(row)
+  const tests = [
+    { name: 'good', output: 'requested', expected: { literal: 'pass' } },
+    { name: 'bad', output: 'other', expected: { literal: 'fail' } },
+  ]
+  const check = (opts = {}) =>
+    call('check_evaluation_controls', {
+      comparison: 1,
+      version,
+      tests,
+      riskId: 'H1',
+      positive: 1,
+      negative: 2,
+      criterion: 'literal',
+      derivation: 'substitute one word',
+      ...opts,
+    })
+  for (const opts of [
+    { version: 'moved' },
+    { riskId: 'other' },
+    { criterion: 'other' },
+    { tests: [] },
+    { positive: 2 },
+    { negative: 3 },
+    { tests: [{ name: 'hidden', output: model.apiKey }] },
+  ])
+    assert.ok((await check(opts)).error)
+  assert.equal(state.diagnostics?.length ?? 0, 0)
+  assert.equal((await check()).status, 'validated')
+  assert.equal((await check()).diagnosticOnly, true)
+  assert.equal(state.diagnostics?.length, 1)
+  assert.equal(state.diagnostics?.[0].checks[1].source, 'author')
+  assert.deepEqual(state.diagnostics?.[0].checks[1].triggered, ['literal'])
+  assert.equal((await check({ tests: [tests[0], { ...tests[1], output: 'requested' }] })).status, 'invalid')
+  assert.deepEqual(structuredClone(row), before)
+  assert.equal(row.candidateVerdict?.status, 'fail')
+  assert.equal(run.acceptance!.proofs.length, 0)
+  run.acceptance!.status = 'preparing'
+  assert.ok((await check()).error)
+  run.acceptance!.status = 'running'
+  row.reassessment = { outcome: 'unresolved', reason: 'appeal' }
+  assert.ok((await check()).error)
+  delete row.reassessment
+  row.candidate!.output = 'tampered'
+  assert.ok((await check()).error)
+})
+
+test(
+  'replaying a tested private grader reads only the locked candidate and cannot change its grade',
+  native,
+  async (t) => {
+    const { run, open } = fixture(t)
+    const { row, version: gradingVersion } = await sealed(t, run)
+    const { call, state } = open()
+    const script = grader.script.replace('== task["prompt"]', 'in [task["prompt"], "incorrect"]')
+    const { id, version } = (await call('save_evaluation_method', { ...grader, script })).method
+    const apply = (args = {}) =>
+      call('apply_evaluation_method', { comparison: 1, gradingVersion, id, version, ...args })
+    assert.ok((await apply({ gradingVersion: 'stale' })).error)
+    assert.ok((await apply({ fileIds: [] })).error)
+    const result = await apply()
+    assert.deepEqual(result.outcomes, [{ id: 'echo', outcome: 'pass' }])
+    assert.equal(result.diagnosticOnly, true)
+    assert.equal(state.applications.at(-1)?.replay?.executionId, 'sealed')
+    assert.equal(row.candidateVerdict?.status, 'fail')
+    assert.equal(run.acceptance!.proofs.length, 0)
+    assert.doesNotMatch(JSON.stringify(result), /incorrect|hidden|requested/)
+    const repeat = structuredClone(row)
+    row.repetitions = [repeat]
+    assert.ok((await apply({ repeat: 1 })).error)
+    repeat.executionIds = { candidate: 'repeat-1' }
+    repeat.candidate!.output = 'second'
+    run.executionHistory!.push({ ...run.executionHistory![0], id: 'repeat-1', answerDigest: digest(repeat.candidate) })
+    ;[repeat.candidateVerdict] = await evaluateAnswers(repeat, ['candidate'], {
+      signal: t.signal, model, receipts: run.executionHistory,
+    })
+    assert.deepEqual((await apply({repeat: 1})).outcomes, [{ id: 'echo', outcome: 'fail' }])
+    assert.equal(state.applications.at(-1)?.replay?.executionId, 'repeat-1')
+    assert.equal(state.applications.at(-1)?.replay?.repeat, 1)
+    assert.ok((await apply({ repeat: 2 })).error)
+    repeat.candidate!.output = 'tampered'
+    assert.ok((await apply({ repeat: 1 })).error)
+    run.executionHistory![0].status = 'interrupted'
+    assert.ok((await apply()).error)
+    assert.equal(state.applications.length, 2)
+  },
+)
+
+test('preparation privately recomputes user materials without exposing files or inferring actor performance', native, async t => {
+  const { run, open } = fixture(t)
+  run.acceptance!.status = 'preparing'
+  run.validation = { prompt: 'count', fileTask: {
+    inputs: { 'log.txt': 'hidden-one\nhidden-two\nhidden-three' },
+    outputs: { 'count.txt': '3\n', 'double.txt': '6' },
+  } }
+  const session = open()
+  const { id, version } = (await session.call('save_evaluation_method', reference)).method
+  const options = { id, version, reservedIndex: 1 }
+  const preflight = () => session.call('apply_evaluation_method', options)
+  assert.deepEqual(await preflight(), { reference: 'pass' })
+  assert.deepEqual(await preflight(), { reference: 'pass', reused: true })
+  assert.equal(run.acceptance!.proofs.length, 0)
+  assert.equal(session.state.applications.length, 1)
+  assert.doesNotMatch(JSON.stringify(session.state.files), /hidden-three|count.txt|double.txt/)
+  run.validation.fileTask!.inputs['log.txt'] = 'changed'
+  await assert.rejects(preflight(), /预留材料/)
+})
+
+test('restoring a supplemental rubric preserves untargeted findings and binds the original version', async t => {
+  const { run, open } = fixture(t)
+  const { row } = await sealed(t, run)
+  const { state } = open()
+  delete row.grading
+  delete row.candidateVerdict
+  delete row.check.scoring
+  row.check.match = 'rubric'
+  row.check.requirements = ['first', 'second']
+  const calls: string[] = []
+  const ctx = {
+    model, signal: t.signal, receipts: run.executionHistory,
+    grade: async ({ outputs }: { outputs: string[] }) => {
+      const text = outputs[0]
+      calls.push(text)
+      if (text === 'interrupt') throw Error('offline interruption')
+      const status = text === 'positive' ? 'pass' as const : 'fail' as const
+      return [{
+        status: 'fail' as const, reason: 'private result',
+        findings: [
+          { requirement: 'first', status, reason: 'private result' },
+          { requirement: 'second', status: 'fail' as const, reason: 'private result' },
+        ],
+      }]
+    },
+  }
+  const { version } = await prepareGrading(row, ctx)
+  ;[row.candidateVerdict] = await evaluateAnswers(row, ['candidate'], ctx)
+  const original = structuredClone(row.candidateVerdict)
+  calls.length = 0
+  const controls = (r: Run) => diagnostics({
+    run: r, space: r.acceptance!, ctx, owned: () => true, unsafe: () => false, log: () => {},
+  }).controls
+  const request = {
+    comparison: 1, version,
+    tests: [
+      { name: 'first', output: 'positive', expected: { Q1: 'pass' } },
+      { name: 'second', output: 'interrupt', expected: { Q1: 'fail' } },
+    ],
+  }
+  await assert.rejects(controls(run)(request), /offline interruption/)
+  assert.deepEqual(calls.splice(0), ['positive', 'interrupt'])
+  assert.equal(state.diagnostics, undefined)
+  assert.ok(state.pendingControls)
+  assert.doesNotMatch(JSON.stringify(state.pendingControls), /private|positive|interrupt|Q1|fail/)
+  assert.doesNotMatch(JSON.stringify(consoleSnapshot(run, { actor: model, planner: model } as Runtime)), /pendingControls/)
+  request.tests[1].output = 'negative'
+  const changed = structuredClone(run)
+  const replacement = changed.comparisons![0]
+  replacement.check.expected += ' more'
+  delete replacement.grading
+  delete replacement.candidateVerdict
+  const other = await prepareGrading(replacement, ctx)
+  ;[replacement.candidateVerdict] = await evaluateAnswers(replacement, ['candidate'], ctx)
+  calls.length = 0
+  assert.notEqual(other.version, version)
+  await controls(changed)({ ...request, version: other.version })
+  assert.deepEqual(calls.splice(0), ['positive', 'negative'])
+  const restored: Run = JSON.parse(JSON.stringify(run))
+  const result = await controls(restored)(request)
+  assert.deepEqual(calls, ['negative'])
+  assert.equal(result.status, 'validated')
+  assert.deepEqual(result.checks[0].retained, ['Q1', 'Q2'])
+  assert.deepEqual(result.checks[0].triggered, ['Q2'])
+  assert.equal(restored.acceptance!.resources!.pendingControls, undefined)
+  assert.deepEqual(restored.comparisons![0].candidateVerdict, original)
+})

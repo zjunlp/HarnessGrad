@@ -172,6 +172,7 @@ test('retiring a criterion preserves a diagnostic discrepancy without promoting 
   first.review!.covers = first.review!.independentCoverage = [title]
   first.candidateVerdict = { status: 'pass', reason: 'whole task' }
   const second = row('independent')
+  second.original = { output: 'before', durationMs: 1, skillRead: false }
   second.originalVerdict = row('independent', ['fail', 'pass', 'pass', 'pass']).candidateVerdict
   run.comparisons = [first, second]
   recordResults(run, space)
@@ -203,10 +204,10 @@ test('retiring a criterion preserves a diagnostic discrepancy without promoting 
   assert.deepEqual(proofIndex(run, space)[2].unresolvedFor, ['C1'])
   const reports = space.conditions.map((c) => opinion(c.id, 'passed', fresh.id))
   assert.deepEqual(assessConditions(run, space, reports, 'complete').pending, ['C1'])
-  assert.equal(resultSummary(run.comparisons).decision, 'recommend')
+  assert.equal(resultSummary(run.comparisons).decision, 'adopt')
   assert.equal(
     resultSummary(run.comparisons, 'independent', acceptanceCoverage(run, space)).decision,
-    'review',
+    'no_selection',
   )
   const correction = opinion('C1', 'failed', check.id)
   assert.ok(assessConditions(run, space, [correction], 'complete').error)
@@ -275,11 +276,11 @@ test('a withdrawn key leaves a diagnostic open but cannot send the answer back f
   recordResults(run, space)
   const fresh = proofIndex(run, space)[2]
   assert.deepEqual(fresh.passedFor, ['C1'])
-  assert.equal(resultSummary(run.comparisons).decision, 'recommend')
+  assert.equal(resultSummary(run.comparisons).decision, 'adopt')
   const result = assessConditions(run, space, [opinion('C1', 'passed', fresh.id)], 'complete')
   assert.deepEqual(result.pending, ['C1'])
   const coverage = acceptanceCoverage(run, space)
-  assert.equal(resultSummary(run.comparisons, 'independent', coverage).decision, 'review')
+  assert.equal(resultSummary(run.comparisons, 'independent', coverage).decision, 'no_selection')
   assert.notEqual(coverage[0].status, 'passed')
 
   const correction = opinion('C1', 'failed', 'width')

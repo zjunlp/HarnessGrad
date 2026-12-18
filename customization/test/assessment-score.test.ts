@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { Comparison, Verdict } from '../contract.ts'
+import type { Comparison, TaskReport, Verdict } from '../contract.ts'
 import { effectiveStatus, findingStatus, score } from '../src/assessment-score.ts'
+import { compareEfficiency } from '../src/decision-efficiency.ts'
 import { comparisonOutcome, metricPairs } from '../src/contrast-contract.ts'
 import { independentRequirements, needsReplacement } from '../src/evidence-overlap.ts'
 import { originalSummary, resultSummary } from '../src/decision.ts'
@@ -61,7 +62,7 @@ test('a conflict prevents adoption in every policy, without disclosing the input
   for (const summarize of [originalSummary, resultSummary]) {
     for (const policy of ['specified', 'independent', 'repair'] as const) {
       const result = summarize([row], policy)
-      assert.equal(result.decision, 'review')
+      assert.equal(result.decision, 'no_selection')
       assert.equal(result.passed, 0)
       assert.match(result.conclusion, /冲突/)
       assert.doesNotMatch(JSON.stringify(result), /private|address|input|offset/)
@@ -85,7 +86,7 @@ test('execution-dependent checks see only the declared kind and status, includin
   row.candidate!.executions = [{ component: 'B', kind: 'python', entry: 'Y', status: 'succeeded' }]
   for (const view of [row, { ...row, check: { ...row.check, scoring: undefined } }]) {
     assert.equal(comparisonOutcome(view), 'gain')
-    assert.equal(resultSummary([view]).decision, 'recommend')
+    assert.equal(resultSummary([view]).decision, 'adopt')
     assert.equal(metricPairs(view)[0].delta, 0)
     view.candidate!.executions![0].status = 'failed'
     assert.equal(comparisonOutcome(view), 'conflict')
@@ -114,7 +115,7 @@ test('multiple named tests jointly verify a requirement and a missing or duplica
   const row = sample()
   assert.equal(findingStatus(row.originalVerdict, 'address'), 'fail')
   assert.equal(effectiveStatus(row, 'candidate', 'address'), 'pass')
-  assert.equal(resultSummary([row]).decision, 'recommend')
+  assert.equal(resultSummary([row]).decision, 'adopt')
   const parts = row.candidateVerdict!.findings!
   const deleted = parts.shift()!
   assert.equal(effectiveStatus(row, 'candidate', 'address'), 'uncertain')
@@ -124,7 +125,7 @@ test('multiple named tests jointly verify a requirement and a missing or duplica
   assert.equal(score(row, row.candidateVerdict), 'pass')
   const omit = (f: Finding) => Object.assign(f, { outcome: 'not_applicable', status: 'uncertain' })
   omit(parts[0])
-  assert.equal(resultSummary([row]).decision, 'review')
+  assert.equal(resultSummary([row]).decision, 'no_selection')
   assert.equal(comparisonOutcome(row), 'unresolved')
   omit(row.originalVerdict!.findings![1])
   assert.equal(comparisonOutcome(row), 'bothPass')
@@ -145,7 +146,7 @@ test('failed controls, changed versions and pending reviews cannot authorize a d
     { ...row, revisions: [{ at: 1, reason: 'questioned', status: 'unresolved' }] },
     { ...row, reassessment: { outcome: 'confirmed', reason: 'pending', pendingGrade: true } },
   ] satisfies Comparison[]) {
-    assert.equal(resultSummary([altered]).decision, 'review')
+    assert.equal(resultSummary([altered]).decision, 'no_selection')
     assert.equal(comparisonOutcome(altered), 'unresolved')
     assert.deepEqual(metricPairs(altered), [])
   }
@@ -173,7 +174,7 @@ test('an implicit grader can still produce an overall verdict, including older e
   assert.equal(comparisonOutcome(row), 'gain')
   row.candidate!.output = row.original!.output
   assert.equal(comparisonOutcome(row), 'conflict')
-  assert.equal(resultSummary([row]).decision, 'review')
+  assert.equal(resultSummary([row]).decision, 'no_selection')
 })
 
 test('a changed grade for a repeated answer cannot be masked by a passing second candidate', () => {
@@ -182,11 +183,11 @@ test('a changed grade for a repeated answer cannot be masked by a passing second
   b.originalVerdict = structuredClone(a.candidateVerdict)
   b.candidate!.output = 'different'
   const summary = resultSummary([a, b], 'specified')
-  assert.equal(summary.decision, 'review')
+  assert.equal(summary.decision, 'no_selection')
   assert.equal(summary.passed, 0)
   assert.match(summary.conclusion, /冲突/)
   b.grading!.version = b.originalVerdict!.version = b.candidateVerdict!.version = 'new'
-  assert.equal(resultSummary([a, b], 'specified').decision, 'recommend')
+  assert.equal(resultSummary([a, b], 'specified').decision, 'adopt')
 })
 
 test('a file manifest is graded independently of response text and the checks on delivered contents', () => {
@@ -205,5 +206,75 @@ test('a file manifest is graded independently of response text and the checks on
   row.candidate!.extraArtifactCount = 1
   row.candidateVerdict!.findings!.at(-1)!.status = 'fail'
   assert.equal(effectiveStatus(row, 'candidate'), 'fail')
-  assert.equal(resultSummary([row], 'specified').decision, 'review')
+  assert.equal(resultSummary([row], 'specified').decision, 'no_selection')
+})
+
+function simulatorCase() {
+  const row = sample()
+  row.check.fileTask = { inputs: {}, outputs: {}, environment: 'lab' }
+  const report = (status: 'pass' | 'fail'): TaskReport => ({
+    id: 'lab', digest: 'launch-identity',
+    components: [
+      { id: 'robot', type: 'simulation', status, reason: 'private', calls: [],
+        details: { resetDigest: 'start', actionDigest: status } },
+      { id: 'other', type: 'custom', status, reason: 'private', calls: [],
+        details: { resetDigest: 'other-initial-state' } },
+      { id: 'repo', type: 'repository', status: 'pass', reason: 'private', calls: [] },
+    ],
+  })
+  row.original!.environment = report('fail')
+  row.candidate!.environment = report('pass')
+  return row
+}
+
+test('paired reports require the same environment identity and all observed resets, allowing different actions', () => {
+  const aligned = simulatorCase()
+  assert.equal(comparisonOutcome(aligned), 'gain')
+  assert.equal(metricPairs(aligned)[0]?.delta, -3)
+  assert.equal(resultSummary([aligned]).assessment.gains, 1)
+  for (const change of [
+    (r: TaskReport) => { r.id = 'other' },
+    (r: TaskReport) => { r.digest = 'changed' },
+    (r: TaskReport) => { r.components[0].id = 'robot2' },
+    (r: TaskReport) => { r.components[1].type = 'replacement' },
+    (r: TaskReport) => { r.components[0].details!.resetDigest = 'new-physics' },
+    (r: TaskReport) => { r.components[1].details!.resetDigest = 'new-physics' },
+    (r: TaskReport) => { delete r.components[1].details },
+    (r: TaskReport) => { r.components.pop() },
+  ]) {
+    const row = simulatorCase()
+    change(row.candidate!.environment!)
+    // Repeated delivery text under different initial conditions is not a
+    // grading dispute. Each answer retains its own findings and status.
+    row.candidate!.output = row.original!.output
+    assert.equal(effectiveStatus(row, 'original'), 'fail')
+    assert.equal(effectiveStatus(row, 'candidate'), 'pass')
+    assert.equal(comparisonOutcome(row), 'unresolved')
+    assert.deepEqual(metricPairs(row), [])
+    const summary = resultSummary([row])
+    assert.equal(summary.passed, 1)
+    assert.equal(summary.assessment.comparison, 'inconclusive')
+    assert.equal(summary.assessment.gains, 0)
+    assert.equal(summary.assessment.losses, 0)
+    assert.equal(summary.assessment.requirements?.fixed, 0)
+    assert.equal(summary.assessment.requirements?.unknown, 2)
+    assert.match(summary.limitations.join(''), /起始条件/)
+    assert.doesNotMatch(JSON.stringify(summary), /launch-identity|new-physics|other-initial-state/)
+    assert.equal(compareEfficiency([row], new Set([row]), new Set())[0].pairs, 0)
+  }
+})
+
+test('missing simulation resets or reports cannot establish a pair, even for implicit grading', () => {
+  const row = simulatorCase()
+  delete row.grading
+  delete row.check.scoring
+  row.originalVerdict = { status: 'fail', reason: 'private' }
+  row.candidateVerdict = { status: 'pass', reason: 'private' }
+  assert.equal(comparisonOutcome(row), 'gain')
+  for (const a of [row.original!, row.candidate!]) delete a.environment!.components[0].details
+  assert.equal(comparisonOutcome(row), 'unresolved')
+  delete row.original!.environment
+  assert.equal(comparisonOutcome(row), 'unresolved')
+  delete row.candidate!.environment
+  assert.equal(comparisonOutcome(row), 'unresolved')
 })

@@ -94,7 +94,7 @@ function checkDelivery(run: Run, archive: Uint8Array) {
     assert.doesNotMatch(files['AGENTS.md'], /description:|---/)
     assert.equal(run.delivery?.smoke, 'pass')
     assert.equal(run.delivery?.trial?.check.prompt, run.trial)
-    assert.equal(run.decision, 'recommend')
+    assert.equal(run.decision, 'adopt')
   }
 }
 
@@ -302,7 +302,7 @@ test(
       ['ablation', trial, 'pass', 'fail'],
       ['validation', validation.prompt, 'pass', 'fail'],
     ])
-    assert.equal(reduced.decision, 'review')
+    assert.equal(reduced.decision, 'no_selection')
     assert.equal(reduced.delivery?.trial, undefined)
     assert.deepEqual(records.get(first.id)?.skills, first.skills)
     assert.equal(sessions, 1)

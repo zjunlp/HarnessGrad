@@ -1,9 +1,10 @@
 import { isDeepStrictEqual } from 'node:util'
-import type { Run } from '../contract.ts'
+import type { Comparison, Run } from '../contract.ts'
 import type { AcceptanceSpace } from './acceptance-contract.ts'
 import { text } from './acceptance-evidence.ts'
 import type { CasePlanProgress } from './case-plan-contract.ts'
 import { appendGroup, createPlan, planGaps, planProgress } from './case-plan.ts'
+import { comparisonOutcome } from './contrast-contract.ts'
 import { CheckIssue } from './trials.ts'
 
 // Older runs did not freeze a trial plan. Never mark their previous measurements
@@ -56,13 +57,14 @@ export function registerPlan(space: AcceptanceSpace, args: Record<string, unknow
     const ids = new Set(initial.items.flatMap((group) => group.conditionIds ?? []))
     const omitted = space.conditions.filter((c) => c.kind === 'behavior' && !ids.has(c.id))
     if (omitted.length)
-      throw new CheckIssue('请一并规划行为条件 ' + omitted.map((c) => c.id).join('、') + '。')
+      throw new CheckIssue('请一并规划行为条件 ' + omitted.map((c) => c.id).join('、') + '。每项须在至少一组 conditionIds 中必测，observeIds 仅供顺带核对。')
   }
   space.casePlan = initial
 }
 
 interface Feedback {
   awaitingPlan?: boolean
+  comparisonScope?: string
   progress?: CasePlanProgress
   pendingSamples?: {
     planId: string
@@ -70,10 +72,15 @@ interface Feedback {
     task?: string
     comparison?: number
     needsReplacement?: boolean
+    missingConditionIds?: string[]
+    observeIds?: string[]
+    together?: boolean
   }[]
   unplannedConditions?: string[]
   remainingPlanConditions?: string[]
   repeatFailed?: boolean
+  repeatUncertain?: boolean
+  repeatReadings?: import('./case-plan-contract.ts').RepeatReading[]
   unstableConditions?: string[]
   failedRepeatsFor?: string[]
 }
@@ -83,6 +90,17 @@ function graded(run: Run, space: AcceptanceSpace, comparison: number) {
   return !!(space.candidate ? row?.candidateVerdict : row?.originalVerdict)
 }
 
+// A retired measurement still refutes regressions but never occupies a slot
+// in a new review. No replacement reason, edit or regrade is needed.
+function activeSample(row: Comparison) {
+  return row.kind === 'validation' && row.source !== 'history' && !row.usedInReview?.length
+}
+
+function activeTask(rows: Comparison[], task: AcceptanceSpace['cases'][number]) {
+  const row = task.comparison && rows[task.comparison - 1]
+  return !row || activeSample(row)
+}
+
 export function privateProgress(run: Run, space: AcceptanceSpace): Feedback {
   const plan = space.casePlan
   if (!plan)
@@ -90,7 +108,13 @@ export function privateProgress(run: Run, space: AcceptanceSpace): Feedback {
       ? { awaitingPlan: true }
       : {}
   const rows = run.comparisons ?? []
-  const { progress, conditions, unstable, failed, repeatFailed } = planGaps(
+  // Only after the reviewer has locked the blind plan. Never infer an
+  // improvement objective or add chargeable baseline calls automatically.
+  const publicCases = rows.filter(row => row.kind === 'development')
+  const selectedOnly = space.status === 'running' && space.candidate > 0 &&
+    plan.items.length && plan.items.every(item => item.method === 'selected') &&
+    publicCases.length && publicCases.every(row => comparisonOutcome(row) === 'bothPass')
+  const { progress, conditions, unstable, failed, repeatFailed, repeatUncertain, readings, samples } = planGaps(
     plan,
     rows,
     space.candidate,
@@ -110,16 +134,19 @@ export function privateProgress(run: Run, space: AcceptanceSpace): Feedback {
     if (sample > group.count) return []
     const previous = rows.findLastIndex(
       (row) =>
-        row.kind === 'validation' &&
-        row.source !== 'history' &&
+        activeSample(row) &&
         row.planId === group.id &&
         row.planSample === sample,
     )
-    const task = space.cases.findLast((t) => t.planId === group.id && t.planSample === sample)
+    const slot = samples.get(group.id)?.get(sample)
+    const task = space.cases.findLast((t) => t.planId === group.id && t.planSample === sample && activeTask(rows, t))
     return [
       {
         planId: group.id,
         sample,
+        ...(group.together && { together: true }),
+        ...(group.observeIds && { observeIds: group.observeIds }),
+        ...(previous >= 0 && { missingConditionIds: slot?.missing ?? group.conditionIds }),
         ...(task && { task: task.id }),
         ...(previous >= 0 &&
           (!task || task.comparison) && {
@@ -130,12 +157,17 @@ export function privateProgress(run: Run, space: AcceptanceSpace): Feedback {
     ]
   })
   return {
-    progress,
+    ...(selectedOnly && {
+      comparisonScope: '公开试用两版均通过。当前计划只验证候选能否达标，不能证明比起始版更好。若要验证改善，可用 plan_cases 的 addition 追加 paired 对照。',
+    }),
+    progress: { ...progress, readings: undefined },
     pendingSamples,
     unplannedConditions,
     remainingPlanConditions: [...conditions],
-    ...(progress.plannedRepeats && {
+    ...((progress.plannedRepeats || readings.length) && {
       repeatFailed,
+      repeatUncertain,
+      repeatReadings: readings,
       unstableConditions: [...unstable],
       failedRepeatsFor: [...failed],
     }),
@@ -155,15 +187,17 @@ export function plannedCase(run: Run, space: AcceptanceSpace, args: Record<strin
   const sample = args.sample === undefined && group.count === 1 ? 1 : args.sample
   if (typeof sample !== 'number' || !Number.isSafeInteger(sample) || sample < 1 || sample > group.count)
     throw new CheckIssue('请用 sample 指定组内不同输入的序号，范围为 1 至 ' + group.count + '。')
-  if (group.conditionIds?.some((id) => !ids.includes(id)))
+  if (!group.conditionIds?.some(id => ids.includes(id)))
+    throw new CheckIssue('请选择本组计划中的行为条件。')
+  if (group.together && group.conditionIds.some((id) => !ids.includes(id)))
     throw new CheckIssue('conditionIds 须包含本组计划核对的全部行为条件。')
   const binding = { planId: group.id, planSample: sample }
   const matches = (entry: { planId?: string; planSample?: number }) =>
     entry.planId === group.id && entry.planSample === sample
-  const task = space.cases.findLast(matches)
   const rows = run.comparisons ?? []
+  const task = space.cases.findLast(t => matches(t) && activeTask(rows, t))
   const comparison =
-    rows.findLastIndex((row) => row.kind === 'validation' && row.source !== 'history' && matches(row)) + 1
+    rows.findLastIndex((row) => activeSample(row) && matches(row)) + 1
   if (task?.comparison && task.comparison !== comparison)
     throw new CheckIssue('当前计划样本与原执行记录不一致，请核对已有记录。')
   const reason = args.replacementReason === undefined ? undefined : text(args.replacementReason)

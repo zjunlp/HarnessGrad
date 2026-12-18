@@ -1,21 +1,18 @@
+import { runtimeManifest } from './environments/runtime-component.ts'
 import { verifySubmission } from './sealed-submission.ts'
 import type { Comparison, Run, Skill, Verdict } from '../contract.ts'
 import type { Runtime } from './config.ts'
-import type { Delivery, DeliveryAttempt } from './delivery-contract.ts'
+import type { Delivery, DeliveryAttempt, DeliverySummary } from './delivery-contract.ts'
+import { EnvironmentPending } from './environments/protocol.ts'
+import { ActorUnavailable } from './trial-failure.ts'
 import { effectiveStatus } from './assessment-score.ts'
 import { componentDigest } from './components.ts'
-import { deliverBundle, type Reinstall } from './delivery.ts'
+import { deliverBundle, type DeliveryEnvironment, type Reinstall } from './delivery.ts'
 import { digest, environmentDigest, execution, matchingAnswer } from './execution.ts'
 import { deliveryReport, check } from './delivery-report.ts'
+import { deliveryProbes } from './delivery-bindings.ts'
 import { launcherFor } from './answer-runtimes.ts'
 
-type Summary = {
-  decision: 'review' | 'recommend'
-  conclusion: string
-  limitations: string[]
-  checked: number
-  passed: number
-}
 type Context = {
   signal: AbortSignal
   harnessBin?: string
@@ -29,7 +26,7 @@ type Context = {
 // with references for tests already passed in an earlier attempt.
 function priorAttempts(previous?: Delivery): DeliveryAttempt[] {
   if (!previous) return []
-  const { history = [], trial, trials, assessment, ...attempt } = previous
+  const { history = [], trial, trials, assessment, counterevidence, ...attempt } = previous
   const rows = trials ?? (trial ? [trial] : undefined)
   const reused = new Set(attempt.reused?.map(({ sample }) => sample))
   return [...history, { ...attempt, trials: rows?.filter((_, i) => !reused.has(i + 1)) }]
@@ -63,23 +60,62 @@ function priorTrial(run: Run, runtime: Runtime, sample: Comparison, skills: Skil
   }
 }
 
-export function beginDelivery(run: Run, summary: Summary, runtime: Runtime, root: string) {
+// History excludes rows reused from earlier attempts. Recover their original
+// one-based sample numbers so a later successful retry never hides a failure.
+function failedSamples(delivery: Delivery) {
+  const history = delivery.history ?? []
+  const failures: NonNullable<Delivery['counterevidence']> = []
+  for (const [i, attempt] of [...history, delivery].entries()) {
+    const skipped = new Set(i < history.length ? attempt.reused?.map(item => item.sample) : [])
+    let sample = 0
+    const trials = attempt.trials ?? (i === history.length && delivery.trial ? [delivery.trial] : [])
+    for (const row of trials) {
+      sample++
+      while (skipped.has(sample)) sample++
+      if (row.candidate && !row.candidateVerdict?.ungraded && effectiveStatus(row, 'candidate') === 'fail')
+        failures.push({ attempt: i + 1, sample })
+    }
+  }
+  return failures
+}
+
+export function retryDeliverySummary(run: Run): DeliverySummary | undefined {
+  const delivery = run.delivery
+  const saved = delivery?.assessment
+  if (run.phase !== 'packaging' || !run.skills?.length || !run.comparisons?.length ||
+      !delivery?.status || !['running', 'interrupted', 'failed'].includes(delivery.status) ||
+      !saved || !('checked' in saved) || !Number.isSafeInteger(saved.checked) ||
+      !Number.isSafeInteger(saved.passed) || !Array.isArray(saved.limitations)) return
+  const { decision, conclusion, limitations, checked, passed } = saved
+  if (!['adopt', 'keep', 'no_selection', 'alternatives'].includes(decision) ||
+      typeof conclusion !== 'string' || !limitations.every(item => typeof item === 'string') ||
+      passed < 0 || checked < passed) return
+  return { decision, conclusion, limitations: [...limitations], checked, passed }
+}
+
+export function applyDeliveryEvidence(run: Run, summary: DeliverySummary): DeliverySummary {
+  if (!run.delivery || !failedSamples(run.delivery).length) return summary
+  const warning = '重装后公开任务复测曾未通过，不能确认可安全采用，请核对历次复测结果。'
+  const withdraw = summary.decision === 'adopt' || summary.decision === 'alternatives'
+  return {
+    ...summary,
+    decision: withdraw ? 'no_selection' : summary.decision,
+    conclusion: withdraw ? warning : summary.conclusion.includes(warning) ? summary.conclusion : summary.conclusion + warning,
+    limitations: [...new Set([...summary.limitations, warning])],
+  }
+}
+
+export function beginDelivery(run: Run, summary: DeliverySummary, runtime: Runtime, root: string) {
   const history = priorAttempts(run.delivery)
+  const { decision, conclusion, checked, passed, limitations } = summary
   const delivery: Delivery = {
-    startedAt: Date.now(),
-    environmentSha256: digest([environmentDigest(run, runtime), run.modelRoute, run.planner, run.plannerThinkingLevel]),
-    assessment: { decision: summary.decision, conclusion: summary.conclusion },
+    status: 'running', startedAt: Date.now(),
+    assessment: { decision, conclusion, checked, passed, limitations: [...limitations] },
     ...(history.length && { history }),
   }
   run.delivery = delivery
-  // A real failed observation remains relevant even when a later attempt
-  // passes. Installation errors and absent model replies are not verdicts.
-  if (history.some((attempt) => attempt.trials?.some((row) => effectiveStatus(row, 'candidate') === 'fail'))) {
-    const warning = '重装复测曾有未通过的案例，请核对历次答卷后再决定是否采用。'
-    summary.limitations.push(warning)
-    summary.conclusion = summary.decision === 'review' ? summary.conclusion + warning : warning
-    summary.decision = 'review'
-  }
+  const evidence = failedSamples(delivery)
+  if (evidence.length) delivery.counterevidence = evidence
   return async ({ signal, harnessBin, verify, ask, evaluate, log }: Context) => {
     const samples = run.comparisons!.filter((row) =>
       (row.kind === 'development' || row.kind === 'ablation') && effectiveStatus(row, 'candidate') === 'pass')
@@ -116,25 +152,35 @@ export function beginDelivery(run: Run, summary: Summary, runtime: Runtime, root
       }
       return trials.at(-1)!.candidateVerdict!
     }
-    const report = deliveryReport(run.harness ?? 'codex', run.harnessVersion, run.skills!)
-    delivery.report = report
-    // The automated path has no operator-approved examples for individual
-    // tools. Public task passes and successful exits alone cannot certify them.
-    if (report.entries.length) {
-      const warning = '工具输出尚未独立验证，请用公开输入和预期结果复验后再决定是否采用。'
-      summary.limitations.push(warning)
-      summary.conclusion = summary.decision === 'review' ? summary.conclusion + warning : warning
-      summary.decision = 'review'
-    }
-    const components = digest(run.skills!.map(componentDigest))
-    const expectedDependencies = (run.executionHistory ?? []).flatMap(entry =>
-      entry.components === components && entry.side === 'candidate' && entry.dependencies &&
-      (entry.status === 'completed' || entry.status === 'reused') ? [entry.dependencies.sha256] : [])
     try {
-      return await deliverBundle(run.skills!, run.harnessVersion, signal, verify, {
-        report, expectedDependencies, nativeProbes: Boolean(runtime.binaries && harnessBin),
+      signal.throwIfAborted()
+      delivery.environmentSha256 = digest([environmentDigest(run, runtime), run.modelRoute, run.planner, run.plannerThinkingLevel])
+      const report = deliveryReport(run.harness ?? 'codex', run.harnessVersion, run.skills!)
+      delivery.report = report
+      const nativeProbes = Boolean(runtime.binaries && harnessBin)
+      const probes = nativeProbes
+        ? deliveryProbes(run, report, { model: runtime.planner, actorKey: runtime.actor.apiKey, signal }) : []
+      const components = digest(run.skills!.map(componentDigest))
+      const expectedDependencies = (run.executionHistory ?? []).flatMap(entry =>
+        entry.components === components && entry.side === 'candidate' && entry.dependencies &&
+        (entry.status === 'completed' || entry.status === 'reused') ? [entry.dependencies.sha256] : [])
+      const environments = new Map<string, DeliveryEnvironment>()
+      for (const row of samples) {
+        const profile = row.check.fileTask?.environment
+        if (!profile) continue
+        const evidence = row.candidate?.environment
+        if (!evidence || evidence.id !== profile || evidence.digest !== run.taskEnvironments?.[profile])
+          throw new Error('交付所需的任务环境与试用记录不符。')
+        environments.set(profile, {
+          id: profile, digest: evidence.digest, components: evidence.components.map(({ id, type }) => ({ id, type })),
+          runtimes: runtimeManifest(evidence),
+        })
+      }
+      const archive = await deliverBundle(run.skills!, run.harnessVersion, signal, verify, {
+        taskEnvironments: [...environments.values()],
+        report, expectedDependencies, nativeProbes, probes,
         executions: () => delivery.trials?.flatMap(row => row.candidate?.executions ?? []),
-        harness: run.harness, harnessBin, policy: run.policy, ...summary,
+        harness: run.harness, harnessBin, policy: run.policy, ...applyDeliveryEvidence(run, summary),
         checkedLauncher: () => launcherFor(runtime, run.harness ?? 'codex', run.harnessVersion),
         onBundle(archiveSha256, packageSha256) {
           delivery.archiveSha256 = archiveSha256
@@ -147,10 +193,18 @@ export function beginDelivery(run: Run, summary: Summary, runtime: Runtime, root
           log(name + { pass: '通过', fail: '失败', uncertain: '未确认' }[status])
         },
       })
+      const checks = [report.task, report.tools, report.terminal, report.permissions, report.remove]
+      delivery.status = checks.some(item => item.status === 'uncertain') ? 'unverified' : 'ready'
+      return archive
     } catch (error) {
-      if (!signal.aborted && !report.archiveSha256) report.build = check('fail', '构建失败，请核对组件和依赖。')
+      const interrupted = signal.aborted || error instanceof EnvironmentPending || error instanceof ActorUnavailable
+      delivery.status = interrupted ? 'interrupted' : 'failed'
+      if (!interrupted && delivery.report && !delivery.report.archiveSha256)
+        delivery.report.build = check('fail', '构建失败，请核对组件和依赖。')
       throw error
     } finally {
+      const failures = failedSamples(delivery)
+      if (failures.length) delivery.counterevidence = failures
       delivery.endedAt = Date.now()
       if (delivery.trials && !delivery.smoke) delivery.smoke = 'uncertain'
     }

@@ -25,7 +25,7 @@ const group = {
   count: 2,
 }
 const conditionIds = ['C1', 'C2']
-const plan = { rationale: '分别核对两批编号', items: [{ ...group, conditionIds }] }
+const plan = { rationale: '分别核对两批编号的前导零与顺序是否同时保留', items: [{ ...group, conditionIds, together: true }] }
 const sample = {
   purpose: group.purpose,
   conditionIds,
@@ -117,9 +117,9 @@ test('the private purpose and user tradeoffs are locked before the first grading
       const use = call(session)
       await use('add_conditions', { conditions })
       const invalid = await use('plan_cases', { plan, basis: { purpose, tradeoffs: ['未约定的容忍度'] } })
-      assert.match(invalid.error, /逐字/)
+      assert.match(invalid.error, /improvementIds/)
       assert.equal(run.acceptance?.casePlan, undefined)
-      const args = purpose === 'final' ? { plan } : { plan, basis: { purpose, objectives: ['保留前导零'] } }
+      const args = purpose === 'final' ? { plan } : { plan, basis: { purpose, improvementIds: ['C2'] } }
       const state = await use('plan_cases', args)
       assert.equal(state.basis.purpose, purpose)
       assert.deepEqual(state.basis.conditions, ['C1', 'C2'])
@@ -130,6 +130,44 @@ test('the private purpose and user tradeoffs are locked before the first grading
     }))
     assert.equal(run.acceptance!.basis!.purpose, purpose)
   }
+})
+
+test('only the blind first plan can bind a quoted efficiency target to a service measurement', async () => {
+  const run = fixture()
+  const quote = '独立对照中每题平均答题耗时至少降低 12%。'
+  run.goal += quote
+  const criterion = {
+    metric: 'durationMs', role: 'objective', quote, target: '12%',
+    rationale: '原文要求对照首答的平均耗时，减少幅度是相对起始版的百分比。',
+  }
+  const basis = { purpose: 'final', efficiency: [criterion] }
+  await prepareAcceptance(context(run, async (session) => {
+    const use = call(session)
+    await use('add_conditions', { conditions })
+    for (const target of ['2%', '12 秒', '20%']) {
+      const changed = { ...basis, efficiency: [{ ...criterion, target }] }
+      assert.match((await use('plan_cases', { plan, basis: changed })).error, /数值及单位/)
+      assert.equal(run.acceptance?.casePlan, undefined)
+    }
+    const args = { plan, basis }
+    const locked = await use('plan_cases', args)
+    assert.equal(locked.basis.efficiency[0].target, '12%')
+    assert.deepEqual((await use('plan_cases', args)).basis, locked.basis)
+    const changed = { ...basis, efficiency: [{ ...criterion, metric: 'requests' }] }
+    assert.match((await use('plan_cases', { plan, basis: changed })).error, /锁定/)
+    assert.match((await use('plan_cases', { plan, basis: { ...basis, efficiency: [] } })).error, /锁定/)
+    await use('submit_assessment', { summary: '已锁定' })
+  }))
+  const older = fixture()
+  older.goal = run.goal
+  delete older.trialPlan
+  await prepareAcceptance(context(older, async (session) => {
+    const use = call(session)
+    await use('add_conditions', { conditions })
+    assert.match((await use('plan_cases', { plan, basis })).error, /隐藏答卷/)
+    assert.equal(older.acceptance?.basis, undefined)
+    await use('submit_assessment', { summary: '只作观察' })
+  }))
 })
 
 test('the private plan is frozen before scores, and a first pass cannot finish a larger plan', async () => {
@@ -168,7 +206,7 @@ test('the private plan is frozen before scores, and a first pass cannot finish a
         assert.match((await use('run_case', { ...sample, planId: 'P1' })).error, /planId/)
         const first = await use('run_case', sample)
         assert.deepEqual(first.remainingConditions, conditionIds)
-        assert.deepEqual(first.pendingSamples, [{ planId: 'V1', sample: 2 }])
+        assert.deepEqual(first.pendingSamples, [{ planId: 'V1', sample: 2, together: true }])
         const partial = await use('submit_assessment', { results: results(first.proof.id) })
         assert.equal(partial.progress.remaining, 1)
         assert.match(partial.error, /stopReason/)
@@ -385,8 +423,15 @@ test('a failed repeat is reported separately and blocks a stable pass', async ()
       assert.equal(reply.repeatFailed, true)
       assert.deepEqual(reply.failedRepeatsFor, ['C1'])
       assert.deepEqual(reply.remainingConditions, ['C1'])
-      assert.deepEqual((await use('acceptance_state')).unstableConditions, ['C1'])
-      await use('submit_assessment', { results: results(reply.proof.id).slice(0, 1) })
+      const state = await use('acceptance_state')
+      assert.deepEqual(state.unstableConditions, ['C1'])
+      assert.deepEqual(state.repeatReadings[0].failedFor, ['C1'])
+      assert.deepEqual(reply.proof.failedFor, ['C1'])
+      const invalid = await use('submit_assessment', { results: results(reply.proof.id).slice(0, 1) })
+      assert.match(invalid.error, /反例/)
+      await use('submit_assessment', {
+        results: [{ ...results(reply.proof.id)[0], status: 'failed', reason: '同一输入的第二次作答顺序颠倒。' }],
+      })
     }),
     {
       ...base,
@@ -406,10 +451,36 @@ test('a failed repeat is reported separately and blocks a stable pass', async ()
       },
     },
   )
-  assert.equal(run.acceptance?.conditions[0].status, 'unverified')
-  assert.match(run.acceptance!.conditions[0].reason!, /复测未通过/)
-  assert.match(run.acceptance!.summary!, /未核实 1 项/)
+  assert.equal(run.acceptance?.conditions[0].status, 'failed')
+  assert.match(run.acceptance!.conditions[0].reason!, /顺序颠倒/)
+  assert.match(run.acceptance!.summary!, /未通过 1 项/)
   assert.equal(run.coverage?.[0].status, 'failed')
+})
+
+test('incidental evidence stays visible without requiring a second measurement or substituting for a planned one', async () => {
+  const run = fixture()
+  const first = { ...group, count: 1, conditionIds: ['C1'], observeIds: ['C2'] }
+  const second = { ...group, count: 1, conditionIds: ['C2'], observeIds: ['C1'] }
+  await verifyAcceptance(context(run, async session => {
+    const use = call(session)
+    await use('add_conditions', { conditions })
+    const register = (...items: (typeof first)[]) => use('plan_cases', { plan: { ...plan, items } })
+    assert.match((await register(first)).error, /C2/)
+    for (const observeIds of [['C2', 'C2'], ['C1'], ['C9']])
+      assert.match((await register({ ...first, observeIds }, second)).error, /observeIds/)
+    const initial = await register(first, second)
+    assert.deepEqual(initial.pendingSamples[0].observeIds, ['C2'])
+    const partial = await use('run_case', sample)
+    assert.deepEqual(partial.remainingPlanConditions, ['C2'])
+    assert.deepEqual(partial.progress.items[0].conditions.map((c: { required: boolean }) => c.required), [true, false])
+    assert.deepEqual(partial.progress.items[0].conditions[1].passed, [2])
+    assert.deepEqual(partial.progress.items[1].missingConditionIds, ['C2'])
+    assert.equal(partial.progress.items[1].conditions[1].required, false)
+    await use('submit_assessment', { results: results(partial.proof.id), stopReason: '尚缺第二类输入。' })
+  }), runner([]))
+  assert.deepEqual(run.coverage?.map(c => c.status), ['passed', 'unverified'])
+  assert.deepEqual(run.coverage?.map(c => c.independent), [[2], [2]])
+  assert.ok(run.acceptance?.conditions[1].proofIds?.length)
 })
 
 test('an accepted but unfinished sample resumes its execution before any replacement', async () => {
@@ -590,4 +661,67 @@ test('a revised draft can fill the planned check without requiring unrelated cov
     ),
     /尚未提交/,
   )
+})
+
+test('an assessor can keep a partial observation and close only the missing condition on a different input', async () => {
+  const run = fixture()
+  const actions: string[] = []
+  const base = runner(actions)
+  await verifyAcceptance(context(run, async session => {
+    const use = call(session)
+    await use('add_conditions', { conditions })
+    const risks = [{ conditionId: 'C1', hypothesis: '按编号排序', purpose: 'exploratory', scope: 'joint' }]
+    const firstPlan = { ...plan, items: [{ ...group, count: 1, conditionIds }] }
+    const locked = await use('plan_cases', { plan: firstPlan, risks })
+    assert.equal(locked.risks[0].id, 'H1')
+    assert.match((await use('plan_cases', { plan: firstPlan, risks: [] })).error, /锁定/)
+    const partial = await use('run_case', sample)
+    assert.equal(partial.progress.observedInputs, 1)
+    assert.equal(partial.progress.remaining, 1)
+    assert.deepEqual(partial.pendingSamples[0].missingConditionIds, ['C1'])
+    assert.deepEqual(partial.remainingPlanConditions, ['C1'])
+    const extra = await use('run_case', {
+      ...sample, prompt: '输出 9、7', expected: '9、7', purpose: '检查乱序',
+      conditionIds: ['C1'], replacementReason: '首个样本按编号排序也能答对',
+    })
+    assert.equal(extra.progress.observedInputs, 2)
+    assert.equal(extra.progress.measured, 1)
+    assert.deepEqual(extra.progress.items[0].comparisons, [2, 3])
+    assert.deepEqual(extra.pendingSamples, [])
+    const complete = await use('submit_assessment', {
+      results: [results(extra.proof.id)[0], results(partial.proof.id)[1]],
+    })
+    assert.equal(complete, null)
+  }), {
+    ...base,
+    async checkIndependent(args) {
+      const row = await base.checkIndependent(args)
+      if (args.check?.prompt === sample.prompt)
+        row.review!.independentCoverage = [row.review!.covers![1]]
+      else row.review!.covers = row.review!.covers!.slice(0, 1)
+      return row
+    },
+  })
+  assert.deepEqual(run.coverage?.map(c => c.status), ['passed', 'passed'])
+})
+
+test('the comparison plan accepts measurable commitments only, without turning permission into an objective', async () => {
+  const run = fixture()
+  const permission = '可以使用现有工具。'
+  run.goal += permission
+  await prepareAcceptance(context(run, async session => {
+    const use = call(session)
+    await use('add_conditions', { conditions: [...conditions, { scope: 'permission', requirement: permission, description: 'tools' }] })
+    for (const fields of [{ objectives: [goal] }, { tradeoffs: [permission] },
+      { improvementIds: ['C3'] }, { improvementIds: ['C1', 'C1'] }]) {
+      const rejected = await use('plan_cases', { plan, basis: { purpose: 'final', ...fields } })
+      assert.ok(rejected.error)
+      assert.equal(run.acceptance?.basis, undefined)
+    }
+    const locked = await use('plan_cases', { plan, basis: { purpose: 'final' } })
+    assert.deepEqual(locked.basis.objectives, [])
+    assert.deepEqual(locked.basis.tradeoffs, [])
+    assert.equal(run.acceptance!.considerations!.at(-1)!.requirement, permission)
+    await use('submit_assessment', { summary: '已锁定' })
+  }))
 })

@@ -63,6 +63,40 @@ function opinion(id: string, status: 'passed' | 'failed', proof: string) {
   return { id, status, proofIds: [proof], reason: 'private-assessment' }
 }
 
+test('restoring a review rebinds controls to the grader and diagnostic replays to the actual execution', () => {
+  const { run, space, measure } = fixture()
+  const row = measure('private', 'pass')
+  row.executionIds = { candidate: 'execution' }
+  row.grading = { version: 'g1', status: 'validated', methods: [], checks: [] }
+  space.resources = {
+    projectId: run.id, runId: run.id, spaceId: space.id,
+    sources: [], evidence: [], findings: [], jobs: [], methods: [], files: [],
+    diagnostics: [{ comparison: 1, version: 'g1', at: 1, checks: [], tests: [], status: 'validated' }],
+    applications: [{
+      id: 'grader', version: 1, at: 1, result: 'completed',
+      replay: { comparison: 1, version: 'g1', executionId: 'execution', answerDigest: 'answer', outcomes: [] },
+    }],
+  }
+  run.rounds = [{ candidate: 2, comparisons: [row], acceptance: space, feedback: 'review', at: 1 }]
+  delete run.acceptance
+  function restore(candidate: number, version: string, execution: string) {
+    const current = structuredClone(run)
+    current.selectedAttempt = candidate
+    current.comparisons = [
+      { ...measure('new', 'pass'), kind: 'development' },
+      { ...row, grading: { ...row.grading!, version }, executionIds: { candidate: execution } },
+    ]
+    const resources = workspace(current, false).resources!
+    return [resources.diagnostics?.[0]?.comparison, resources.applications[0]?.replay?.comparison]
+  }
+  assert.deepEqual(restore(2, 'g1', 'execution'), [2, 2])
+  assert.deepEqual(restore(2, 'g1', 'other'), [2, undefined])
+  assert.deepEqual(restore(2, 'g2', 'execution'), [undefined, undefined])
+  assert.deepEqual(restore(3, 'g1', 'execution'), [undefined, undefined])
+  assert.equal(space.resources.diagnostics![0].comparison, 1)
+  assert.equal(space.resources.applications[0].replay!.comparison, 1)
+})
+
 test('independent coverage includes fixed requirements even when only one rule has a novel branch', () => {
   const { run, space, measure } = fixture()
   const mixed = measure('private-mixed', 'pass', 2)
@@ -141,6 +175,7 @@ test('ending exploration and judging the same evidence are separate decisions', 
   const { run, space, measure } = fixture()
   const row = measure('private', 'pass', 2)
   row.source = 'agent'
+  row.original = { output: 'before', durationMs: 1, skillRead: false }
   row.originalVerdict = { status: 'fail', reason: 'original missed the requirement' }
   row.review!.novelCoverage = []
   run.comparisons = [row]
@@ -157,7 +192,7 @@ test('ending exploration and judging the same evidence are separate decisions', 
     assert.equal(coverage[0].status, status)
     assert.deepEqual(coverage[0].independent, [1])
     const verdict = resultSummary(run.comparisons, 'independent', coverage)
-    assert.equal(verdict.decision, status === 'passed' ? 'recommend' : 'review')
+    assert.equal(verdict.decision, status === 'passed' ? 'adopt' : 'no_selection')
   }
   assert.ok(assessConditions(run, space, [{ ...item, status: 'no_new_case' }], 'record').error)
 })
@@ -402,7 +437,7 @@ test('a compound failure is localized by findings, and losing them reopens affec
   assert.equal(resumed.comparisons![0].candidateVerdict!.status, 'fail')
   assert.equal(
     resultSummary(resumed.comparisons!, 'independent', acceptanceCoverage(resumed, active)).decision,
-    'review',
+    'no_selection',
   )
 })
 

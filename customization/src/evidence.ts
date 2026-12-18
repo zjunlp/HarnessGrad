@@ -1,12 +1,17 @@
 import { hash } from 'node:crypto'
-import type { Check, Run } from '../contract.ts'
-import type { RequirementOrigin } from './acceptance-contract.ts'
+import type { Check, Run, TaskEnvironmentInfo, TaskService } from '../contract.ts'
+import type { AcceptanceRisk, RequirementOrigin } from './acceptance-contract.ts'
 import { deliveryPaths } from './file-contract.ts'
+import { serviceChecks, serviceInput } from './service-contract.ts'
+import { environmentContext, environmentInstructions } from './task-environment-context.ts'
+import { environmentMethod } from './evaluation/environment.ts'
 import type { EvaluationPlan, RequirementCoverage } from './evaluation-contract.ts'
 import { citedLines } from './checks.ts'
 import { numbered } from './protocol.ts'
 import type { Counterexample } from './task-draft.ts'
 import { requestDecision, SubmissionIssue, type DecisionInput } from './planner.ts'
+import { attachContrasts, contrastsField } from './review-contrasts.ts'
+import { ReviewIssue, type ReviewRepair } from './review-session.ts'
 import { effectiveStatus } from './assessment-score.ts'
 import { binary, independentCases, independentRequirements, markFeedbackInputs, needsReplacement } from './evidence-overlap.ts'
 
@@ -53,11 +58,12 @@ export async function planEvidence(input: AssessmentInput, ask = requestDecision
     signal,
     onUsage,
     onMetrics,
-    instructions,
+    instructions: instructions + (publicChecks[0]?.fileTask?.environment ? environmentInstructions : ''),
     context: {
       goal,
       reference,
       generate,
+      ...environmentContext(publicChecks[0]?.fileTask?.environment),
       publicChecks: publicChecks.map(({ prompt, expected, match, fileTask }, i) => ({
         id: i + 1,
         prompt,
@@ -127,9 +133,19 @@ export async function planEvidence(input: AssessmentInput, ask = requestDecision
 }
 
 export const independenceReview = `对照 previous，独立验收还须对照用户已展示的样例，判断作答所需事实、关联或任务要求是否实质变化。首次公开试用允许使用用户样例。independence 在整题只是换措辞、换无关编号、改排版或重排无关顺序时选 revise。固定制度、模板、可选标签和文件路径可沿用。独立材料即使检验同一规则、走相同分支或得到相同结果，也应选 accept。
-新旧材料混在一起时可接受题目，但逐项区分实际检查 covers、独立材料支持 independentCoverage 和新情形 novelCoverage。只有旧组涉及缺测时，新增正常组无法独立验证缺测。若两条候选记录取值相同且选择不改变输出，仅凭它们也无法验证选择优先级。不可按相同字数、行数或比例判断。无法核实的项目留空，无需因此否定参考答案。`
+新旧材料混在一起时可接受题目。在 origins 逐项列出实际检查的条件，标明哪些有独立材料支持、哪些检验了新情形。只有旧组涉及缺测时，新增正常组无法独立验证缺测。若两条候选记录取值相同且选择不改变输出，仅凭它们也无法验证选择优先级。不可按相同字数、行数或比例判断。无法核实的项目不要声明独立。不要因此否定参考答案。
+通过验题时，逐一核对与本题有关的 risks，优先在 contrasts 提供能区分必要风险的反例。只写本输入能推导的实际差异，交付相同时明确标明无法区分，不能臆造错误。`
 
 export type { Counterexample }
+
+// Only the independent case reviewer receives these private plan references.
+// requirement indexes the current review's ordered list, not the condition ID.
+export type ReviewRisk = Omit<AcceptanceRisk, 'conditionId' | 'checks' | 'open' | 'status'> & { requirement: number }
+export interface ReviewScope {
+  repair?: ReviewRepair
+  risks?: ReviewRisk[]
+  fixedRequirements?: number[]
+}
 
 export const counterexampleInstructions = `按 protocol.scenario 固定日常输入范围。retained 表示业务规则由插件保留，日常输入不重复这些规则本身符合约定。given 才要求随题提供必要规则。
 先检查输入本身能否在用户规则下得出可核对的结论。逐项核对每条输入去向、遗漏和相互矛盾的记录。若只有自拟数据引入了规则未覆盖的歧义，不能任意指定一种答案。可换输入继续检验原需求时应选 revise，优先修正输入。仅当用户的原始目标本身必须补充信息时才选 clarify。
@@ -154,7 +170,7 @@ export function counterexampleField(dimensions: string[]) {
       basis: { ...citation, description: '选 goal、reference 或本题输入。复用问题选旧题或用户样例。' },
       excerpt: {
         ...citation,
-        description: '选本题冲突处。answer 选 expected、outputs/文件路径 或 outputNames。',
+        description: '选本题冲突处。answer 选 expected、outputs/文件路径、outputNames 或 serviceChecks。',
       },
       conflict: { ...text, description: '指出具体分歧，不能只说需要重新核对。' },
     },
@@ -163,11 +179,19 @@ export function counterexampleField(dimensions: string[]) {
 
 type Origin = 'rule' | 'input' | 'answer' | 'previous'
 
+// Stable lines let a reviewer cite the particular response or transition
+// that distinguishes this task, independently of route declaration order.
+function serviceLines(service: TaskService) {
+  const { initial, routes, browser } = serviceInput(service)
+  return [...(initial === undefined ? [] : [{ initial }]), ...(browser ? [{ browser }] : []), ...routes]
+    .map(row => JSON.stringify(row)).join('\n')
+}
+
 // Build the numbered view and its private lookup from the same originals.
 // Never include previous answers or give the reviewer access to unrelated fields.
 export function reviewSources(
-  { goal, reference, check }: { goal: string; reference?: string; check: Check },
-  previous: (string | { prompt: string; inputs: Record<string, string> })[],
+  { goal, reference, check, environment }: { goal: string; reference?: string; check: Check; environment?: TaskEnvironmentInfo },
+  previous: (string | { prompt: string; inputs: Record<string, string>; service?: TaskService })[],
 ) {
   const originals = new Map<string, { origin: Origin; text: string }>()
   const add = (source: string, origin: Origin, text: string) => originals.set(source, { origin, text })
@@ -175,7 +199,11 @@ export function reviewSources(
   if (reference) add('reference', 'rule', reference)
   add('prompt', 'input', check.prompt)
   if (check.fileTask) {
-    const { inputs, outputs } = check.fileTask
+    const { inputs, outputs, service } = check.fileTask
+    if (service) {
+      add('service', 'input', serviceLines(service))
+      add('serviceChecks', 'answer', serviceChecks(service).map(row => JSON.stringify(row)).join('\n') || '[]')
+    }
     for (const [name, text] of Object.entries(inputs)) add('inputs/' + name, 'input', text)
     for (const [name, text] of Object.entries(outputs)) add('outputs/' + name, 'answer', text)
     add('outputNames', 'answer', deliveryPaths(check.fileTask).join('\n'))
@@ -183,11 +211,15 @@ export function reviewSources(
     if (!deliveryPaths(check.fileTask).length || check.fileTask.reply === 'required')
       add('expected', 'answer', check.expected)
   } else add('expected', 'answer', check.expected)
-  previous.forEach((old, i) => {
+  const previousInputs = previous.map((old, i) => {
     const prefix = 'previous/' + (i + 1) + '/'
-    add(prefix + 'prompt', 'previous', typeof old === 'string' ? old : old.prompt)
-    if (typeof old !== 'string')
-      for (const [name, text] of Object.entries(old.inputs)) add(prefix + 'inputs/' + name, 'previous', text)
+    const fields: [string, string][] = [['prompt', typeof old === 'string' ? old : old.prompt]]
+    if (typeof old !== 'string') {
+      for (const [name, text] of Object.entries(old.inputs)) fields.push(['inputs/' + name, text])
+      if (old.service) fields.push(['service', serviceLines(old.service)])
+    }
+    for (const [name, text] of fields) add(prefix + name, 'previous', text)
+    return fields.map(([, text]) => text)
   })
   const sources = Object.fromEntries(Array.from(originals, ([key, { text }]) => [key, numbered(text)]))
   function quote(value: unknown, allowed: Origin[]) {
@@ -213,37 +245,83 @@ export function reviewSources(
     for (const line of lines) result.set(line, (result.get(line) ?? 0) + 1)
     return result
   }
-  const earlier = previous.map((item) =>
-    counts((typeof item === 'string' ? [item] : [item.prompt, ...Object.values(item.inputs)])
-      .flatMap((text) => text.split('\n').map((v) => v.replace(/\r$/, '')))),
+  const earlier = previousInputs.map(values =>
+    counts(values.flatMap(text => text.split('\n').map(v => v.replace(/\r$/, '')))),
   )
-  function verifyOrigin(requirement: string, raw?: Record<string, unknown>): RequirementOrigin {
-    if (!raw && !Object.keys(check.fileTask?.inputs ?? {}).length && !check.prompt.trimEnd().includes('\n'))
-      raw = { method: 'original', records: [{ source: 'prompt', lines: [1] }] }
-    const method = raw?.method ?? 'unknown'
-    const contrast = readContrast(raw?.contrast)
+  const inputs = [...originals].filter(([key, value]) => value.origin === 'input' && key !== 'reply')
+  // A profile identifies the configured task. Quoting its name on another
+  // line cannot turn previously used records into independent material.
+  const labels = new Set([check.fileTask?.environment, environment?.title, environment?.description]
+    .flatMap(value => value?.trim() ? [value.trim()] : []))
+  function location(ref: { source?: unknown; lines?: unknown; quote?: unknown }, path: string) {
+    const allowed = inputs.map(([key]) => key)
+    const source = ref?.source
+    if (source !== undefined && (typeof source !== 'string' || !allowed.includes(source)))
+      throw new ReviewIssue('来源只接受当前题面、输入文件和服务数据。', { code: 'source', path: path + '.source', allowed })
+    const matches = inputs.filter(([key]) => !source || key === source)
+    const excerpt = ref?.quote
+    if (excerpt !== undefined) {
+      if (typeof excerpt !== 'string' || !excerpt.trim() || ref.lines !== undefined)
+        throw new ReviewIssue('请用唯一可定位的原文片段或行号，两者只填一项。', { code: 'quote', path })
+      const found = matches.flatMap(([key, { text }]) => {
+        const at = text.indexOf(excerpt)
+        if (at < 0) return []
+        const first = text.slice(0, at).split('\n').length
+        const lines = excerpt.replace(/\n$/, '').split('\n').map((_, i) => first + i)
+        return [{ source: key, lines, unique: at === text.lastIndexOf(excerpt) }]
+      })
+      if (found.length !== 1 || !found[0].unique)
+        throw new ReviewIssue('无法唯一定位原文，请指定来源并改用行号。', { code: 'quote', path, allowed })
+      return found[0]
+    }
+    if (matches.length !== 1)
+      throw new ReviewIssue('有多个输入来源，请选择行号所属的来源。', { code: 'source', path: path + '.source', allowed })
+    const [key, { text }] = matches[0]
+    const material = text.split('\n')
+    const lines = citedLines(ref?.lines, material)
+    if (!lines)
+      throw new ReviewIssue('请用 1 至 ' + material.length + ' 的有效行号，至少包含一行非空输入。', {
+        code: 'lines', path: path + '.lines',
+      })
+    return { source: key, lines }
+  }
+  function verifyOrigin(requirement: string, raw: Record<string, unknown> | undefined, path: string): RequirementOrigin {
+    const simple = !check.fileTask?.environment && inputs.length === 1 && !check.prompt.trimEnd().includes('\n')
+    const method = raw?.method ?? (!raw && simple ? 'original' : 'unknown')
     if (method !== 'original' && method !== 'derived' && method !== 'reused' && method !== 'unknown')
-      throw new SubmissionIssue('请说明各项依据是新材料、旧材料变换、复用或来源未核实。')
+      throw new ReviewIssue('请注明输入材料的来源类别。', {
+        code: 'method', path: path + '.method', allowed: ['original', 'derived', 'reused', 'unknown'],
+      })
+    const delivery = raw?.delivery
+    if (delivery !== undefined && (typeof delivery !== 'string' || !delivery.trim()))
+      throw new ReviewIssue('固定约束须引用非空的交付判项编号。', { code: 'delivery', path: path + '.delivery' })
+    if (delivery === environmentMethod.id && !check.fileTask?.environment)
+      throw new ReviewIssue('本题没有可核对的任务环境。', { code: 'delivery', path: path + '.delivery' })
+    const refs = raw?.records ?? []
+    if (!Array.isArray(refs))
+      throw new ReviewIssue('请列出支持本项的输入记录。', { code: 'records', path: path + '.records' })
+    const grouped = new Map<string, Set<number>>()
+    if (simple && !refs.length && method === 'original') grouped.set('prompt', new Set([1]))
+    for (const [i, ref] of refs.entries()) {
+      const { source, lines } = location(ref, path + '.records.' + i)
+      const ids = grouped.get(source) ?? new Set<number>()
+      for (const id of lines) ids.add(id)
+      grouped.set(source, ids)
+    }
     const records: RequirementOrigin['records'] = []
     const values: string[] = []
-    if (raw && !Array.isArray(raw.records)) throw new SubmissionIssue('请列出支持本项的输入记录。')
-    for (const ref of (raw?.records ?? []) as {source?: unknown; lines?: unknown}[]) {
-      const source = ref?.source
-      const input = typeof source === 'string' && originals.get(source)
-      if (typeof source !== 'string' || !input || input.origin !== 'input' || source === 'reply' ||
-          records.some((r) => r.source === source))
-        throw new SubmissionIssue('来源只接受当前题面和输入文件，每个来源的行号请一次列全。')
-      const material = input.text.split('\n')
-      const lines = citedLines(ref.lines, material)
-      if (!lines) throw new SubmissionIssue('样本来源引用了不存在或空白的输入记录。')
+    for (const [source, ids] of grouped) {
+      const material = originals.get(source)!.text.split('\n')
+      const lines = [...ids].sort((a, b) => a - b)
       const selected = lines.map((n) => material[n - 1].replace(/\r$/, ''))
       records.push({ source, lines, digest: hash('sha256', JSON.stringify(selected)) })
-      for (const value of selected) if (value.trim()) values.push(value)
+      for (const value of selected) if (value.trim() && !labels.has(value.trim())) values.push(value)
     }
-    if (!records.length) return { requirement, method: 'unknown', records, ...contrast }
+    const origin = { requirement, records, ...(delivery && { delivery }) }
+    if (!values.length) return { ...origin, method: 'unknown' }
     const witness = [...counts(values)]
     const repeated = earlier.some((prior) => witness.every(([value, count]) => (prior.get(value) ?? 0) >= count))
-    return { requirement, method: repeated && method === 'original' ? 'reused' : method, records, ...contrast }
+    return { ...origin, method: repeated && method === 'original' ? 'reused' : method }
   }
   return { sources, quote, addReference, verifyOrigin }
 }
@@ -255,8 +333,11 @@ export function reviewCounterexample<K extends string>(
   keys: K[],
   quote: ReturnType<typeof reviewSources>['quote'],
 ): (Counterexample & { dimension: K }) | undefined {
-  if (keys.some((key) => result[key] !== 'accept' && result[key] !== 'revise' && result[key] !== 'clarify'))
-    throw new SubmissionIssue('验题结果不完整，无法确认这条验收。')
+  const missing = keys.find((key) => result[key] !== 'accept' && result[key] !== 'revise' && result[key] !== 'clarify')
+  if (missing)
+    throw new ReviewIssue('验题结果不完整，无法确认这条验收。', {
+      path: missing, code: 'decision', allowed: ['accept', 'revise', 'clarify'],
+    })
   const unclear = keys.filter((key) => result[key] === 'clarify')
   const revise = keys.filter((key) => result[key] === 'revise')
   const input = revise.filter((key) => key !== 'answer' && key !== 'format')
@@ -274,89 +355,102 @@ export function reviewCounterexample<K extends string>(
         : ['input'],
   )
   const conflict = value?.conflict
-  if (!dimension || !basis || !excerpt || typeof conflict !== 'string' || !conflict.trim())
-    throw new SubmissionIssue('验题结论缺少对应的可核实反例，需重新验题。')
+  if (!dimension)
+    throw new ReviewIssue(eligible.length ? '请引用需要优先核对的反例维度。' : '核对通过后请删除反例。', {
+      code: 'dimension', path: eligible.length ? 'counterexample.dimension' : 'counterexample', allowed: eligible,
+    })
+  if (!basis || !excerpt || typeof conflict !== 'string' || !conflict.trim())
+    throw new ReviewIssue('验题结论缺少对应的可核实反例，请核对来源、行号和具体分歧。', {
+      code: 'counterexample', path: 'counterexample.' + (!basis ? 'basis' : !excerpt ? 'excerpt' : 'conflict'),
+    })
   return { dimension, basis, excerpt, conflict }
 }
 
-function readContrast(raw: unknown): Pick<RequirementOrigin, 'contrast'> {
-  if (raw === undefined) return {}
-  if (!raw || typeof raw !== 'object') throw new SubmissionIssue('请提交完整的错误假设和对照。')
-  const { hypothesis, derivation, criterion, positive, negative } = raw as NonNullable<RequirementOrigin['contrast']>
-  if (![hypothesis, derivation, criterion].every((v) => typeof v === 'string' && v.trim()) ||
-      ![positive, negative].every((v) => Number.isSafeInteger(v) && v > 0))
-    throw new SubmissionIssue('错误对照需要假设、可复核的推导、目标判项和正反检查序号。')
-  return { contrast: { hypothesis, derivation, criterion, positive, negative } }
-}
-
-// Case authors can propose coverage but only a separate review can establish it.
-// Return only exact public anchors chosen by index, never reviewer-authored prose.
-export function coverageFields(requirements?: string[]) {
-  return requirements?.length
-    ? {
-        origins: {
-          ...rows({
-            requirement: { type: 'integer', minimum: 1 },
-            method: { type: 'string', enum: ['original', 'derived', 'reused', 'unknown'] },
-            records: rows({ source: { type: 'string', minLength: 1 }, lines: { ...indices, minItems: 1 } }),
-          }, {
-            contrast: {
-              type: 'object',
-              additionalProperties: false,
-              required: ['hypothesis', 'derivation', 'criterion', 'positive', 'negative'],
-              description: '能提出具体错误算法时填写。说明其在本输入上的实际结果或可复核推导，criterion 填目标判项 ID，positive、negative 是你提交的 controls 中正确和该错误交付的一基序号。若两种行为相同则填同一序号。只改变目标项。',
-              properties: {
-                hypothesis: { type: 'string', minLength: 1 },
-                derivation: { type: 'string', minLength: 1 },
-                criterion: { type: 'string', minLength: 1 },
-                positive: { type: 'integer', minimum: 1 },
-                negative: { type: 'integer', minimum: 1 },
-              },
-            },
+// The reviewer names each checked condition once. All coverage projections,
+// digests, control positions and risk links are produced on the host.
+export function coverageFields(requirements: string[] | undefined, check: Check, scope: ReviewScope) {
+  if (!requirements?.length) return {}
+  const allowed = ['prompt', ...Object.keys(check.fileTask?.inputs ?? {}).map((path) => 'inputs/' + path)]
+  if (check.fileTask?.service) allowed.push('service')
+  return {
+    origins: {
+      ...rows({
+        requirement: { type: 'integer', minimum: 1, maximum: requirements.length },
+        method: { type: 'string', enum: ['original', 'derived', 'reused', 'unknown'] },
+      }, {
+        records: {
+          ...rows({}, {
+            // Validate identity and bounds after retaining the submission so
+            // a mistyped source does not discard a complete reviewed answer.
+            source: { type: 'string', examples: allowed, description: '限本题 prompt、inputs/路径 或 service。' },
+            lines: { type: 'array', items: { type: 'integer' } },
+            quote: { type: 'string', minLength: 1 },
           }),
-          description: '每个 covers 序号对应一项。仅用 prompt 或 inputs/文件路径指出真正区分行为的最小输入行，不能用表头或无关新记录代替。新材料选 original，从旧材料换名、改写或变换选 derived，复用选 reused，来源不明选 unknown。单行纯文字可填空数组。',
+          description: '引用真正区分行为的输入。填 source 和一基行号 lines，也可只填能唯一定位的短原文 quote。相同来源自动合并。' +
+            (check.fileTask?.environment ? '环境题须明确引用支持本项的实际输入。环境名称、配置说明及无关的新记录无法证明独立性。' : '纯文字单行可省略。'),
         },
-        covers: {
-          ...indices,
-          description:
-            '先对照 goal 核对原文和细分条件。不能将出题者的实现偏好、额外格式或未约定的输入限制当成用户要求。逐项检查题面与答案，填写实际检验且有用户依据的 requirements 序号。仅提及、目的声称但未测的要求不能算。未覆盖任何要求时填空数组。',
-        },
-        independentCoverage: {
-          ...indices,
-          description:
-            '从 covers 中逐项选择有独立材料支持的要求。沿用相同规则但材料独立即可。仅凭已有材料、与该项无关的变化或仅换名即可复现的结果不算。固定格式可由另一次独立任务检验。没有则填空数组。',
-        },
-        novelCoverage: {
-          ...indices,
-          description:
-            '从 covers 中选出相对 previous 检验了新分支、边界或组合的要求序号，仅供探索。没有新情形就填空数组，不影响本题独立性或实际覆盖。例如新数据检验了闰日，且仍核对固定表头，covers 填两项，novelCoverage 只填闰日对应项。',
-        },
-      }
-    : {}
+        independent: { type: 'boolean', description: '新材料仍不能独立证明此项时填 false。' },
+        novel: { type: 'boolean', description: '仅当实际检验了新分支、边界或组合时填 true。' },
+        ...(scope.fixedRequirements?.length && {
+          delivery: {
+            type: 'string', minLength: 1,
+            description: '只对 fixedRequirements 指定实际核对的交付判项 ID，例如 @file:交付路径 或 @delivery。' +
+              (check.fileTask?.environment ? '仅在核对整个任务环境的执行结果时用 @environment，不能由此推断单个操作或文件内容。' : ''),
+          },
+        }),
+      }),
+      description: '只列实际检验且有用户依据的要求，requirement 为 requirements 的一基序号，每项一次，无覆盖或退回题稿用 []。能独立检验的新材料选 original，从旧材料变换选 derived，复用选 reused，来源未核实选 unknown。不能用表头或无关新记录代替。',
+    },
+    contrasts: contrastsField(check, scope),
+  }
 }
 
 export function reviewedCoverage(
   result: Record<string, unknown>,
   requirements: string[] | undefined,
   verifyOrigin: ReturnType<typeof reviewSources>['verifyOrigin'],
+  scope: ReviewScope,
+  check: Check,
 ) {
   if (!requirements?.length) return {}
-  if (!Array.isArray(result.independentCoverage))
-    throw new SubmissionIssue('请逐项确认哪些要求有独立材料支持，填写 independentCoverage。')
-  const ids = references(result.covers, requirements.length)
-  const independent = references(result.independentCoverage, requirements.length)
-  const novel = references(result.novelCoverage, requirements.length)
-  if (independent.some((i) => !ids.includes(i)))
-    throw new SubmissionIssue('独立检验的要求编号必须属于本题实际覆盖的要求。')
+  const raw = result.origins ?? []
+  if (!Array.isArray(raw))
+    throw new ReviewIssue('请按条件列出材料来源。', { code: 'origins', path: 'origins' })
+  const byId = new Map<number, number>()
+  for (const [i, item] of raw.entries()) {
+    const id = item?.requirement
+    if (!Number.isSafeInteger(id) || id < 1 || id > requirements.length || byId.has(id))
+      throw new ReviewIssue('每个来源须对应本题实际覆盖的不同要求编号。', {
+        code: 'requirement', path: 'origins.' + i + '.requirement',
+        ...(byId.has(id) && { relatedPath: 'origins.' + byId.get(id) + '.requirement' }),
+      })
+    byId.set(id, i)
+  }
+  // Old reviewers supplied three lists. Preserve explicit exclusions, including
+  // empty lists, when reading an interrupted submission in that format.
+  const legacy = result.covers !== undefined
+  if (legacy && !Array.isArray(result.independentCoverage))
+    throw new ReviewIssue('请确认哪些要求有独立材料支持。', { code: 'independent', path: 'independentCoverage' })
+  const ids = legacy ? references(result.covers, requirements.length) : [...byId.keys()]
+  const independent = legacy ? references(result.independentCoverage, requirements.length) :
+    ids.filter((id) => result.independence === 'accept' && raw[byId.get(id)!].independent !== false)
+  const novel = legacy ? references(result.novelCoverage, requirements.length) :
+    ids.filter((id) => raw[byId.get(id)!].novel === true)
+  if ([...byId.keys(), ...independent, ...novel].some((i) => !ids.includes(i)))
+    throw new ReviewIssue('来源、独立检验和新情形的要求编号必须属于本题实际覆盖的要求。', {
+      code: 'coverage', path: 'origins',
+    })
   if (result.independence !== undefined && result.independence !== 'accept' && independent.length)
-    throw new SubmissionIssue('复用题不能同时声明有独立检验的要求。')
-  if (novel.some((i) => !ids.includes(i)))
-    throw new SubmissionIssue('检验新情形的要求编号必须属于本题实际覆盖的要求。')
-  const raw = result.origins === undefined ? [] : result.origins
-  if (!Array.isArray(raw) || raw.some((item) => !ids.includes(item?.requirement)) ||
-      new Set(raw.map((item) => item.requirement)).size !== raw.length)
-    throw new SubmissionIssue('每个来源须对应本题实际覆盖的不同要求编号。')
-  const origins = ids.map((i) => verifyOrigin(requirements[i - 1], raw.find((v) => v.requirement === i)))
+    throw new ReviewIssue('复用题不能同时声明有独立检验的要求。', { code: 'independent', path: 'independentCoverage' })
+  const origins = ids.map((id) => {
+    const i = byId.get(id)
+    const path = 'origins.' + i
+    const entry = i === undefined ? undefined : raw[i]
+    if (entry?.delivery !== undefined && !scope.fixedRequirements?.includes(id))
+      throw new ReviewIssue('只有事先登记的固定约束可以关联交付判项。', { code: 'fixed', path: path + '.delivery' })
+    return verifyOrigin(requirements[id - 1], entry, path)
+  })
+  attachContrasts(result, check, scope, requirements, origins)
   const fresh = new Set(origins.filter((o) => o.method === 'original').map((o) => o.requirement))
   return {
     origins,

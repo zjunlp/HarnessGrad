@@ -96,10 +96,6 @@ function fixture(t: TestContext) {
         purposes.push(purpose)
         return row('example-' + (prior.length + 1))
       },
-      async validation() {
-        calls.push('validate')
-        return [{ ...row('PRIVATE-holdout'), kind: 'validation' }]
-      },
     },
     acceptanceTools: [
       {
@@ -184,7 +180,6 @@ test('public plan is fixed before the first answer, with separate paired and sel
       ['P2', 1],
       ['P2', 2],
       ['P3', 1],
-      [undefined, undefined],
     ],
   )
   assert.deepEqual(calls, [
@@ -195,8 +190,9 @@ test('public plan is fixed before the first answer, with separate paired and sel
     'route-example-3',
     'baseline-example-4',
     'route-example-4',
-    'validate',
   ])
+  assert.equal(ctx.run.pendingSelection, choice.candidate)
+  assert.equal(ctx.run.phase, 'evaluation')
   assert.equal(purposes[0], routine.purpose)
   assert.match(purposes[1]!, /退货在前/)
   assert.doesNotMatch(JSON.stringify(purposes), /先到先处理|可能丢弃|PRIVATE-/)
@@ -304,7 +300,8 @@ test('one justified case is sufficient for a narrow plan, extra repetitions are 
     await call('finish', { candidate: 0, reason: '保留原版' })
   }
   await coordinate(ctx)
-  assert.deepEqual(calls, ['prepare', 'baseline-example-1', 'validate'])
+  assert.deepEqual(calls, ['prepare', 'baseline-example-1'])
+  assert.equal(ctx.run.pendingSelection, 0)
   assert.equal(ctx.run.trialPlan?.progress?.plannedRepeats, 2)
   assert.equal(ctx.run.trialPlan?.progress?.measuredRepeats, 0)
 })
@@ -330,8 +327,12 @@ test('a revision restores skipped public positions and only counts repetitions o
   const cases = await coordinate(ctx)
   assert.deepEqual(
     cases.map((c) => c.planId),
-    ['P1', 'P3', undefined],
+    ['P1', 'P3'],
   )
+  assert.equal(ctx.run.pendingSelection, 0)
+  delete ctx.run.pendingSelection
+  // The evaluator appends private rows after accepting the author's selection.
+  cases.push({ kind: 'validation', source: 'user', check: { ...cases[0].check, prompt: 'PRIVATE-holdout' } })
   assert.deepEqual(
     ctx.run.unmeasuredProbes?.map((c) => c.caseNo),
     [2],
@@ -360,8 +361,9 @@ test('a revision restores skipped public positions and only counts repetitions o
   const revised = await coordinate(ctx)
   assert.deepEqual(
     revised.map((c) => c.planId),
-    ['P1', 'P2', 'P3', undefined],
+    ['P1', 'P2', 'P3'],
   )
+  assert.equal(ctx.run.pendingSelection, choice.candidate)
   assert.equal(revised[0].repetitions, undefined)
   assert.equal(ctx.run.unmeasuredProbes, undefined)
   assert.equal(ctx.run.trialPlan?.stopReason, undefined)

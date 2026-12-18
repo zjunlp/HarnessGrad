@@ -338,9 +338,9 @@ test('a replacement must exercise the affected condition after the ruling', asyn
     async ({ tool }) => (tool.name === 'submit_derivation' ? derivation : invalid),
   )
   await tool.execute({ comparison: 1 })
-  assert.equal(resultSummary(run.comparisons!).decision, 'review')
+  assert.equal(resultSummary(run.comparisons!).decision, 'no_selection')
   run.comparisons!.push(independent('new'))
-  assert.equal(resultSummary(run.comparisons!).decision, 'recommend')
+  assert.equal(resultSummary(run.comparisons!).decision, 'adopt')
 })
 
 test('unsupported challenges cannot erase a score or target a user check', async (t) => {

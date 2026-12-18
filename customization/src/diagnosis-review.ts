@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { Attempt, Comparison, Run } from '../contract.ts'
 import { contrast, contrastSchema, description, publicResult } from './diagnosis.ts'
 import { publicExample } from './designer.ts'
+import { environmentContext, publicTrialAnswer } from './task-environment-context.ts'
 import type { ImplementationReview } from './diagnosis-contract.ts'
 import { requestDecision, type AgentTool } from './planner.ts'
 import { privateContent } from './planner-data.ts'
@@ -77,9 +78,9 @@ export function reviewImplementation(
           {
             example: i + 1,
             check: publicExample(row.check),
-            original: row.original,
+            original: publicTrialAnswer(row, 'original'),
             originalVerdict: row.originalVerdict,
-            candidate: result.candidate,
+            candidate: publicTrialAnswer(result, 'candidate'),
             candidateVerdict: result.candidateVerdict,
           },
         ]
@@ -91,6 +92,7 @@ export function reviewImplementation(
         goal: run.goal,
         reference: run.reference,
         harness: run.harness ?? 'codex',
+        ...environmentContext(run.fileTask?.environment),
         focus: focus === undefined ? undefined : description(focus),
         components: version.skills.map(({ name, kind, entry, markdown, files, requires, runtime }) => ({
           name,

@@ -17,12 +17,16 @@ When a plan is available, look for **Evaluation plan** near the run status. **Pu
 
 | Field | How to read it |
 | --- | --- |
-| **Inputs counted** | Distinct requests that satisfy the plan’s coverage requirements and have usable grades for all required versions. A measured failure advances progress. One batch can exercise several conditions and still count as one request. |
+| **Distinct inputs answered** | Inputs actually answered by the selected version. Replacements stay visible. Same-input repeats and historical replays are excluded. |
+| **Plan slots filled** | Positions with the required independent observations. A measured failure can complete a position. Several inputs may contribute when the plan allows separate checks. |
+| **Same-input repeats** | Extra executions across all inputs. Once review finishes, inspect outcomes separately, including failed, disputed and withdrawn checks. |
 | **Pending verification** | Planned inputs that still lack a usable measurement, including inconclusive grades. Also check outstanding repeats and unresolved requirements. |
-| **Repeats counted** | Additional usable measurements from the selected version on inputs that count toward the plan. Use them to look for variation. |
+| **Repeats counted** | Extra answers credited toward planned stability checks. Additional attempts remain visible in the observed count. |
 | **Est. answer calls** | With a candidate selected, a paired input needs two answers and a selected-only input needs one. With just the starting version, each input needs one answer. Each extra repeat adds one. Design, grading and retries can incur additional calls. |
 
-Two answers can arrive for a paired task while the input still needs verification. For instance, a task intended to check two output files might only distinguish mistakes in one. The execution records retain both answers. The plan can require a replacement input to cover the missing check.
+Two answers can arrive for a paired task while the input still needs verification. For instance, a task intended to check two output files might only distinguish mistakes in one. The execution records retain both answers. A new input can cover the missing check. When the plan requires a joint observation, one input must exercise both checks together.
+
+Open **Acceptance** after the report is released to see first answers and repeats for each requirement. Check **Additional observation** for results observed alongside a planned test. An extra observation creates no obligation to repeat the case. A missed check leaves other verified results in place. An implementation requirement explicitly limited to added or changed components can be **Not applicable** if the locked version has no such changes. This counts neither as a pass nor as a gap.
 
 For example, comparing two versions on two inputs with one extra repeat each means two distinct inputs and six planned answers. This estimate sets no spending limit. The observed results cannot predict a success rate for future work. Check the [results and independent evidence](EVIDENCE.md#coverage-independence-and-new-scenarios) before deciding whether to use a version.
 
@@ -59,17 +63,28 @@ A search result establishes that the agent saw a listing. Look for subsequent re
 
 ## Interpret the result
 
-Read **Overview** for the adoption recommendation. **Requirements** reports whether the selected version met the agreed scope. **Comparison** describes changes from the starting version. One task can show both gains and losses on different requirements. Independent gains are a subset of all gains. **Component use** describes observed access to changed components. Access alone cannot establish which change caused an improvement.
+Check **Next step** near the run status to see who needs to act. For example, the acceptance agent can gather missing evidence, the customization agent can revise a candidate, or the service can retry delivery. The run can finish with open questions about performance. A request for clarification about your requirements appears separately.
+
+In **Overview**, read the [recommendation](EVIDENCE.md#reading-a-decision) alongside the evidence.
+
+- **Requirements** reports the result for the tested version and, when available, the starting version. **Evidence gaps** identifies missing checks or obstacles to a decision.
+- **Comparison** and **Changes by requirement** show improvements and regressions. One task can show both. Independent gains are a subset of all gains.
+- **Component use** describes observed access to changed components. Access alone cannot establish which change caused an improvement.
+- **Recommendation** can support the candidate, the starting version or a choice between both. **No version recommended** can mean that there is too little evidence to justify a change. Inspect the results for each version before drawing a conclusion.
 
 The overview separates public trials, independent acceptance and regressions. Expand **Shared evaluation protocol** to inspect the source passages, what the answering harness received and which assumptions the designer inferred. Where available, expand a requirement ID or revision to see its full value. For rules drawn from reference material, check the cited user authorization.
 
-A candidate can pass all six cases and still have evidence for only twelve of fourteen requirements. Open **Acceptance** to investigate the two outstanding requirements. Follow a linked case to see the answers in the relevant round. The overview distinguishes confirmed failures, unverified results, untested cases and exclusions.
+A candidate can pass all six cases and still have evidence for only twelve of fourteen requirements. Open **Acceptance** to investigate the two outstanding requirements. Follow a linked case to see the answers in the relevant round. Open **Preferences (optional)** to see which stated preferences were kept separate from requirements. **Acceptance agent proposal**, when present, links the reviewer's reasoning to the evidence used for that proposal. Check the final recommendation too. A failed task after reinstall can affect the choice. The overview distinguishes confirmed failures, unverified results, untested cases and exclusions.
+
+For each error hypothesis, the control status describes the checker's response to the supplied examples. A reviewer can still miscalculate what a faulty implementation would produce. For example, sorting the two values `1` and `10` as strings gives the same order as sorting them as numbers. A checker rejecting the reversed list shows that it detects a reversed list. To test the sorting rule, choose values such as `2` and `10` and verify both derivations on that input.
 
 ## Trace an experiment
 
 In **Plugins & revisions**, select a reference version and a revision, then inspect a public trial. A missing result means that this version has no recorded result for the trial. In **Experiments & results**, use **Compare component changes** on an eligible package to start a separate [component comparison](CONTRASTS.md). Repeated observations describe the runs actually measured. **Supplementary diagnostics not measured** lists public probes excluded from result totals and the recommendation.
 
 Open **Answer execution history** to distinguish completed, interrupted, failed and reused attempts. Expand **Version** to inspect the execution ID and recorded fingerprints for the input, environment, components, scoring and answer. A reused answer links to its source run and identifies the source execution. The service keeps any late replies and unconfirmed files outside the displayed answers.
+
+For [browser tasks](BROWSER.md), inspect each page observation and button click alongside the corresponding service call, HTTP status and final state. Expand the Chromium version for driver and page digest details. Compare the actual file with the required output separately. A purchase followed by a cancellation can leave both the file and final state correct while violating a process constraint.
 
 Select a case and expand **Scoring methods** for the recorded methods, version and control results. Under **Grades by requirement**, inspect reasons, measurements and any cited lines. Exact comparisons can distinguish the end of text (`EOF`) from a final line feed (`LF`). For files, a visible difference can still satisfy a [comparison rule](FILE-TASKS.md) with numeric tolerance. A requested path without a reference file does not imply an empty expected file. For a reassessed case, **View original grades** preserves the earlier judgment alongside the effective result. A withdrawn criterion contributes no score.
 
@@ -81,13 +96,24 @@ If the connection drops, reopen the case in the same browser tab and choose **Ch
 
 ## Select or install a version
 
-Open **Delivery** for installation, replays and removal checks. Inspect earlier attempts for failures and look for samples reused from a previous attempt. **Reinstall verified** can appear alongside **Review before adopting**. A successful replay checks the package and adds no independent acceptance cases.
+Open **Delivery** for installation, replays and removal checks. Inspect earlier attempts for failures and look for samples reused from a previous attempt. A successful replay checks the package and adds no independent acceptance cases. If delivery fails, review the failed step and use [Retry delivery](RECOVERY.md#retrying-delivery) when offered. The assessment can remain visible while download is unavailable.
 
-**Adopt version** selects a verified package for the project. If the starting version was retained, you can select the original or the baseline when offered. Use **Project history** to switch back. These controls leave your local installation unchanged. To install locally, choose **Download ZIP** in the run header, review the package and follow the [project installation and removal guide](DELIVERY.md). Retaining the starting version produces no new ZIP.
+**Adopt version** selects the candidate package for the project, even if the recommendation favors the starting version. When only the starting version was assessed, choose **Use original** or **Use baseline** when offered. That run produces no new ZIP. Use **Project history** to switch back. These controls leave your local installation unchanged.
+
+To install locally, open **Export package** or **Download ZIP** when offered, review the package and follow the [project installation and removal guide](DELIVERY.md).
 
 ## What Console can show
 
-The independent reviewer can prepare checks while the main agent is working. During a run, Console shows counts for submitted opinions, draft returns, accepted tasks, answers and grades. A submitted opinion can be negative or unresolved. The service withholds independent cases, answers and detailed reports through pauses, retries and revisions. User-supplied inputs remain available for clarification. When the run reaches `ready` or `unchanged`, completed reports include links to released evidence. The service loads filtered calculation receipts on demand. Private workspaces, rejected draft bodies and raw receipts stay out of the report. See [acceptance evidence](EVIDENCE.md).
+The independent reviewer can prepare inputs and check reference calculations while the main agent is working. The main agent selects a version after the public trials. The service then checks whether the prepared cases are still independent and apply to that version. A correction to a private case stays in the review session. The main agent does not need to submit the same selection again.
+
+During a run, Console shows counts for submitted opinions, draft returns, accepted tasks, answers and grades. A submitted opinion can be negative or unresolved. Two counters explain why results may still be outstanding.
+
+| Counter | What happens next |
+| --- | --- |
+| **Reserved cases awaiting review** | An individual case supplied for private validation still needs review. Other cases can proceed. |
+| **Answers sealed pending grading** | The input and scoring method passed their core checks. The harness has answered, but the reviewer must complete the outstanding checks on the method without seeing that answer. The service verifies the saved answer and its execution conditions before grading it. |
+
+The service withholds independent cases, answers and detailed reports through pauses, retries and revisions. User-supplied inputs remain available for clarification. When the run reaches `ready` or `unchanged`, completed reports include links to released evidence. The service loads filtered calculation receipts on demand. Unopened answers, private workspaces, rejected draft bodies and raw receipts stay out of the report. See [acceptance evidence](EVIDENCE.md).
 
 ## Timing, storage and reconnection
 

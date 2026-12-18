@@ -233,7 +233,7 @@ export function plannerTools(pi: Pi, tools: Tool[], finish?: string, skills: Pla
       if ('resultRef' in result || 'resumeDetails' in result) next.push('read_tool_result')
       if ((name === 'propose_candidate' && !('error' in result)) ||
           ('candidate' in result && typeof result.candidate === 'number' && result.candidate > 0))
-        next.push('read_candidate', 'compare_variant', 'compare_without')
+        next.push('read_candidate', 'compare_variant', 'compare_without', 'bind_delivery_probe')
       if ('job' in result || name === 'list_research_jobs')
         next.push('list_research_jobs', 'wait_research_job', 'cancel_research_job')
       if (name === 'prepare_acceptance') next.push('acceptance_status')

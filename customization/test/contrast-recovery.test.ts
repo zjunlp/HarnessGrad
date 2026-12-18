@@ -176,7 +176,6 @@ test('resuming a joint removal preserves private receipts and reports new contro
       trial: unexpected,
       history: [publicExample.check],
       probe: async () => ({ kind: 'development', source: 'agent', check: result('third').check }),
-      validation: async () => [hidden],
     },
     async original(row) {
       row.original = result('third').original
@@ -191,7 +190,9 @@ test('resuming a joint removal preserves private receipts and reports new contro
     },
   })
   assert.deepEqual(calls, ['1/first', '1/second', '3/third', '1/third'])
-  assert.deepEqual(tested.map((c) => c.check.prompt), ['first', 'second', 'third', 'PRIVATE input'])
+  assert.deepEqual(tested.map((c) => c.check.prompt), ['first', 'second', 'third'])
+  assert.equal(run.pendingSelection, 2)
+  assert.equal(run.phase, 'evaluation')
   assert.deepEqual(control.comparisons!.slice(3), [hidden])
   assert.deepEqual(variant.comparisons!.slice(3), [stale, hidden])
   assert.equal(tested[1].check.scoring?.scripts?.routing, 'PRIVATE script')

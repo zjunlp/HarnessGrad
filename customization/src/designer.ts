@@ -14,6 +14,7 @@ import { isHarness } from './harness.ts'
 import { checkScripts, scriptChanges, filesSchema } from './designer-scripts.ts'
 import { requestDecision, type DecisionInput } from './planner.ts'
 import { createSubmissionTool } from './planner-skill.ts'
+import { environmentContext, environmentInstructions, publicTaskReport } from './task-environment-context.ts'
 
 export interface DesignerInput extends Pick<DecisionInput, 'model' | 'signal' | 'onUsage' | 'onMetrics'> {
   goal: string
@@ -51,6 +52,7 @@ export function publicExample(check: Check): Check {
     ...(protocol && { protocol }),
     ...(requirements && { requirements }),
     ...(inputSource && { inputSource }),
+    ...(check.serviceSource && { serviceSource: check.serviceSource }),
     ...(requestedMatch && { requestedMatch }),
   }
 }
@@ -66,12 +68,13 @@ publicExamples 是本项目已经由用户给出判据的公开试用案例。�
 有 attempt 时，依据上次实际回答、判定和技能读取记录定位剩余问题。未确认读取不能证明没用。若触发不清晰，改进名称、描述与用户措辞的匹配；若已读仍答错，修正规则、优先级或检查步骤。保留有效部分，避免重复提交无变化的失败方案。
 description 使用任务本身的关键词明确何时使用。body 写出可独立执行的规则、冲突和缺失处理、输出格式及可核对的步骤，覆盖同类新输入。summary 说清这项技能做了什么具体改动。不要虚构阈值或依赖未提供的文件。禁止把样例输入、特定记录、样例答案、评分标准或针对样例特判的分支写入技能或脚本。只将用户明确给出的通用常量、映射和模板作为规则。`
 
-function evidence({ output, skillRead, skillReads, commands, executions }: Answer, { status, reason }: Verdict) {
+function evidence({ output, skillRead, skillReads, commands, executions, environment }: Answer, { status, reason }: Verdict) {
   return {
     answer: {
       output,
       skillRead,
       skillReads,
+      ...(environment && { environment: publicTaskReport(environment) }),
       commands: commands?.map(({ command, exitCode }) => ({ command, exitCode })),
       executions: executions?.map(({ component, kind, status }) => ({ component, kind, status })),
     },
@@ -456,6 +459,7 @@ export async function design(input: DesignerInput, ask = requestDecision): Promi
       purpose: check.purpose,
     },
     original: original.answer,
+    ...environmentContext(check.fileTask?.environment),
     verdict: original.verdict,
     publicExamples: input.publicExamples?.map(({ prompt, expected, match }) => ({ prompt, expected, match })),
     catalog: entries
@@ -496,7 +500,7 @@ export async function design(input: DesignerInput, ask = requestDecision): Promi
     signal,
     onUsage,
     onMetrics,
-    instructions: instructions(harness),
+    instructions: instructions(harness) + (check.fileTask?.environment ? environmentInstructions : ''),
     context,
     tool: {
       name: 'submit_design',

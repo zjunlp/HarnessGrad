@@ -38,19 +38,20 @@ The service freezes the chosen files before queueing. Both sides run again on th
 
 Console previews a change with `POST /api/customization/runs/:id/preview-variant`. The request body contains the same `variant` object as the comparison. The response lists the resulting component names in `components`. This check uses the current catalog and queues no work. Console discards stale previews after edits and offers a retry on failure. Submission checks the selection again. When changing and removing components together, pruning uses the replacement's dependencies and preserves tools with remaining consumers.
 
-An in-session comparison only runs public tasks. A separate comparison of a completed run also repeats its retained validation tasks privately. After a criterion is withdrawn, only checks that can be separated from the faulty reference, scripts and controls can run again. A replay supplies no fresh independent evidence. The separate comparison always leaves the adoption decision at `review`, even if the changed combination passes every check.
+An in-session comparison only runs public tasks. A separate comparison of a completed run also repeats its retained validation tasks privately. After a criterion is withdrawn, only checks that can be separated from the faulty reference, scripts and controls can run again. A replay supplies no fresh independent evidence. A standalone comparison reports `no_selection` even if the changed combination passes every check.
 
 ## Reading the result
 
-An assessment answers three questions separately. Older runs may lack these fields. Their archived verdicts remain unchanged.
+An assessment answers four questions separately. Older runs may lack these fields. Their archived verdicts remain unchanged.
 
 | Question | What to inspect |
 | --- | --- |
-| Did the selected version meet the target? | `assessment.fulfillment` reports `met`, `unmet`, `unverified` or `notAssessed`. A valid result on a specified task still counts when the baseline judgment is inconclusive. Trials and standalone component comparisons make no overall fulfillment claim. |
+| Did each version meet the target? | `assessment.fulfillment` describes the tested version and `assessment.baseline` describes the starting version. Each reports `met`, `unmet`, `unverified` or `notAssessed`. A valid result on a specified task still counts when the baseline judgment is inconclusive. Trials and standalone component comparisons make no overall fulfillment claim. |
 | What changed relative to the starting version? | `assessment.comparison` records gains, losses, a mixture, a tie, an inconclusive comparison, a repeat or no comparison. `gains` and `losses` count tasks in each direction. One task can contain both a fix and a regression. `independentGains` counts the subset with an improvement on an independently checked requirement. |
+| Did answering cost less time or fewer model requests? | [`assessment.efficiency`](#comparing-answer-costs) reports the two measurements separately. Only a predeclared user objective can turn an observed saving into a reason to try the candidate. |
 | What evidence links the result to a component? | `assessment.contribution` is `observed` when a changed component was loaded, read or successfully invoked on an improved task. The observation can come from the starting side when a component was removed. Otherwise the report distinguishes unverified contribution, unchanged deployment and no comparison. |
 
-Suppose an order was previously routed incorrectly. The new version fixes that order and both versions pass every independent check. The report can show that the target was met and that the known case improved, with zero independent gains. A separate recommendation describes the scope of any suggested trial. Installation and removal have their own [delivery checks](DELIVERY.md).
+Suppose an order was previously routed incorrectly. The new version fixes that order and both versions pass every independent check. The report can show that the target was met and that the known case improved, with zero independent gains. Inspect the [recommendation and next action](EVIDENCE.md#reading-a-decision) to see whether a change is justified. Installation and removal have their own [delivery checks](DELIVERY.md).
 
 The per-case comparison uses the whole-task verdict. The run assessment also checks matched requirements when both answers have individual findings. For example, a candidate might fix routing and introduce an ordering error on the same batch. The pair can show `bothFail` while the assessment counts one gain and one loss. Each task counts at most once in each direction.
 
@@ -61,6 +62,46 @@ For each case, compare the observed outcome, elapsed time and evidence of the ch
 Open a case from the report to compare the two answers. A loaded instruction, an explicit file read and a script call have separate labels. Script calls also retain the observed outcome when available. For a [local MCP component](SCRIPTS.md#reading-the-evidence), only a successful native tool call confirms use. Listing the tool, reading its instructions or running the server script directly leaves MCP use unconfirmed.
 
 Identical public text can reuse a grade under the same check and grading version. File tasks, trace-dependent checks, private trials and delivery checks receive their own assessments.
+
+### Comparing answer costs
+
+Suppose both versions pass every check. The user wants at least a 20% cut in average answer time and accepts one more model request per answer on average. With a drop from 1,000 to 800 ms and a rise from two to three requests, the result can show `comparison: "tie"`, zero fixes and a recommendation to try the candidate. Four requests would exceed the agreed allowance. A faster answer by itself supplies no reason to switch when the user has no such objective.
+
+In **Independent** mode the reviewer records the user's terms in `basis` with the first private plan, before seeing answers or scores. For this example the two sentences below must come directly from the user's goal.
+
+```json
+{
+  "purpose": "final",
+  "efficiency": [
+    {
+      "metric": "durationMs",
+      "role": "objective",
+      "quote": "Reduce average answer time by at least 20%.",
+      "target": "20%",
+      "rationale": "The user compares mean elapsed time for the answering harness against the starting version."
+    },
+    {
+      "metric": "requests",
+      "role": "tradeoff",
+      "quote": "Allow an average increase of up to 1 request per answer.",
+      "target": "1 request",
+      "rationale": "The allowance applies to the mean count of answering model requests on the same inputs."
+    }
+  ]
+}
+```
+
+The reviewer checks the meaning, direction and scope. The service verifies the whole quoted statement against the goal, checks the exact quantity and unit and locks the binding with the plan. In Console, compare the quoted objectives and allowances in **Acceptance** with the metric, direction and bound in **Answer efficiency**. The wording still needs judgment, especially when one sentence mentions several quantities.
+
+A metric can have one binding. An `objective` gives a minimum reduction. A `tradeoff` gives the maximum permitted increase and cannot justify a switch on its own. Each binding must hold. The service derives the quoted targets and allowances from the efficiency entries. Record requested behavior changes separately with [the affected conditions](EVIDENCE.md#planning-independent-cases). Use percentages, milliseconds, seconds or request counts as stated by the user. A preference such as “make it snappier” gives no numerical threshold. A deadline for each response, a percentile or the time that appears in a submitted table needs its own evaluation. Leave those out of `efficiency`.
+
+The service measures the elapsed time of the full answer execution in milliseconds and counts requests to the answering model. Planner and grading requests have separate records. A missing usage record leaves the request count unknown. A scoring criterion named “latency” measures the task output and cannot supply an answer time.
+
+With a binding, `scope: "initial"` covers first answers in the initial private `paired` groups. Replacing an input within the final review retains earlier measurements. Archived diagnostics have their own scope and do not occupy slots in the final plan. Later groups, selected-only checks, repeated answers, replays and installation checks cannot improve these means. The service verifies matching completed executions on each side against the input, environment, components, answer and lock time. A missing pair, a disputed grade, an unverified source or a zero baseline for a percentage leaves the corresponding target unverified. Without a binding, `scope: "all"` summarizes available pairs as observations.
+
+Each row reports `pairs`, `missing`, arithmetic means `before` and `after`, and `delta` equal to the candidate mean minus the starting mean. A percentage uses the starting mean as its denominator. The measurements describe the observed sample only. The portable assessment includes the verified numerical target and unit. Source passages, reviewer reasoning and private case identifiers remain outside it.
+
+The task verdict, requirement changes and efficiency results remain separate. Saving time cannot excuse a failed requirement or a regression. The [delivery checks](DELIVERY.md) report whether the tested version can be reinstalled and run successfully.
 
 ### Resolving apparent contradictions
 

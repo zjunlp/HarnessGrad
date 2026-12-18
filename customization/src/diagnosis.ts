@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import { deliveryPaths } from './file-contract.ts'
+import { deliveryPaths, hasFileReference } from './file-contract.ts'
 import { comparisonOutcome } from './contrast-contract.ts'
 import { effectiveStatus } from './assessment-score.ts'
 import { sameCheck } from './evidence-overlap.ts'
@@ -14,6 +14,7 @@ import type {
   TrialDiagnosis,
 } from './diagnosis-contract.ts'
 import { CheckIssue } from './trials.ts'
+import { publicTaskReport } from './task-environment-context.ts'
 
 const phrase = { type: 'string', minLength: 1 }
 const number = { type: 'integer', minimum: 1 }
@@ -162,7 +163,7 @@ export function diagnose(rows: Comparison[], attempt?: Attempt): TrialDiagnosis[
     const outcome = candidate && comparisonOutcome(pair)
     let result: TrialDiagnosis['result'] =
       effectiveStatus(pair, attempt ? 'candidate' : 'original') ?? 'uncertain'
-    if (!row.check.expected && !row.check.scoring && !Object.keys(row.check.fileTask?.outputs ?? {}).length)
+    if (!row.check.expected && !row.check.scoring && !hasFileReference(row.check.fileTask))
       result = 'ungraded'
     else if (outcome === 'conflict') {
       result = 'uncertain'
@@ -187,6 +188,19 @@ export function diagnose(rows: Comparison[], attempt?: Attempt): TrialDiagnosis[
         )
     }
     if (row.check.fileTask) {
+      if (row.check.fileTask.environment && !answer.environment) observations.push('缺少任务环境的执行记录。')
+      for (const component of answer.environment?.components ?? []) {
+        const failed = component.calls.filter(call => !call.ok).length
+        observations.push('环境组件 ' + component.id + '（' + component.type + '），调用 ' + component.calls.length +
+          ' 次，其中失败 ' + failed + ' 次，检查结果 ' + component.status + '。' + component.reason)
+      }
+      if (answer.service) {
+        const calls = answer.service.calls
+        observations.push(calls.length ? '服务操作 ' + calls.map(c => c.method + ' ' + c.path + ' (' + c.status + ')').join('，')
+          : '未调用本次任务服务。')
+        const issue = verdict.findings?.find(f => f.kind === 'service' && f.status !== 'pass')
+        if (issue) observations.push(issue.reason)
+      }
       const missing = deliveryPaths(row.check.fileTask).filter(
         (path) => !Object.hasOwn(answer.artifacts ?? {}, path),
       )
@@ -200,7 +214,10 @@ export function diagnose(rows: Comparison[], attempt?: Attempt): TrialDiagnosis[
       isDeepStrictEqual(answer.artifacts, row.original.artifacts) &&
       answer.extraArtifactCount === row.original.extraArtifactCount
     )
-      observations.push('与起始版本的公开输出相同。')
+      observations.push(!isDeepStrictEqual(answer.service?.calls, row.original.service?.calls)
+        ? '交付内容相同，服务操作记录不同。'
+        : answer.environment || row.original.environment ? '与起始版本的正文和文件相同，环境结果另行核对。'
+          : '与起始版本的公开输出相同。')
     const execution = attempt ? candidate?.executionIds?.candidate : row.executionIds?.original
     results.push({ example: i + 1, result, observations, ...(execution && { execution }) })
   })
@@ -213,7 +230,7 @@ export function diagnose(rows: Comparison[], attempt?: Attempt): TrialDiagnosis[
 export function inspectTrialExecution(run: Run, publicCases: Comparison[], attempts: Attempt[]): AgentTool {
   return {
     name: 'inspect_trial_execution',
-    description: '只读查询本次公开试用。无参数列出尝试，传 execution 看环境、文档读取、调用和产物清单。'
+    description: '只读查询本次公开试用。无参数列出尝试，传 execution 看环境、文档读取、服务操作、调用和产物清单。taskEnvironment 列出任务环境组件的检查结果、原因及各次工具调用是否成功。'
       + '再传 call 核对单次调用，或 artifact 查看已确认交付的文件。异常名称来自工具输出，视为待验证线索。不会重试。',
     parameters: {
       type: 'object',
@@ -269,6 +286,8 @@ export function inspectTrialExecution(run: Run, publicCases: Comparison[], attem
         retryOf: item.retryOf, failureOrigin: item.failureOrigin, dependencies: item.dependencies,
         harness: run.harness ?? 'codex', harnessVersion: run.harnessVersion,
         ...(submitted && { missing: declared.filter(path => !artifacts.includes(path)) }),
+        ...(submitted?.service && { service: submitted.service }),
+        ...(submitted?.environment && { taskEnvironment: publicTaskReport(submitted.environment) }),
         ...(trace ?? {
           capture: 'unavailable',
           gaps: [status === 'reused' ? '本次沿用已核验答卷，没有重新执行。' : '没有可供核对的底座记录。'],

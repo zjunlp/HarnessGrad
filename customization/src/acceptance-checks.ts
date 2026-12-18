@@ -1,10 +1,13 @@
 import type { Run, Skill } from '../contract.ts'
+import { publicTaskReport } from './task-environment-context.ts'
 import type { AcceptanceProof, AcceptanceSpace } from './acceptance-contract.ts'
+import { componentInventory } from './acceptance/requirements/index.ts'
 import { evidencePreview, previewBytes, recordProof } from './acceptance-observations.ts'
 import { analysisTool } from './analysis-tool.ts'
 import { isPythonHelper, skillHeader, validateBundle } from './bundle-files.ts'
 import { modelJSON, privateContent } from './planner-data.ts'
 import { selectedSource } from './plugins.ts'
+import { componentDigest } from './components.ts'
 import type { AgentTool, DecisionInput } from './planner.ts'
 import { passage } from './research-files.ts'
 import { researchFindings } from './research-findings.ts'
@@ -23,6 +26,7 @@ type Result =
   | {
       data: Record<string, unknown>
       authorActivity?: true
+      artifact?: AcceptanceProof['artifact']
       summary?: string
       comparison?: number
       status?: AcceptanceProof['status']
@@ -128,7 +132,15 @@ export function acceptanceChecks(options: Options): AgentTool[] {
   const { run, space, request, log } = options
   const { signal } = request
   const version = run.attempts?.[space.candidate - 1]
-  const skills = space.candidate ? (version?.skills ?? run.skills ?? []) : (options.baseline ?? [])
+  const { baseline, selected } = componentInventory(run, space, options.baseline)
+  const skills = selected ?? []
+  const previous = new Map(baseline?.map(skill => [skill.name, componentDigest(skill)]))
+  const changes = baseline && selected
+    ? new Set(selected.filter(skill => previous.get(skill.name) !== componentDigest(skill)).map(skill => skill.name))
+    : undefined
+  const contents = (name: string): AcceptanceProof['artifact'] => ({
+    subject: 'contents', ...(changes && { changed: changes.has(name) }),
+  })
   const citations = version?.citations ?? []
   const components: Record<string, Record<string, string>> = Object.fromEntries(
     skills.map(({ name, markdown, files }) => [name, { 'SKILL.md': markdown, ...files }]),
@@ -142,21 +154,27 @@ export function acceptanceChecks(options: Options): AgentTool[] {
 
   // Only the selected answer and observed execution facts. Do not copy the
   // grading key, the other side, or the actor's entire session into probes.
-  function execution(index: unknown) {
+  function execution(index: unknown, repeat?: unknown) {
     if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 1) return
-    const row = run.comparisons?.[index - 1]
+    const parent = run.comparisons?.[index - 1]
+    if (repeat !== undefined && (typeof repeat !== 'number' || !Number.isSafeInteger(repeat) || repeat < 1)) return
+    const row = repeat ? parent?.repetitions?.[repeat - 1] : parent
     const answer = space.candidate ? row?.candidate : row?.original
     if (!row || !answer) return
     const { prompt, fileTask } = row.check
     const { output, skillRead, skillReads, commands, executions, extraArtifactCount } = answer
     return {
       comparison: index,
+      ...(repeat && { repeat }),
       prompt,
       output,
       skillRead,
       skillReads,
       commands,
       executions,
+      ...(answer.service && { service: answer.service }),
+      ...(parent?.kind === 'development' && row.kind === 'development' && answer.environment &&
+        { environment: publicTaskReport(answer.environment) }),
       extraArtifactCount,
       inputs: fileTask?.inputs ?? {},
       encodings: fileTask?.encodings ?? {},
@@ -226,6 +244,7 @@ export function acceptanceChecks(options: Options): AgentTool[] {
             status: result.status ?? 'uncertain',
             conditionIds: [...ids],
             ...(result.authorActivity && { authorActivity: true }),
+            ...(result.artifact && { artifact: result.artifact }),
             ...(kind === 'inspect_component' && !!result.data.delivery && { comparedDelivery: true }),
             ...(kind === 'inspect_component' &&
               Array.isArray(result.data.citations) && { citationList: true }),
@@ -242,7 +261,7 @@ export function acceptanceChecks(options: Options): AgentTool[] {
   return [
     tool(
       'inspect_component',
-      '不填参数查交付清单。component 读交付组件；catalogId 读主 Agent 查过的目录原件（用 inspect_research 的 catalog=true 找 ID）。同时传入可逐文件比较。path 默认 SKILL.md。原件只作对照，不代表已采用。传 conditionIds 登记证据。',
+      '省略 component 和 catalogId 核对锁定版本清单及新增或修改的组件，未知不能当空清单。component 读交付内容，catalogId 读主 Agent 查过的目录原件（用 inspect_research 的 catalog=true 找 ID）。同时传入可逐文件比较。path 默认 SKILL.md。传 conditionIds 登记证据。清单不能证明实现细节。',
       { component: name, catalogId: name, path: name },
       [],
       async ({ component, catalogId, path = 'SKILL.md', conditionIds }) => {
@@ -266,6 +285,7 @@ export function acceptanceChecks(options: Options): AgentTool[] {
             return { error: '未找到该文件。请省略 path 查看原件清单。' }
           return {
             authorActivity: true,
+            ...(typeof component === 'string' && current && Object.hasOwn(current, path) && { artifact: contents(component) }),
             summary: current ? '已核对目录原件与交付组件的文件差异。' : '已读取本次查阅时保存的目录原件。',
             data: {
               catalogId,
@@ -293,8 +313,14 @@ export function acceptanceChecks(options: Options): AgentTool[] {
         }
         if (component === undefined) {
           return {
+            artifact: {
+              subject: 'inventory', ...(selected && { count: skills.length }),
+              ...(changes && { changed: changes.size > 0 }),
+            },
             ...(Array.isArray(conditionIds) && { summary: '已读取锁定版本的组件清单和来源。' }),
             data: {
+              inventoryKnown: !!selected,
+              addedOrModified: changes ? [...changes] : null,
               components: skills.map((skill) => ({
                 name: skill.name,
                 kind: skill.kind,
@@ -316,6 +342,7 @@ export function acceptanceChecks(options: Options): AgentTool[] {
         )
           return { error: '该版本中没有此组件或文件。' }
         return {
+          artifact: contents(component),
           summary: '已读取 ' + component + '/' + path + '。',
           data: {
             component,
@@ -433,12 +460,14 @@ export function acceptanceChecks(options: Options): AgentTool[] {
     ),
     tool(
       'inspect_execution',
-      '读取所选版本的真实输入、交付、组件读取和执行记录。项目指令在 skillReads 中表示已自动加载。脚本调用看 executions 及状态，通用命令名不能证明调用了具体脚本。加载或执行本身不能证明有效。',
-      { comparison: example },
+      '读取所选版本的真实输入、交付、组件读取和执行记录。公开试用中的 environment.components 显示任务环境的检查状态和工具调用结果。service.calls 是本次本地服务按顺序记录的操作，200 成功，409 状态不符。项目指令在 skillReads 中表示已自动加载。脚本调用看 executions 及状态，通用命令名不能证明调用了具体脚本。加载或执行本身不能证明有效。',
+      { comparison: example, repeat: { type: 'integer', minimum: 1, description: '查看第几次额外复答。省略时查看首答。' } },
       ['comparison'],
-      async ({ comparison }) => {
-        const data = execution(comparison)
+      async ({ comparison, repeat }) => {
+        const data = execution(comparison, repeat)
         if (!data) return { error: '该任务还没有此版本的实际答卷。' }
+        // Inspecting a repeat must never acquire the first answer's positive evidence.
+        if (repeat !== undefined) return { data }
         return { comparison: data.comparison, summary: '已读取实际答卷及执行记录。', data }
       },
     ),

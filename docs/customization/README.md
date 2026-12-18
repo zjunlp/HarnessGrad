@@ -7,15 +7,15 @@ Pi runs the customization session. Choose **Codex, Pi, OpenCode or DeepSeek Harn
 | Start a project | [Run locally](#run-locally), [deployment checks](DEPLOYMENT.md), [CLI and headless service](CLI.md) |
 | Configure the planner | [Pi model, search, recovery and request limits](PLANNER.md) |
 | Follow a run | [Console activity, versions and evidence](PROCESS.md), [questions and changes](RECOVERY.md#messages-and-revisions) |
-| Define tasks | [Trial and acceptance process](#what-a-run-means), [file inputs and outputs](FILE-TASKS.md), [scoring](SCORING.md) |
-| Integrate another environment | [Environment API and recovery](ENVIRONMENTS.md), [browser exercise](BROWSER.md), [simulation exercise](SIMULATION.md) |
+| Define tasks | [Trial and acceptance process](#what-a-run-means), [file inputs and outputs](FILE-TASKS.md), [local service operations](FILE-TASKS.md#local-service-operations), [scoring](SCORING.md) |
+| Integrate another environment | [Compose and register task environments](ENVIRONMENTS.md), [Git](REPOSITORY-COMPONENT.md), [web](WEB-COMPONENT.md), [simulation](SIMULATION-COMPONENT.md), [tools and dependencies](RUNTIME-COMPONENT.md) |
 | Find or create plugins | [Catalog and publishing](CATALOG.md), [discovery and dependencies](LIBRARY.md), [authoring components](SCRIPTS.md) |
 | Give the agent more context | [Methods and memory](MEMORY.md), [research and offline analysis](RESEARCH.md) |
 | Assess the result | [Failure diagnosis](DIAGNOSIS.md), [component comparisons](CONTRASTS.md), [acceptance evidence](EVIDENCE.md) |
 | Use a project | [Installation, smoke checks and removal](DELIVERY.md) |
 | Manage the service | [Queue](QUEUE.md), [recovery](RECOVERY.md), [backup and restore](BACKUP.md) |
 
-Console runs text and file tasks in the isolated workspace. A trusted host can also run service, repository, browser and simulation experiments through the TypeScript API. These adapters require host setup and do not appear as Console task choices.
+Console can combine a written reply, files and an isolated local service in one attempt. Choose direct operations or a [Chromium page](BROWSER.md) for the service. The service records each successful action, so placing an order fails the task even with a correct CSV. Select a registered task environment to combine a writable repository, read-only tools, an interactive website, an authenticated service and a simulator within one answer. Trials and private checks can select different environments. The operator supplies the allowed resources.
 
 Run the commands in these guides from the [repository root](../../) unless a different directory is specified.
 
@@ -133,12 +133,14 @@ For example, a project rule can preserve the leading zeros of a station ID while
 6. Select the acceptance goal in Console or set `policy` on the request. The service uses the same answering model and harness version on both sides. As a baseline you can choose a reinstalled delivery for the same project, harness and version. Keeping that baseline preserves its existing ZIP.
 7. A [scoring plan](SCORING.md) can combine text, structured data, file comparisons, anonymous model reviews and [isolated Python evaluators](SCRIPT-EVALUATION.md). The service checks control submissions and freezes a version before using it. Earlier confirmed public tasks can be replayed when their requirements still match.
 
-| Goal | What permits a positive decision |
+| Goal | What the service checks |
 |---|---|
 | `trial` | Display the result for inspection. No recommendation. A trial with no reference answer can be shown without grading. |
 | `specified` | Pass all applicable user checks. Report generated probes separately. This makes no claim about unseen inputs. |
 | `repair` | Reproduce and fix the original failure, preserve a different previously passing case and pass the other included checks. |
-| `independent` (default) | Complete the planned checks, confirm the requirements independently and compare versions on matched inputs. A public improvement and an independent tie can support a trial within the measured scope. Component use is reported separately. |
+| `independent` (default) | Check each version against the required conditions. Compare matched inputs to establish the benefit of switching. A public improvement and an independent tie can support a change within the measured scope. |
+
+Read the [decision](EVIDENCE.md#reading-a-decision) in four parts. Check which versions met the requirements, what changed, which version is recommended and who acts next. For example, if both versions pass and the change offers no measured benefit, the service can recommend keeping the starting version. A run may also finish without a recommendation.
 
 **Independent** normally uses two case plans. The main agent plans [public trials](DIAGNOSIS.md#planning-public-trials) to develop the components. A separate Pi session plans [private checks](EVIDENCE.md#planning-independent-cases) against the original requirements. It can prepare while the author works. The other modes follow their stated scope without requiring both plans.
 
@@ -146,13 +148,13 @@ The agents choose the number of distinct inputs from the capabilities and risks 
 
 Generated trials record what information each version should receive and how to compare results. The case reviewer distinguishes the conditions exercised, those supported by independent material and those involving a new scenario. Console exposes the [grading evidence, disputed criteria and reasons for revision](EVIDENCE.md) after completion.
 
-The reviewer can explicitly return a verified, actionable failure to the main agent. Only the original public requirement and a predefined category accompany that request. Earlier private checks become regressions for a revised version. A fresh independent input must check the revision. A pass alone does not establish improvement or identify its cause. No automatic statistical threshold is applied.
+In a diagnostic round the reviewer can return a verified, actionable failure to the main agent. Only the original public requirement and a predefined category accompany that request. Final acceptance uses fresh independent evidence and sends no repair hints to the author. Diagnostic cases can serve as regression checks. A pass alone does not establish improvement or identify its cause. No automatic statistical threshold is applied.
 
 To check how a different scoring plan would assess saved public answers, run `node customization/src/cli.ts regrade "$RUN" --input regrade.json --json` or call `POST /api/customization/runs/{id}/regrade`. The [CLI example](CLI.md#手动复评公开案例) shows the JSON request. [Manual reports](RECOVERY.md#manual-regrades) leave the original grades, adoption decision and ZIP intact.
 
 [Independent evidence](EVIDENCE.md) links requirements to the cases that tested them. It also distinguishes component inspections, private calculations, observed execution and source checks. A [controlled comparison](CONTRASTS.md) keeps the checks, harness and model fixed while changing components. A required dependency must remain available. The report shows per-case changes and which affected components were observed.
 
-[Delivery checks](DELIVERY.md) read the ZIP back, verify all installed components on the selected harness, rerun each passing public trial when available and check removal. A failed check blocks publication. Missing replay evidence is marked explicitly. Review the actual answers, files, limitations and dependencies before choosing a version. Selection records the choice in this project and leaves the user's installed harness untouched.
+[Delivery checks](DELIVERY.md) read the ZIP back, verify all installed components on the selected harness, rerun each passing public trial when available and check removal. A failed check blocks publication. Use [Retry delivery](RECOVERY.md#retrying-delivery) to repeat the delivery steps while keeping the assessment. Missing replay evidence is marked explicitly. Review the actual answers, files, limitations and dependencies before choosing a version. Selection records the choice in this project and leaves the user's installed harness untouched.
 
 For small fixes the main agent can [edit exact fragments and compare revisions](DIAGNOSIS.md#revising-a-small-part-of-a-component). The reviewer can compare a selected component against the [originals inspected in that run](EVIDENCE.md). The [comparison view](CONTRASTS.md) distinguishes individual changes from combined changes and shows disagreement across measured replays.
 
@@ -178,7 +180,7 @@ When generating a follow-up text file task the service separates input variation
 | [Execution identity](../../customization/src/execution.ts) | Check the actor input, environment, ordered components, result and purpose before reusing a submission. |
 | [Coordinator](../../customization/src/coordinator.ts) and [Pi worker](../../customization/src/planner-worker.ts) | Run the main session, deliver tool results, reject premature selection and record the decision path. |
 | [Trials](../../customization/src/trials.ts) and [case review](../../customization/src/task-review.ts) | Separate public feedback, private checks, corrections and requests for business decisions. |
-| [Experiments](../../customization/src/experiment.ts) and [recommendation](../../customization/src/decision.ts) | Execute the selected harness, grade, detect regressions and state what the evidence supports. |
+| [Experiments](../../customization/src/experiment.ts), [assessment](../../customization/src/decision.ts) and [selection](../../customization/src/acceptance/decision/selection.ts) | Execute the selected harness, grade, detect regressions and state what the evidence supports. |
 | [Project memory](../../customization/src/project-memory.ts) | Search completed public examples and candidate details from the same project. Changes to the rules limit what can be recalled. |
 | [Delivery](../../customization/src/delivery.ts) and [storage](../../customization/src/records.ts) | Reinstall a bundle and publish its ZIP and result together. |
 
