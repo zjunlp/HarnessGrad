@@ -1,17 +1,60 @@
-import type { Execution } from '../../../../../customization/src/project-contract';
+import type { Execution, TrialEvidence } from '../../../../../customization/src/project-contract';
 import { useI18n } from '../../core/preferences';
 import { harnessName } from './answerHarness';
+import { orderedOperations } from '../../../../../customization/src/operation-order';
+import { Operations, TaskEnvironmentReport } from './TaskEnvironment';
+import { ServiceActivity } from './ServiceActivity';
+
+function FileManifest({ manifest, missing, extraArtifactCount }: TrialEvidence) {
+  const { t, language } = useI18n();
+  const kinds = {
+    file: t('Submitted', '已提交'), add: t('Added', '新增'), modify: t('Modified', '修改'), delete: t('Deleted', '删除'),
+  };
+  if (!manifest.length && !missing.length && !extraArtifactCount) return null;
+  return <section className="grid min-w-0 gap-1">
+    <h4 className="font-medium text-ink">
+      {t('Trial file manifest', '试用产物清单')} {manifest.length}
+      {!!missing.length && <span className="ms-2 text-warn">{t('Missing', '缺失')} {missing.length}</span>}
+      {!!extraArtifactCount && <span className="ms-2 text-warn">{t('Extra files', '额外文件')} {extraArtifactCount}</span>}
+    </h4>
+    <ul className="grid max-h-52 min-w-0 gap-1 overflow-auto">
+      {manifest.map(({ source, path, kind, bytes, sha256, binary }) => <li key={source + '/' + path}>
+        <span>{kinds[kind]}</span> <code className="text-ink">{path}</code>
+        {binary && <span> · {t('Binary', '二进制')}</span>}
+        {bytes != null && <span> · {bytes.toLocaleString(language)} {t('bytes', '字节')}</span>}
+        {sha256 && <details><summary>SHA-256</summary><code className="break-all">{sha256}</code></details>}
+      </li>)}
+      {missing.map(path => <li key={path} className="text-warn">{t('Missing', '缺失')} <code>{path}</code></li>)}
+    </ul>
+  </section>;
+}
 
 export function ExecutionEvidence({ entry }: { entry: Execution }) {
   const { t } = useI18n();
   const { dependencies, receipt, retryOf, failureOrigin } = entry;
   const trace = entry.scope === 'development' ? entry.trace : undefined;
+  const evidence = entry.scope === 'development' && (entry.status === 'completed' || entry.status === 'reused')
+    ? entry.trialEvidence : undefined;
+  const observed = entry.scope === 'development' && entry.trialOperations?.length && !evidence?.taskEnvironment
+    ? orderedOperations(entry.trialOperations) : undefined;
   return <div className="my-2 grid min-w-0 gap-2">
     {retryOf && <p>{t('Previous attempt', '上次尝试')} <code>{retryOf}</code></p>}
     {failureOrigin && <p>{t('Failure attribution', '故障归属')} · {{
       candidate: t('Candidate', '候选'), platform: t('Platform', '平台'),
       unknown: t('Unknown', '未知'), cancelled: t('Cancelled', '已取消'),
     }[failureOrigin]}</p>}
+    {entry.scope === 'development' && entry.trialSubmission === 'unverified' &&
+      <p className="text-warn">{t('Could not verify this submission against its receipt.', '未能核实提交与执行回执是否匹配。')}</p>}
+    {evidence && <FileManifest {...evidence} />}
+    {evidence?.service && <ServiceActivity service={evidence.service} />}
+    {evidence?.taskEnvironment && <TaskEnvironmentReport report={evidence.taskEnvironment} />}
+    {observed && <section className="grid min-w-0 gap-1">
+      <h4 className="font-medium text-ink">{t('Observed operations', '已观察到的操作')} {observed.operations.length}</h4>
+      <p className="text-warn">{t('No final environment report. Verify any writes before retrying.',
+        '尚无最终环境报告，重试前请先核实写入结果。')}</p>
+      {observed.order !== 'complete' && <p>{t('Order unavailable', '无法核实操作顺序')}</p>}
+      <Operations calls={observed.operations} ordered={observed.order === 'complete'} />
+    </section>}
     {receipt && <div>
       <p className={receipt.complete ? 'text-ink' : 'text-warn'}>
         {receipt.complete ? t('Workspace evidence complete', '工作区证据完整') : t('Incomplete workspace evidence', '工作区证据不完整')}

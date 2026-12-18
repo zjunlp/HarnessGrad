@@ -58,6 +58,14 @@ export function byteCount(base64: string) {
   return base64.length / 4 * 3 - (base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0);
 }
 
+export function downloadFile(path: string, text: string, binary: boolean) {
+  const link = document.createElement('a');
+  link.download = path.split(/[\\/]/).at(-1) || 'file.txt';
+  link.href = URL.createObjectURL(fileBlob(text, binary));
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
 export function fileBlob(content: string, binary: boolean) {
   return binary
     ? new Blob([decode(content)], { type: 'application/octet-stream' })

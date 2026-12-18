@@ -1,4 +1,4 @@
-import type { Activity, AgentStep, ResearchJob, Run, Work } from '../../../../../customization/contract';
+import type { Activity, AgentStep, ResearchJob, Run, TrialJob, Work } from '../../../../../customization/contract';
 import { finished } from './customizationState.ts';
 
 export type ProcessTab = 'overview' | 'process' | 'versions' | 'experiments' | 'diagnosis' | 'acceptance' | 'delivery';
@@ -15,6 +15,7 @@ export type ProcessItem = {
   caseNo?: number;
   step?: AgentStep;
   job?: ResearchJob;
+  trial?: TrialJob;
   events: Activity[];
   parent?: string;
   lowLevel?: boolean;
@@ -37,6 +38,8 @@ export function processItems(run: Run) {
     return item;
   }
   const jobs = new Map(run.researchJobs?.map(job => [job.id, job]));
+  const trials = new Map(run.trialJobs?.map(job => [job.id, job]));
+  const started = new Map(run.trialJobs?.map(job => [job.stepId, job]));
   const initiators = new Map<string, string>();
   for (const [i, step] of (run.steps ?? []).entries()) {
     const id = step.id ?? 'step-' + i;
@@ -44,6 +47,7 @@ export function processItems(run: Run) {
     add({ id, role: 'planner', work: 'planner', step, at: step.startedAt,
       end: step.endedAt, tool: step.tool, candidate: step.candidate, caseNo: step.caseNo, events: [],
       job: step.jobId ? jobs.get(step.jobId) : undefined,
+      trial: step.trialJobId ? trials.get(step.trialJobId) : started.get(id),
       state: step.outcome ?? (step.endedAt == null && live(step.startedAt) ? 'live' : 'interrupted') });
   }
   for (const job of jobs.values()) add({
@@ -125,5 +129,6 @@ export function processText(item: ProcessItem) {
   const { step } = item;
   return [item.tool, step?.summary, step?.query, step?.result, step?.detail, step?.understanding, step?.next,
     step?.catalogRead?.path, step?.catalogRead?.id, ...step?.items?.flatMap(s => [s.title, s.summary, s.url, s.id]) ?? [],
-    item.job?.tool, ...item.events.map(e => e.text)].filter(Boolean).join(' ').toLocaleLowerCase();
+    item.job?.tool, item.trial?.id, item.trial?.summary, step?.trialExecution,
+    ...item.events.map(e => e.text)].filter(Boolean).join(' ').toLocaleLowerCase();
 }

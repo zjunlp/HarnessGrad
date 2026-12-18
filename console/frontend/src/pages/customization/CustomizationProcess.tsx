@@ -174,6 +174,7 @@ export default function CustomizationProcess(props: Props) {
     authoring: labels.works.authoring, grading: labels.works.grading })
     .filter(([key]) => items.some(i => i.role === key || i.work === key));
   const revisions = [...new Set(items.flatMap(item => item.candidate != null ? [item.candidate] : []))].sort((a, b) => a - b);
+  const trials = run.trialJobs ?? [];
   useLayoutEffect(() => {
     const el = list.current;
     if (active && el && follow) el.scrollTop = el.scrollHeight;
@@ -190,6 +191,25 @@ export default function CustomizationProcess(props: Props) {
   };
   return <section className="card grid min-w-0 gap-4 text-sm" id="customization-process">
     {active && <LiveStatus run={run} items={items} labels={labels} onSelect={pick} />}
+    {trials.length > 0 && <section className="grid min-w-0 gap-1.5 text-xs">
+      <h3 className="font-medium">{t('Background trials', '后台试用')} {trials.length}</h3>
+      <ul className="grid max-h-44 gap-1.5 overflow-auto">
+        {trials.map(job => {
+          const step = items.find(item => item.id === job.stepId);
+          return <li key={job.id} data-trial-status={job.status} className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            {step ? <button type="button" className="text-accent-ink hover:underline" onClick={() => pick(step)}>
+              {labels.title(step)} · <code>{job.id.slice(0, 8)}</code>
+            </button> : <code>{job.tool} · {job.id.slice(0, 8)}</code>}
+            <span className={job.status === 'failed' ? 'text-bad' : job.status === 'interrupted' ? 'text-warn' : undefined}>
+              {labels.trials[job.status]}
+            </span>
+            {job.endedAt != null && <span className="text-muted">{labels.duration(job.endedAt - job.startedAt)}</span>}
+            <span>{t('Executions', '执行记录')} {job.executions.length}</span>
+            {job.summary && <span className="min-w-0 flex-[1_1_16rem] text-muted">{job.summary}</span>}
+          </li>;
+        })}
+      </ul>
+    </section>}
     <div className="hg-process-filters">
       <button type="button" className="btn btn--sm" onClick={() => props.onTab('diagnosis')}>
         {t('Issues and retries', '异常与重试')}</button>

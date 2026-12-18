@@ -220,9 +220,10 @@ export function ExecutionDetails({ entry, inline = false }: { entry: Execution; 
   </details>;
 }
 
-export function ExecutionHistory({ run }: { run: Run }) {
+export function ExecutionHistory({ run, trialExecutions }: { run: Run; trialExecutions?: string[] }) {
   const { t, language } = useI18n();
-  const entries = visibleEntries(run);
+  const entries = visibleEntries(run).filter(entry =>
+    !trialExecutions || entry.scope === 'development' && trialExecutions.includes(entry.id));
   if (!entries?.length) return null;
   const { roles, duration } = activityLabels(t, run);
   const scopes = {

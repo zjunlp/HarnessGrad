@@ -6,6 +6,8 @@ import { reviewComplete, unsealedCase } from './caseLinks';
 import { runHref } from './service';
 import type { ProcessItem, ProcessTab } from './processView';
 import type { ProcessLabels } from './processLabels';
+import { ExecutionHistory } from './RunAssessment';
+import { Operations } from './TaskEnvironment';
 
 export type Inspect = {
   run: Run;
@@ -63,7 +65,9 @@ export function ProcessDetails({ item, items, labels, time, onSelect, onOpen, on
   item: ProcessItem; items: ProcessItem[]; labels: ProcessLabels; time: Intl.DateTimeFormat; onSelect: (item: ProcessItem) => void;
 }) {
   const { t } = useI18n();
-  const { step, job, caseNo, candidate } = item;
+  const { step, job, trial, caseNo, candidate } = item;
+  const trialExecutions = trial?.executions ?? (step?.trialExecution ? [step.trialExecution] : undefined);
+  const operation = item.events.find(event => event.trace?.operation)?.trace;
   const parent = items.find(x => x.id === item.parent);
   const children = items.filter(x => x.parent === item.id);
   const version = candidate ? run.attempts?.[candidate - 1] : undefined;
@@ -116,6 +120,19 @@ export function ProcessDetails({ item, items, labels, time, onSelect, onOpen, on
     {job && <p>{t('Background task', '后台任务')} {job.tool} / {
       ({running:t('Running','运行中'),done:t('Completed','完成'),error:t('Failed','失败'),cancelled:t('Cancelled','已取消')})[job.status]
     } {job.endedAt != null && labels.duration(job.endedAt - job.startedAt)}</p>}
+    {trial && <section className="grid min-w-0 gap-1 text-xs" data-trial-status={trial.status}>
+      <h4 className="font-medium">{t('Background trial', '后台试用')} · {labels.trials[trial.status]}
+        {trial.endedAt != null && ' · ' + labels.duration(trial.endedAt - trial.startedAt)}</h4>
+      <code className="break-all text-muted">{trial.id}</code>
+      {trial.summary && trial.summary !== step?.result && <p>{trial.summary}</p>}
+    </section>}
+    {operation?.operation && operation.tool && run.executionHistory?.some(entry =>
+      entry.scope === 'development' && entry.operationId && entry.operationId === operation.parentId) &&
+      <section>
+        <h4 className="text-xs text-muted">{t('Operation', '操作')} #{operation.operation.sequence}</h4>
+        <Operations calls={[{ ...operation.operation, tool: operation.tool }]} ordered={false} />
+      </section>}
+    {trialExecutions?.length ? <ExecutionHistory run={run} trialExecutions={trialExecutions} /> : null}
     {step?.reused && <p>{t('Reused an existing result', '沿用已有结果')}</p>}
     {action?.reusedFrom != null && <p>{action.reusedFrom ? t('Grade reused from revision ', '复用了以下版本的评分 ') + action.reusedFrom
       : t('Grade reused from baseline', '复用了起始版的评分')}</p>}

@@ -53,6 +53,10 @@ export function activityLabels(t: Translate, run: Run) {
     inspect_citation: t('Verify a citation', '核查引用'),
     inspect_execution: t('Inspect an answer', '核查答卷及执行过程'),
     inspect_trial_execution: t('Inspect a public execution', '查看公开试用执行记录'),
+    inspect_trial_job: t('Check trial progress', '查看试用进度'),
+    wait_trial_job: t('Wait for a trial', '等待试用结果'),
+    cancel_trial_job: t('Cancel a trial', '终止单次试用'),
+    diagnose_trial: t('Diagnose submitted trial files', '隔离诊断试用产物'),
     acceptance_state: t('Check progress', '查看验收进度'),
     save_note: t('Save a note', '保存验收笔记'),
     record_assessment: t('Record findings', '保存验收意见'),
@@ -104,6 +108,10 @@ export function activityLabels(t: Translate, run: Run) {
     if (sec < 60) return Number(sec.toFixed(1)) + t('s', ' 秒');
     return Math.floor(sec / 60) + t('m ', ' 分 ') + Math.floor(sec % 60) + t('s', ' 秒');
   }
-  return { roles, works, states, owner, title, duration, activityText };
+  const trials = {
+    running: t('Running', '执行中'), completed: t('Completed', '已完成'), failed: t('Failed', '失败'),
+    cancelled: t('Cancelled', '已取消'), interrupted: t('Interrupted', '已中断'),
+  };
+  return { roles, works, states, owner, title, duration, activityText, trials };
 }
 export type ProcessLabels = ReturnType<typeof activityLabels>;

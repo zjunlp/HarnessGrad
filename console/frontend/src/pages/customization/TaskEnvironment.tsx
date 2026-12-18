@@ -1,9 +1,33 @@
 import { useState } from 'react';
-import type { TaskComponentReport, TaskEnvironmentInfo, TaskReport } from '../../../../../customization/contract';
+import type { TaskCapabilities, TaskEnvironmentInfo, TaskReport } from '../../../../../customization/contract';
+import type { TrialEvidence } from '../../../../../customization/src/project-contract';
+import { orderedOperations } from '../../../../../customization/src/operation-order';
 import Select from '../../components/primitives/Select';
 import { useI18n } from '../../core/preferences';
-import { downloadFile } from './CustomizationFiles';
+import { downloadFile } from './fileTransport';
 import { verdictLabel } from './EvaluationDetails';
+
+function Capabilities({ capabilities }: { capabilities: TaskCapabilities }) {
+  const { t } = useI18n();
+  const { operations, tools, recovery, limits } = capabilities;
+  return <details className="customization-goal-details">
+    <summary className="text-accent-ink">{t('Available operations and limits', '可用操作与限制')}</summary>
+    <dl className="mt-1.5 grid gap-1.5">
+      {operations.length > 0 && <div>
+        <dt className="text-muted">{t('Operations', '可用操作')}</dt>
+        {operations.map(name => <dd key={name}><code>{name}</code> {tools?.[name]}</dd>)}
+      </div>}
+      {limits.length > 0 && <div>
+        <dt className="text-muted">{t('Limits', '使用限制')}</dt>
+        {limits.map((limit, i) => <dd key={i}>{limit}</dd>)}
+      </div>}
+      {recovery.length > 0 && <div>
+        <dt className="text-muted">{t('Recovery options', '恢复方式')}</dt>
+        {recovery.map((item, i) => <dd key={i}>{item}</dd>)}
+      </div>}
+    </dl>
+  </details>;
+}
 
 export function TaskEnvironmentField({ id, busy, environments, value, onChange }: {
   id: string; busy: boolean; environments?: TaskEnvironmentInfo[]; value?: string;
@@ -31,9 +55,10 @@ export function TaskEnvironmentField({ id, busy, environments, value, onChange }
       {selected.description && <p className="whitespace-pre-wrap">{selected.description}</p>}
       <p className="text-muted">{t('All components below are included in this task. You can also add files and a local service.',
         '本题使用以下全部组件。还可以添加文件和本地服务。')}</p>
-      <ul className="flex min-w-0 flex-wrap gap-1.5">
-        {selected.components.map(item => <li key={item.id} className="rounded border border-line bg-panel px-2 py-1">
-          <code>{item.id}</code> <span className="text-muted">{item.type}</span>
+      <ul className="grid min-w-0 gap-1.5">
+        {selected.components.map(item => <li key={item.id} className="grid min-w-0 gap-1 rounded border border-line bg-panel px-2 py-1">
+          <p><code>{item.id}</code> <span className="text-muted">{item.type}</span></p>
+          {item.capabilities && <Capabilities capabilities={item.capabilities} />}
         </li>)}
       </ul>
     </div>}
@@ -86,13 +111,87 @@ function RepositoryChanges({ changes }: { changes: Change[] }) {
   </section>;
 }
 
-function ComponentResult({ item }: { item: TaskComponentReport }) {
+type Report = TaskReport | NonNullable<TrialEvidence['taskEnvironment']>;
+type Component = Report['components'][number];
+type Call = Component['calls'][number];
+
+function OperationReason({ reason }: { reason: string }) {
+  const { t } = useI18n();
+  const labels: Record<string, string> = {
+    invalid_input: t('Invalid input', '参数无效'),
+    tool_error: t('Tool error', '工具报错'),
+    policy_denied: t('Denied by policy', '权限策略拦截'),
+    control_unavailable: t('Control unavailable', '控件不可用'),
+    session_restored: t('Session restored', '会话已恢复'),
+    http_rejected: t('Request rejected', '请求被拒绝'),
+    http_error: t('HTTP error', '请求出错'),
+    response_lost: t('Response lost', '未收到响应'),
+    write_unverified: t('Write unverified', '写入结果尚未核实'),
+    no_receipt: t('No receipt', '未取得回执'),
+    receipt_confirmed: t('Confirmed by receipt', '回执确认已生效'),
+    receipt_rejected: t('Rejected by receipt', '回执确认被拒绝'),
+    receipt_pending: t('Receipt pending', '回执待确认'),
+    command_failed: t('Command failed', '命令执行失败'),
+    command_timeout: t('Command timed out', '命令执行超时'),
+    command_output_limit: t('Command output limit exceeded', '命令输出超限'),
+    command_signalled: t('Command interrupted by a signal', '命令被信号中断'),
+  };
+  return <p className="mt-0.5">
+    {Object.hasOwn(labels, reason) ? labels[reason] : t('Reason', '原因')} <code className="text-muted">{reason}</code>
+  </p>;
+}
+
+// A tool can return normally while the service rejects the write. Only
+// the recorded effect says whether the requested change was confirmed.
+function Operation({ call }: { call: Call }) {
+  const { t } = useI18n();
+  const { tool, ok, durationMs, facts } = call;
+  const effect = facts?.effect;
+  const status = <span className="inline-flex max-w-full flex-wrap items-baseline gap-x-2 gap-y-1">
+    <code>{tool}</code>
+    {facts?.path && <code>{facts.path}</code>}
+    {facts?.httpStatus != null && <span className={facts.httpStatus >= 400 ? 'text-bad' : undefined}>
+      HTTP {facts.httpStatus}
+    </span>}
+    <span className={ok ? 'text-muted' : 'text-bad'}>{facts
+      ? ok ? t('Tool returned', '工具已返回') : t('Tool failed', '工具调用失败')
+      : ok ? t('Succeeded', '执行成功') : t('Failed', '执行失败')}</span>
+    {effect && <strong data-effect={effect} className={effect === 'confirmed' ? 'text-ok' : effect === 'none'
+      ? 'text-muted' : effect === 'unknown' ? 'text-warn' : 'text-bad'}>
+      {{ confirmed: t('Effect confirmed', '操作已生效'), rejected: t('Rejected', '操作被拒绝'),
+        unknown: t('Effect unknown', '操作是否生效未知'), none: t('No effect', '未产生变更'),
+        blocked: t('Blocked', '操作被拦截') }[effect]}
+    </strong>}
+    {durationMs != null && <span className="text-muted tabular-nums">{durationMs} ms</span>}
+  </span>;
+  return <li className="min-w-0">
+    {'digest' in call && call.digest ? <details>
+      <summary className="cursor-pointer">{status}</summary>
+      <code className="break-all text-muted">{call.digest}</code>
+    </details> : status}
+    {facts?.reason && <OperationReason reason={facts.reason} />}
+    {!!facts?.recovery?.length && <p className="mt-0.5 text-ink">
+      {t('Recovery options', '恢复方式')} <code>{facts.recovery.join(t(', ', '、'))}</code>
+    </p>}
+  </li>;
+}
+
+export function Operations({ calls, ordered }: { calls: Call[]; ordered: boolean }) {
+  return <ol className={'mt-1 grid max-h-56 gap-1.5 overflow-auto ' + (ordered ? 'list-decimal ps-6' : '')}>
+    {calls.map((call, index) => <Operation key={index} call={call} />)}
+  </ol>;
+}
+
+function ComponentResult({ item, showCalls }: { item: Component; showCalls: boolean }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
-  const { id, type, status, reason, calls, details } = item;
+  const { id, type, status, reason } = item;
+  const checks = 'checks' in item ? item.checks : undefined;
+  const details = 'details' in item ? item.details : undefined;
+  const measurements = 'measurements' in item ? item.measurements : undefined;
   const changes = details?.changes;
   const repository = type === 'repository' && Array.isArray(changes) && changes.every(isChange);
-  const fields = details && Object.entries(details).filter(([key]) => !repository || key !== 'changes');
+  const fields = Object.entries({ ...details, ...measurements }).filter(([key]) => key !== 'changes');
   return <li className="grid min-w-0 gap-1.5 border-t border-line pt-2">
     <h5 className="flex flex-wrap items-baseline gap-x-2">
       <code>{id}</code> <span className="text-muted">{type}</span>
@@ -101,18 +200,10 @@ function ComponentResult({ item }: { item: TaskComponentReport }) {
       </strong>
     </h5>
     <p className="whitespace-pre-wrap">{reason}</p>
-    {calls.length ? <ol className="grid max-h-48 list-decimal gap-1 overflow-auto ps-6">
-      {calls.map(({ tool, ok, digest, durationMs }, index) => <li key={index}>
-        <details>
-          <summary className="cursor-pointer">
-            <code>{tool}</code>{' '}
-            {durationMs !== undefined && <span className="text-muted tabular-nums">{durationMs} ms </span>}
-            <span className={ok ? 'text-muted' : 'text-bad'}>{ok ? t('Succeeded', '执行成功') : t('Failed', '执行失败')}</span>
-          </summary>
-          <code className="break-all text-muted">{digest}</code>
-        </details>
-      </li>)}
-    </ol> : null}
+    {checks && <p className="text-muted">
+      {t('Checks run', '已执行检查')} {checks.executed}/{checks.total} · {t('Failed', '未通过')} {checks.failed}
+    </p>}
+    {showCalls && !!item.calls.length && <Operations calls={item.calls} ordered={false} />}
     {repository && <RepositoryChanges changes={changes} />}
     {!!fields?.length && <details className="customization-goal-details" onToggle={event => setOpen(event.currentTarget.open)}>
       <summary className="text-accent-ink">{t('Component details', '组件详情')}</summary>
@@ -126,30 +217,23 @@ function ComponentResult({ item }: { item: TaskComponentReport }) {
   </li>;
 }
 
-export function TaskEnvironmentReport({ report }: { report: TaskReport }) {
+export function TaskEnvironmentReport({ report }: { report: Report }) {
   const { t } = useI18n();
-  const ordered = report.components.flatMap(item => item.calls.flatMap(call =>
-    call.sequence === undefined ? [] : [{ ...call, id: item.id, sequence: call.sequence }]))
-    .sort((a, b) => a.sequence - b.sequence);
+  const { operations, order } = orderedOperations(report.components.flatMap(item =>
+    item.calls.map(call => ({ ...call, tool: item.id + '.' + call.tool }))));
   return <section className="mt-3 grid min-w-0 gap-2 rounded-lg bg-inset p-2 text-xs [overflow-wrap:anywhere]">
     <h4 className="font-medium">{t('Environment report', '环境实测报告')} <code>{report.id}</code></h4>
-    {ordered.length > 0 && <details className="customization-goal-details">
-      <summary className="text-accent-ink">{t('Operation order', '操作顺序')} ({ordered.length})</summary>
-      <ol className="mt-2 grid max-h-52 list-decimal gap-1 overflow-auto ps-6">
-        {ordered.map(call => <li key={call.sequence} value={call.sequence}>
-          <code>{call.id}.{call.tool}</code>{' '}
-          <span className={call.ok ? 'text-muted' : 'text-bad'}>
-            {call.ok ? t('Succeeded', '执行成功') : t('Failed', '执行失败')}
-          </span>
-        </li>)}
-      </ol>
-    </details>}
+    {operations.length > 0 && (order === 'complete' ? <details className="customization-goal-details" open>
+      <summary className="text-accent-ink">{t('Operation order', '操作顺序')} ({operations.length})</summary>
+      <Operations calls={operations} ordered />
+    </details> : <p className="text-muted">{t('Order unavailable. Calls grouped by component.',
+      '无法核实操作顺序，按组件列出调用。')}</p>)}
     <ul className="grid min-w-0 gap-2">
-      {report.components.map(item => <ComponentResult key={item.id} item={item} />)}
+      {report.components.map(item => <ComponentResult key={item.id} item={item} showCalls={order !== 'complete'} />)}
     </ul>
-    <details className="customization-goal-details text-muted">
+    {'digest' in report && <details className="customization-goal-details text-muted">
       <summary>{t('Environment fingerprint', '环境指纹')}</summary>
       <code className="break-all">{report.digest}</code>
-    </details>
+    </details>}
   </section>;
 }

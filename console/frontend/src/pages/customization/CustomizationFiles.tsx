@@ -4,7 +4,7 @@ import Select from '../../components/primitives/Select';
 import { useI18n } from '../../core/preferences';
 import type { FileEvaluator, FileTask } from '../../../../../customization/contract';
 import { updateTask, type FileDraft, type FileRow } from './customizationInput';
-import { byteCount, changeFileMode, comparisonMode, fileBlob, readUpload } from './fileTransport';
+import { byteCount, changeFileMode, comparisonMode, downloadFile, readUpload } from './fileTransport';
 
 type FileProps = {
   id: string;
@@ -196,14 +196,6 @@ export function ReplyField({ id, busy, files, onChange }: Omit<FileProps, 'onRea
         { value: 'forbidden', label: t('Files only', '仅交文件，禁止正文'), disabled: !files.outputs.length },
       ]} onValueChange={value => onChange({ ...files, reply: value === 'auto' ? undefined : value as FileTask['reply'] })} />
   </div>;
-}
-
-export function downloadFile(path: string, text: string, binary: boolean) {
-  const link = document.createElement('a');
-  link.download = path.split(/[\\/]/).at(-1) || 'file.txt';
-  link.href = URL.createObjectURL(fileBlob(text, binary));
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
 export function FileContents({ files, label, actual = false, encodings, evaluators }: {

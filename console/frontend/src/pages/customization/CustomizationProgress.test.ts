@@ -916,6 +916,105 @@ const execution: Execution = {
   input: 'input-1', environment: 'test', components: 'skills-1',
 };
 
+test('the run page shows the cross-component order without treating a returned tool as a confirmed write', () => {
+  const row: Comparison = {
+    kind: 'development', source: 'user', check: graded.check,
+    candidate: { output: '', durationMs: 1, skillRead: null,
+      environment: { id: 'shop', digest: 'profile', components: [
+        { id: 'order', type: 'web', status: 'fail', reason: 'Not saved', calls: [
+          { tool: 'save', sequence: 2, durationMs: 0, digest: 'd2', ok: true, facts: {
+            httpStatus: 403, path: '/submit', effect: 'rejected', reason: 'http_rejected', recovery: ['status', 'observe'],
+          } },
+          { tool: 'status', sequence: 3, durationMs: 4, digest: 'd3', ok: true,
+            facts: { effect: 'unknown', reason: 'receipt_pending' } },
+        ] },
+        { id: 'catalog', type: 'web', status: 'pass', reason: 'Viewed', calls: [
+          { tool: 'observe', sequence: 1, ok: true, digest: 'd1', facts: { httpStatus: 200, effect: 'none' } },
+        ] },
+      ] } },
+  };
+  const page = () => render([], 'comparing', true, { comparisons: [row] }, 'experiments');
+  const html = page();
+  assert.match(html, /Operation order[^]*?catalog\.observe[^]*?HTTP 200[^]*?order\.save[^]*?\/submit[^]*?HTTP 403[^]*?Tool returned[^]*?Rejected[^]*?0 ms/);
+  assert.match(html, /http_rejected[^]*?Recovery options[^]*?status, observe[^]*?order\.status[^]*?Effect unknown[^]*?receipt_pending/);
+  assert.doesNotMatch(html, /Effect confirmed/);
+  assert.equal(html.match(/http_rejected/g)?.length, 1);
+  for (const sequence of [undefined, 1, 5]) {
+    row.candidate!.environment!.components[0].calls[0].sequence = sequence;
+    const legacy = page();
+    assert.match(legacy, /Order unavailable[^]*?http_rejected[^]*?receipt_pending/);
+    assert.doesNotMatch(legacy, /Operation order/);
+  }
+  row.kind = 'validation';
+  assert.doesNotMatch(page(), /shop|http_rejected|receipt_pending|\/submit/);
+});
+
+test('background trial monitoring shows public attempts and the verified manifest without implying a passing grade', () => {
+  const trial: NonNullable<Run['trialJobs']>[number] = {
+    id: 'job-17', stepId: 'start', tool: 'prepare_trial', status: 'completed', startedAt: 1100,
+    endedAt: 2600, executions: [execution.id, 'held-out'], summary: 'Baseline received',
+  };
+  const changes: Partial<Run> = {
+    steps: [
+      { id: 'start', tool: 'prepare_trial', startedAt: 1100, endedAt: 2600, outcome: 'done', summary: 'Prepare' },
+      { id: 'wait', tool: 'wait_trial_job', startedAt: 2200, endedAt: 2650, outcome: 'done', summary: 'Wait', trialJobId: trial.id },
+    ],
+    trialJobs: [trial],
+    executionHistory: [
+      { ...execution, trialEvidence: {
+        missing: ['report.csv'], extraArtifactCount: 2,
+        service: {
+          calls: [{ method: 'POST', path: '/cart', status: 409 }],
+          browser: { actions: [{ action: 'click', button: 4, label: 'Apply', call: 1 }] },
+        },
+        manifest: [
+          { path: 'artifacts/map.png', source: 'artifact', kind: 'file', binary: true, bytes: 41, sha256: 'file-digest' },
+          { path: 'repo/app.js', source: 'repository', kind: 'modify', bytes: 0 },
+          { path: 'repo/old.js', source: 'repository', kind: 'delete' },
+        ],
+        taskEnvironment: { id: 'code', components: [{ id: 'repo', type: 'repository', status: 'fail', reason: 'Unmet',
+          checks: { total: 7, executed: 6, failed: 1 }, calls: [] }] },
+      } },
+      { ...execution, id: 'held-out', task: 'Private case', scope: 'validation',
+        trialEvidence: { manifest: [], missing: ['Private path'] } },
+    ],
+  };
+  const process = render([], 'ready', true, changes, 'process');
+  assert.match(process, /Background trials 1[^]*?Completed[^]*?1.5s[^]*?Baseline received/);
+  assert.match(process, /Wait for a trial[^]*?Background trial · Completed[^]*?job-17[^]*?Answer execution history 1/);
+  assert.doesNotMatch(process, /Private case|Private path|held-out/);
+  for (const html of [process, render([], 'ready', true, changes, 'experiments')]) {
+    assert.match(html, /Trial file manifest 3[^]*?Missing 1[^]*?artifacts\/map.png[^]*?Binary[^]*?41 bytes[^]*?file-digest/);
+    assert.match(html, /Modified[^]*?repo\/app.js[^]*?0 bytes[^]*?Deleted[^]*?repo\/old.js[^]*?Missing[^]*?report.csv/);
+    assert.match(html, /Extra files 2[^]*?Browser actions 1[^]*?Clicked button 4[^]*?POST \/cart[^]*?409 State conflict/);
+    assert.doesNotMatch(html, /Chromium|Page digests/);
+    assert.match(html, /Checks run 6\/7 · Failed 1/);
+    assert.doesNotMatch(html, /Environment fingerprint|Private path/);
+  }
+  for (const status of ['running', 'failed', 'cancelled', 'interrupted'] as const) {
+    const html = render([], 'improving', true, { ...changes, trialJobs: [{ ...trial, status }] }, 'process');
+    assert.ok(html.includes('data-trial-status="' + status + '"'));
+  }
+});
+
+test('unfinished operations remain diagnostic observations linked to the exact public execution', () => {
+  const operation = { sequence: 1, ok: false, durationMs: 3, facts: { effect: 'unknown' as const, reason: 'response_lost' } };
+  const changes: Partial<Run> = { executionHistory: [{ ...execution, status: 'interrupted', operationId: 'answer',
+    trialOperations: [{ ...operation, tool: 'shop.click' }] }] };
+  const events: Activity[] = [{ at: 1400, text: 'Observed', role: 'candidate',
+    trace: { parentId: 'answer', operationId: 'call', tool: 'shop.click', state: 'failed', operation } }];
+  const process = render(events, 'improving', true, changes, 'process');
+  assert.match(process, /Operation #1[^]*?shop.click[^]*?Tool failed[^]*?Effect unknown[^]*?Response lost/);
+  for (const tab of ['diagnosis', 'experiments'] as const) {
+    const html = render(events, 'improving', true, changes, tab);
+    assert.match(html, /Observed operations 1[^]*?Verify any writes before retrying[^]*?shop\.click[^]*?response_lost/);
+    assert.doesNotMatch(html, /Trial file manifest|Effect confirmed/);
+  }
+  changes.executionHistory![0].scope = 'validation';
+  for (const tab of ['diagnosis', 'experiments', 'process'] as const)
+    assert.doesNotMatch(render(events, 'ready', true, changes, tab), /Observed operations|response_lost/);
+});
+
 test('a candidate answer is visible before its baseline and before grading across every tab', () => {
   const row: Comparison = {
     kind: 'development', source: 'agent', check: { ...graded.check, fileTask: { inputs: {}, outputs: { 'ids.csv': 'A' } } },
