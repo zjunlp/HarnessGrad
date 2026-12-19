@@ -3285,6 +3285,10 @@ test('background public trial can be observed, cancelled and explicitly retried 
       assert.equal(job.status, 'running')
       await started.promise
       const { id } = job
+      const stored = records.get(records.list()[0].id)!
+      const live = stored.executionHistory!.find(ticket => ticket.status === 'running')!
+      assert.ok(live.operationId)
+      assert.equal(live.operationId, stored.activities.findLast(a => a.trace?.request === 3)?.trace?.operationId)
       const { job: progress } = await call('inspect_trial_job', { id })
       assert.equal(progress.progress.state, 'receiving')
       assert.equal(progress.progress.request, 3)

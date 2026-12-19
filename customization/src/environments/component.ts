@@ -9,6 +9,8 @@ export interface ComponentContext extends Attempt {
   id: string
   // Paths from earlier components. These are private references for trusted providers.
   mounts: readonly ComponentMount[]
+  // Called before a business write leaves the host. No URL or form payload.
+  beforeWrite?: () => () => void
 }
 export type ComponentResult = Omit<TaskComponentReport, 'id' | 'type' | 'calls'>
 export type ObservedOperation = { component: string; tool: string; ok: boolean; facts?: OperationFacts }
@@ -63,6 +65,14 @@ export function publicOperationFacts(value: unknown, tools?: TaskTools): Operati
   if (!value || typeof value !== 'object' || Array.isArray(value)) return
   const { httpStatus, path, effect, reason, recovery } = value as OperationFacts
   const facts: OperationFacts = {}
+  const { controls, target, outputBytes } = value as OperationFacts
+  if (typeof target === 'number' && Number.isSafeInteger(target) && target > 0) facts.target = target
+  if (typeof outputBytes === 'number' && Number.isSafeInteger(outputBytes) && outputBytes >= 0) facts.outputBytes = outputBytes
+  if (Array.isArray(controls) && controls.every(c => c && Number.isSafeInteger(c.id) && c.id > 0 &&
+      typeof c.enabled === 'boolean' && typeof c.writable === 'boolean'))
+    facts.controls = controls.map(({ id, enabled, writable, checked }) => ({
+      id, enabled, writable, ...(typeof checked === 'boolean' && { checked }),
+    }))
   if (typeof httpStatus === 'number' && Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599)
     facts.httpStatus = httpStatus
   if (publicPath(path)) facts.path = path

@@ -439,6 +439,7 @@ async function open(config: Config, attempt: ComponentContext, runtime: ReturnTy
       }
       // Do not delegate redirects to the host HTTP client. Every destination
       // must satisfy this policy; the browser itself has no route to the host.
+      const rejected = acting && write ? attempt.beforeWrite?.() : undefined
       let response
       try {
         response = await route.fetch({ maxRedirects: 0, maxRetries: 0, timeout: config.timeoutMs })
@@ -454,6 +455,7 @@ async function open(config: Config, attempt: ComponentContext, runtime: ReturnTy
         const headers = response.headers()
         const status = response.status()
         entry.status = status
+        if (status >= 400 && status < 500 && status !== 408) rejected?.()
         if (track && write && (status === 202 || status === 408 || status >= 500)) unresolved = true
         for (const line of headers['set-cookie']?.split('\n') ?? []) {
           const pair = line.split(';', 1)[0]

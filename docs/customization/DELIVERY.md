@@ -188,7 +188,7 @@ dsh --profile headless --patch .dsh/harnessgrad-mcp.yml "你的任务"
 
 ## 用公开文件案例自动复验脚本
 
-定制时，主 Agent 可以在 `finish` 前调用 `bind_delivery_probe`，为已保存候选中的 Python 或 Node.js 入口登记一条公开试用。下面的示例要求候选 2 已包含指定脚本，公开案例 1 提供 `in.txt` 并要求交付 `out.txt`。
+定制时，主 Agent 可以在 `finish` 前调用 `bind_delivery_probe`，为已保存候选中的 Python 或 Node.js 入口登记一条公开试用。单独调用脚本时只能使用可独立判分的纯文件案例。需要交互服务或任务环境时，由完整任务的重装复测检查实际交付。下面的示例要求候选 2 已包含指定脚本，公开案例 1 提供 `in.txt` 并要求交付 `out.txt`。
 
 ```json
 {

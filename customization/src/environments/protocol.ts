@@ -82,8 +82,8 @@ export interface EvidenceManifest<T = unknown> extends SessionRef {
 }
 
 export class EnvironmentPending extends Error {
-  constructor() {
-    super('环境操作仍待核实，已阻止自动重发。')
+  constructor(message = '环境操作仍待核实，已阻止自动重发。') {
+    super(message)
     this.name = 'EnvironmentPending'
   }
 }

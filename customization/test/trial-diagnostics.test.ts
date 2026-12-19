@@ -180,3 +180,30 @@ test('Node shares output screening, byte limits, deadline and cancellation with 
   assert.doesNotMatch(JSON.stringify(limited), /private-|\/usr\//)
   assert.deepEqual(await readdir(scratch), [])
 })
+
+test('opt-in replay mounts the public input and observed response only, without live service or scoring keys', native, async () => {
+  const { tool, run, ticket, original } = fixture()
+  const row = run.comparisons![0]
+  row.check.fileTask!.service = { routes: [
+    { method: 'GET', path: '/quote', response: 'first', to: 'next', expect: 'forbidden' },
+    { method: 'GET', path: '/quote', from: 'next', response: 'unvisited', expect: 'forbidden' },
+  ] }
+  // A fallback and a state-specific route cannot coexist.
+  row.check.fileTask!.service.initial = 'before'
+  row.check.fileTask!.service.routes[0].from = 'before'
+  original.service = { calls: [{ method: 'GET', path: '/quote', status: 200 }], state: 'next' }
+  ticket.input = taskInput(row.check)
+  ticket.answerDigest = digest(original)
+  const code = `
+import json
+trial=json.load(open("trial.json"))
+assert open("inputs/input.txt").read()=="private-input"
+assert trial["localResponses"][0]["body"]=="first"
+assert not any(key in str(trial) for key in ("unvisited", "forbidden", "private-reference", "private-grading"))
+print("matched")`
+  const result = await tool.execute({ execution, includeContext: true, code }) as { stdout: string }
+  assert.equal(result.stdout, 'matched\n')
+  row.check.fileTask!.inputs['input.txt'] = 'later'
+  const stale = await tool.execute({ execution, includeContext: true, code }) as { ok: boolean }
+  assert.equal(stale.ok, false)
+})

@@ -108,6 +108,7 @@ export function consoleExecutions(run: Run, full: boolean, sealed: Set<string>) 
     if (entry.scope !== 'development') return receipt
     const submission = publicTrialSubmission(run, entry)
     const environment = submission?.submitted.environment
+    const context = submission?.context
     const service = submission?.submitted.service
     const calls = !environment && entry.operationId && observed.get(entry.operationId)
     return {
@@ -119,6 +120,10 @@ export function consoleExecutions(run: Run, full: boolean, sealed: Set<string>) 
         : entry.status === 'completed' || entry.status === 'reused' ? 'unverified' : 'not_submitted',
       ...(submission && {
         trialEvidence: {
+          ...(context && { context: {
+            task: context.task, inputs: context.inputs, outputs: context.outputs,
+            components: context.components, localResponses: context.localResponses, scope: context.scope,
+          } }),
           manifest: submission.manifest, missing: submission.missing,
           ...(submission.extraArtifactCount && { extraArtifactCount: submission.extraArtifactCount }),
           ...(service && { service: publicServiceEvidence(service) }),
@@ -127,8 +132,8 @@ export function consoleExecutions(run: Run, full: boolean, sealed: Set<string>) 
       }),
     }
   })
-  const trialJobs = run.trialJobs?.map(({ id, tool, stepId, startedAt, endedAt, status, summary, executions }) => ({
-    id, tool, stepId, startedAt, endedAt, status,
+  const trialJobs = run.trialJobs?.map(({ id, tool, stepId, startedAt, endedAt, status, summary, executions, cursor }) => ({
+    id, tool, cursor, stepId, startedAt, endedAt, status,
     ...(summary && !researchSecret(summary) && { summary }),
     executions: executions.filter(id => ids.has(id)),
   }))

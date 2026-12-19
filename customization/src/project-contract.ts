@@ -51,6 +51,14 @@ export interface TrialFileEntry {
 }
 
 export interface TrialEvidence {
+  context?: {
+    task?: string
+    inputs: string[]
+    outputs: string[]
+    components?: { id: string; type: string; tools?: string[]; instructions?: string; hints?: Record<string, string> }[]
+    localResponses?: { method: string; path: string; status: number; body?: string; withheld?: boolean }[]
+    scope: string
+  }
   manifest: TrialFileEntry[]
   missing: string[]
   extraArtifactCount?: number

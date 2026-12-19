@@ -335,6 +335,6 @@ test('managed commands distinguish invalid input, process failure, output overfl
     })
   }
   const result = await live.invoke!('run', { args: ['good'] })
-  assert.deepEqual(live.facts?.('run', result), { effect: 'none' })
+  assert.deepEqual(live.facts?.('run', result), { effect: 'none', outputBytes: Buffer.byteLength('ok\n') })
   assert.deepEqual(result, { dataBase64: Buffer.from('ok\n').toString('base64') })
 })

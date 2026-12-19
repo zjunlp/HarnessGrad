@@ -97,7 +97,7 @@ export function bindDeliveryProbeTool(run: Run, cases: readonly Comparison[], ct
   const text = { type: 'string', minLength: 1 }
   return {
     name: 'bind_delivery_probe',
-    description: '为候选的 Python 或 Node 脚本登记一条有完整文件判据的公开试用。重装后用真实底座调用并核对产物。' +
+    description: '仅适用于有完整文件判据且无需交互服务或任务环境的公开试用。为候选的 Python 或 Node 脚本登记独立检查。重装后用真实底座调用并核对产物。' +
       '同一版本同一入口再次登记会替换之前的安排。此操作不执行脚本，也不计为通过。',
     parameters: {
       type: 'object', additionalProperties: false, required: ['candidate', 'component', 'path', 'example'],
@@ -116,6 +116,8 @@ export function bindDeliveryProbeTool(run: Run, cases: readonly Comparison[], ct
       const skills = run.attempts?.[candidate - 1]?.skills
       const row = cases[example - 1]
       if (!skills || !row) return { ok: false, error: '请核对候选和公开试用编号。' }
+      if (row.kind === 'development' && !row.seal && !row.sealed && (row.check.fileTask?.service || row.check.fileTask?.environment))
+        return { ok: false, error: '此案例依赖交互服务或任务环境。单独测试脚本时无法使用这些能力，请选纯文件案例。完整任务的重装复测单独进行。' }
       const request = { candidate, component, entry: path, example, argv: [...argv] }
       const report = deliveryReport(run.harness ?? 'codex', run.harnessVersion, skills)
       const bound = script(request, skills, report, row, ctx)

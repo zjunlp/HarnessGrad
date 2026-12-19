@@ -104,6 +104,7 @@ export function saveExecutions(db: DatabaseSync, run: Run) {
     if (
       !ticket ||
       ticket.id !== before.id ||
+      (before.operationId !== undefined && ticket.operationId !== before.operationId) ||
       ticket.version !== before.version ||
       ticket.side !== before.side ||
       ticket.input !== before.input ||

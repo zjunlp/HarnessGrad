@@ -198,3 +198,24 @@ test('a trusted stop confirmation revokes an issued actor, but a late stop prese
     assert.equal(engine.close(id).cleanupPending, false)
   }
 })
+
+test('a stopped attempt keeps the external write fence across repeated recovery until a rejection is proven', async t => {
+  const { recoverSubmission } = await import('../src/sealed-submission.ts')
+  const { root, engine } = fixture(t)
+  for (const id of ['ack-lost', 'confirmed', 'rejected', 'never-sent']) {
+    engine.start(id, { manifest: cartManifest, attemptId: id, version: 'v1', initial: [] })
+    const session = engine.claim(id, { dispatch: true })
+    if (id !== 'never-sent') session.record('business-write-1', { component: 'portal' })
+    if (id === 'rejected') session.record('business-rejected-1', { component: 'portal' })
+    if (id === 'confirmed') session.record('response', { effect: 'confirmed' })
+    const receipt = session.seal('cancelled', null)
+    engine.collect(receipt)
+    engine.close(id)
+    const check = () => recoverSubmission(root, 'project', {
+      id, version: 'v1', at: 0, status: 'interrupted', task: 'task', side: 'original',
+      revision: 1, scope: 'development', environment: 'environment', input: 'input', components: '',
+    })
+    if (id === 'never-sent' || id === 'rejected') assert.equal(check(), undefined)
+    else for (let i = 0; i < 2; i++) assert.throws(check, /业务站点/)
+  }
+})

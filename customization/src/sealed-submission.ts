@@ -37,6 +37,14 @@ export function recoverSubmission(root: string, project: string, ticket: Executi
     // closes the instance before the scheduler dispatches its replacement.
     const saved = recoverWorkspace(root, project, ticket.id)
     if (!saved) {
+      // A stopped workspace does not roll back the remote service. Treat a
+      // missing acknowledgement just like a known write, not a safe retry.
+      const pending = new Set<string>()
+      for (const event of engine.events(ticket.id)) {
+        if (event.id.startsWith('business-write-')) pending.add(event.id.slice('business-write-'.length))
+        if (event.id.startsWith('business-rejected-')) pending.delete(event.id.slice('business-rejected-'.length))
+      }
+      if (pending.size) throw new EnvironmentPending('上次试用已向业务站点发起写入，可能已经生效。已阻止重发，请核对业务回执。')
       if (!ticket.receipt && (status.reason === 'cancelled' || status.reason === 'failed' || status.reason === 'budget')) return
       throw new EnvironmentIntegrityError()
     }

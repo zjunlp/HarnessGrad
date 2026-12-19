@@ -1,3 +1,4 @@
+import { researchSecret } from '../research-privacy.ts'
 import { observe, type Progress } from '../activity.ts'
 import { once } from 'node:events'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
@@ -77,6 +78,10 @@ async function transport(active: Active[], session: ExecutionSession, history: O
         // Never infer a business effect from an HTTP status, successful tool
         // invocation, or a facts object echoed from the request.
         const observed = publicOperationFacts(supplied ?? item.live.facts?.(tool, result), item.live.tools)
+        if (observed && item.type === 'web' && result && typeof result === 'object' && 'controls' in result) {
+          const target = input && typeof input === 'object' && 'id' in input ? input.id : undefined
+          Object.assign(observed, publicOperationFacts({ controls: result.controls, target }))
+        }
         const facts = !ok && !observed?.reason ? { ...observed, reason: 'tool_error' } : observed
         // The top-level facts field is reserved. Drop unverified values from
         // the actor's view as well as the journal, preserving other fields.
@@ -144,10 +149,16 @@ export async function withComponents(
   try {
     session.record('component-open', { id: plan.id, digest: plan.digest,
       components: plan.components.map(({ id, type }) => ({ id, type })) })
+    let writes = 0
     for (const { id, type, open } of plan.components) {
       attempt.signal?.throwIfAborted()
       const { root, projectId, attemptId, operationId, signal, version } = attempt
-      const live = await open({ root, projectId, attemptId, operationId, signal, version, id, mounts: structuredClone(mounts) })
+      const beforeWrite = () => {
+        const n = ++writes
+        session.record('business-write-' + n, { component: id })
+        return () => { session.record('business-rejected-' + n, { component: id }) }
+      }
+      const live = await open({ root, projectId, attemptId, operationId, signal, version, id, beforeWrite, mounts: structuredClone(mounts) })
       active.push({ id, type, live, calls: [] })
       const { instructions, tools } = live
       if (tools && (typeof live.invoke !== 'function' ||
@@ -182,7 +193,10 @@ export async function withComponents(
       const result = await live.finish({ ...body, durationMs }, history)
       if (!result || !['pass', 'fail', 'uncertain'].includes(result.status) || typeof result.reason !== 'string')
         throw new EnvironmentIntegrityError()
-      report.components.unshift({ ...result, id, type, calls })
+      const { instructions, tools } = components.find(component => component.id === id)!
+      const builtin = ['repository', 'runtime', 'simulation', 'web'].includes(type)
+      const guide = builtin && !researchSecret({ instructions, tools }) ? { instructions, tools } : undefined
+      report.components.unshift({ ...result, id, type, calls, offered: Object.keys(tools ?? {}), guide })
     }
     session.record('component-result', hash(report))
     return { ...body, environment: report }
@@ -219,5 +233,19 @@ export function checkComponentHistory(events: EnvironmentEvent[], report: TaskRe
       throw new EnvironmentIntegrityError()
   }
   for (const remaining of calls.values()) if (!remaining.next().done) throw new EnvironmentIntegrityError()
-  return events.filter(e => !e.id.startsWith('component-'))
+  const pending = new Map<number, string>()
+  let count = 0
+  return events.filter(event => {
+    if (event.id.startsWith('component-')) return false
+    const match = /^business-(write|rejected)-([1-9][0-9]*)$/.exec(event.id)
+    if (!match) return true
+    const component = (event.data as { component?: string })?.component
+    const id = Number(match[2])
+    if (!component || !calls.has(component)) throw new EnvironmentIntegrityError()
+    if (match[1] === 'write') {
+      if (id !== ++count) throw new EnvironmentIntegrityError()
+      pending.set(id, component)
+    } else if (pending.get(id) !== component || !pending.delete(id)) throw new EnvironmentIntegrityError()
+    return false
+  })
 }

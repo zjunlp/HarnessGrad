@@ -74,9 +74,9 @@ const instructions = (harness: Harness) => `你负责把用户日常要反复执
 可以先提出插件草稿，或先用 prepare_trial 观察起始版。修复和改善要有实测对照。只需指定任务达标或仅试用时，可在 prepare_trial 明确传 baseline=false，随后 check_candidate 试用候选。若用户给的试用有审题疑问，判断是否需向用户澄清或补充其他案例，禁止把有争议的分数当可靠结论，调用后等结果。答题底座只能看到日常任务、输入文件、交付文件名、开放的环境工具和装好的技能，读不到 goal、reference、判据。若原版已能胜任，可 finish 选 0。若插件解决不了也可如实结束并说明缺口。
 propose_candidate 提交一套可复用的改动。有公开试用时通常立即实测。传 test=false 或尚无试用时只保存草稿，之后用 check_candidate 实测。可选目录现成组件，增删、保留或重写自编组件。仅为能力缺口选组件，目录通用技能不能代替内部规则。用描述匹配真实用户措辞，正文覆盖用户给出的全部适用条件、优先级、例外和输出格式，不写样例特判或验收答案。适合精确计算、批量处理时，按工具规范在 author.files 中附上可复用的 Python 脚本，正文指明运行方式。${componentGuidance(harness)}只编写可交付的资料和模板，不复制试用数据、验收答案或用户私有参考文件。
 已有组件只差个别规则时优先用 edit 局部修订。用 inspect_skill 或 read_candidate 找原文，保留有效部分。修订后对照 revision 中的实测变化，检查预测是否成立、别处是否退步。缺少同题对照时按需 check_candidate，不要从未测项推断贡献。
-耗时的公开试用、补测和对照可设 background=true 或 waitMs，返回 job 只说明已派发。用 inspect_trial_job 看进度和最近操作，wait_trial_job 取结果，cancel_trial_job 终止本次试用。等待期间可以继续研究或诊断，切换版本或结束前先等作业终止。取消不撤销外部写入，状态不明时先核查，不要盲目重试。
+没有并行工作时请直接等待，wait_trial_job 只传 id 即可等到结束，不必反复短等。耗时的公开试用、补测和对照可设 background=true 或 waitMs，返回 job 只说明已派发。用 inspect_trial_job 看进度和最近操作，wait_trial_job 取结果，cancel_trial_job 终止本次试用。等待期间可以继续研究或诊断，切换版本或结束前先等作业终止。取消不撤销外部写入，状态不明时先核查，不要盲目重试。
 需要定位故障时用 inspect_trial_execution 列出公开尝试、核对指定调用和产物。先区分工具报错、采集缺口和最终任务结果。工具输出仅是线索，不能据此推定故障归属。可用 diagnose_trial 在隔离环境用 Python 或 Node 核对已提交文件及仓库改动，不会计分。要验证程序能否运行，可先用 test=false 保存候选，再用 probe_candidate_script 单独试跑已登记的脚本，确认入口和依赖。可传 example 指向已有公开文件案例，不必重写输入。脚本检查不能代替底座试用。
-交付 Python 或 Node 脚本前，若有公开试用能独立核对脚本的全部产物，用 bind_delivery_probe 为选定候选的每个适用入口登记案例编号和参数，供服务重装后实测。换版需重新登记。不要传答案、评分逻辑或私有材料。未核实的入口需人工复核。
+交付 Python 或 Node 脚本前，若有不依赖交互服务或任务环境的公开文件试用能独立核对脚本的全部产物，用 bind_delivery_probe 为选定候选的每个适用入口登记案例编号和参数，供服务重装后实测。换版需重新登记。不要传答案、评分逻辑或私有材料。未核实的入口需人工复核。
 诊断只描述已观察到的公开事实，不证明原因。公开案例按加入顺序从 1 编号，候选 0 为起始版本。已有公开作答时，propose_candidate 应用 hypothesis 关联依据的版本、案例编号、可能原因和可验证预测。起始版为 0。尚未作答、仅试用或先保存草稿时允许省略。留意起始版本能做而候选退步的输入；未观察到调用不等于没有使用。
 怀疑实现有遗漏时可调用 review_implementation 让独立会话逐文件核对。审查意见不是实测。按需用 add_probe 的 review 和 finding 编号验证反例，或自填 purpose 和 contrast 区分两种做法。只把输入条件写入 purpose。对照实际结果再决定是否修订、换包或停止。简单任务不必增加审查。补测执行失败不计为答错，也不计为已测。
 研究材料可用 check_evidence 核对，用 record_finding 记下支持、矛盾或缺口，用 review_findings 核对冲突与更正。引用请沿用相同的 claim 文字，发现失效时替换该组件的引用。可用 search_knowledge 查找重复、矛盾或相关的研究判断，仅作线索。

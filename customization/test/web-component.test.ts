@@ -419,7 +419,9 @@ test('managed recovery replaces only the login session after a rejected form and
 for (const failure of ['disconnect', '503', '202']) {
   test('a write followed by ' + failure + ' requires a read-only status query before further writes', installed, async t => {
     let lookups = 0
+    const writes: string[] = []
     const { origin, hits } = await site(t, (req, res) => {
+      if (req.url === '/send') writes.push('sent')
       if (req.url === '/send') return failure === 'disconnect' ? req.socket.destroy() : res.writeHead(Number(failure)).end('稍后查看')
       if (req.url === '/status') return res.end('<p id="receipt">已提交</p>' +
         (++lookups === 1 ? '<script>const r=new XMLHttpRequest();r.open("POST","/repeat",false);r.send()</script>' : ''))
@@ -429,10 +431,14 @@ for (const failure of ['disconnect', '503', '202']) {
       origin, start: '/', allow: [{ method: 'GET', path: '/' }, { method: 'GET', path: '/status' },
         { method: 'POST', path: '/send' }, { method: 'POST', path: '/repeat' }],
       receipt: { path: '/status', confirmed: '#receipt' },
-    }).open(context(t))
+    }).open({ ...context(t), beforeWrite() {
+      writes.push('recorded')
+      return () => { writes.push('rejected') }
+    } })
     t.after(() => web.close())
     const first = await run(web, 'observe')
     const write = await run(web, 'click', { id: id(first, 'button') })
+    assert.deepEqual(writes, ['recorded', 'sent'])
     const effect = web.facts!('click', write)
     assert.equal(effect?.effect, 'unknown')
     assert.equal(effect?.httpStatus, failure === 'disconnect' ? undefined : Number(failure))

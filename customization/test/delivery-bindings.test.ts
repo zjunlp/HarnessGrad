@@ -284,3 +284,12 @@ test('automatic delivery uses a real offline CLI and blocks a wrong artifact eve
       assert.equal(!!bytes, correct)
     }
   })
+
+test('interactive trials explain why a standalone script probe cannot replay them', async t => {
+  const { row, tool } = await fixture(t)
+  row.check.fileTask!.service = { routes: [{ method: 'GET', path: '/info', response: 'public' }] }
+  assert.match((await tool.execute(args) as { error: string }).error, /纯文件案例/)
+  delete row.check.fileTask!.service
+  row.check.fileTask!.environment = 'external'
+  assert.match((await tool.execute(args) as { error: string }).error, /完整任务的重装复测/)
+})

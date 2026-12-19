@@ -37,7 +37,7 @@ export function trialParameters(name: string, schema: AgentTool['parameters']) {
   }
 }
 
-type Live = { job: TrialJob; cancel: AbortController; settled: Promise<void> }
+type Live = { watchers: Set<() => void>; job: TrialJob; cancel: AbortController; settled: Promise<void> }
 
 function snapshot(run: Run, job: TrialJob) {
   const now = Date.now()
@@ -51,7 +51,7 @@ function snapshot(run: Run, job: TrialJob) {
       (trace.work === 'answer' && (spans.has(trace.operationId ?? '') || spans.has(trace.parentId ?? '')))))
   const step = run.steps?.find(s => s.id === job.stepId)
   return {
-    ...job, executions: attempts.map(item => item.id),
+    ...job, cursor: job.cursor ?? 0, executions: attempts.map(item => item.id),
     elapsedMs: Math.max(0, (job.endedAt ?? now) - job.startedAt),
     progress: {
       candidate: step?.candidate,
@@ -66,7 +66,7 @@ function snapshot(run: Run, job: TrialJob) {
       }),
     },
     ...(job.status === 'running'
-      ? { next: '可继续查资料或诊断已提交的文件。用 wait_trial_job 取回结果，或 cancel_trial_job 终止本次作业。' }
+      ? { next: '有其他工作可先处理。否则用 wait_trial_job 只传 id 等到结束。需观察新操作时另传 after=cursor，避免定时轮询。' }
       : { next: '用 inspect_trial_execution 按执行编号核对已提交的答卷和操作。中断的外部写入可能已经生效，重试前请核实。' }),
   }
 }
@@ -81,22 +81,29 @@ export function trialJobs(run: Run, parent: AbortSignal, publish: (text: string)
   const signal = AbortSignal.any([parent, failure.signal])
   const jobs = () => run.trialJobs ?? []
 
-  async function report(job: TrialJob, ms?: number) {
+  async function report(job: TrialJob, ms?: number, after?: number) {
     const pending = active
-    if (pending?.job === job && ms !== 0) {
-      if (ms === undefined) await pending.settled
+    if (pending?.job === job && ms !== 0 && (after === undefined || after === (job.cursor ?? 0))) {
+      if (ms === undefined && after === undefined) await pending.settled
       else {
         let timer: NodeJS.Timeout | undefined
-        try {
-          await Promise.race([pending.settled, new Promise(resolve => { timer = setTimeout(resolve, ms) })])
-        } finally {
+        const { promise, resolve } = Promise.withResolvers<void>()
+        pending.watchers.add(resolve)
+        if (ms !== undefined) timer = setTimeout(resolve, ms)
+        try { await promise } finally {
           clearTimeout(timer)
+          pending.watchers.delete(resolve)
         }
       }
     }
     signal.throwIfAborted()
     const result = responses.get(job.id)
-    return { job: snapshot(run, job), ...(result !== undefined && { result: JSON.parse(result) }) }
+    const state = snapshot(run, job)
+    if (result !== undefined) return { job: state, result: JSON.parse(result) }
+    if (job.status === 'running') return { job: state }
+    const ids = new Set(state.executions)
+    return { job: state, recovered: true, receipts: publicTrialExecutions(run).filter(e => ids.has(e.id))
+      .map(({ id, status, side, task }) => ({ execution: id, status, side, task })) }
   }
 
   const tools: AgentTool[] = [
@@ -112,12 +119,15 @@ export function trialJobs(run: Run, parent: AbortSignal, publish: (text: string)
     },
     {
       name: 'wait_trial_job',
-      description: '等待公开试用并取回结果。可用 waitMs 控制等待。重启后用执行编号查阅已保存的结果。',
-      parameters: { type: 'object', additionalProperties: false, properties: { id, waitMs }, required: ['id'] },
+      description: '只传 id 等到结束。需要在环境操作或评分完成时提前唤醒，传 after=上次 job.cursor。仅在有明确时间预算时传 waitMs。重启后用执行编号查阅已保存的结果。',
+      parameters: { type: 'object', additionalProperties: false, properties: { id, waitMs, after: { type: 'integer', minimum: 0 } }, required: ['id'] },
       async execute(args) {
         const job = jobs().find(item => item.id === args.id)
         if (!job || !validWait(args.waitMs)) return { error: '请从 inspect_trial_job 选择作业，等待毫秒数须为有效非负整数。' }
-        return report(job, args.waitMs as number | undefined)
+        const after = args.after
+        if (after !== undefined && (typeof after !== 'number' || !Number.isSafeInteger(after) || after < 0 || after > (job.cursor ?? 0)))
+          return { error: '请使用该作业返回的 cursor。' }
+        return report(job, args.waitMs as number | undefined, after)
       },
     },
     {
@@ -154,9 +164,11 @@ export function trialJobs(run: Run, parent: AbortSignal, publish: (text: string)
       ;(run.trialJobs ??= []).push(job)
       const cancel = new AbortController()
       const stop = AbortSignal.any([signal, cancel.signal])
+      const watchers = new Set<() => void>()
+      const notify = () => { for (const wake of watchers) wake() }
       const settle = async () => {
         try {
-          const value = await withTrial(job, stop, execute)
+          const value = await withTrial(job, stop, execute, notify)
           if (step.outcome === 'done' || step.outcome === 'error') {
             job.status = step.outcome === 'done' ? 'completed' : 'failed'
             responses.set(job.id, modelJSON(value ?? null))
@@ -170,12 +182,13 @@ export function trialJobs(run: Run, parent: AbortSignal, publish: (text: string)
           job.endedAt = step.endedAt ?? Date.now()
           job.summary = step.result
           active = undefined
+          notify()
           if (!parent.aborted) publish('公开试用作业' + ({
             completed: '已完成', failed: '未完成', interrupted: '已中断', cancelled: '已终止', running: '进行中',
           }[job.status]))
         }
       }
-      active = { job, cancel, settled: Promise.resolve().then(settle).catch(e => failure.abort(e)) }
+      active = { watchers, job, cancel, settled: Promise.resolve().then(settle).catch(e => failure.abort(e)) }
       return report(job, (input.waitMs as number | undefined) ?? 0)
     },
     async close() {

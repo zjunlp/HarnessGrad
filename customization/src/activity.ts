@@ -26,7 +26,7 @@ export function observe<T>(
   rejected?: (value: T) => boolean,
 ): Promise<T> {
   const parentId = currentActivity()?.operationId
-  const span = { tool: fields.tool, ...fields, operationId: randomUUID(), ...(parentId && { parentId }) }
+  const span = { tool: fields.tool, ...fields, operationId: fields.operationId ?? randomUUID(), ...(parentId && { parentId }) }
   return withActivity(span, async () => {
     const start = Date.now()
     notify(label, { ...span, state: 'started' })

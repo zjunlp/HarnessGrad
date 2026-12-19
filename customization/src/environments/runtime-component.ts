@@ -247,7 +247,11 @@ export const runtimeProvider: TaskProvider = options => {
               '。参数为 {"args":["参数"],"stdin":"可选输入"}，仅传入口之后的参数。把 JSON 参数放在单引号内，命令末尾追加 ' +
               '--bytes > /tmp/' + id + '.out && cat /tmp/' + id + '.out > /work/' + produce +
               '。失败时查看标准错误中的提示。只在终端直接运行工具无法提供调用凭据。' },
-            facts: (): OperationFacts => ({ effect: 'none' }),
+            facts: (_tool: string, result: unknown): OperationFacts => ({
+              effect: 'none',
+              ...(result && typeof result === 'object' && 'dataBase64' in result && typeof result.dataBase64 === 'string'
+                ? { outputBytes: Buffer.byteLength(result.dataBase64, 'base64') } : {}),
+            }),
             async invoke(_tool: string, value: unknown) {
               const input = argumentsFor(value)
               try {

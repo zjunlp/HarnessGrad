@@ -5,9 +5,15 @@ import { publicOperationFacts } from './environments/component.ts'
 
 // A cancellation belongs to a single public experiment, never to an
 // independently running reviewer, research job or the parent Pi session.
-const context = new AsyncLocalStorage<{ job: TrialJob; signal: AbortSignal }>()
-export function withTrial<T>(job: TrialJob, signal: AbortSignal, execute: () => T) {
-  return context.run({ job, signal }, execute)
+const context = new AsyncLocalStorage<{ job: TrialJob; signal: AbortSignal; notify: () => void }>()
+export function withTrial<T>(job: TrialJob, signal: AbortSignal, execute: () => T, notify: () => void) {
+  return context.run({ job, signal, notify }, execute)
+}
+export function trialProgress() {
+  const state = context.getStore()
+  if (!state || state.job.status !== 'running') return
+  state.job.cursor = (state.job.cursor ?? 0) + 1
+  state.notify()
 }
 export function outsideTrial<T>(execute: () => T) {
   return context.exit(execute)

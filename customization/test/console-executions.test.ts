@@ -59,7 +59,13 @@ test('Console and the execution inspector expose the same receipt-bound facts an
   const { manifest, missing, taskEnvironment } = await inspector.execute({ execution: entry.id }) as Record<string, unknown>
   const snapshot = consoleSnapshot(run, runtime)
   const evidence = snapshot.executionHistory![0].trialEvidence
-  assert.deepEqual(evidence, { manifest, missing, taskEnvironment })
+  const context = await inspector.execute({ execution: entry.id, view: 'context' }) as Record<string, unknown>
+  const { task, inputs, outputs, components, localResponses, scope } = context
+  assert.match(String(task), /^Save/)
+  assert.deepEqual(outputs, ['result.txt', 'missing.csv'])
+  assert.deepEqual(evidence, {
+    manifest, missing, taskEnvironment, context: { task, inputs, outputs, components, localResponses, scope },
+  })
   assert.deepEqual(evidence?.manifest.map(item => item.path), ['artifacts/result.txt', 'repo/app.js'])
   assert.deepEqual(evidence?.missing, ['missing.csv'])
   assert.doesNotMatch(JSON.stringify(evidence), /base64|digest|changes|details|private-/)

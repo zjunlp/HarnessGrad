@@ -78,6 +78,9 @@ export interface TaskCapabilities {
   limits: string[]
 }
 export interface OperationFacts {
+  target?: number
+  controls?: { id: number; enabled: boolean; writable: boolean; checked?: boolean }[]
+  outputBytes?: number
   httpStatus?: number
   path?: string
   effect?: 'confirmed' | 'rejected' | 'unknown' | 'none' | 'blocked'
@@ -85,6 +88,8 @@ export interface OperationFacts {
   recovery?: string[]
 }
 export interface TaskComponentReport {
+  offered?: string[]
+  guide?: { instructions?: string; tools?: Record<string, string> }
   id: string
   type: string
   status: 'pass' | 'fail' | 'uncertain'
@@ -473,6 +478,7 @@ export interface Inputs {
 export type StartRequest = Inputs & { operationId?: string }
 // Public development only. Results stay on the original task and receipt.
 export interface TrialJob {
+  cursor?: number
   id: string
   stepId: string
   tool: string

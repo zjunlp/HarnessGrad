@@ -1,4 +1,5 @@
-import { attachTrialExecution, trialSignal } from './trial-control.ts'
+import { randomUUID } from 'node:crypto'
+import { attachTrialExecution, trialProgress, trialSignal } from './trial-control.ts'
 import type { PlannerMetrics } from '../contract.ts'
 import { EnvironmentPending, EnvironmentIntegrityError, runTask } from './environments/index.ts'
 import { hasFileReference } from './file-contract.ts'
@@ -149,6 +150,7 @@ export async function runExperiment(
       },
     })
     try {
+      if (trace?.operation || (trace?.state === 'completed' && trace.work === 'grading')) trialProgress()
       records.put(run, zip)
     } catch (error) {
       run.activities.pop()
@@ -311,7 +313,7 @@ export async function runExperiment(
     delete c.error
     if (!answerWith) throw new Error('答题底座尚未安装')
     const sameSlot = saved && saved.side === side && saved.version === ticket.version &&
-      saved.scope === ticket.scope && saved.status === 'interrupted'
+      saved.scope === ticket.scope && (saved.status === 'interrupted' || (saved.status === 'failed' && !!saved.taskEnvironment))
     // Consult the journal before allocating a replacement. An unknown dispatch
     // must remain discoverable even if the operator resumes more than once.
     const recovered = sameSlot ? recoverSubmission(root, projectId, saved) : undefined
@@ -342,13 +344,15 @@ export async function runExperiment(
       log(side, '公开任务、答题环境与组件一致，沿用原答卷，按本版要求核对。')
       return c[side]!
     }
+    // The first notification persists the running ticket. Bind its span before
+    // that commit, so clients reopening the run can see operations immediately.
+    ticket.operationId = randomUUID()
     return observe(
       progress(side),
-      { work: 'answer', ...target(c) },
+      { work: 'answer', ...target(c), operationId: ticket.operationId },
       c.kind === 'validation' ? '执行独立验收用例' : '执行用例',
       async () => {
         const span = currentActivity()!
-        ticket.operationId = span.operationId
         let answer
         try {
           signal.throwIfAborted()

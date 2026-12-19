@@ -59,6 +59,10 @@ Opening the service preserves completed runs and questions. A clean shutdown pau
 
 Use `GET /api/customization/runs/{id}` to inspect the saved result. Use `POST /api/customization/runs/{id}/resume` to continue a paused or recoverable failed run. The service checks the configured model names, harness version and saved dependencies. New runs also record a fingerprint of the model endpoints and customization protocol. Restore those settings and both [thinking levels](README.md#thinking-levels) before resuming or comparing components. Runs without a record of both levels can be inspected and their components reused in a new run. They cannot be resumed or used for controlled component comparisons. API keys can be rotated separately. Only one request can claim the paused or failed snapshot. A competing request receives HTTP 409.
 
+A public background job keeps its execution IDs and progress cursor across restarts. After a restart, `wait_trial_job` returns the job and public receipt summaries. Use `inspect_trial_execution` for the verified result. A live job can also expose operations before it submits its answer.
+
+The managed web component records a write intent before forwarding a permitted business write to a site. It stores the component ID without the form payload. If the answer was sealed, recovery can use it. If an attempt stops without a saved answer, a write without a recorded rejection blocks automatic redispatch of that attempt, even after another restart. The browser treats HTTP 4xx responses other than 408 as rejections. Check the business system before deciding whether to run again. Separate trials and installation checks can each write to the site. Use an isolated test account and a resettable service for these operations.
+
 **Resuming can incur charges.** Saved answers and judgments are reused. If a planner call was interrupted before its result was saved, an explicit resume can send that call again. A local request UUID cannot determine whether an external provider billed an interrupted call.
 
 ## Resuming independent acceptance

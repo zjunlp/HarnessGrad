@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { Answer, Attempt, Comparison, Run } from '../contract.ts'
+import type { AgentStep, Answer, Attempt, Comparison, Run } from '../contract.ts'
 import { inspectTrialExecution } from '../src/diagnosis.ts'
 import { sha256 } from '../src/environments/store.ts'
 import { digest, taskInput } from '../src/execution.ts'
@@ -8,6 +8,7 @@ import { withPlannerResults } from '../src/planner-tools.ts'
 import type { Execution } from '../src/project-contract.ts'
 import { dispatchTool } from '../src/session-tools.ts'
 import { publicTaskReport, publicTrialAnswer, taskOperations } from '../src/task-environment-context.ts'
+import { attachTrialExecution, trialProgress } from '../src/trial-control.ts'
 import { trialJobs } from '../src/trial-jobs.ts'
 import { publicTrialSubmission, trialFiles } from '../src/trial-files.ts'
 
@@ -266,4 +267,71 @@ test('job progress and retries cannot refer to a private answer or an ambiguous 
   assert.equal(detail.operationSource, 'unavailable')
   const list = await inspectTrialExecution(run, [], []).execute({})
   assert.doesNotMatch(JSON.stringify(list), /private-/)
+})
+
+test('task context binds actual tools and returned control state without page content or reference data', async () => {
+  const { view, candidate, item } = fixture()
+  const site = candidate.environment!.components[0]
+  site.offered = ['observe', 'fill']
+  site.guide = { tools: { observe: 'read controls', unexpected: 'private-hidden' } }
+  Object.assign(site.calls[0].facts!, { target: 8, controls: [
+    { id: 14, enabled: true, writable: false, value: 'private-form', label: 'private-page' },
+  ] })
+  item.answerDigest = digest(candidate)
+  const result = await view({ view: 'context' })
+  assert.deepEqual(result.components[0].tools, ['observe', 'fill'])
+  assert.deepEqual(result.components[0].hints, { observe: 'read controls' })
+  assert.deepEqual(result.operations[1].facts.controls, [{ id: 14, enabled: true, writable: false }])
+  assert.equal(result.operations[1].facts.target, 8)
+  assert.deepEqual(result.inputs, ['info.txt'])
+})
+
+test('explicit diagnostic replay preserves binary inputs, checks protected values and binds a historical input digest', () => {
+  const { run, base, row, attempt, item } = fixture()
+  const task = base.check.fileTask!
+  task.inputs = { 'image.png': binary.toString('base64') }
+  task.encodings!['image.png'] = 'base64'
+  row.check = structuredClone(base.check)
+  item.input = taskInput(base.check)
+  const read = () => trialFiles(run, [base], [attempt], execution, true)
+  assert.deepEqual(read()['inputs/image.png'], binary)
+  task.inputs['image.png'] = Buffer.from('{"api_key":"example"}').toString('base64')
+  row.check = structuredClone(base.check)
+  assert.throws(read, /摘要/)
+  item.input = taskInput(base.check)
+  assert.throws(read, /受保护/)
+})
+
+test('a progress cursor wakes on new operations and completed jobs recover public receipts without rerunning', async () => {
+  const { run, item } = fixture()
+  const signal = new AbortController().signal
+  const jobs = trialJobs(run, signal, () => {})
+  const step: AgentStep = { id: 'step', tool: 'prepare_trial', startedAt: 1, summary: 'trial' }
+  const progress = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<void>()
+  await jobs.start(step, { background: true }, async () => {
+    attachTrialExecution(item)
+    await progress.promise
+    trialProgress()
+    await finish.promise
+    step.outcome = 'done'
+    return { planned: true }
+  })
+  const id = run.trialJobs![0].id
+  const wait = jobs.tools.find(t => t.name === 'wait_trial_job')!
+  const change = wait.execute({ id, after: 0 })
+  progress.resolve()
+  assert.match(JSON.stringify(await change), /"cursor":1/)
+  assert.equal(run.trialJobs![0].status, 'running')
+  assert.match(JSON.stringify(await wait.execute({ id, after: 0 })), /"cursor":1/)
+  assert.match(JSON.stringify(await wait.execute({ id, after: 2 })), /error/)
+  finish.resolve()
+  assert.match(JSON.stringify(await wait.execute({ id })), /planned/)
+  await jobs.close()
+  const resumed = trialJobs(structuredClone(run), signal, () => {})
+  const read = await resumed.tools.find(t => t.name === 'wait_trial_job')!.execute({ id })
+  assert.deepEqual((read as { receipts: unknown }).receipts, [
+    { execution: item.id, status: 'completed', side: 'candidate', task: item.task },
+  ])
+  await resumed.close()
 })

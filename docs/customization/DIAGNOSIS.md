@@ -94,6 +94,7 @@ By default, `prepare_trial`, `propose_candidate`, `check_candidate`, `add_probe`
 | `inspect_trial_job({})` | Find a job, including after a restart. |
 | `inspect_trial_job({id})` | Check elapsed time, the latest reported activity and available execution IDs. Use the latest operation to investigate delays or side effects. |
 | `wait_trial_job({id, waitMs})` | Wait for completion or return a running snapshot. Omit the interval to wait until the job settles. The originating session can retrieve the original result here. |
+| `wait_trial_job({id, after})` | Pass the last `job.cursor` to wake on the next recorded environment operation, completed grade or final result. An older cursor returns the current snapshot immediately. Use just `id` when only completion matters. |
 | `cancel_trial_job({id})` | Stop this experiment, wait for cleanup and keep completed measurements. Check external state before considering a retry. |
 
 A job can include several harness attempts. A completed job can still contain a failing answer. While one operation is updating public trials or candidates, the agent can continue research and inspect earlier submissions. A conflicting operation returns the active job ID. The service never queues a duplicate trial implicitly.
@@ -109,6 +110,7 @@ Each real harness attempt has its own execution ID. A completed public diagnosis
 | `{}` | Public attempts in dispatch order, including failures, retries and interruptions. |
 | `{"execution":"<id>"}` | Revision, environment and component fingerprints, dependency lock when available, read observations, tool calls, submitted and missing paths. |
 | `{"execution":"<id>","call":1}` | A single observed call. The number starts at 1 for each attempt. |
+| `{"execution":"<id>","view":"context"}` | Reconstruct the public task, paths, available tools, observed operations and eligible local service responses from a verified submission. |
 | `{"execution":"<id>","view":"operations"}` | Task environment operations across components. Check `order` before comparing their sequence. |
 | `{"execution":"<id>","operation":2}` | A single operation by its recorded sequence number. Harness call numbers and environment operation numbers are separate. |
 | `{"execution":"<id>","view":"files"}` | Submission verification status, recorded paths, missing deliverables, and a manifest of public files with sizes and digests when available. |
@@ -140,6 +142,10 @@ Call `diagnose_trial` with a public execution ID, diagnostic code and an optiona
 ```
 
 Each invocation gets a fresh, offline Bubblewrap sandbox. Its read-only working directory contains the verified additions and changes under `repo/` and declared submitted files under `artifacts/`. It has no live site, credentials, complete checkout or hidden grading inputs. Python is the default. The `node` runtime supports restricted CommonJS for checking submitted JavaScript. Treat both file contents and printed results as untrusted.
+
+Set `includeContext: true` to mount the original public input files under `inputs/` and the context from the table above as `trial.json`. The service checks the public input and answer digests, revision, environment and execution ID before mounting either. A protected input can prevent the diagnostic from running. Omitting this option keeps the default file set.
+
+A local service can have several replies for the same path. The diagnostic follows only recorded calls through the original state transitions and checks the status and final state. The agent can compare the resulting responses with submitted files without issuing a request. Browser operations expose control numbers, enabled and writable states, selected targets and available request outcomes. They omit form values, raw pages and login data. Older receipts can lack tool descriptions or control states. A listed tool establishes availability only. The Console execution view uses this same public projection.
 
 The response carries `diagnosticOnly: true`. Success means the diagnostic ran. It leaves the official score, execution record and external state unchanged. To check a proposed fix under real task conditions, run a new public trial.
 

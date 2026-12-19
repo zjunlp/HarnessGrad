@@ -5,6 +5,8 @@ import { sameCheck } from './evidence-overlap.ts'
 import { digest, taskInput } from './execution.ts'
 import { deliveryPaths } from './file-contract.ts'
 import { isBase64 } from './file-evaluator.ts'
+import { trialContext } from './trial-context.ts'
+import { researchSecret } from './research-privacy.ts'
 import { submittedFileIssue } from './file-task.ts'
 import { sensitiveRepositoryFile } from './environments/repository-component.ts'
 import { repositoryPath, type RepositoryChange } from './environments/repository-tree.ts'
@@ -13,6 +15,7 @@ import { CheckIssue } from './trials.ts'
 
 export type { TrialFileEntry }
 export type PublicTrialSubmission = {
+  context: ReturnType<typeof trialContext>
   submitted: Answer
   artifacts: string[]
   missing: string[]
@@ -115,6 +118,7 @@ export function trialSnapshot(
   }
   const artifacts: string[] = []
   const missing: string[] = []
+  let context: ReturnType<typeof trialContext>
   try {
     // taskInput validates the public delivery paths and encodings.
     if (taskInput(row.check) !== item.input) return
@@ -145,13 +149,14 @@ export function trialSnapshot(
         else add({ ...entry, sha256: change.sha256 }, bytes!)
       }
     }
+    context = trialContext(row.check, submitted)
   } catch {
     // A malformed record cannot authorize even a partial diagnostic mount.
     return
   }
   const extra = Object.keys(submitted.artifacts ?? {}).length - artifacts.length
   const extraArtifactCount = extra ? extra + (submitted.extraArtifactCount ?? 0) : submitted.extraArtifactCount
-  return { summary: { submitted, artifacts, missing, manifest, extraArtifactCount }, files }
+  return { summary: { submitted, artifacts, missing, manifest, extraArtifactCount, context }, files, inputs: task?.inputs, encodings: task?.encodings }
 }
 
 export function publicTrialSubmission(
@@ -163,10 +168,20 @@ export function publicTrialSubmission(
 }
 
 export function trialFiles(
-  run: Run, publicCases: Comparison[], attempts: Attempt[], execution: string,
+  run: Run, publicCases: Comparison[], attempts: Attempt[], execution: string, includeContext = false,
 ): Record<string, Buffer> {
   const item = run.executionHistory?.find(e => e.id === execution)
   const snapshot = item && trialSnapshot(run, item, publicCases, attempts)
   if (!snapshot) throw new CheckIssue('请选择本次公开试用中已有完整提交且摘要匹配的执行编号。')
+  if (includeContext) {
+    const context = snapshot.summary.context
+    if (researchSecret(context)) throw new CheckIssue('本次快照含受保护的字段。')
+    for (const [path, content] of Object.entries(snapshot.inputs ?? {})) {
+      const bytes = Buffer.from(content, snapshot.encodings?.[path])
+      if (researchSecret(snapshot.encodings?.[path] === 'base64' ? bytes.toString('utf8').replaceAll('\0', '') : content)) throw new CheckIssue('输入文件含受保护字段。')
+      snapshot.files['inputs/' + path] = bytes
+    }
+    snapshot.files['trial.json'] = Buffer.from(JSON.stringify(context))
+  }
   return snapshot.files
 }
