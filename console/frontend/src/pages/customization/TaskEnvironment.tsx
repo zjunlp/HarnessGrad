@@ -169,6 +169,14 @@ function Operation({ call }: { call: Call }) {
       <summary className="cursor-pointer">{status}</summary>
       <code className="break-all text-muted">{call.digest}</code>
     </details> : status}
+    {facts?.target !== undefined && <span>{t('Target control', '操作控件')} #{facts.target}</span>}
+    {facts?.outputBytes !== undefined && <p>{t('Output', '返回内容')} {facts.outputBytes} B</p>}
+    {facts?.controls && <details>
+      <summary>{t('Controls returned', '返回的控件')} {facts.controls.length}</summary>
+      {facts.controls.map(item => <p key={item.id}>#{item.id} {item.enabled ? t('Enabled', '可用') : t('Disabled', '禁用')}
+        {item.writable && t(' / Editable', ' / 可输入')}
+        {item.checked !== undefined && (item.checked ? t(' / Checked', ' / 已选') : t(' / Unchecked', ' / 未选'))}</p>)}
+    </details>}
     {facts?.reason && <OperationReason reason={facts.reason} />}
     {!!facts?.recovery?.length && <p className="mt-0.5 text-ink">
       {t('Recovery options', '恢复方式')} <code>{facts.recovery.join(t(', ', '、'))}</code>

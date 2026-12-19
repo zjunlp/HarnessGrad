@@ -4,6 +4,8 @@ import type { ProcessItem } from './processView';
 type Translate = (en: string, zh: string) => string;
 export function activityLabels(t: Translate, run: Run) {
   const labels: Record<string, string> = {
+    list_candidates: t('Compare saved revisions', '核对候选版本'),
+    record_experiment: t('Record an experiment finding', '记录实验结论'),
     list_plugins: t('List plugin releases', '查看插件版本'),
     search_plugins: t('Search public plugins', '搜索公开插件'),
     inspect_plugin: t('Inspect a public plugin', '检查公开插件'),

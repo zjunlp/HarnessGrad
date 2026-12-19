@@ -161,3 +161,29 @@ test('a submission reason belongs to the matching completed revision request onl
   assert.match(html, /Matches both trials/);
   assert.doesNotMatch(html, /Other revision|Rejected request/);
 });
+
+test('version comparison shows branch sources, refutations and measured operations without assuming missing trials passed', () => {
+  const left = structuredClone(first), right = structuredClone(second);
+  right.candidate!.service = { calls: [{ method: 'POST', path: '/draft', status: 422 }] };
+  const html = render({ attempts: [attempt(left), { ...attempt(right, extra),
+    lineage: { base: 1, components: [{ name: 'formatter', digest: 'abc', sourceDigest: 'abc', from: 1 }], removed: [] },
+    lessons: [{ conclusion: 'refuted', conditions: 'Domestic orders', lesson: 'Routing still fails', at: 1,
+      revision: 1, evidence: [{ example: 1, control: 1, outcome: 'loss' }] }],
+  }] });
+  assert.match(html, /formatter/);
+  assert.match(html, /Domestic orders/);
+  assert.match(html, /POST \/draft \/ 422/);
+  assert.match(html, /Insufficient evidence|证据不足/);
+  assert.doesNotMatch(html, /hidden answer/);
+});
+
+test('the revision comparison uses the validated grading version and withholds claims for mismatched scores', () => {
+  const row = trial('Deliver a report', 'fixed', true);
+  row.grading = { status: 'validated', version: 'r1', methods: [], checks: [] };
+  row.originalVerdict!.version = 'r1';
+  row.candidateVerdict!.version = 'r1';
+  const compare = () => render({ selectedAttempt: 1, attempts: [attempt(row)], comparisons: [row] });
+  assert.match(compare(), /Fixed 1/);
+  row.candidateVerdict!.version = 'r2';
+  assert.match(compare(), /Insufficient evidence 1/);
+});

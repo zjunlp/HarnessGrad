@@ -7,7 +7,7 @@ import { Pair } from './CustomizationCases';
 import { selectedRevision } from './CustomizationSkills';
 import { runHref } from './service';
 import {
-  cellStatus, changedFiles, referenceRevision, versionGrid, versionPair, versionUsage,
+  behaviorDiff, evidenceOutcome, cellStatus, changedFiles, referenceRevision, versionGrid, versionPair, versionUsage,
   type CellStatus, type Trial, type Version,
 } from './versions';
 import './versions.css';
@@ -174,6 +174,22 @@ function RevisionNotes({ run, version, onOpen, onCase, trials }: Props & { versi
       </button>
     </div>
     <dl className="version-notes">
+      {attempt.lineage && <>
+        <dt>{t('Edited from', '修改起点')}</dt><dd>{name(run, attempt.lineage.base, t)}</dd>
+        <dt>{t('Component sources', '组件来源')}</dt>
+        <dd>{attempt.lineage.components.map(item => <p key={item.name}><code>{item.name}</code>{' '}
+          {item.from == null ? t('Added', '新增') : name(run, item.from, t) +
+            (item.digest === item.sourceDigest ? t(' (unchanged)', '（沿用）') : t(' (edited)', '（修改）'))}</p>)}
+          {attempt.lineage.removed.map(item => <p key={item}><code>{item}</code> {t('Removed', '已移除')}</p>)}</dd>
+      </>}
+      {!!attempt.lessons?.length && <><dt>{t('Agent assessment', 'Agent 实验判断')}</dt><dd>
+        {attempt.lessons.map((entry, i) => <div key={i} className="mb-1">
+          <strong>{{ supported: t('Supported', '支持预测'), refuted: t('Refuted', '反驳预测'),
+            inconclusive: t('Inconclusive', '证据不足') }[entry.conclusion]}</strong>{' '}
+          {t('Cases', '用例')} {entry.evidence.map(item => item.example).join(', ')}
+          <p>{entry.lesson}</p><p className="text-muted">{t('Applies when', '适用条件')} {entry.conditions}</p>
+        </div>)}
+      </dd></>}
       {hypothesis && <>
         <dt>{t('Based on', '改动依据')}</dt><dd className="flex flex-wrap gap-x-3 gap-y-1">
           {name(run, hypothesis.candidate, t)}
@@ -256,6 +272,31 @@ function Files({ run, from, to }: { run: Run; from: Version; to: Version }) {
   </section>;
 }
 
+function Behavior({ trials, from, to }: { trials: Trial[]; from: Version; to: Version }) {
+  const { t } = useI18n();
+  const labels = { gain: t('Fixed', '修复'), loss: t('Regressed', '退步'), bothFail: t('Still failing', '仍未通过'),
+    bothPass: t('Both passed', '均通过'), unresolved: t('Insufficient evidence', '证据不足'), conflict: t('Grade conflict', '评分冲突') };
+  const pairs = trials.map(({ row, number }, i) => ({
+    number, outcome: evidenceOutcome(row, from.results[i], to.results[i]),
+    actions: behaviorDiff(from.results[i], to.results[i]),
+  }));
+  return <details className="grid gap-1 text-xs">
+    <summary className="cursor-pointer text-accent-ink">{t('Observed differences', '实测差异')}{' '}
+      {Object.entries(labels).flatMap(([key, label]) => {
+        const count = pairs.filter(pair => pair.outcome === key).length;
+        return count ? [label + ' ' + count] : [];
+      }).join(' / ')}</summary>
+    <ul className="mt-2 grid gap-2">{pairs.map(({ number, outcome, actions }) => <li key={number}>
+      <strong>{t('Case ', '用例 ')}{number} {labels[outcome]}</strong>
+      {!actions ? <p>{t('Missing a comparable submission.', '缺少可对照的答卷。')}</p> : !actions.length
+        ? <p>{t('No difference in observed action counts.', '已记录的动作次数没有差异。')}</p>
+        : actions.map(item => <p key={item.key}><code>{item.key}</code> {item.before} → {item.after}</p>)}
+    </li>)}</ul>
+    <p className="text-muted">{t('Counts cover recorded actions only. They do not establish cause.',
+      '次数仅统计已记录的动作，无法单独证明改动是原因。')}</p>
+  </details>;
+}
+
 export function CustomizationVersions({ run, onOpen, onCase }: Props) {
   const { t } = useI18n();
   const [comparison, setComparison] = useState<{ left: number; right: number; number?: number }>();
@@ -297,6 +338,7 @@ export function CustomizationVersions({ run, onOpen, onCase }: Props) {
           {t('Public trials only. Gains and losses are relative to ' + name(run, from.revision, t) + '. Select a result to compare answers.',
             '仅比较公开试用。改善和退步均相对' + name(run, from.revision, t) + '。点击结果可对照回答。')}
         </p>
+        <Behavior trials={trials} from={from} to={to} />
         <Matrix {...props} trials={trials} versions={versions} from={from} to={to} selected={selected?.number}
           inspect={(left, right, number) => setComparison({ left, right, number })} />
         {selected && <section className="grid min-w-0 gap-2 rounded-lg bg-inset p-3" id="customization-version-pair">

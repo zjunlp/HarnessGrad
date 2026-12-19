@@ -45,6 +45,24 @@ export function ExecutionEvidence({ entry }: { entry: Execution }) {
     }[failureOrigin]}</p>}
     {entry.scope === 'development' && entry.trialSubmission === 'unverified' &&
       <p className="text-warn">{t('Could not verify this submission against its receipt.', '未能核实提交与执行回执是否匹配。')}</p>}
+    {evidence?.context && <details className="grid gap-1">
+      <summary>{t('Task and tools available at the time', '作答时收到的任务和可用工具')}</summary>
+      <div className="mt-2 grid min-w-0 gap-1.5 [overflow-wrap:anywhere]">
+        <pre className="max-h-52 overflow-auto whitespace-pre-wrap font-sans">{evidence.context.task}</pre>
+        {evidence.context.components?.map(item => <div key={item.id}>
+          <strong>{item.id}</strong> <span className="text-muted">{item.type}</span>
+          {item.instructions && <p className="whitespace-pre-wrap">{item.instructions}</p>}
+          {item.tools === undefined ? <span>{t('Tool list unavailable', '未记录工具清单')}</span>
+            : item.tools.map(tool => <p key={tool}><code>{item.id}.{tool}</code> {item.hints?.[tool]}</p>)}
+        </div>)}
+        {evidence.context.localResponses?.map((item, i) => <details key={i}>
+          <summary>#{i + 1} {item.method} {item.path} HTTP {item.status}</summary>
+          <pre className="whitespace-pre-wrap">{item.withheld ? t('Protected response', '受保护的响应') : item.body}</pre>
+        </details>)}
+        <p className="text-muted">{t('The tool list shows availability. See the operations below for actual calls. Web records exclude page text and form values.',
+          '工具清单只表示当时可用。实际调用见操作记录，网页记录不含正文和表单值。')}</p>
+      </div>
+    </details>}
     {evidence && <FileManifest {...evidence} />}
     {evidence?.service && <ServiceActivity service={evidence.service} />}
     {evidence?.taskEnvironment && <TaskEnvironmentReport report={evidence.taskEnvironment} />}

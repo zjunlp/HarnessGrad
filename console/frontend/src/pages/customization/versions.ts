@@ -26,7 +26,11 @@ function result(row: Comparison | undefined, side: 'original' | 'candidate'): Ve
     answer: row[side],
     verdict: side === 'original' ? row.originalVerdict : row.candidateVerdict,
     error: row.error,
-    disputed: !!row.review && !['accept', 'overlap'].includes(row.review.status),
+    disputed: (!!row.review && !['accept', 'overlap'].includes(row.review.status))
+      || (!!row.grading && row.grading.status !== 'validated')
+      || !!row.reassessment?.pendingGrade || !!row.reassessment?.pendingRuling
+      || ['invalid', 'unresolved'].includes(row.reassessment?.outcome ?? '')
+      || ['reviewing', 'approved', 'unresolved'].includes(row.revisions?.at(-1)?.status ?? ''),
   };
 }
 
@@ -50,6 +54,7 @@ export function versionGrid(run: Pick<Run, 'attempts' | 'comparisons' | 'reuseSk
 
 export function referenceRevision(run: Run, revision: number) {
   const reference = run.attempts?.[revision - 1]?.hypothesis?.candidate
+    ?? run.attempts?.[revision - 1]?.lineage?.base
     ?? run.contrasts?.find(item => item.candidate === revision)?.report.control;
   return reference && reference !== revision && run.attempts?.[reference - 1] ? reference : 0;
 }
@@ -57,6 +62,8 @@ export function referenceRevision(run: Run, revision: number) {
 export function versionPair(row: Comparison, left: VersionResult, right: VersionResult): Comparison {
   return {
     kind: row.kind, source: row.source, check: row.check, review: row.review,
+    // A versioned verdict can only be interpreted against the matching grading plan.
+    grading: row.grading,
     original: left.answer, originalVerdict: left.verdict,
     candidate: right.answer, candidateVerdict: right.verdict,
     error: left.error || right.error,
@@ -122,5 +129,34 @@ export function changedFiles(run: Run, from: Version, to: Version) {
     const left = before.get(path);
     const right = after.get(path);
     return left === right ? [] : [{ path, left, right }];
+  });
+}
+
+export function evidenceOutcome(row: Comparison, left: VersionResult, right: VersionResult) {
+  if (left.disputed || right.disputed) return 'unresolved';
+  return comparisonOutcome(versionPair(row, left, right));
+}
+
+function actionCounts(answer: Answer) {
+  const counts = new Map<string, number>();
+  const add = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
+  for (const name of new Set(answer.skillReads)) add('read ' + name);
+  for (const call of answer.executions ?? []) add(call.component + ' / ' + call.kind + ' / ' + call.status);
+  for (const call of answer.service?.calls ?? []) add(call.method + ' ' + call.path + ' / ' + call.status);
+  for (const component of answer.environment?.components ?? []) {
+    for (const { tool, facts, ok } of component.calls) {
+      const status = [facts?.path, facts?.httpStatus, facts?.effect, facts?.reason].filter(Boolean);
+      add([component.id + '.' + tool, ok ? 'ok' : 'error', ...status].join(' / '));
+    }
+  }
+  return counts;
+}
+
+export function behaviorDiff(left: VersionResult, right: VersionResult) {
+  if (!left.answer || !right.answer || left.error || right.error) return;
+  const from = actionCounts(left.answer), to = actionCounts(right.answer);
+  return [...new Set([...from.keys(), ...to.keys()])].flatMap(key => {
+    const before = from.get(key) ?? 0, after = to.get(key) ?? 0;
+    return before === after ? [] : [{ key, before, after }];
   });
 }
