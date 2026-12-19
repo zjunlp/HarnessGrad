@@ -262,6 +262,14 @@ export function recordStep(
         step.evidenceIds = [...new Set(candidate.citations.map((c) => c.evidenceId))]
       break
     }
+    case 'list_candidates':
+    case 'record_experiment': {
+      if (typeof result.candidate === 'number') step.candidate = result.candidate
+      const control = (result.report as { control?: number } | undefined)?.control ??
+        (Array.isArray(result.evidence) ? result.evidence[0]?.control : undefined)
+      if (typeof control === 'number') step.control = control
+      break
+    }
     case 'review_implementation':
     case 'read_candidate':
       // The reviewed version need not be the version currently selected.

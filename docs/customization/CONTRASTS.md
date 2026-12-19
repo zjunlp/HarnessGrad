@@ -6,6 +6,22 @@ A plugin groups installable components. In a warehouse workflow, the procedure f
 
 The agent can use `list_plugins` to identify a whole published plugin and `search_skills` to find individual components. A session uses one catalog snapshot for listing, searching and proposing changes. A withdrawal can still prevent loading a package. `pluginIds` selects the published group in that snapshot. `catalogIds` selects individual entries. With `author` the agent can group new components under `authoredPlugin`, for example `{"name":"dispatch","version":"1.1.0"}`.
 
+Use `list_candidates` to inspect saved versions. Version 0 is the starting installation. Set `baseCandidate` on `propose_candidate` to branch from any saved version. The default is the selected version. Use `retain` to keep components from the base and `take` to copy individual components from other versions. For example, the following proposal can combine two earlier drafts before testing them.
+
+```json
+{
+  "baseCandidate": 1,
+  "retain": ["read-note"],
+  "take": [{"candidate": 2, "name": "classify-goods"}],
+  "reason": "Check the interaction between reading and classification.",
+  "test": false
+}
+```
+
+A component taken from another version replaces the same name in the base. A second source for the same name is ambiguous and rejected. The proposed combination must satisfy the usual dependency, permission and harness checks. Each version records its edit base, removed names and the source and resulting component digests. The source versions stay intact. Repeating an existing combination reuses its version. Use `hypothesis.candidate` to specify the tested version behind a prediction independently of the edit base.
+
+Pass `candidate` and `control` to `list_candidates` to compare recorded trials without switching versions or dispatching work. In Console, select two versions to inspect component origins, the proposed explanation, fixes, regressions and changes in recorded actions. Missing or conflicting evidence stays separate. Recorded counts cannot establish causality. See [project experiment notes](MEMORY.md) for the agent’s interpretation.
+
 After preparing a public trial, the agent can compare two saved combinations. `compare_without` removes one named component. `compare_variant` can change several together. The agent identifies the control candidate, explains what it wants to learn and supplies a list of removals, substitutions or both.
 
 ```json

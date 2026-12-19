@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Answer, Comparison, FileTask, Run, Verdict } from '../contract.ts'
 import type { KnowledgeText } from './knowledge-contract.ts'
 import type { Control, ScoringPlan } from './evaluation/types.ts'
+import { deliveryPaths } from './file-contract.ts'
 import { isGenericCommandLabel } from './command-label.ts'
 import { originContrasts } from './evidence-overlap.ts'
 import { privateContent } from './planner-data.ts'
@@ -29,30 +30,34 @@ export function publicText(value: unknown) {
 
 // Only summaries authored separately from a run may be stored. The values below are
 // exclusively deny-list inputs, never material for the search index, receipts or errors.
-function files(input?: FileTask) {
-  return [...Object.entries(input?.inputs ?? {}).flat(), ...Object.entries(input?.outputs ?? {}).flat(),
-    ...(input?.deliverables ?? [])]
+function fileFields(files?: Record<string, string>, publicPaths?: ReadonlySet<string>) {
+  return Object.entries(files ?? {}).flatMap(([path, value]) => publicPaths?.has(path) ? [value] : [path, value])
 }
 
-function answer(input?: Answer) {
+function files(input?: FileTask, publicPaths?: ReadonlySet<string>) {
+  return [...fileFields(input?.inputs, publicPaths), ...fileFields(input?.outputs, publicPaths),
+    ...(input?.deliverables ?? []).filter(path => !publicPaths?.has(path))]
+}
+
+function answer(input?: Answer, publicPaths?: ReadonlySet<string>) {
   return [
     input?.output,
-    ...Object.entries(input?.artifacts ?? {}).flat(),
+    ...fileFields(input?.artifacts, publicPaths),
     ...(input?.commands ?? [])
       .filter(({ command }) => !isGenericCommandLabel(command))
       .map(({ command }) => command),
   ]
 }
 
-function check(row: Comparison) {
+function check(row: Comparison, publicPaths?: ReadonlySet<string>) {
   return [
     row.check.prompt,
     row.check.expected,
-    ...files(row.check.fileTask),
-    ...answer(row.original),
-    ...answer(row.candidate),
+    ...files(row.check.fileTask, publicPaths),
+    ...answer(row.original, publicPaths),
+    ...answer(row.candidate, publicPaths),
     ...(row.repetitions ?? []).flatMap((repeat) => [
-      ...answer(repeat.original), ...answer(repeat.candidate),
+      ...answer(repeat.original, publicPaths), ...answer(repeat.candidate, publicPaths),
       repeat.originalVerdict?.reason, repeat.candidateVerdict?.reason, repeat.error,
     ]),
     row.review?.reason,
@@ -84,10 +89,14 @@ function privateReasons(verdict?: Verdict) {
 }
 
 function privateCheck(row: Comparison) {
+  return restrictedFields(row)
+}
+
+function restrictedFields(row: Comparison, publicPaths?: ReadonlySet<string>) {
   return [
     row.check.label,
     row.check.purpose,
-    ...check(row),
+    ...check(row, publicPaths),
     ...(row.repeatRequests ?? []).map(r => r.reason),
     ...(row.repetitions ?? []).flatMap(r => [...privateReasons(r.originalVerdict), ...privateReasons(r.candidateVerdict)]),
     ...evaluatorText(row.check.scoring),
@@ -114,13 +123,13 @@ function privateCheck(row: Comparison) {
 // was replayed. The replay itself and its answer are never public evidence.
 function deliveryText(run: Run, trial: Comparison) {
   const replay =
-    trial.kind === 'development' &&
+    trial.kind === 'development' && !trial.seal && !trial.sealed &&
     !trial.original &&
     !trial.originalVerdict &&
     run.comparisons?.some(
       (row) =>
         (row.kind === 'development' || row.kind === 'ablation') &&
-        row.source === trial.source &&
+        !row.seal && !row.sealed && row.source === trial.source &&
         !row.error &&
         (!row.review || row.review.status === 'accept') &&
         row.candidate &&
@@ -128,7 +137,16 @@ function deliveryText(run: Run, trial: Comparison) {
         isDeepStrictEqual(row.check, trial.check),
     )
   if (!replay) return privateCheck(trial)
-  return privateCheck({ ...trial, check: { ...trial.check, prompt: '' } })
+  // Redeploying a public file task also repeats its public paths. Keep all
+  // bodies, undeclared paths, grading fields and unrelated reservations hidden.
+  const task = trial.check.fileTask
+  const paths = task && new Set([...Object.keys(task.inputs), ...deliveryPaths(task)])
+  // An exact public replay can use part of the task wording as its expected
+  // delivery description. Do not count those public instructions as a secret.
+  const { prompt, expected } = trial.check
+  return restrictedFields({ ...trial, check: {
+    ...trial.check, prompt: '', expected: prompt.includes(expected) ? '' : expected,
+  } }, paths)
 }
 
 // A checkpoint can precede any comparison. Include abandoned drafts, files,
@@ -212,7 +230,7 @@ function protectedText(run: Run) {
     ...(run.attempts ?? []).flatMap((attempt) => [
       ...answer(attempt.answer),
       attempt.verdict?.reason,
-      ...(attempt.comparisons ?? []).flatMap(check),
+      ...(attempt.comparisons ?? []).flatMap(row => check(row)),
     ]),
   ]
 }

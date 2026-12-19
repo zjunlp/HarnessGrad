@@ -406,6 +406,19 @@ export interface Comparison {
   error?: string
 }
 export interface Attempt {
+  lineage?: {
+    base: number
+    components: { name: string; digest: string; from?: number; sourceDigest?: string }[]
+    removed: string[]
+  }
+  lessons?: {
+    conclusion: 'supported' | 'refuted' | 'inconclusive'
+    conditions: string
+    lesson: string
+    at: number
+    revision: number
+    evidence: { example: number; control: number; outcome: string; before?: string; after?: string }[]
+  }[]
   hypothesis?: ImprovementHypothesis
   diagnostics?: TrialDiagnosis[]
   citations?: { component: string; evidenceId: string; claim: string }[]

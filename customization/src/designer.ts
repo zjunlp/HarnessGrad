@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { Answer, CatalogEntry, Check, Harness, Skill, Verdict } from '../contract.ts'
 import { editSchema, editComponent } from './component-edit.ts'
-import { projectPlugin } from './plugins.ts'
+import { projectPlugin, projectPluginFields } from './plugins.ts'
 import { targetChoices } from './plugin-inventory.ts'
 import { searchSkills } from './catalog.ts'
 import { RunCatalog } from './run-catalog.ts'
@@ -168,6 +168,7 @@ function references(choices: string[] | undefined, description: string, enumerat
 
 type ToolInput = {
   model: Model
+  changeBase?: Skill[]
   previous: Skill[]
   examples: Check[]
   catalog?: CatalogEntry[]
@@ -232,7 +233,7 @@ function proposal(input: ToolInput, baseline?: Skill[], rules: string[] = []) {
         '将本次 author 或 edit 中的相关组件编为一个项目插件。只填写项目插件名与发行版本，不得冒充第三方来源。',
       additionalProperties: false,
       required: ['name', 'version'],
-      properties: { name: { type: 'string' }, version: { type: 'string' } },
+      properties: projectPluginFields,
     },
     catalogIds: references(
       fixed && [...fixed.ids].filter((id) => !fixed.incompatible.has(id)),
@@ -414,7 +415,7 @@ function proposal(input: ToolInput, baseline?: Skill[], rules: string[] = []) {
 export function designTool(input: ToolInput): DecisionInput['tool'] & {
   parse: (args: Record<string, unknown>) => Promise<Design>
 } {
-  const { properties, parse } = proposal(input, undefined, input.rules)
+  const { properties, parse } = proposal(input, input.changeBase, input.rules)
   return {
     name: 'propose_candidate',
     description:

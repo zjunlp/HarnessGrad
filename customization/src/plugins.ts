@@ -17,6 +17,11 @@ const manifests = new Set([
 const clean = (x: unknown): x is string =>
   typeof x === 'string' && x.isWellFormed() && x.trim() === x && x !== '' && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(x)
 const slug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+const release = /^\d+\.\d+\.\d+$/
+export const projectPluginFields = {
+  name: { type: 'string', pattern: slug.source, description: '用小写英文字母、数字和单个短横线分隔的名称，如 station-log。' },
+  version: { type: 'string', pattern: release.source, description: '三段数字版本，如 1.0.0。' },
+}
 const sensitive =
   /(?:https?|file):|hg-(?:private|project)[-/]|(?:token|api[_-]?key|password|authorization|secret)\s*[:=：]|bearer\s+\S/i
 const keys = ['HG_CUSTOMIZATION_API_KEY', 'HG_CUSTOMIZATION_ACTOR_API_KEY', 'HG_CUSTOMIZATION_SEARCH_API_KEY']
@@ -67,7 +72,7 @@ export function selectedSource({ origin, derivedFrom, plugin }: Selection) {
 }
 
 export function projectPlugin(name: string, version: string): PluginSource {
-  if (!clean(name) || !slug.test(name) || !clean(version) || !/^\d+\.\d+\.\d+$/.test(version))
+  if (!clean(name) || !slug.test(name) || !clean(version) || !release.test(version))
     throw new Error('自编插件需要小写短横线名称和版本，例如 station-log、1.0.0。')
   const source = { id: 'project-' + name, name, version, format: 'project' as const }
   validatePlugin(source)

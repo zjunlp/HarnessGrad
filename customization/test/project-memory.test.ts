@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import type { Answer, Comparison, Run, Skill } from '../contract.ts'
+import { digest, taskInput } from '../src/execution.ts'
+import { visibleText } from '../src/knowledge-filter.ts'
 import { memoryTool } from '../src/project-memory.ts'
 import { Records } from '../src/records.ts'
 import { citedDocuments } from './knowledge-rules-fixture.ts'
@@ -311,4 +313,60 @@ test('paused and previous reviews, installation trials and search credentials ca
   assert.deepEqual(detail.skills, ['safe'])
   assert.deepEqual((detail.examples as Comparison[]).map(x => x.candidate), [undefined])
   assert.deepEqual(await query({ query: 'PRIVATE' }), { records: [] })
+})
+
+test('experiment memory retains a refutation separately from measurements and requires both current receipts', async t => {
+  const { db, query } = fixture(t)
+  const row = comparison('development', '公开工单')
+  row.executionIds = { original: 'before', candidate: 'after' }
+  const prior = run('prior', {
+    comparisons: [row],
+    attempts: [{
+      reason: 'check', skills: [], changes: [], comparisons: [structuredClone(row)],
+      lineage: { base: 0, removed: [], components: [] },
+      lessons: [{
+        at: 1, revision: 1, conclusion: 'refuted', conditions: '仓库有旧库存', lesson: '无需增加库存',
+        evidence: [{ example: 1, control: 0, outcome: 'gain', before: 'before', after: 'after' }],
+      }],
+    }],
+    executionHistory: (['original', 'candidate'] as const).map(side => ({
+      id: row.executionIds![side]!, at: 1, scope: 'development', revision: 1, side,
+      environment: 'fixture-environment', task: 'test', version: 'v1', components: 'skills', status: 'completed',
+      input: taskInput(row.check), answerDigest: digest(row[side]),
+    })),
+  })
+  db.put(prior)
+  const args = { runId: prior.id }
+  const report = (await query(args)).records[0]
+  assert.match(JSON.stringify(report.experiments ?? []), /refuted/)
+  assert.match(JSON.stringify(report.experiments), /gain/)
+  assert.equal((await query({ query: '无需增加库存' })).records.length, 1)
+  const changed = fixture(t, run('changed', { executionEnvironment: 'new-engine' }))
+  changed.db.put(prior)
+  assert.equal((await changed.query(args)).records[0].experiments, undefined)
+  const tampered = fixture(t)
+  prior.executionHistory![0].answerDigest = 'invalid'
+  tampered.db.put(prior)
+  assert.equal((await tampered.query(args)).records[0].experiments, undefined)
+  assert.equal((await tampered.query({ query: '无需增加库存' })).records.length, 0)
+})
+
+test('reinstalling an identical public file task preserves public paths while protecting contents, extra files and other checks', () => {
+  const prompt = '从 input.json 读取批次，交付 report.json'
+  const row = comparison('development', prompt)
+  row.check.expected = '交付 report.json'
+  row.check.fileTask = { inputs: { 'input.json': 'protected-input' }, outputs: { 'report.json': 'protected-reference' } }
+  const replay: Comparison = {
+    ...structuredClone(row), original: undefined, originalVerdict: undefined,
+    candidate: { ...answer('install-only'), artifacts: { 'report.json': 'protected-artifact', 'hidden.dat': 'private-extra' } },
+  }
+  const saved = run('files', { comparisons: [row], delivery: { trials: [replay] } })
+  const visible = visibleText([saved])
+  assert.equal(visible(prompt), prompt)
+  assert.equal(visible('inspect report.json'), 'inspect report.json')
+  for (const data of ['protected-input', 'protected-reference', 'protected-artifact', 'hidden.dat', 'private-extra', 'install-only'])
+    assert.equal(visible(data), undefined)
+  assert.equal(visibleText([saved, run('other', { reservedChecks: [comparison('validation', 'report.json')] })])(prompt), undefined)
+  replay.check.expected = 'separate delivery result'
+  assert.equal(visibleText([saved])(prompt), undefined)
 })

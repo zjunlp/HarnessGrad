@@ -97,7 +97,7 @@ export function withPlannerResults<T extends SessionInput>(input: T): T {
 // A read must not select a version, create evidence, trigger extraction,
 // acknowledge work, or change any cursor. The host still audits every call.
 const reads = new Set([
-  'list_plugins', 'read_candidate', 'inspect_trial_execution', 'inspect_trial_job', 'search_skills', 'search_knowledge', 'read_knowledge',
+  'list_plugins', 'list_candidates', 'read_candidate', 'inspect_trial_execution', 'inspect_trial_job', 'search_skills', 'search_knowledge', 'read_knowledge',
   'recall_project', 'list_sources', 'list_evidence', 'list_research_jobs', 'list_evaluation_files',
   'read_evaluation_file', 'list_evaluation_methods', 'read_evaluation_method', 'inspect_case',
   'acceptance_state', 'read_tool_result', 'read_session_history',
@@ -117,6 +117,8 @@ const aliases = new Map(Object.entries({
   compare_without: '消融实验 去掉某个插件再测',
   compare_variant: '替换组件 对比组合',
   recall_project: '以前的任务 历史效果',
+  record_experiment: '实验经验 假设反驳 适用条件',
+  list_candidates: '分支组合 候选比较 改动来源',
   read_candidate: '候选正文 附件',
   inspect_trial_execution: '试用记录 执行失败',
   diagnose_trial: '诊断公开试用 复查产物',
@@ -254,7 +256,7 @@ export function plannerTools(pi: Pi, tools: Tool[], finish?: string, skills: Pla
       if (name === 'inspect_trial_execution' || 'execution' in result) next.push('diagnose_trial')
       if ((name === 'propose_candidate' && !('error' in result)) ||
           ('candidate' in result && typeof result.candidate === 'number' && result.candidate > 0))
-        next.push('read_candidate', 'compare_variant', 'compare_without', 'bind_delivery_probe')
+        next.push('list_candidates', 'record_experiment', 'read_candidate', 'compare_variant', 'compare_without', 'bind_delivery_probe')
       const job = 'job' in result && jobKind(name)
       if (job === 'trial' || name === 'inspect_trial_job')
         next.push('inspect_trial_job', 'wait_trial_job', 'cancel_trial_job')

@@ -26,7 +26,7 @@ export const hypothesisSchema = {
   type: 'object',
   additionalProperties: false,
   description:
-    '用已观察的公开案例支撑改动假设，candidate 指依据的版本，0 为起始版本，默认当前版本。不要把推测当事实。',
+    '用已观察的公开案例支撑改动假设，candidate 指依据的版本，0 为起始版本，提交候选时默认使用编辑起点。不要把推测当事实。',
   required: ['examples', 'cause', 'prediction'],
   properties: {
     candidate: { type: 'integer', minimum: 0 },

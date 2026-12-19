@@ -3411,3 +3411,46 @@ test('a requirement change retires the in-flight trial and its open execution in
   assert.equal(revised.trialJobs, undefined)
   assert.equal(records.get(id)?.executionHistory?.[0].status, 'interrupted')
 })
+
+test('independent proposals, cross-branch composition, observation and hypothesis notes survive without replay', async t => {
+  const observed: string[] = []
+  const { flow, completed } = await fixture(t, {
+    designTool,
+    session: async session => {
+      const call = agentCalls(session, observed)
+      await call('prepare_trial', {})
+      const branch = (name: string) => call('propose_candidate', {
+        baseCandidate: 0, reason: 'Evaluate ' + name, hypothesis: prediction,
+        author: [{ name, description: 'Order routing', body: 'Apply store policy using ' + name, summary: 'route' }],
+      })
+      assert.equal((await branch('routing')).candidate, 1)
+      assert.equal((await branch('lookup')).candidate, 2)
+      const request = {
+        baseCandidate: 1, retain: ['routing'], take: [{ candidate: 2, name: 'lookup' }],
+        reason: 'Combine both', hypothesis: { ...prediction, candidate: 2 },
+      }
+      const invalid = await call('propose_candidate', { ...request, take: [...request.take, ...request.take] })
+      assert.match(invalid.error, /冲突/)
+      const combined = await call('propose_candidate', request)
+      assert.equal(combined.candidate, 3)
+      const graph = await call('list_candidates', { candidate: 3, control: 1 })
+      assert.equal(graph.lineage.base, 1)
+      assert.deepEqual(graph.lineage.components.map((c: { from: number }) => c.from), [1, 2])
+      assert.equal(graph.report.control, 1)
+      assert.equal(graph.report.checks.length, 1)
+      const note = await call('record_experiment', {
+        candidate: 3, conclusion: 'refuted', lesson: 'No gain from combining both',
+        conditions: 'Same store routing policy', examples: [1],
+      })
+      assert.equal(note.evidence[0].outcome, 'bothPass')
+      assert.equal((await call('propose_candidate', request)).candidate, 3)
+      await call('finish', { candidate: 3, reason: 'Combine tested rules' })
+    },
+  })
+  const result = await completed(flow.start(privateCheck).id)
+  assert.equal(result.stage, 'ready', result.error)
+  assert.equal(result.attempts?.length, 3)
+  assert.equal(result.attempts[2].lessons?.[0].conclusion, 'refuted')
+  assert.equal(result.executionHistory?.filter(e => e.scope === 'development').length, 4)
+  assert.doesNotMatch(observed.join(''), /held-out/)
+})
