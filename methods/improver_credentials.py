@@ -189,6 +189,8 @@ def seeded_credentials(workspace, style, runtime):
     Unrecognized configuration keys are not presumed secret. This is a known-value
     boundary, not a proof that arbitrary encoded or undisclosed secrets are absent.
     """
+    if style == 'miniswe':
+        return []
     try:
         home = Path(workspace) / ('.dsh-home' if style == 'dsh' else '.codex-home')
         if not home.exists() and not home.is_symlink():

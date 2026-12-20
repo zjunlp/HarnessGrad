@@ -1968,6 +1968,20 @@ What lands on every curve point is `identity.improver`: `name`, `version`, `sha2
 part: recording them distinguishes an improver upgrade from a change in the method's
 performance.
 
+##### MiniSWE workspace editor
+
+A custom `HG_IMPROVER_CONFIG` may register a CLI with `argv_style: miniswe`.
+Set `launcher` to the pinned workspace editor, `runtime` to its interpreter
+and virtual environment directories, `api_key_env` to `HG_IMPROVER_API_KEY`
+and supply a model and OpenAI-compatible relay base URL. Only the scoped
+editor token belongs in that environment variable. The launcher supports
+`--version` and `--improve --base-url URL --model MODEL -- PROMPT` from the
+candidate directory. Use the Orbit workspace adapter with a separate frozen
+copy of the agent. It writes one `miniswe-usage` JSON line per response and
+exits with zero only on submission. Its `input_tokens` includes cache hits.
+The usage ledger subtracts confirmed hits to report fresh input separately.
+No Codex credential home is mounted.
+
 ##### `latest` is a request, not an identity
 
 Version selection has two failure modes and the design refuses both:

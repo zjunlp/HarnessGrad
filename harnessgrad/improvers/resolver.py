@@ -567,7 +567,7 @@ def resolve(config: dict | None = None, *, version: str = "", requested: str = "
         # Only the bundled DSH launcher is already visible under methods/. An
         # external launcher still needs its package and shebang interpreter, but
         # neither DSH path should inherit the unrelated Codex credential home.
-        if dsh_runtime:
+        if dsh_runtime or entry.get('argv_style') == 'miniswe':
             implied_trees = () if bundled else _program_runtime_trees(path)
         else:
             implied_trees = runtime_trees(path)
