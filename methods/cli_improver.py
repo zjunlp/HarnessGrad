@@ -272,6 +272,13 @@ def _cli_argv(req: dict, candidate: Path, task: str) -> list[str]:
         if effort := os.environ.get("HG_IMPROVER_EFFORT"):
             argv += ["-c", f'model_reasoning_effort="{effort}"']
         return argv + extra + [task]
+    if style == "miniswe":
+        entry = req["improver"]
+        if not entry.get("base_url") or not entry.get("model") or entry.get("api_key_env") != "HG_IMPROVER_API_KEY":
+            raise ValueError("MiniSWE requires base_url, model and the HG_IMPROVER_API_KEY reference")
+        if extra:
+            raise ValueError("MiniSWE takes its settings from the resolved editor")
+        return command + ["--improve", "--base-url", entry["base_url"], "--model", entry["model"], "--", task]
     if style == "dsh":
         return command + extra + [task]
     raise SystemExit(
@@ -821,11 +828,11 @@ def propose(req: dict, parent: Path, *, prompt: str | None = None,
     if style == "dsh":
         restored = _set_dsh_identity(env, req.get("improver") or {})
         withheld = [name for name in withheld if name not in restored]
-    if (req.get("improver") or {}).get("provider") == "harnessgrad-console":
+    if style in ("dsh", "codex") and (req.get("improver") or {}).get("provider") == "harnessgrad-console":
         _configure_editor(workspace, env, req["improver"], argv)
     elif style == "dsh":
         _seed_dsh_home(workspace, env)
-    else:
+    elif style == "codex":
         _seed_codex_home(workspace, env)
 
     # An optional launcher control receipt is separate from model prose.

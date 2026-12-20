@@ -994,6 +994,17 @@ _LAST_IMPROVER: dict = {}
 DASH_USAGE_PREFIX = "dsh-usage "
 
 
+def _miniswe_usage(row):
+    """MiniSWE reports the full prompt, including cache hits. Count each token once."""
+    if not isinstance(row, dict):
+        return None
+    prompt, cached = row.get('input_tokens'), row.get('cache_read_tokens')
+    payload = {key: row[key] for key in ('output_tokens', 'total_tokens') if key in row}
+    if type(prompt) is int and type(cached) is int and 0 <= cached <= prompt:
+        payload.update(input_tokens=prompt - cached, cache_read_tokens=cached)
+    return payload
+
+
 def _usage_rows(transcript, codex_usage):
     """Yield indexed CLI observations in the platform's disjoint input/cache convention."""
     if codex_usage is not None:
@@ -1007,11 +1018,14 @@ def _usage_rows(transcript, codex_usage):
         return
     for index, line in enumerate((transcript or '').splitlines()):
         line = line.strip()
-        if line.startswith(DASH_USAGE_PREFIX):
+        if line.startswith((DASH_USAGE_PREFIX, "miniswe-usage ")):
+            prefix, _, raw = line.partition(" ")
             try:
-                payload = json.loads(line[len(DASH_USAGE_PREFIX):])
+                payload = json.loads(raw)
             except (ValueError, TypeError):
                 payload = None
+            if prefix == "miniswe-usage":
+                payload = _miniswe_usage(payload)
             yield index, payload
 
 
@@ -1811,6 +1825,8 @@ def _ask_cli(prompt: str, base: Path, parent: Path, improver: dict, *,
             declared_terminal = stop_status.terminal_stop(result)
             if declared_terminal:
                 raise stop_status.TerminalStop(declared_terminal)
+            if improver.get('argv_style') == 'miniswe' and result['exit_code'] != 0:
+                raise UnparseableReply(f"MiniSWE improver turn failed ({result['exit_code']})")
             artifacts = _read_cli_artifacts(workspace)
         except Exception as exc:
             status = stop_status.terminal_stop({'terminal_stop': getattr(exc, 'terminal_stop', None)})
