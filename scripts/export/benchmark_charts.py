@@ -135,7 +135,7 @@ def svg_train_chart(data: dict, methods: list[dict], *, show_gap_note: bool = Tr
     return svg_chart({"reference": {"train": reference}}, "train", shaped, show_gap_note=show_gap_note)
 
 
-def svg_bar_chart(rows: list[dict], pool: str | None, title: str, note: str = "") -> str:
+def svg_bar_chart(rows: list[dict], pool: str | None, title: str, note: str = "", *, percent: bool = False) -> str:
     """One bar per method, sorted, for a pool that is measured once (not per round).
 
     Why a bar chart here and not the line chart used for train/dev: the eval side is *one* point
@@ -173,21 +173,23 @@ def svg_bar_chart(rows: list[dict], pool: str | None, title: str, note: str = ""
     for step in range(5):
         value = hi * step / 4
         yy = y(value)
+        label = f"{value:.0%}" if percent else f"{value:.2f}"
         parts.append(f'<line x1="{left}" y1="{yy:.1f}" x2="{left + plot_w}" y2="{yy:.1f}" '
                      f'stroke="#e5e7eb" stroke-width="1"/>')
         parts.append(f'<text x="{left - 8}" y="{yy + 4:.1f}" font-size="11" fill="#6b7280" '
-                     f'text-anchor="end">{value:.2f}</text>')
+                     f'text-anchor="end">{label}</text>')
     for index, (method, value) in enumerate(cells):
         cx = left + slot * (index + 0.5)
         yy = y(value)
         colour = colours[index % len(colours)]
+        label = f"{value:.2%}" if percent else f"{value:.3f}"
         # `data-method-bar` so the page's method filter hides the bar with the row, exactly like
         # `data-method-line` does for the per-round charts.
         parts.append(f'<g data-method-bar="{method}">')
         parts.append(f'<rect x="{cx - bar_w / 2:.1f}" y="{yy:.1f}" width="{bar_w:.1f}" '
                      f'height="{top + plot_h - yy:.1f}" fill="{colour}" rx="2"/>')
         parts.append(f'<text x="{cx:.1f}" y="{yy - 6:.1f}" font-size="11" fill="#111827" '
-                     f'text-anchor="middle">{value:.3f}</text>')
+                     f'text-anchor="middle">{label}</text>')
         parts.append(f'<text x="{cx:.1f}" y="{top + plot_h + 18}" font-size="11" fill="#374151" '
                      f'text-anchor="middle">{method}</text>')
         parts.append("</g>")

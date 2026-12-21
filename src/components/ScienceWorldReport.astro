@@ -35,11 +35,12 @@ const attributes = {
 const devPoints = methods.reduce((total, method) => total + method.rounds.filter(
   ({ round, eval: evaluation }) => round > 0 && evaluation.dev != null,
 ).length, 0);
-const gapSubtotals = methods.flatMap((method) => method.rounds.flatMap((round) => {
-  const gap = 'gapSubtotal' in round ? round.gapSubtotal : undefined;
-  return gap ? [{ method: method.name, round: round.round, ...gap }] : [];
-}));
+const labels: Record<string, string> = {
+  ahe: 'AHE', darwinx: 'DarwinX', dgm: 'DGM', dream_rsi: 'Dream-RSI',
+  harnessx: 'HarnessX', hyperagents: 'Hyperagents', sica_ci: 'SICA-CI',
+};
 const testRows = [...methods].sort((a, b) => b.testScore - a.testScore);
+const percent = (value: number) => (value * 100).toFixed(2);
 ---
 
 <BenchmarkFilter
@@ -69,7 +70,7 @@ const testRows = [...methods].sort((a, b) => b.testScore - a.testScore);
         </tr></thead>
         <tbody>{methods.map((method) => (
           <tr data-method-row={method.name}>
-            <td><a href={methodLink(method.name)}><code>{method.name}</code></a></td>
+            <td><a href={methodLink(method.name)}>{labels[method.name] ?? method.name}</a></td>
             {method.rounds.map((round) => {
               const inherited = round.inherited;
               const source = inherited ? method.rounds[inherited.sourceRound] : round;
@@ -86,6 +87,10 @@ const testRows = [...methods].sort((a, b) => b.testScore - a.testScore);
       </table>
     </div>
 
+    {pool === 'train' && <p class="usage-note">{zh
+      ? 'DGM 第 12 轮有 92 道题返回分数，实测均分为 81.13%。曲线按 100 题计算，8 道缺分题计零，得到 74.64%。'
+      : 'DGM recorded 92 scores in round 12, with a mean of 81.13%. The curve uses all 100 tasks and counts the eight missing scores as zero, giving 74.64%.'}</p>}
+
     <p><strong>{zh ? '开销 — 任务智能体的逐轮 token 用量' : 'Cost — task-agent tokens per round'}</strong></p>
     <div class="hg-table">
       <table>
@@ -93,7 +98,7 @@ const testRows = [...methods].sort((a, b) => b.testScore - a.testScore);
           {zh ? '单位为百万 token。in 为输入，out 为输出。— 表示整轮用量未知。'
               : 'Millions of tokens (M). in = input, out = output. A dash marks an unavailable round total.'}
           {pool === 'train' && <>{zh ? ' 逐题对账涵盖原始训练调用，含轨迹重算。' : ' Reconciled rounds count original Train calls and include trace-based reconstruction.'}
-            {' '}<a href={data.accountingSource}>{zh ? '逐题数字与统计口径' : 'Per-task figures and accounting rules'}</a></>}
+            {' '}<a href={records}>{zh ? '训练用量与统计口径' : 'Training usage and accounting rules'}</a></>}
         </caption>
         <thead>
           <tr><th scope="col" rowspan="2">{zh ? '方法' : 'method'}</th>
@@ -103,18 +108,14 @@ const testRows = [...methods].sort((a, b) => b.testScore - a.testScore);
         </thead>
         <tbody>{methods.map((method) => (
           <tr data-method-row={method.name}>
-            <td><a href={methodLink(method.name)}><code>{method.name}</code></a></td>
+            <td><a href={methodLink(method.name)}>{labels[method.name] ?? method.name}</a></td>
             {method.rounds.slice(pool === 'train' ? 1 : 0).map((round) =>
               ((pool === 'train' ? round.trainCost : round.devCost) ?? [null, null])
-                .map((value) => <td>{tokens(value)}</td>))}
+                .map((value) => <td>{pool === 'train' && round.missingUsage > 0 ? '≥' : ''}{tokens(value)}</td>))}
           </tr>
         ))}</tbody>
       </table>
     </div>
-
-    {pool === 'train' && <p>{zh ? '以下轮次仅列已对账缺项的小计（输入 / 输出 token）：' : 'Reconciled gap subtotals for rounds with incomplete coverage (input / output tokens): '}
-      {gapSubtotals.map((gap, i) => <>{i > 0 && ' · '}<code>{gap.method}</code> R{gap.round} ({gap.tasks} {zh ? '题' : 'tasks'}) {gap.input_tokens.toLocaleString('en-US')} / {gap.output_tokens.toLocaleString('en-US')}</>)}
-    </p>}
 
     <p><strong>{zh ? '开销 — 生成检查点的逐轮改进 token 用量' : 'Cost — improver tokens per checkpoint round'}</strong></p>
     <div class="hg-table">
@@ -129,7 +130,7 @@ const testRows = [...methods].sort((a, b) => b.testScore - a.testScore);
         </thead>
         <tbody>{methods.map((method) => (
           <tr data-method-row={method.name}>
-            <td><a href={methodLink(method.name)}><code>{method.name}</code></a></td>
+            <td><a href={methodLink(method.name)}>{labels[method.name] ?? method.name}</a></td>
             {method.rounds.slice(1).map((round) => round.improverCost.map(
               (value) => <td>{round.sharedImproverCost ? '↳' : tokens(value)}</td>))}
           </tr>
@@ -146,20 +147,36 @@ const testRows = [...methods].sort((a, b) => b.testScore - a.testScore);
 <section data-split="test" {...attributes}>
   <h3 id="test"><code>test</code> · {data.pools.test} {zh ? '道任务' : 'tasks'}</h3>
   <BenchmarkChart slug={data.slug} pool="test" alt={zh ? '各方法的测试分数' : 'Test score per method'} />
-  <div class="hg-table">
+  <div class="hg-table summary">
     <table>
+      <caption>{zh
+        ? '分数以百分比表示。输入和输出为第 1 至 15 轮任务智能体的累计用量，单位为百万 token。'
+        : 'Scores are percentages. Input and output count task-agent tokens in millions across training rounds 1–15.'}</caption>
       <thead><tr>
         <th scope="col">{zh ? '方法' : 'method'}</th>
         <th scope="col">{zh ? 'dev 选定轮次' : 'chosen on dev'}</th>
-        <th scope="col">dev ({data.pools.dev})</th>
-        <th scope="col">test ({data.pools.test})</th>
+        <th scope="col">dev (%)</th>
+        <th scope="col">test (%)</th>
+        <th scope="col">{zh ? '输入 (M)' : 'Input (M)'}</th>
+        <th scope="col">{zh ? '输出 (M)' : 'Output (M)'}</th>
       </tr></thead>
       <tbody>{testRows.map((method) => (
         <tr data-method-row={method.name}>
-          <td><a href={methodLink(method.name)}><code>{method.name}</code></a></td>
-          <td>r{method.selectedRound}</td><td>{score(method.devScore)}</td><td><strong>{score(method.testScore)}</strong></td>
+          <td><a href={methodLink(method.name)}>{labels[method.name] ?? method.name}</a></td>
+          <td>r{method.selectedRound}</td><td>{percent(method.devScore)}</td><td><strong>{percent(method.testScore)}</strong></td>
+          {method.rolloutTokens.map((value) => <td>{method.missingUsage > 0 ? '≥' : ''}{tokens(value)}</td>)}
         </tr>
       ))}</tbody>
     </table>
   </div>
+  {testRows.filter((m) => m.missingUsage > 0).map((m) => <p class="usage-note">{zh
+    ? `≥ 表示用量下限。${m.name.toUpperCase()} 有 ${m.missingUsage} 次训练任务未返回 token 用量。`
+    : `≥ indicates a lower bound. ${m.name.toUpperCase()} lacks token counts for ${m.missingUsage} training assignments.`}</p>)}
 </section>
+
+<style>
+  .summary table { display: table; width: 100%; font-size: 0.86rem; }
+  .summary td, .summary th { padding-block: 0.42rem; }
+  .summary caption, .usage-note { font: 0.8rem/1.5 var(--sl-font); color: var(--sl-color-gray-3); }
+  .summary caption { padding-bottom: 0.55rem; }
+</style>

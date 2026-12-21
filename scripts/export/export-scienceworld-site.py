@@ -9,7 +9,6 @@ import re
 import tarfile
 
 from benchmark_charts import svg_bar_chart, svg_chart, svg_train_chart
-from train_accounting import SOURCE, original_cost
 
 SLUG = "scienceworld"
 POOLS = {"train": 100, "dev": 100, "test": 100}
@@ -103,7 +102,7 @@ def project(family_dir, revision):
         excluded = {record["round"] for record in item["excluded_train_rounds"]}
         train = [json.loads(line) for line in (folder / "curve.jsonl").read_text(encoding="utf-8").splitlines()
                  if line.strip()]
-        if [row["round"] for row in train] != list(range(item["training_rounds"] + 1)):
+        if item["training_rounds"] != 15 or [row["round"] for row in train] != list(range(16)):
             raise ValueError(f"{method}: unexpected training round inventory")
         if not same_score(train[0]["score"], reference["train"]):
             raise ValueError(f"{method}: train H0 differs from the release summary")
@@ -124,18 +123,40 @@ def project(family_dir, revision):
 
         selected = item["selected_round"]
         winner = max(dev.values(), key=lambda point: (point["score"], -point["round"]))
-        test = evaluation(folder / "eval" / f"round-{selected}-test.json", method, "test", selected)
-        if (winner["round"] != selected or winner["harness_sha"] != test["harness_sha"]
-                or not same_score(winner["score"], item["dev_score"])
-                or not same_score(test["score"], item["test_score"])):
+        if (winner["round"] != selected or not same_score(winner["score"], item["dev_score"])
+                or winner["harness_sha"] != train[selected]["identity"]["harness_sha"]):
             raise ValueError(f"{method}: selected checkpoint differs from the release summary")
+        test = evaluation(folder / "eval" / f"round-{selected}-test.json", method, "test", selected)
+        if (winner["harness_sha"] != test["harness_sha"]
+                or not same_score(test["score"], item["test_score"])):
+            raise ValueError(f"{method}: test differs from the selected checkpoint")
 
+        ledger = read(folder / "cost.json")["training_rollouts"]
+        if [r["round"] for r in ledger] != list(range(1, 16)):
+            raise ValueError(f"{method}: expected fifteen training cost records")
+        totals = [sum(r[field] for r in ledger) for field in ("input_tokens", "output_tokens")]
+        if totals != [item["input_tokens"], item["output_tokens"]]:
+            raise ValueError(f"{method}: inconsistent rollout costs")
+        costs = {r["round"]: [r["input_tokens"], r["output_tokens"]] for r in ledger}
+        missing = sum(r.get("missing_usage", 0) for r in ledger)
+        if missing != item.get("missing_usage", 0):
+            raise ValueError(f"{method}: inconsistent usage coverage")
+        partial = set(item.get("partial_train_rounds", []))
         rounds = []
         for row in train:
             number = row["round"]
             point = dev.get(number)
             usage = row.get("cost") or {}
-            if number not in excluded and (row["n_scored"] != POOLS["train"]
+            train_mean = row["score"]
+            n = len(row["per_task"])
+            if number in partial:
+                train_mean = math.fsum(row["per_task"].values()) / POOLS["train"]
+                if (n != row["n_scored"] or n + len(row["missing_tasks"]) != POOLS["train"]
+                        or set(row["missing_tasks"]).intersection(row["per_task"])
+                        or not same_score(math.fsum(row["per_task"].values()) / n, row["score"])
+                        or not same_score(train_mean, row["analysis_mean"])):
+                    raise ValueError(f"{method} r{number}: inconsistent partial score")
+            elif number not in excluded and (row["n_scored"] != POOLS["train"]
                     or len(row["per_task"]) != POOLS["train"]
                     or not same_score(row["score"], math.fsum(row["per_task"].values()) / POOLS["train"])):
                 raise ValueError(f"{method} r{number}: incomplete or inconsistent train score")
@@ -148,18 +169,14 @@ def project(family_dir, revision):
                     raise ValueError(f"{method} r{number}: parent has no verified train score")
                 inherited = {"parentRound": parent, "sourceRound": source}
 
-            reviewed = original_cost(row["run_id"], number)
-            if reviewed is None:
-                train_cost = task_cost(folder / "tasks" / f"round-{number}.tar.gz", usage) if number else None
-            else:
-                train_cost = [reviewed["input"], reviewed["output"]] if reviewed["input"] is not None else None
             rounds.append({
                 "round": number,
-                "train": None if number in excluded else row["score"],
+                "train": None if number in excluded else train_mean,
+                **({"recordedTrain": row["score"], "scored": n} if number in partial else {}),
                 "eval": {"dev": point["score"]} if point else {},
                 **({"inherited": inherited} if inherited else {}),
-                "trainCost": train_cost,
-                **({"gapSubtotal": reviewed["gapSubtotal"]} if reviewed and "gapSubtotal" in reviewed else {}),
+                "trainCost": costs.get(number),
+                "missingUsage": ledger[number - 1].get("missing_usage", 0) if number else 0,
                 "devCost": task_cost(family_dir / point["traces"], point["usage"]) if point else None,
                 "improverCost": [usage.get(key) for key in
                                  ("method_generation_input", "method_cache_read_tokens", "method_generation_output")],
@@ -171,7 +188,9 @@ def project(family_dir, revision):
             "rounds": rounds,
             "selectedRound": selected,
             "devScore": winner["score"],
-            "testScore": test["score"],
+            "testScore": item["test_score"],
+            "rolloutTokens": totals,
+            "missingUsage": missing,
         })
 
     if sorted(method["name"] for method in methods) != sorted(family["methods"]):
@@ -180,7 +199,6 @@ def project(family_dir, revision):
     meta = family["meta_agent"]
     return {
         "slug": SLUG,
-        "accountingSource": SOURCE,
         "revision": revision,
         "pools": POOLS,
         "reference": reference,
@@ -204,10 +222,15 @@ def main():
     receipt = args.verified_receipt.read_text(encoding="utf-8").splitlines()
     match = re.fullmatch(r"https://huggingface.co/datasets/Xubqpanda/HarnessGrad/commit/([a-f0-9]{40})",
                          receipt[0] if receipt else "")
-    if len(receipt) != 2 or not match or receipt[1] != "1412 files verified by size and hash":
+    file_count = sum(p.is_file() for p in args.family_dir.rglob("*") if ".cache" not in p.parts)
+    if len(receipt) != 2 or not match or receipt[1] != f"{file_count} files verified by size and hash":
         raise ValueError("Expected a complete, hash-verified ScienceWorld publication receipt")
 
-    data = project(args.family_dir, match[1])
+    export(args.family_dir, match[1], args.site)
+
+
+def export(family_dir, revision, site):
+    data = project(family_dir, revision)
     methods = data["stacks"][0]["methods"]
     test_rows = [{"method": method["name"], "score": method["testScore"]} for method in methods]
     chart_methods = []
@@ -223,10 +246,10 @@ def main():
     charts = {
         "train": svg_train_chart(data, chart_methods, show_gap_note=False),
         "dev": svg_chart(data, "dev", chart_methods, show_gap_note=False),
-        "test": svg_bar_chart(test_rows, None, "ScienceWorld test score per method"),
+        "test": svg_bar_chart(test_rows, None, "ScienceWorld test score per method", percent=True),
     }
-    results = args.site / "src" / "data" / "results"
-    charts_dir = args.site / "public" / "results" / SLUG
+    results = site / "src" / "data" / "results"
+    charts_dir = site / "public" / "results" / SLUG
     results.mkdir(parents=True, exist_ok=True)
     charts_dir.mkdir(parents=True, exist_ok=True)
     (results / f"{SLUG}.json").write_text(

@@ -1,7 +1,6 @@
 {
  "slug": "scienceworld",
- "accountingSource": "https://huggingface.co/datasets/Xubqpanda/HarnessGrad/blob/f4c7be3452383831087b5844543caaf57c6ba226/Experiments/accounting/original-train-token-accounting-20261124.json",
- "revision": "dffe13f4e2eb585cb521039fe72d841da77d81e5",
+ "revision": "c44db1993b1cde42cddd0a3aa6efef612581da81",
  "pools": {
   "train": 100,
   "dev": 100,
@@ -30,6 +29,7 @@
         "dev": 0.171
        },
        "trainCost": null,
+       "missingUsage": 0,
        "devCost": [
         11715145,
         67764
@@ -51,6 +51,7 @@
         11432204,
         66030
        ],
+       "missingUsage": 0,
        "devCost": [
         11715145,
         67764
@@ -69,9 +70,10 @@
         "dev": 0.171
        },
        "trainCost": [
-        11432204,
-        66030
+        0,
+        0
        ],
+       "missingUsage": 0,
        "devCost": [
         11715145,
         67764
@@ -93,6 +95,7 @@
         45062282,
         125390
        ],
+       "missingUsage": 0,
        "devCost": [
         43906965,
         133402
@@ -116,6 +119,7 @@
         94566083,
         194568
        ],
+       "missingUsage": 0,
        "devCost": null,
        "improverCost": [
         568819,
@@ -132,7 +136,11 @@
         "parentRound": 4,
         "sourceRound": 3
        },
-       "trainCost": null,
+       "trainCost": [
+        0,
+        0
+       ],
+       "missingUsage": 0,
        "devCost": null,
        "improverCost": [
         276989,
@@ -151,6 +159,7 @@
         92721493,
         195226
        ],
+       "missingUsage": 0,
        "devCost": [
         107206684,
         221135
@@ -169,9 +178,10 @@
         "dev": 0.1773
        },
        "trainCost": [
-        92721493,
-        195226
+        0,
+        0
        ],
+       "missingUsage": 0,
        "devCost": [
         107206684,
         221135
@@ -190,9 +200,10 @@
         "dev": 0.1773
        },
        "trainCost": [
-        92721493,
-        195226
+        0,
+        0
        ],
+       "missingUsage": 0,
        "devCost": [
         107206684,
         221135
@@ -214,6 +225,7 @@
         19831260,
         104314
        ],
+       "missingUsage": 0,
        "devCost": [
         23035475,
         109248
@@ -232,9 +244,10 @@
         "dev": 0.4023
        },
        "trainCost": [
-        19831260,
-        104314
+        0,
+        0
        ],
+       "missingUsage": 0,
        "devCost": [
         23035475,
         109248
@@ -256,6 +269,7 @@
         30524051,
         170680
        ],
+       "missingUsage": 0,
        "devCost": [
         34969164,
         186144
@@ -277,6 +291,7 @@
         26017407,
         118282
        ],
+       "missingUsage": 0,
        "devCost": [
         30797013,
         130333
@@ -298,6 +313,7 @@
         46996148,
         175632
        ],
+       "missingUsage": 0,
        "devCost": [
         51943484,
         191484
@@ -319,6 +335,7 @@
         42472560,
         156864
        ],
+       "missingUsage": 0,
        "devCost": [
         47037362,
         169220
@@ -340,6 +357,7 @@
         38779479,
         129078
        ],
+       "missingUsage": 0,
        "devCost": [
         47569459,
         152348
@@ -350,113 +368,16 @@
         54102
        ],
        "sharedImproverCost": false
-      },
-      {
-       "round": 16,
-       "train": 0.6945,
-       "eval": {
-        "dev": 0.6314
-       },
-       "trainCost": [
-        45053798,
-        172470
-       ],
-       "devCost": [
-        46333268,
-        160996
-       ],
-       "improverCost": [
-        10126035,
-        5885353,
-        96286
-       ],
-       "sharedImproverCost": false
-      },
-      {
-       "round": 17,
-       "train": 0.6957,
-       "eval": {
-        "dev": 0.6354
-       },
-       "trainCost": [
-        64418662,
-        201646
-       ],
-       "devCost": [
-        67243283,
-        214922
-       ],
-       "improverCost": [
-        14302346,
-        8359743,
-        83695
-       ],
-       "sharedImproverCost": false
-      },
-      {
-       "round": 18,
-       "train": 0.7082999999999999,
-       "eval": {
-        "dev": 0.7140000000000001
-       },
-       "trainCost": [
-        18777607,
-        60103
-       ],
-       "devCost": [
-        62909483,
-        204483
-       ],
-       "improverCost": [
-        5555857,
-        9018754,
-        64609
-       ],
-       "sharedImproverCost": false
-      },
-      {
-       "round": 19,
-       "train": 0.6862,
-       "eval": {
-        "dev": 0.652
-       },
-       "trainCost": [
-        59253553,
-        198484
-       ],
-       "devCost": [
-        67704311,
-        215194
-       ],
-       "improverCost": [
-        3365326,
-        3506065,
-        30160
-       ],
-       "sharedImproverCost": false
-      },
-      {
-       "round": 20,
-       "train": 0.6862,
-       "eval": {
-        "dev": 0.652
-       },
-       "trainCost": null,
-       "devCost": [
-        67704311,
-        215194
-       ],
-       "improverCost": [
-        2800776,
-        1982684,
-        60378
-       ],
-       "sharedImproverCost": false
       }
      ],
-     "selectedRound": 18,
-     "devScore": 0.7140000000000001,
-     "testScore": 0.6399
+     "selectedRound": 14,
+     "devScore": 0.6345000000000001,
+     "testScore": 0.6214,
+     "rolloutTokens": [
+      448402967,
+      1436064
+     ],
+     "missingUsage": 0
     },
     {
      "name": "dream_rsi",
@@ -468,6 +389,7 @@
         "dev": 0.171
        },
        "trainCost": null,
+       "missingUsage": 0,
        "devCost": [
         11715145,
         67764
@@ -487,19 +409,18 @@
         "parentRound": 0,
         "sourceRound": 0
        },
-       "trainCost": null,
+       "trainCost": [
+        13641,
+        204
+       ],
+       "missingUsage": 0,
        "devCost": null,
        "improverCost": [
         444621,
         3318016,
         57527
        ],
-       "sharedImproverCost": false,
-       "gapSubtotal": {
-        "tasks": 12,
-        "input_tokens": 13641,
-        "output_tokens": 204
-       }
+       "sharedImproverCost": false
       },
       {
        "round": 2,
@@ -511,6 +432,7 @@
         9908730,
         55113
        ],
+       "missingUsage": 0,
        "devCost": [
         11529306,
         60836
@@ -532,6 +454,7 @@
         42428194,
         277996
        ],
+       "missingUsage": 0,
        "devCost": [
         45361583,
         305686
@@ -553,6 +476,7 @@
         12405547,
         58747
        ],
+       "missingUsage": 0,
        "devCost": [
         13035515,
         60379
@@ -574,6 +498,7 @@
         29687143,
         89826
        ],
+       "missingUsage": 0,
        "devCost": [
         38093733,
         107465
@@ -591,7 +516,11 @@
        "eval": {
         "dev": 0.4681
        },
-       "trainCost": null,
+       "trainCost": [
+        0,
+        0
+       ],
+       "missingUsage": 0,
        "devCost": [
         38093733,
         107465
@@ -609,7 +538,11 @@
        "eval": {
         "dev": 0.4681
        },
-       "trainCost": null,
+       "trainCost": [
+        0,
+        0
+       ],
+       "missingUsage": 0,
        "devCost": [
         38093733,
         107465
@@ -627,7 +560,11 @@
        "eval": {
         "dev": 0.4681
        },
-       "trainCost": null,
+       "trainCost": [
+        0,
+        0
+       ],
+       "missingUsage": 0,
        "devCost": [
         38093733,
         107465
@@ -645,7 +582,11 @@
        "eval": {
         "dev": 0.4681
        },
-       "trainCost": null,
+       "trainCost": [
+        0,
+        0
+       ],
+       "missingUsage": 0,
        "devCost": [
         38093733,
         107465
@@ -663,7 +604,11 @@
        "eval": {
         "dev": 0.4681
        },
-       "trainCost": null,
+       "trainCost": [
+        0,
+        0
+       ],
+       "missingUsage": 0,
        "devCost": [
         38093733,
         107465
@@ -685,6 +630,7 @@
         50790239,
         111355
        ],
+       "missingUsage": 0,
        "devCost": [
         48134640,
         111264
@@ -706,6 +652,7 @@
         20044609,
         64343
        ],
+       "missingUsage": 0,
        "devCost": [
         28904376,
         81888
@@ -727,6 +674,7 @@
         44723986,
         96158
        ],
+       "missingUsage": 0,
        "devCost": [
         43651949,
         94124
@@ -748,6 +696,7 @@
         24496983,
         72183
        ],
+       "missingUsage": 0,
        "devCost": [
         29913987,
         85923
@@ -769,6 +718,7 @@
         32388459,
         81836
        ],
+       "missingUsage": 0,
        "devCost": [
         34488713,
         86989
@@ -779,110 +729,16 @@
         105211
        ],
        "sharedImproverCost": false
-      },
-      {
-       "round": 16,
-       "train": 0.7827,
-       "eval": {
-        "dev": 0.7434000000000001
-       },
-       "trainCost": [
-        32324627,
-        80781
-       ],
-       "devCost": [
-        30915863,
-        80580
-       ],
-       "improverCost": [
-        17594802,
-        8815214,
-        126372
-       ],
-       "sharedImproverCost": false
-      },
-      {
-       "round": 17,
-       "train": 0.7768999999999999,
-       "eval": {
-        "dev": 0.7409
-       },
-       "trainCost": [
-        28289124,
-        74897
-       ],
-       "devCost": [
-        29316955,
-        78743
-       ],
-       "improverCost": [
-        12948061,
-        15235446,
-        140875
-       ],
-       "sharedImproverCost": false
-      },
-      {
-       "round": 18,
-       "train": 0.7827,
-       "eval": {
-        "dev": 0.7434000000000001
-       },
-       "trainCost": null,
-       "devCost": [
-        30915863,
-        80580
-       ],
-       "improverCost": [
-        2351978,
-        2658748,
-        37610
-       ],
-       "sharedImproverCost": false
-      },
-      {
-       "round": 19,
-       "train": 0.7936,
-       "eval": {
-        "dev": 0.7437999999999999
-       },
-       "trainCost": [
-        28965132,
-        76168
-       ],
-       "devCost": [
-        26635912,
-        74647
-       ],
-       "improverCost": [
-        6626332,
-        8931447,
-        54619
-       ],
-       "sharedImproverCost": false
-      },
-      {
-       "round": 20,
-       "train": 0.7936,
-       "eval": {
-        "dev": 0.7437999999999999
-       },
-       "trainCost": null,
-       "devCost": [
-        26635912,
-        74647
-       ],
-       "improverCost": [
-        2153050,
-        2421310,
-        55712
-       ],
-       "sharedImproverCost": false
       }
      ],
-     "selectedRound": 19,
-     "devScore": 0.7437999999999999,
-     "testScore": 0.7056999999999999
+     "selectedRound": 15,
+     "devScore": 0.6983,
+     "testScore": 0.679,
+     "rolloutTokens": [
+      266887531,
+      907761
+     ],
+     "missingUsage": 0
     },
     {
      "name": "dgm",
@@ -894,6 +750,7 @@
         "dev": 0.171
        },
        "trainCost": null,
+       "missingUsage": 0,
        "devCost": [
         11715145,
         67764
@@ -907,420 +764,330 @@
       },
       {
        "round": 1,
-       "train": 0.1449,
+       "train": 0.38530000000000003,
        "eval": {
-        "dev": 0.171
+        "dev": 0.3591
        },
-       "trainCost": null,
-       "devCost": [
-        11715145,
-        67764
+       "trainCost": [
+        4517149,
+        33973
        ],
+       "missingUsage": 0,
+       "devCost": null,
        "improverCost": [
-        527069,
-        3297280,
-        53752
+        null,
+        null,
+        null
        ],
        "sharedImproverCost": false
       },
       {
        "round": 2,
-       "train": 0.2348,
+       "train": 0.3605,
        "eval": {
-        "dev": 0.2544
+        "dev": 0.3069
        },
        "trainCost": [
-        79568360,
-        199773
+        2226135,
+        17326
        ],
-       "devCost": [
-        87970452,
-        230473
-       ],
+       "missingUsage": 42,
+       "devCost": null,
        "improverCost": [
-        1095396,
-        10461312,
-        129083
+        null,
+        null,
+        null
        ],
-       "sharedImproverCost": false
+       "sharedImproverCost": true
       },
       {
        "round": 3,
-       "train": 0.2776,
+       "train": 0.32789999999999997,
        "eval": {
-        "dev": 0.2534
+        "dev": 0.3276
        },
        "trainCost": [
-        7970805,
-        47333
+        7133021,
+        49239
        ],
+       "missingUsage": 0,
        "devCost": [
-        8048268,
-        48330
+        7771758,
+        52522
        ],
        "improverCost": [
-        1095396,
-        10461312,
-        129083
+        null,
+        null,
+        null
        ],
        "sharedImproverCost": true
       },
       {
        "round": 4,
-       "train": 0.2798,
+       "train": 0.6329,
        "eval": {
-        "dev": 0.2802
+        "dev": 0.5809
        },
        "trainCost": [
-        8069917,
-        55200
+        11350448,
+        75292
        ],
+       "missingUsage": 3,
        "devCost": [
-        7749994,
-        54199
+        12542844,
+        81485
        ],
        "improverCost": [
-        1317738,
-        9372160,
-        156615
+        null,
+        null,
+        null
        ],
        "sharedImproverCost": false
       },
       {
        "round": 5,
-       "train": 0.40549999999999997,
+       "train": 0.6607,
        "eval": {
-        "dev": 0.366
+        "dev": 0.5434
        },
        "trainCost": [
-        10274418,
-        56658
+        14412469,
+        91752
        ],
+       "missingUsage": 0,
        "devCost": [
-        11155509,
-        61619
+        17579466,
+        109433
        ],
        "improverCost": [
-        1317738,
-        9372160,
-        156615
+        null,
+        null,
+        null
        ],
        "sharedImproverCost": true
       },
       {
        "round": 6,
-       "train": 0.40549999999999997,
+       "train": 0.519,
        "eval": {
-        "dev": 0.366
+        "dev": 0.4451
        },
-       "trainCost": null,
+       "trainCost": [
+        11271349,
+        76390
+       ],
+       "missingUsage": 0,
        "devCost": [
-        11155509,
-        61619
+        11561388,
+        79580
        ],
        "improverCost": [
-        704321,
-        1807872,
-        35827
+        null,
+        null,
+        null
        ],
-       "sharedImproverCost": false
+       "sharedImproverCost": true
       },
       {
        "round": 7,
-       "train": 0.4154,
+       "train": 0.7271,
        "eval": {
-        "dev": 0.401
+        "dev": 0.7496
        },
        "trainCost": [
-        15886634,
-        67518
+        10000660,
+        65031
        ],
+       "missingUsage": 0,
        "devCost": [
-        15973852,
-        71397
+        12249567,
+        80998
        ],
        "improverCost": [
-        11620174,
-        27963254,
-        249888
+        null,
+        null,
+        null
        ],
        "sharedImproverCost": false
       },
       {
        "round": 8,
-       "train": 0.3295,
+       "train": 0.5956,
        "eval": {
-        "dev": 0.2813
+        "dev": 0.6213
        },
        "trainCost": [
-        32366817,
-        100159
+        14890293,
+        94025
        ],
+       "missingUsage": 0,
        "devCost": [
-        32939680,
-        98044
+        14763102,
+        95106
        ],
        "improverCost": [
-        11620174,
-        27963254,
-        249888
+        null,
+        null,
+        null
        ],
        "sharedImproverCost": true
       },
       {
        "round": 9,
-       "train": 0.37929999999999997,
+       "train": 0.6053000000000001,
        "eval": {
-        "dev": 0.3514
+        "dev": 0.5721
        },
        "trainCost": [
-        11627288,
-        61328
+        13522180,
+        80749
        ],
-       "devCost": [
-        11628522,
-        60521
-       ],
+       "missingUsage": 0,
+       "devCost": null,
        "improverCost": [
-        11620174,
-        27963254,
-        249888
+        null,
+        null,
+        null
        ],
        "sharedImproverCost": true
       },
       {
        "round": 10,
-       "train": 0.4758,
+       "train": 0.6041,
        "eval": {
-        "dev": 0.4083
+        "dev": 0.6237
        },
        "trainCost": [
-        32697258,
-        122665
+        14189912,
+        84297
        ],
-       "devCost": [
-        30228522,
-        113490
-       ],
+       "missingUsage": 13,
+       "devCost": null,
        "improverCost": [
-        8265118,
-        15901855,
-        131730
+        null,
+        null,
+        null
        ],
        "sharedImproverCost": false
       },
       {
        "round": 11,
-       "train": 0.5201,
+       "train": 0.7456,
        "eval": {
-        "dev": 0.4179
+        "dev": 0.7518
        },
        "trainCost": [
-        32645646,
-        113783
+        16917333,
+        104135
        ],
+       "missingUsage": 0,
        "devCost": [
-        34293265,
-        117598
+        19311151,
+        117299
        ],
        "improverCost": [
-        23955553,
-        19247788,
-        236675
-       ],
-       "sharedImproverCost": false
-      },
-      {
-       "round": 12,
-       "train": null,
-       "eval": {},
-       "inherited": {
-        "parentRound": 10,
-        "sourceRound": 10
-       },
-       "trainCost": [
-        30694039,
-        108688
-       ],
-       "devCost": null,
-       "improverCost": [
-        23955553,
-        19247788,
-        236675
+        null,
+        null,
+        null
        ],
        "sharedImproverCost": true
       },
       {
-       "round": 13,
-       "train": 0.4825,
+       "round": 12,
+       "train": 0.7464,
+       "recordedTrain": 0.811304347826087,
+       "scored": 92,
        "eval": {
-        "dev": 0.4249
+        "dev": 0.7413
        },
        "trainCost": [
-        24324152,
-        80791
+        19334396,
+        119078
        ],
+       "missingUsage": 8,
        "devCost": [
-        29876417,
-        96254
+        23559950,
+        141215
        ],
        "improverCost": [
-        23955553,
-        19247788,
-        236675
+        null,
+        null,
+        null
+       ],
+       "sharedImproverCost": false
+      },
+      {
+       "round": 13,
+       "train": 0.6476000000000001,
+       "eval": {
+        "dev": 0.5858
+       },
+       "trainCost": [
+        20872666,
+        121152
+       ],
+       "missingUsage": 2,
+       "devCost": null,
+       "improverCost": [
+        null,
+        null,
+        null
        ],
        "sharedImproverCost": true
       },
       {
        "round": 14,
-       "train": null,
-       "eval": {},
-       "inherited": {
-        "parentRound": 12,
-        "sourceRound": 10
+       "train": 0.6789000000000001,
+       "eval": {
+        "dev": 0.6788
        },
        "trainCost": [
-        27407994,
-        113147
+        20949723,
+        100973
        ],
-       "devCost": null,
+       "missingUsage": 0,
+       "devCost": [
+        23145325,
+        109480
+       ],
        "improverCost": [
-        25289883,
-        29562806,
-        265756
+        null,
+        null,
+        null
        ],
-       "sharedImproverCost": false
+       "sharedImproverCost": true
       },
       {
        "round": 15,
-       "train": 0.4586,
+       "train": 0.6865000000000001,
        "eval": {
-        "dev": 0.419
+        "dev": 0.6161
        },
        "trainCost": [
-        15257621,
-        63935
+        36370399,
+        162179
        ],
+       "missingUsage": 0,
        "devCost": [
-        15705495,
-        67246
+        38610487,
+        172006
        ],
        "improverCost": [
-        25289883,
-        29562806,
-        265756
-       ],
-       "sharedImproverCost": true
-      },
-      {
-       "round": 16,
-       "train": 0.49979999999999997,
-       "eval": {
-        "dev": 0.4068
-       },
-       "trainCost": [
-        27648985,
-        105801
-       ],
-       "devCost": [
-        32261470,
-        94858
-       ],
-       "improverCost": [
-        25289883,
-        29562806,
-        265756
-       ],
-       "sharedImproverCost": true
-      },
-      {
-       "round": 17,
-       "train": 0.6515000000000001,
-       "eval": {
-        "dev": 0.5818
-       },
-       "trainCost": [
-        35550316,
-        109286
-       ],
-       "devCost": [
-        37496531,
-        110429
-       ],
-       "improverCost": [
-        8721312,
-        2114210,
-        91740
-       ],
-       "sharedImproverCost": false
-      },
-      {
-       "round": 18,
-       "train": 0.649,
-       "eval": {
-        "dev": 0.5929
-       },
-       "trainCost": [
-        67175491,
-        152580
-       ],
-       "devCost": [
-        53057422,
-        131754
-       ],
-       "improverCost": [
-        15556256,
-        19996008,
-        213888
-       ],
-       "sharedImproverCost": false
-      },
-      {
-       "round": 19,
-       "train": 0.5903,
-       "eval": {
-        "dev": 0.5367000000000001
-       },
-       "trainCost": [
-        16900470,
-        70376
-       ],
-       "devCost": [
-        19486074,
-        76474
-       ],
-       "improverCost": [
-        15556256,
-        19996008,
-        213888
-       ],
-       "sharedImproverCost": true
-      },
-      {
-       "round": 20,
-       "train": 0.5543,
-       "eval": {
-        "dev": 0.48219999999999996
-       },
-       "trainCost": [
-        35885128,
-        123433
-       ],
-       "devCost": [
-        35619258,
-        131146
-       ],
-       "improverCost": [
-        5410726,
-        10505319,
-        147904
+        null,
+        null,
+        null
        ],
        "sharedImproverCost": false
       }
      ],
-     "selectedRound": 18,
-     "devScore": 0.5929,
-     "testScore": 0.6204999999999999
+     "selectedRound": 11,
+     "devScore": 0.7518,
+     "testScore": 0.7339,
+     "rolloutTokens": [
+      217958133,
+      1275591
+     ],
+     "missingUsage": 68
     },
     {
      "name": "harnessx",
@@ -1332,6 +1099,7 @@
         "dev": 0.171
        },
        "trainCost": null,
+       "missingUsage": 0,
        "devCost": [
         11715145,
         67764
@@ -1353,6 +1121,7 @@
         14397791,
         66324
        ],
+       "missingUsage": 0,
        "devCost": [
         14737807,
         68051
@@ -1372,19 +1141,18 @@
         "parentRound": 1,
         "sourceRound": 1
        },
-       "trainCost": null,
+       "trainCost": [
+        332031,
+        3514
+       ],
+       "missingUsage": 0,
        "devCost": null,
        "improverCost": [
         361875,
         1095936,
         25020
        ],
-       "sharedImproverCost": false,
-       "gapSubtotal": {
-        "tasks": 32,
-        "input_tokens": 332031,
-        "output_tokens": 3514
-       }
+       "sharedImproverCost": false
       },
       {
        "round": 3,
@@ -1394,7 +1162,11 @@
         "parentRound": 2,
         "sourceRound": 1
        },
-       "trainCost": null,
+       "trainCost": [
+        0,
+        0
+       ],
+       "missingUsage": 0,
        "devCost": null,
        "improverCost": [
         250752,
@@ -1411,7 +1183,11 @@
         "parentRound": 3,
         "sourceRound": 1
        },
-       "trainCost": null,
+       "trainCost": [
+        0,
+        0
+       ],
+       "missingUsage": 0,
        "devCost": null,
        "improverCost": [
         221112,
@@ -1430,6 +1206,7 @@
         109524307,
         278031
        ],
+       "missingUsage": 0,
        "devCost": null,
        "improverCost": [
         507868,
@@ -1448,6 +1225,7 @@
         29288662,
         114942
        ],
+       "missingUsage": 0,
        "devCost": [
         35515021,
         118824
@@ -1469,6 +1247,7 @@
         27568039,
         100754
        ],
+       "missingUsage": 0,
        "devCost": [
         31739906,
         120915
@@ -1490,6 +1269,7 @@
         78303530,
         186431
        ],
+       "missingUsage": 0,
        "devCost": [
         83460971,
         191513
@@ -1511,6 +1291,7 @@
         1803578,
         13508
        ],
+       "missingUsage": 0,
        "devCost": null,
        "improverCost": [
         1519107,
@@ -1525,7 +1306,11 @@
        "eval": {
         "dev": 0.7008
        },
-       "trainCost": null,
+       "trainCost": [
+        0,
+        0
+       ],
+       "missingUsage": 0,
        "devCost": [
         83460971,
         191513
@@ -1543,7 +1328,11 @@
        "eval": {
         "dev": 0.7008
        },
-       "trainCost": null,
+       "trainCost": [
+        0,
+        0
+       ],
+       "missingUsage": 0,
        "devCost": [
         83460971,
         191513
@@ -1561,7 +1350,11 @@
        "eval": {
         "dev": 0.7008
        },
-       "trainCost": null,
+       "trainCost": [
+        0,
+        0
+       ],
+       "missingUsage": 0,
        "devCost": [
         83460971,
         191513
@@ -1583,6 +1376,7 @@
         44364383,
         195559
        ],
+       "missingUsage": 0,
        "devCost": [
         50958185,
         210955
@@ -1600,7 +1394,11 @@
        "eval": {
         "dev": 0.7008
        },
-       "trainCost": null,
+       "trainCost": [
+        0,
+        0
+       ],
+       "missingUsage": 0,
        "devCost": [
         83460971,
         191513
@@ -1622,6 +1420,7 @@
         67747564,
         173265
        ],
+       "missingUsage": 0,
        "devCost": [
         74653181,
         182541
@@ -1632,110 +1431,16 @@
         49969
        ],
        "sharedImproverCost": false
-      },
-      {
-       "round": 16,
-       "train": 0.7262000000000001,
-       "eval": {
-        "dev": 0.7182999999999999
-       },
-       "trainCost": [
-        67586612,
-        169239
-       ],
-       "devCost": [
-        75064914,
-        171869
-       ],
-       "improverCost": [
-        12834636,
-        26968028,
-        61302
-       ],
-       "sharedImproverCost": false
-      },
-      {
-       "round": 17,
-       "train": 0.7299,
-       "eval": {
-        "dev": 0.6896
-       },
-       "trainCost": [
-        68850653,
-        160252
-       ],
-       "devCost": [
-        74713170,
-        176102
-       ],
-       "improverCost": [
-        2544481,
-        532179,
-        27828
-       ],
-       "sharedImproverCost": false
-      },
-      {
-       "round": 18,
-       "train": 0.6983,
-       "eval": {
-        "dev": 0.7456
-       },
-       "trainCost": [
-        67613932,
-        158912
-       ],
-       "devCost": [
-        68154521,
-        164217
-       ],
-       "improverCost": [
-        8795722,
-        6142276,
-        90380
-       ],
-       "sharedImproverCost": false
-      },
-      {
-       "round": 19,
-       "train": 0.7443000000000001,
-       "eval": {
-        "dev": 0.7012
-       },
-       "trainCost": null,
-       "devCost": [
-        74653181,
-        182541
-       ],
-       "improverCost": [
-        null,
-        0,
-        null
-       ],
-       "sharedImproverCost": false
-      },
-      {
-       "round": 20,
-       "train": 0.7443000000000001,
-       "eval": {
-        "dev": 0.7012
-       },
-       "trainCost": null,
-       "devCost": [
-        74653181,
-        182541
-       ],
-       "improverCost": [
-        1033395,
-        1472866,
-        30964
-       ],
-       "sharedImproverCost": false
       }
      ],
-     "selectedRound": 18,
-     "devScore": 0.7456,
-     "testScore": 0.7629
+     "selectedRound": 15,
+     "devScore": 0.7012,
+     "testScore": 0.7558,
+     "rolloutTokens": [
+      373329885,
+      1132328
+     ],
+     "missingUsage": 0
     },
     {
      "name": "hyperagents",
@@ -1747,6 +1452,7 @@
         "dev": 0.171
        },
        "trainCost": null,
+       "missingUsage": 0,
        "devCost": [
         11715145,
         67764
@@ -1768,6 +1474,7 @@
         42471198,
         119410
        ],
+       "missingUsage": 0,
        "devCost": [
         41375838,
         136973
@@ -1789,6 +1496,7 @@
         12169919,
         51736
        ],
+       "missingUsage": 0,
        "devCost": [
         12010956,
         52218
@@ -1810,6 +1518,7 @@
         11236416,
         44136
        ],
+       "missingUsage": 0,
        "devCost": [
         11538907,
         44881
@@ -1831,6 +1540,7 @@
         15713387,
         62640
        ],
+       "missingUsage": 0,
        "devCost": [
         16261606,
         68851
@@ -1852,6 +1562,7 @@
         16019373,
         61267
        ],
+       "missingUsage": 0,
        "devCost": [
         16928713,
         70542
@@ -1873,6 +1584,7 @@
         10688452,
         42532
        ],
+       "missingUsage": 0,
        "devCost": [
         11940776,
         46610
@@ -1894,6 +1606,7 @@
         19402398,
         69542
        ],
+       "missingUsage": 0,
        "devCost": [
         20191662,
         57480
@@ -1915,6 +1628,7 @@
         16219163,
         63617
        ],
+       "missingUsage": 0,
        "devCost": [
         16224796,
         71183
@@ -1936,6 +1650,7 @@
         14870999,
         55553
        ],
+       "missingUsage": 0,
        "devCost": [
         16666105,
         65553
@@ -1957,6 +1672,7 @@
         19206769,
         62728
        ],
+       "missingUsage": 0,
        "devCost": [
         19443069,
         60836
@@ -1978,6 +1694,7 @@
         15565323,
         75122
        ],
+       "missingUsage": 0,
        "devCost": [
         17009917,
         60094
@@ -1999,6 +1716,7 @@
         13974408,
         48803
        ],
+       "missingUsage": 0,
        "devCost": [
         13890715,
         48949
@@ -2020,6 +1738,7 @@
         15906883,
         50158
        ],
+       "missingUsage": 0,
        "devCost": [
         17454771,
         60811
@@ -2041,6 +1760,7 @@
         21069766,
         65133
        ],
+       "missingUsage": 0,
        "devCost": [
         21609007,
         56875
@@ -2062,6 +1782,7 @@
         17723149,
         86324
        ],
+       "missingUsage": 0,
        "devCost": [
         21317271,
         84279
@@ -2072,116 +1793,16 @@
         223366
        ],
        "sharedImproverCost": true
-      },
-      {
-       "round": 16,
-       "train": 0.6496999999999999,
-       "eval": {
-        "dev": 0.6262
-       },
-       "trainCost": [
-        15640291,
-        51729
-       ],
-       "devCost": [
-        16954630,
-        51903
-       ],
-       "improverCost": [
-        22656340,
-        25474877,
-        223366
-       ],
-       "sharedImproverCost": true
-      },
-      {
-       "round": 17,
-       "train": 0.6655,
-       "eval": {
-        "dev": 0.6441
-       },
-       "trainCost": [
-        19382797,
-        44932
-       ],
-       "devCost": [
-        30702913,
-        73242
-       ],
-       "improverCost": [
-        29427129,
-        6907471,
-        205099
-       ],
-       "sharedImproverCost": false
-      },
-      {
-       "round": 18,
-       "train": 0.6739,
-       "eval": {
-        "dev": 0.6787000000000001
-       },
-       "trainCost": [
-        0,
-        0
-       ],
-       "devCost": [
-        17552598,
-        56157
-       ],
-       "improverCost": [
-        29427129,
-        6907471,
-        205099
-       ],
-       "sharedImproverCost": true
-      },
-      {
-       "round": 19,
-       "train": 0.6566,
-       "eval": {
-        "dev": 0.611
-       },
-       "trainCost": [
-        0,
-        0
-       ],
-       "devCost": [
-        17428175,
-        50759
-       ],
-       "improverCost": [
-        29427129,
-        6907471,
-        205099
-       ],
-       "sharedImproverCost": true
-      },
-      {
-       "round": 20,
-       "train": 0.6209,
-       "eval": {
-        "dev": 0.6368
-       },
-       "trainCost": [
-        17679027,
-        89627
-       ],
-       "devCost": [
-        19002118,
-        80290
-       ],
-       "improverCost": [
-        27737585,
-        16701739,
-        225116
-       ],
-       "sharedImproverCost": false
       }
      ],
-     "selectedRound": 18,
-     "devScore": 0.6787000000000001,
-     "testScore": 0.6112
+     "selectedRound": 12,
+     "devScore": 0.662,
+     "testScore": 0.6988,
+     "rolloutTokens": [
+      262237603,
+      958701
+     ],
+     "missingUsage": 0
     },
     {
      "name": "darwinx",
@@ -2193,6 +1814,7 @@
         "dev": 0.171
        },
        "trainCost": null,
+       "missingUsage": 0,
        "devCost": [
         11715145,
         67764
@@ -2214,6 +1836,7 @@
         18391191,
         85836
        ],
+       "missingUsage": 0,
        "devCost": [
         18464748,
         88298
@@ -2235,6 +1858,7 @@
         12543616,
         71350
        ],
+       "missingUsage": 0,
        "devCost": [
         12208706,
         71532
@@ -2252,7 +1876,11 @@
        "eval": {
         "dev": 0.171
        },
-       "trainCost": null,
+       "trainCost": [
+        0,
+        0
+       ],
+       "missingUsage": 0,
        "devCost": [
         11715145,
         67764
@@ -2270,7 +1898,11 @@
        "eval": {
         "dev": 0.171
        },
-       "trainCost": null,
+       "trainCost": [
+        0,
+        0
+       ],
+       "missingUsage": 0,
        "devCost": [
         11715145,
         67764
@@ -2292,6 +1924,7 @@
         72718656,
         204546
        ],
+       "missingUsage": 0,
        "devCost": [
         74680658,
         210059
@@ -2309,7 +1942,11 @@
        "eval": {
         "dev": 0.171
        },
-       "trainCost": null,
+       "trainCost": [
+        0,
+        0
+       ],
+       "missingUsage": 0,
        "devCost": [
         11715145,
         67764
@@ -2331,6 +1968,7 @@
         74209920,
         251421
        ],
+       "missingUsage": 0,
        "devCost": [
         69140403,
         246705
@@ -2352,6 +1990,7 @@
         33331864,
         186412
        ],
+       "missingUsage": 0,
        "devCost": [
         42767883,
         211927
@@ -2373,6 +2012,7 @@
         40332761,
         209784
        ],
+       "missingUsage": 0,
        "devCost": [
         43132627,
         215264
@@ -2390,7 +2030,11 @@
        "eval": {
         "dev": 0.171
        },
-       "trainCost": null,
+       "trainCost": [
+        0,
+        0
+       ],
+       "missingUsage": 0,
        "devCost": [
         11715145,
         67764
@@ -2412,6 +2056,7 @@
         53427763,
         254895
        ],
+       "missingUsage": 0,
        "devCost": [
         50316340,
         265004
@@ -2433,6 +2078,7 @@
         67928548,
         289432
        ],
+       "missingUsage": 0,
        "devCost": [
         73664256,
         292317
@@ -2454,6 +2100,7 @@
         85655614,
         329376
        ],
+       "missingUsage": 0,
        "devCost": [
         89223477,
         322343
@@ -2475,6 +2122,7 @@
         38681044,
         165311
        ],
+       "missingUsage": 0,
        "devCost": [
         70395362,
         306299
@@ -2496,6 +2144,7 @@
         66194209,
         297814
        ],
+       "missingUsage": 0,
        "devCost": [
         63329416,
         285897
@@ -2506,104 +2155,16 @@
         112045
        ],
        "sharedImproverCost": false
-      },
-      {
-       "round": 16,
-       "train": 0.6973,
-       "eval": {
-        "dev": 0.6557
-       },
-       "trainCost": [
-        63642750,
-        239563
-       ],
-       "devCost": [
-        66522797,
-        251247
-       ],
-       "improverCost": [
-        9669157,
-        10675622,
-        105120
-       ],
-       "sharedImproverCost": false
-      },
-      {
-       "round": 17,
-       "train": 0.6973,
-       "eval": {
-        "dev": 0.6557
-       },
-       "trainCost": null,
-       "devCost": [
-        66522797,
-        251247
-       ],
-       "improverCost": [
-        539866,
-        969448,
-        19220
-       ],
-       "sharedImproverCost": false
-      },
-      {
-       "round": 18,
-       "train": 0.6973,
-       "eval": {
-        "dev": 0.6557
-       },
-       "trainCost": null,
-       "devCost": [
-        66522797,
-        251247
-       ],
-       "improverCost": [
-        862083,
-        1012895,
-        20281
-       ],
-       "sharedImproverCost": false
-      },
-      {
-       "round": 19,
-       "train": 0.1449,
-       "eval": {
-        "dev": 0.171
-       },
-       "trainCost": null,
-       "devCost": [
-        11715145,
-        67764
-       ],
-       "improverCost": [
-        512601,
-        744868,
-        19242
-       ],
-       "sharedImproverCost": false
-      },
-      {
-       "round": 20,
-       "train": 0.6973,
-       "eval": {
-        "dev": 0.6557
-       },
-       "trainCost": null,
-       "devCost": [
-        66522797,
-        251247
-       ],
-       "improverCost": [
-        null,
-        0,
-        null
-       ],
-       "sharedImproverCost": false
       }
      ],
      "selectedRound": 15,
      "devScore": 0.6587999999999999,
-     "testScore": 0.619
+     "testScore": 0.619,
+     "rolloutTokens": [
+      563415186,
+      2346177
+     ],
+     "missingUsage": 0
     },
     {
      "name": "ahe",
@@ -2615,6 +2176,7 @@
         "dev": 0.171
        },
        "trainCost": null,
+       "missingUsage": 0,
        "devCost": [
         11715145,
         67764
@@ -2636,6 +2198,7 @@
         32202289,
         98032
        ],
+       "missingUsage": 0,
        "devCost": [
         31039889,
         98175
@@ -2657,6 +2220,7 @@
         57229879,
         144371
        ],
+       "missingUsage": 0,
        "devCost": [
         49967606,
         130687
@@ -2678,6 +2242,7 @@
         62609227,
         149556
        ],
+       "missingUsage": 0,
        "devCost": [
         62852451,
         150303
@@ -2699,6 +2264,7 @@
         35925115,
         89985
        ],
+       "missingUsage": 0,
        "devCost": [
         34944094,
         90915
@@ -2720,6 +2286,7 @@
         41475870,
         99430
        ],
+       "missingUsage": 0,
        "devCost": [
         35960641,
         95253
@@ -2741,6 +2308,7 @@
         38482737,
         99315
        ],
+       "missingUsage": 0,
        "devCost": [
         28878139,
         85110
@@ -2762,6 +2330,7 @@
         73538957,
         155493
        ],
+       "missingUsage": 0,
        "devCost": [
         71234220,
         151212
@@ -2783,6 +2352,7 @@
         32161295,
         90051
        ],
+       "missingUsage": 0,
        "devCost": [
         21157361,
         68189
@@ -2804,6 +2374,7 @@
         45461224,
         113526
        ],
+       "missingUsage": 0,
        "devCost": [
         45248508,
         112864
@@ -2825,6 +2396,7 @@
         50892636,
         121898
        ],
+       "missingUsage": 0,
        "devCost": [
         44602019,
         111805
@@ -2846,6 +2418,7 @@
         37074860,
         87631
        ],
+       "missingUsage": 0,
        "devCost": [
         42865932,
         109789
@@ -2867,6 +2440,7 @@
         0,
         0
        ],
+       "missingUsage": 0,
        "devCost": [
         54018015,
         134557
@@ -2888,6 +2462,7 @@
         48590969,
         117162
        ],
+       "missingUsage": 0,
        "devCost": [
         45708504,
         114829
@@ -2909,6 +2484,7 @@
         50346455,
         122972
        ],
+       "missingUsage": 0,
        "devCost": [
         47118440,
         117537
@@ -2930,6 +2506,7 @@
         50293444,
         124893
        ],
+       "missingUsage": 0,
        "devCost": [
         49555845,
         123105
@@ -2940,116 +2517,16 @@
         102324
        ],
        "sharedImproverCost": false
-      },
-      {
-       "round": 16,
-       "train": 0.6866,
-       "eval": {
-        "dev": 0.6185
-       },
-       "trainCost": [
-        51618120,
-        125312
-       ],
-       "devCost": [
-        37677115,
-        103179
-       ],
-       "improverCost": [
-        7859030,
-        8874282,
-        102324
-       ],
-       "sharedImproverCost": true
-      },
-      {
-       "round": 17,
-       "train": 0.6386999999999999,
-       "eval": {
-        "dev": 0.5965
-       },
-       "trainCost": [
-        51444671,
-        122034
-       ],
-       "devCost": [
-        48579086,
-        117177
-       ],
-       "improverCost": [
-        11015940,
-        8953425,
-        146427
-       ],
-       "sharedImproverCost": false
-      },
-      {
-       "round": 18,
-       "train": 0.6426000000000001,
-       "eval": {
-        "dev": 0.6012
-       },
-       "trainCost": [
-        51901229,
-        125889
-       ],
-       "devCost": [
-        48413399,
-        121296
-       ],
-       "improverCost": [
-        30687146,
-        10007187,
-        221069
-       ],
-       "sharedImproverCost": false
-      },
-      {
-       "round": 19,
-       "train": 0.6581999999999999,
-       "eval": {
-        "dev": 0.6222
-       },
-       "trainCost": [
-        60589409,
-        127812
-       ],
-       "devCost": [
-        52893893,
-        121451
-       ],
-       "improverCost": [
-        30687146,
-        10007187,
-        221069
-       ],
-       "sharedImproverCost": true
-      },
-      {
-       "round": 20,
-       "train": 0.675,
-       "eval": {
-        "dev": 0.6095
-       },
-       "trainCost": [
-        50914111,
-        114285
-       ],
-       "devCost": [
-        49818850,
-        113905
-       ],
-       "improverCost": [
-        8680512,
-        2200873,
-        84350
-       ],
-       "sharedImproverCost": false
       }
      ],
      "selectedRound": 11,
      "devScore": 0.6476999999999999,
-     "testScore": 0.6439
+     "testScore": 0.6439,
+     "rolloutTokens": [
+      656284957,
+      1614315
+     ],
+     "missingUsage": 0
     }
    ]
   }
