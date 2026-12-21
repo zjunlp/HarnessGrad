@@ -1,5 +1,6 @@
 // A workbench is a private deployment, never a development or assessment
 // session. Only a server-side receipt may select the payload and executable.
+import { sidebarCatalog, sidebarRoot, boundSidebar, type Sidebar } from './sidebar-registry.ts'
 import { fork } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -133,6 +134,8 @@ function install(home: string, run: Run, runtime: Runtime, archive?: Buffer) {
 }
 
 type Session = {
+  sidebar?: Sidebar
+  direct?: boolean
   comparison: DeploymentComparison
   runRef?: string
   evaluation?: ReturnType<typeof inspectZip>['evaluation']
@@ -178,7 +181,7 @@ export class Workbenches {
 
   status(run: Run, runtime: Runtime, archive?: () => Buffer | undefined) {
     const session = this.active.get(run.id)
-    if (session) return { state: session.url ? 'running' : 'starting', model: session.model, active: activeVersion(session),
+    if (session) return { state: session.url ? 'running' : 'starting', model: session.model, ...(session.sidebar && { sidebar: session.sidebar.digest, direct: session.direct }), active: activeVersion(session),
       ...(session.evaluation && { evaluation: { ...session.evaluation, sha256: session.sha256 } }),
       ...(session.taskEnvironment && { taskEnvironment: session.taskEnvironment }) }
     let code = prerequisites(run, runtime)
@@ -204,12 +207,18 @@ export class Workbenches {
     return { state: 'unavailable', code, message: errors[code] }
   }
 
-  async open(run: Run, runtime: Runtime, sha256: string, archive: () => Buffer | undefined) {
+  async open(run: Run, runtime: Runtime, sha256: string, archive: () => Buffer | undefined, selected?: string, direct = false) {
     if (this.closing) throw new LaunchError('unavailable')
     if (run.delivery?.archiveSha256 !== sha256 || run.delivery?.report?.archiveSha256 !== sha256) throw new LaunchError('changed')
     let session = this.active.get(run.id)
     if (session && (session.sha256 !== sha256 || session.abort.signal.aborted)) throw new LaunchError('changed')
+    const codex = (run.harness ?? 'codex') === 'codex'
+    const requested = selected ?? (session ? session.sidebar?.digest : codex ? boundSidebar(sha256) : undefined)
+    if (session && (session.sidebar?.digest ?? '') !== (requested ?? '')) throw new LaunchError('changed')
     if (!session) {
+      const sidebar = requested && codex
+        ? sidebarCatalog().find(s => s.digest === requested) : undefined
+      if (requested && !sidebar) throw new LaunchError('changed')
       const problem = prerequisites(run, runtime)
       if (problem) throw new LaunchError(problem)
       let setup
@@ -222,7 +231,7 @@ export class Workbenches {
       // Match Console history even when two projects have exactly the same ZIP.
       // Never send the project title, task text or full run ID into the workbench.
       const runRef = /^[a-f0-9]{8}-/i.test(run.id) ? run.id.slice(0, 7) : undefined
-      const current: Session = { comparison: deploymentComparison(run, runtime), sha256, runRef, evaluation: setup.evaluation, harnessVersion: run.harnessVersion, recheck: setup.recheck,
+      const current: Session = { sidebar, direct: !!sidebar && direct, comparison: deploymentComparison(run, runtime), sha256, runRef, evaluation: setup.evaluation, harnessVersion: run.harnessVersion, recheck: setup.recheck,
         model: runtime.actor.model, taskEnvironment: setup.taskEnvironment, abort: new AbortController(),
         ready: promise, closed: Promise.resolve() }
       session = current
@@ -268,9 +277,19 @@ export class Workbenches {
         env: {
           HOME: home, TMPDIR: home, LANG: 'C.UTF-8', PATH: '/usr/bin:/bin', CODEX_HOME: setup.codexHome,
           CODEX_WEB_PORT: '0', CODEX_WEB_BASE_PATH: base, CODEX_WEB_DEFAULT_WORKSPACE: setup.project,
+          ...(session.sidebar && {
+            HG_WORKBENCH_SIDEBAR_ROOT: sidebarRoot(),
+            HG_WORKBENCH_DIRECT: session.direct ? "1" : "0",
+            HG_WORKBENCH_SIDEBAR_DIGEST: session.sidebar.digest,
+            CODEX_WEB_WORKBENCH_DIR: join(root, 'sidebar'),
+            ...(session.sidebar.key.startsWith('blender@') && {
+              BLENDER_WORKBENCH_BIN: process.env.BLENDER_WORKBENCH_BIN,
+              BLENDER_WORKBENCH_VNC: process.env.BLENDER_WORKBENCH_VNC,
+            }),
+          }),
           HG_WORKBENCH_CODEX_BIN: sandbox.executable,
           HG_WORKBENCH_DELIVERY: JSON.stringify({ sha256: session.sha256, harnessVersion, runRef: session.runRef,
-            components: setup.skills.map(s => s.name), model: model.model, evaluation: session.evaluation }),
+            sidebar: session.sidebar?.key, components: setup.skills.map(s => s.name), model: model.model, evaluation: session.evaluation }),
         },
       })
       const stop = () => { child.kill('SIGTERM') }
@@ -323,13 +342,17 @@ export function registerWorkbench(app: FastifyInstance, flow: Workflow, route: s
     reply.header('Cache-Control', 'no-store')
     const run = get(req.params.id)
     const status = workbenches.status(run, flow.runtime, () => flow.records.archive(run.id, run.delivery!.archiveSha256!))
-    return status.state === 'unavailable' ? status : { ...status, comparison: workbenches.comparison(run, flow.runtime) }
+    const sidebars = (run.harness ?? 'codex') === 'codex' ? sidebarCatalog() : []
+    const suggested = (run.harness ?? 'codex') === 'codex' && run.delivery?.archiveSha256
+      ? boundSidebar(run.delivery.archiveSha256) : undefined
+    const choices = sidebars.length || suggested ? { sidebars, suggested } : {}
+    return status.state === 'unavailable' ? status : { ...status, ...choices, comparison: workbenches.comparison(run, flow.runtime) }
   })
-  type Body = { action: 'open' | 'stop'; archiveSha256: string }
+  type Body = { direct?: boolean, sidebar?: string, action: 'open' | 'stop'; archiveSha256: string }
   app.post<{ Params: Params; Body: Body }>(route + '/workbench', {
     schema: { body: {
       type: 'object', required: ['archiveSha256', 'action'], additionalProperties: false,
-      properties: { archiveSha256: { type: 'string', pattern: '^[a-f0-9]{64}$' }, action: { enum: ['open', 'stop'] } },
+      properties: { direct: { type: 'boolean' }, sidebar: { type: 'string', pattern: '^(?:[a-f0-9]{64})?$' }, archiveSha256: { type: 'string', pattern: '^[a-f0-9]{64}$' }, action: { enum: ['open', 'stop'] } },
     } },
   }, async (req, reply) => {
     reply.header('Cache-Control', 'no-store')
@@ -337,7 +360,7 @@ export function registerWorkbench(app: FastifyInstance, flow: Workflow, route: s
     const run = get(req.params.id)
     try {
       if (action === 'stop') return await workbenches.stop(run.id, archiveSha256)
-      return await workbenches.open(run, flow.runtime, archiveSha256, () => flow.records.archive(run.id, archiveSha256))
+      return await workbenches.open(run, flow.runtime, archiveSha256, () => flow.records.archive(run.id, archiveSha256), req.body.sidebar, req.body.direct)
     } catch (err) {
       const code = err instanceof LaunchError ? err.code : 'unavailable'
       return reply.code(409).send({ code, message: errors[code] })

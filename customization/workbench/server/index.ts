@@ -19,13 +19,41 @@ import { WebUiSettings } from "./settings.js";
 import { acceptedEncodings, fileHeaders, writeRequestError } from "./http-policy.js";
 import { uploadSizeLabel } from "./upload-limits.js";
 import { archiveChunks, archiveTickets, turnArchive } from "./turn-archive.js";
-import { readWorkbenchBundle, readWorkbenchCatalog } from "./workbench/catalog.js";
+import {
+  installWorkbench,
+  readWorkbenchBundle,
+  readWorkbenchCatalog,
+} from "./workbench/catalog.js";
+import { validWorkbenchKey } from "./workbench/manifest.js";
 import { openWorkbenchBundle, serveWorkbenchAsset } from "./workbench/packages.js";
 import { coastalRanges } from "./workbench/coastal-contract.js";
 import { coastalCatalog, coastalReadings, validStation } from "./workbench/coastal.js";
+import { BlenderOperationError, BlenderRuntime } from "./workbench/blender-runtime.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
+const sidebar = config.delivery?.sidebar;
+let blenderEnabled = !config.delivery;
+if (sidebar) {
+  const registry = process.env.HG_WORKBENCH_SIDEBAR_ROOT;
+  if (!registry || !validWorkbenchKey(sidebar)) throw new Error("Invalid sidebar deployment");
+  const { root: source } = await readWorkbenchBundle(registry, sidebar);
+  // Copy only the selected static package into this launch's private directory.
+  // The installer hashes the bytes it actually copied, not the registry receipt.
+  await fs.mkdir(config.workbenchDirectory, { mode: 0o700 });
+  const installed = await installWorkbench(source, config.workbenchDirectory, true);
+  const { root: bundle, manifest } = await readWorkbenchBundle(
+    config.workbenchDirectory,
+    installed,
+  );
+  if (
+    installed !== sidebar ||
+    (await fs.readFile(path.join(bundle, "digest"), "utf8")) !==
+      process.env.HG_WORKBENCH_SIDEBAR_DIGEST
+  )
+    throw new Error("Sidebar package changed");
+  blenderEnabled = manifest.permissions.includes("runtime:blender");
+}
 if (!config.delivery) await ensureWebInstructions();
 let workspaceFs = new WorkspaceFs(config.workspace, config.workspaceExplicit);
 try {
@@ -54,6 +82,10 @@ const meta = () => ({
   uploadLimits: config.uploadLimits,
 });
 const controller = new CodexController(codex, workspaceFs, attachmentStore, events, meta, settings);
+const blender = new BlenderRuntime(
+  path.join(codexHome, "web-ui", "blender-projects"),
+  config.delivery ? (p) => p : route,
+);
 const vite = config.dev
   ? await (
       await import("vite")
@@ -170,13 +202,13 @@ async function runWorkbenchRead(
     return sendJson(res, 503, { error: "NOAA data temporarily unavailable" });
   }
 }
-const readJson = async (req: http.IncomingMessage) => {
+const readJson = async (req: http.IncomingMessage, limit = config.maxActionBodyBytes) => {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += data.length;
-    if (size > config.maxActionBodyBytes) return undefined;
+    if (size > limit) return undefined;
     chunks.push(data);
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -194,6 +226,22 @@ let fileUploads = 0;
 let archiving = false;
 const tickets = archiveTickets();
 let historyRead = Promise.resolve();
+// An opaque frame cannot use the host's private base path. Grant a short,
+// single-use download for the saved file without exposing the desktop token.
+const savedProjects = new Map<string, { token: string; expires: number }>();
+async function downloadProject(res: http.ServerResponse, token: unknown) {
+  const download = await blender.download(token);
+  const stream = config.delivery
+    ? (await openDeliveryFile(download.path)).createReadStream()
+    : createReadStream(download.path);
+  res.writeHead(200, {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": download.size,
+    "Content-Disposition": 'attachment; filename="project.blend"',
+  });
+  res.once("close", () => stream.destroy());
+  stream.on("error", () => res.destroy()).pipe(res);
+}
 const eventStreams = new Set<http.ServerResponse>();
 const server = http.createServer(async (req, res) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -202,6 +250,33 @@ const server = http.createServer(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
     res.setHeader("Content-Security-Policy", deliveryCsp);
+    if (
+      blenderEnabled &&
+      req.method === "GET" &&
+      req.headers.host === "127.0.0.1:" + req.socket.localPort &&
+      req.url?.startsWith("/workbench-download/")
+    ) {
+      const item = savedProjects.get(req.url);
+      savedProjects.delete(req.url);
+      if (item && item.expires > Date.now()) {
+        try {
+          return await downloadProject(res, item.token);
+        } catch {
+          /* expired or removed */
+        }
+      }
+      return res.writeHead(404).end();
+    }
+    // Opaque-origin frames receive only a short-lived asset capability.
+    // Never expose the private project base path to the iframe.
+    if (
+      sidebar &&
+      req.headers.host === "127.0.0.1:" + req.socket.localPort &&
+      req.url?.startsWith("/workbench-frame/")
+    ) {
+      await serveWorkbenchAsset(req.url.split("?")[0], req.method, res);
+      return;
+    }
     if (!allowDeliveryRequest(req, config.basePath)) {
       res.writeHead(403);
       return res.end("Forbidden");
@@ -232,10 +307,17 @@ const server = http.createServer(async (req, res) => {
   }
   const localPath = url.pathname.slice(prefix.length) || "/";
   if (config.delivery) {
-    if (localPath === "/api/workbench/plugins" && req.method === "GET" && authorized(req))
+    if (
+      !sidebar &&
+      localPath === "/api/workbench/plugins" &&
+      req.method === "GET" &&
+      authorized(req)
+    )
       return sendJson(res, 200, { plugins: [], defaultPlugin: null, invalidCount: 0 });
     if (
-      localPath.startsWith("/api/workbench/") ||
+      (!sidebar && localPath.startsWith("/api/workbench/")) ||
+      (!blenderEnabled && localPath.startsWith("/api/workbench/blender")) ||
+      localPath.startsWith("/api/workbench/coastal/") ||
       localPath.startsWith("/workbench-frame/") ||
       localPath.startsWith("/api/generated-images/")
     ) {
@@ -349,11 +431,111 @@ const server = http.createServer(async (req, res) => {
     stream.on("error", () => res.destroy()).pipe(res);
     return;
   }
+  if (localPath.startsWith("/api/workbench/blender")) {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    try {
+      if (localPath === "/api/workbench/blender/download" && req.method === "GET") {
+        return await downloadProject(res, url.searchParams.get("token"));
+      }
+      if (req.method !== "POST") return sendJson(res, 404, { error: "Not found" });
+      const upload = localPath === "/api/workbench/blender/upload";
+      const invalid = writeRequestError(
+        req,
+        upload ? "application/octet-stream" : "application/json",
+      );
+      if (invalid) return sendJson(res, invalid.status, { error: invalid.error });
+      if (upload)
+        return sendJson(
+          res,
+          200,
+          await blender.upload(
+            url.searchParams.get("token"),
+            req,
+            config.maxFileUploadBytes,
+            url.searchParams.get("revision"),
+          ),
+        );
+      if (localPath !== "/api/workbench/blender") return sendJson(res, 404, { error: "Not found" });
+      const message = await readJson(req, 48_000);
+      if (message?.operation === "start") {
+        const { manifest } = await readWorkbenchBundle(
+          config.workbenchDirectory,
+          message.key || "",
+        );
+        if (!manifest.permissions.includes("runtime:blender"))
+          return sendJson(res, 403, { error: "此工作台没有 Blender 运行权限。" });
+        return sendJson(res, 200, await blender.open(message.token));
+      }
+      if (message?.operation === "save") {
+        const saved = await blender.save(message.token, message.arguments?.expectedRevision);
+        if (config.delivery) {
+          for (const [url, item] of savedProjects)
+            if (item.expires <= Date.now() || item.token === message.token)
+              savedProjects.delete(url);
+          saved.download = "/workbench-download/" + crypto.randomUUID();
+          savedProjects.set(saved.download, {
+            token: message.token,
+            expires: Date.now() + 120_000,
+          });
+        }
+        return sendJson(res, 200, saved);
+      }
+      if (typeof message?.operation !== "string") throw new Error("Invalid Blender request");
+      const args = message.arguments ?? {};
+      if (typeof args !== "object" || Array.isArray(args))
+        throw new Error("Invalid Blender parameters");
+      return sendJson(res, 200, await blender.call(message.token, message.operation, args));
+    } catch (error) {
+      if (error instanceof BlenderOperationError && !res.destroyed)
+        return sendJson(res, 200, { error: error.message });
+      if (!res.headersSent && !res.destroyed)
+        return sendJson(res, 400, {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      return;
+    }
+  }
   if (localPath === "/api/workbench/plugins" && req.method === "GET") {
     try {
       return sendJson(res, 200, await readWorkbenchCatalog(config.workbenchDirectory));
     } catch {
       return sendJson(res, 503, { error: "The workbench registry could not be read." });
+    }
+  }
+  if (localPath === "/api/workbench/tools" && req.method === "POST") {
+    const invalid = writeRequestError(req, "application/json");
+    if (invalid) return sendJson(res, invalid.status, { error: invalid.error });
+    if (Number(req.headers["content-length"]) > 64_000)
+      return sendJson(res, 413, { error: "Tool message is too large" });
+    const abort = new AbortController();
+    res.once("close", () => abort.abort());
+    const tools = controller.workbenchTools;
+    try {
+      const message = await readJson(req, 64_000);
+      res.setHeader("Cache-Control", "no-store");
+      switch (message?.type) {
+        case "bind":
+          return sendJson(res, 200, { token: await tools.bind(message.key) });
+        case "poll": {
+          const result = await tools.poll(message.token, message.after, abort.signal);
+          if (!abort.signal.aborted) return sendJson(res, 200, result);
+          return;
+        }
+        case "reply":
+          tools.reply(message.token, message.id, message.reply);
+          return sendJson(res, 200, {});
+        case "close":
+          tools.close(message.token);
+          return sendJson(res, 200, {});
+      }
+      return sendJson(res, 400, { error: "Invalid workbench tool message" });
+    } catch (error) {
+      if (!abort.signal.aborted)
+        return sendJson(res, 400, {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      return;
     }
   }
   if (req.method === "POST" && localPath === "/api/workbench/frame") {
@@ -362,7 +544,9 @@ const server = http.createServer(async (req, res) => {
     try {
       const key = url.searchParams.get("key") || "";
       return sendJson(res, 200, {
-        url: prefix + (await openWorkbenchBundle(config.workbenchDirectory, key)),
+        url:
+          (config.delivery ? "" : prefix) +
+          (await openWorkbenchBundle(config.workbenchDirectory, key)),
       });
     } catch {
       return sendJson(res, 404, { error: "Workbench package is unavailable" });
@@ -641,6 +825,7 @@ const server = http.createServer(async (req, res) => {
     res.end("Not found");
   }
 });
+if (blenderEnabled) blender.attach(server);
 server.listen(config.port, config.host, async () => {
   if (shuttingDown) return;
   if (!config.delivery) {
@@ -688,6 +873,7 @@ const shutdown = async () => {
     await controller.turnFiles?.settled();
     if (process.connected) process.disconnect();
   } else await controller.handle({ type: "runtime.stop" });
+  await blender.stop();
   await vite?.close();
 };
 process.on("SIGTERM", () => {

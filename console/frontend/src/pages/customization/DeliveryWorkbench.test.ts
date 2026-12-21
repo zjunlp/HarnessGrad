@@ -19,7 +19,11 @@ const mixed: DeliveryEvaluation & { sha256: string } = {
   repeats: 15, repeatFailed: 4, repeatUnverified: 5, repeatMissing: 6,
   original: 25, originalFailed: 7, originalUnverified: 8, originalMissing: 9,
 };
+const sidebars = [{ key: 'cadcraft@1.2.1', title: 'CAD', digest: other }];
 const statuses = {
+  bound: { state: 'stopped', sidebars, suggested: other },
+  missing: { state: 'stopped', sidebars: [], suggested: other },
+  starting: { state: 'starting', sidebars, active: { sha256: archiveSha256, disk: 'verified' }, sidebar: other, direct: true },
   trial: { state: 'stopped', evaluation: { ...trial, sha256: archiveSha256 } },
   changed: { state: 'stopped', comparison: { tested: { model: 'tested-model', thinking: 'high', wire: 'openai-responses' },
     current: { model: 'current-model', thinking: 'default', wire: 'openai-responses' }, endpoint: 'changed', status: 'changed' },
@@ -140,3 +144,12 @@ test('the installed package flags only risks for versions recommended for future
   assert.match(zh, /候选版复测 · 未通过 4 项，未核实 5 项，缺测 6 项/);
   assert.match(zh, /起始版合计 · 未通过 7 项，未核实 8 项，缺测 9 项/);
 });
+
+test('only installed sidebars may be opened and an active deployment locks the selection', () => {
+  assert.match(render('bound'), /<option value="b{64}" selected="">CAD/)
+  assert.match(render('starting'), /<select[^>]*disabled/)
+  assert.match(render('starting'), /<input[^>]*checked/)
+  assert.match(render('missing'), /Package unavailable/)
+  assert.match(render('missing'), /btn--primary[^>]*disabled/)
+  assert.doesNotMatch(render('legacy'), /Domain sidebar/)
+})

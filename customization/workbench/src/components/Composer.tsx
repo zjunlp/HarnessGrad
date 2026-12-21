@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { DeliveryDetails } from "./DeliveryDetails";
 import { projectLabel, webLabel, type Delivery } from "../delivery";
-import type { CollaborationMode, ModelOption } from "../types";
+import type { CollaborationMode, ModelOption, UiItem } from "../types";
 import type { CompactionStatus, ThreadUsage } from "./SettingsDrawer";
 import { ModelPicker } from "./ModelPicker";
 import { EffortPicker } from "./EffortPicker";
@@ -143,6 +143,9 @@ export function Composer({
   running,
   sending = false,
   queued = false,
+  allowQueue = false,
+  queuedMessages = [],
+  cancelQueued,
   restoreDraft,
   submissionReceipts,
   uploadLimit,
@@ -178,6 +181,9 @@ export function Composer({
   running: boolean;
   sending?: boolean;
   queued?: boolean;
+  allowQueue?: boolean;
+  queuedMessages?: Extract<UiItem, { type: "user_message" }>[];
+  cancelQueued?: (messageId: string) => void;
   restoreDraft?: {
     id: string;
     threadId: string;
@@ -218,6 +224,7 @@ export function Composer({
 }) {
   const unavailable = disabled || sending;
   const label = delivery ? projectLabel : webLabel;
+  const lockedByTask = running && !allowQueue;
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const drafts = useRef(new Map<string, ComposerDraft>());
@@ -237,7 +244,7 @@ export function Composer({
   const [addingFiles, setAddingFiles] = useState(false);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const fileDragDepth = useRef(0);
-  const attachmentsDisabled = unavailable || running || addingFiles;
+  const attachmentsDisabled = unavailable || lockedByTask || addingFiles;
   const area = useRef<HTMLTextAreaElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const wrapper = useRef<HTMLDivElement>(null);
@@ -246,7 +253,7 @@ export function Composer({
       if (
         scope !== currentDraftKey.current ||
         unavailable ||
-        running ||
+        lockedByTask ||
         submitting.current ||
         composing.current ||
         !addition.trim()
@@ -412,7 +419,7 @@ export function Composer({
   const submit = async () => {
     if (
       (!text.trim() && !attachments.length) ||
-      running ||
+      lockedByTask ||
       sending ||
       disabled ||
       submitting.current ||
@@ -545,6 +552,33 @@ export function Composer({
             <b>Review</b>
           </button>
         )}
+        {queuedMessages.length > 0 && (
+          <section className="composer-queue" aria-label="Message queue">
+            <div className="composer-queue-title" role="status">
+              {queuedMessages.length} queued {queuedMessages.length === 1 ? "message" : "messages"}
+            </div>
+            <ol>
+              {queuedMessages.map((message, index) => {
+                const text =
+                  message.text.trim() || message.attachments?.map((file) => file.name).join(", ");
+                return (
+                  <li key={message.id}>
+                    <span title={text}>{text}</span>
+                    <button
+                      type="button"
+                      disabled={disabled && !sending}
+                      aria-label={`Cancel queued message ${index + 1}`}
+                      title="Cancel queued message"
+                      onClick={() => cancelQueued?.(message.id)}
+                    >
+                      <X aria-hidden="true" />
+                    </button>
+                  </li>
+                );
+              })}
+            </ol>
+          </section>
+        )}
         {pendingQuestions > 0 && (
           <button type="button" className="question-banner" onClick={onAnswerQuestion}>
             <CircleHelp />
@@ -615,7 +649,7 @@ export function Composer({
             <button
               type="button"
               className="composer-draft-switch"
-              disabled={unavailable || running || addingFiles}
+              disabled={unavailable || lockedByTask || addingFiles}
               onClick={switchDraft}
             >
               Switch to saved draft ({alternateCount})
@@ -680,23 +714,25 @@ export function Composer({
           <textarea
             ref={area}
             value={text}
-            disabled={!offline && (unavailable || running)}
+            disabled={!offline && (unavailable || lockedByTask)}
             readOnly={offline}
             rows={1}
             placeholder={
               offline
                 ? label("Workbench disconnected", "工作台连接已中断")
-                : disabled
-                  ? label("Connect to Codex to start…", "等待 Codex 连接…")
-                  : queued
-                    ? label("Waiting in queue…", "正在排队…")
-                    : blockingQuestion
-                      ? label("Answer the question above to continue…", "请先回答上方的问题…")
-                      : running
-                        ? label("Codex is working…", "Codex 正在处理…")
-                        : mode === "plan"
-                          ? label("Describe what you want to plan…", "描述需要规划的任务…")
-                          : placeholder
+                : allowQueue && running
+                  ? label("Queue a follow-up message…", "输入下一条消息…")
+                  : disabled
+                    ? label("Connect to Codex to start…", "等待 Codex 连接…")
+                    : queued
+                      ? label("Waiting in queue…", "正在排队…")
+                      : blockingQuestion
+                        ? label("Answer the question above to continue…", "请先回答上方的问题…")
+                        : running
+                          ? label("Codex is working…", "Codex 正在处理…")
+                          : mode === "plan"
+                            ? label("Describe what you want to plan…", "描述需要规划的任务…")
+                            : placeholder
             }
             onPaste={paste}
             onChange={(event) => {
@@ -831,23 +867,38 @@ export function Composer({
                   </div>
                 </div>
               )}
+              {running && allowQueue && !queued && (
+                <button
+                  type="button"
+                  className="send stop composer-stop"
+                  aria-label="Stop"
+                  disabled={offline}
+                  title="Stop current task"
+                  onClick={stop}
+                >
+                  <Square />
+                </button>
+              )}
               <button
-                className={`send ${running ? "stop" : ""}`}
+                className={`send ${lockedByTask ? "stop" : ""}`}
+                type="button"
                 aria-label={
-                  running
+                  lockedByTask
                     ? label("Stop", "停止")
                     : sending
                       ? label("Sending", "发送中")
-                      : label("Send", "发送")
+                      : running
+                        ? label("Queue message", "排队发送")
+                        : label("Send", "发送")
                 }
                 disabled={
                   offline ||
-                  (!running &&
+                  (!lockedByTask &&
                     (sending || disabled || addingFiles || (!text.trim() && !attachments.length)))
                 }
-                onClick={running ? stop : submit}
+                onClick={lockedByTask ? stop : submit}
               >
-                {running ? <Square /> : sending ? <LoaderCircle /> : <ArrowUp />}
+                {lockedByTask ? <Square /> : sending ? <LoaderCircle /> : <ArrowUp />}
               </button>
             </div>
           </div>

@@ -124,6 +124,57 @@ test("idle without turn/completed releases the verified turn and starts the next
   assert.equal(h.queue.receipt("first", "one").running, false);
 });
 
+test("same-session follow-ups run in FIFO order with parallel slots available", async (t) => {
+  const hub = new EventHub();
+  const queue = new TurnQueue(
+    async ({ threadId, clientUserMessageId: messageId }) => ({
+      type: "turn.accepted",
+      threadId,
+      messageId,
+      turnId: `turn-${messageId}`,
+      running: true,
+    }),
+    (message) => hub.push(message),
+    2,
+  );
+  t.after(() => queue.reset());
+  const submit = (threadId: string, id: string) =>
+    queue.submit({ threadId, clientUserMessageId: id, text: id });
+  const accepted = (id: string) =>
+    nextEvent(hub, (message) => message.type === "turn.accepted" && message.messageId === id);
+
+  const first = accepted("first");
+  await submit("chat", "first");
+  await first;
+  await submit("chat", "second");
+  await submit("chat", "cancelled");
+  await submit("chat", "last");
+  const parallel = accepted("parallel");
+  await submit("another-chat", "parallel");
+  await parallel;
+  assert.equal(queue.status("chat")?.turnId, "turn-first");
+  assert.equal(queue.waiting("chat"), 3);
+  assert.deepEqual(
+    queue.previews("chat").map(({ id }) => id),
+    ["first", "second", "cancelled", "last"],
+  );
+  assert.equal((await submit("chat", "last")).type, "turn.queued");
+  assert.equal(await queue.cancel("chat", "cancelled"), true);
+  assert.equal(await queue.cancel("chat", "first"), false);
+
+  const second = accepted("second");
+  queue.completed("chat", "turn-first");
+  await second;
+  queue.completed("chat", "turn-first");
+  assert.equal(queue.status("chat")?.turnId, "turn-second");
+  assert.equal(queue.waiting("chat"), 1);
+  const last = accepted("last");
+  queue.completed("chat", "turn-second");
+  await last;
+  assert.equal(queue.status("chat")?.turnId, "turn-last");
+  assert.equal(queue.waiting("chat"), 0);
+});
+
 test("an explicit status check repairs a missing completion even when the event connection stays alive", async (t) => {
   const h = fixture(t);
   await h.submit("first", "one");

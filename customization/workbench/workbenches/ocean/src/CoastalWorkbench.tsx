@@ -19,7 +19,7 @@ import type {
   SeriesKey,
   Station,
 } from "./data-types";
-import { getObservations, type AgentResult } from "./host";
+import { bindOcean, getObservations, type AgentResult } from "./host";
 import CoastalChart, { type Plot } from "./CoastalChart";
 import CoastalMap from "./CoastalMap";
 import { MarineWindCompass, TideStageGauge } from "./OceanInstruments";
@@ -218,13 +218,16 @@ function ObservationSummary({ data, weather }: { data: CoastalReadings; weather:
   );
 }
 
+type ChartSnapshot = { window: TimeWindow; metric?: SeriesKey; samples: Sample[]; count: number; unit?: string };
 function Readings({
+  snapshot,
   data,
   weather,
   station,
   disabled,
   insertDraft,
 }: {
+  snapshot: { current: ChartSnapshot | undefined };
   data: CoastalReadings;
   weather: boolean;
   station: Station;
@@ -266,6 +269,11 @@ function Readings({
   const selection = brush || period;
   const primary = plots[0];
   const selectedPoints = primary ? within(primary.points, selection) : [];
+  useEffect(() => {
+    snapshot.current = { window: selection, metric: primary?.key, samples: selectedPoints.slice(-96),
+      count: selectedPoints.length, unit: primary && metrics[primary.key].unit };
+    return () => { snapshot.current = undefined; };
+  });
   const selectedValues = selectedPoints.map(({ value }) => value);
   const keys: SeriesKey[] = plots.map(({ key }) => key);
   const hasRows = plots.some(({ points }) => within(points, selection).length > 0);
@@ -588,6 +596,7 @@ export default function CoastalWorkbench({
       })}`
     : "";
   const readings = useData<CoastalReadings>(dataUrl, readingRevision, true);
+  const snapshot = useRef<ChartSnapshot | undefined>(undefined);
   const refreshCatalog = () => setCatalogRevision((value) => value + 1);
   const refreshReadings = () => setReadingRevision((value) => value + 1);
   const choose = (station: Station | undefined, target = network) => {
@@ -595,6 +604,25 @@ export default function CoastalWorkbench({
     setNetwork(target);
     setWeather(false);
   };
+
+  useEffect(() => bindOcean((tool, args) => {
+    if (tool === "ocean_inspect") {
+      const query = String(args.query ?? "").trim().toLowerCase();
+      return { network, hours, weather, selected, catalogLoading: catalog.loading, catalogError: !!catalog.error,
+        stations: stations.filter(s => (s.id + " " + s.name).toLowerCase().includes(query)).slice(0, 20),
+        loading: readings.loading, unavailable: !!readings.error, cached: readings.data?.cached,
+        fetchedAt: readings.data?.fetchedAt, chart: readings.data && snapshot.current };
+    }
+    if (tool !== "ocean_view") throw new Error("未知观测操作");
+    const station = stations.find(s => s.id === args.stationId);
+    if (!station) throw new Error("当前网络中没有此站点，请先查询目录");
+    if (args.hours !== undefined) {
+      if (!coastalRanges.some(range => range === args.hours)) throw new Error("无效时间范围");
+      setHours(args.hours);
+    }
+    choose(station);
+    return { requested: station.id, hours: args.hours ?? hours, network };
+  }));
 
   useEffect(() => {
     if (!item || handledItem.current === item.id || network !== "tide" || !catalog.data) return;
@@ -832,6 +860,7 @@ export default function CoastalWorkbench({
           {readings.data ? (
             <Readings
               key={dataUrl}
+              snapshot={snapshot}
               data={readings.data}
               station={selected}
               weather={weather}

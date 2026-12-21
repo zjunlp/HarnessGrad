@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Blender 工作台</title>
+  </head>
+  <body>
+    <main>
+      <header class="toolbar">
+        <div class="connection">
+          <span class="lamp" aria-hidden="true"></span>
+          <div>
+            <strong id="engine">Blender</strong>
+            <div id="selection">正在启动原版桌面…</div>
+          </div>
+        </div>
+        <div class="actions">
+          <input type="file" id="file" accept=".blend" hidden />
+          <button id="open" disabled>打开 .blend</button>
+          <button id="save" disabled>保存 .blend</button>
+          <a id="download" target="_blank" rel="noopener noreferrer" hidden>下载 .blend</a>
+          <button id="ask" disabled>让 Agent 查看选区</button>
+        </div>
+      </header>
+      <section id="confirmation" aria-labelledby="confirm-title" hidden>
+        <div>
+          <h1 id="confirm-title"></h1>
+          <p id="confirm-target"></p>
+        </div>
+        <pre id="confirm-arguments" hidden></pre>
+        <div class="actions confirmation-actions">
+          <button id="deny">取消</button>
+          <button id="approve" class="primary">确认</button>
+        </div>
+      </section>
+      <section class="screen">
+        <div id="desktop" aria-label="交互式原版 Blender 桌面"></div>
+        <div id="connect-card" role="status">
+          <span id="connect-status">正在启动原版 Blender…</span>
+          <button id="reconnect" hidden>重新连接</button>
+        </div>
+      </section>
+      <footer>
+        <span id="notice" role="status"></span>
+        <span id="agent-status">Agent 工具连接中</span>
+      </footer>
+    </main>
+    <script type="module" src="/src/app.js"></script>
+  </body>
+</html>

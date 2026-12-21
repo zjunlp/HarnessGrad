@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import type { UiItem } from "./codex/protocol.js";
 
 type Job = {
   key: string;
@@ -13,6 +14,7 @@ type Job = {
   generation: number;
   turnId?: string;
   unconfirmed?: boolean;
+  item: Extract<UiItem, { type: "user_message" }>;
 };
 
 /** Queued uploads live on disk, never in closures retaining Base64 buffers. */
@@ -28,6 +30,7 @@ export class TurnQueue {
     readonly concurrency = 1,
     readonly capacity = 8,
     private externalActive: () => number = () => 0,
+    private threadActive: (threadId: string) => boolean = () => false,
   ) {}
   get size() {
     return this.jobs.size;
@@ -39,34 +42,35 @@ export class TurnQueue {
   receipt(threadId: string, messageId: string) {
     return this.receipts.get(`${threadId}:${messageId}`);
   }
-  async preview(threadId: string) {
-    const job = [...this.jobs.values()].find(
-      (entry) => entry.threadId === threadId && entry.state !== "running" && entry.file,
+  private activeJob(threadId: string) {
+    return [...this.jobs.values()].find(
+      (job) => job.threadId === threadId && (job.state === "starting" || job.state === "running"),
     );
-    if (!job) return null;
-    try {
-      const payload = JSON.parse(await fs.readFile(job.file, "utf8"));
-      return {
-        type: "user_message",
-        id: job.messageId,
-        text: payload.text,
-        delivery: "queued",
-        attachments: (payload.attachments || []).map((item: any) => ({
-          name: item.name,
-          kind: item.kind,
-          mime: item.mime,
-          size: item.size,
-        })),
-      };
-    } catch {
-      return null;
-    }
+  }
+  hasActive(threadId: string) {
+    return Boolean(this.activeJob(threadId));
+  }
+  waiting(threadId: string) {
+    return [...this.jobs.values()].filter(
+      (job) => job.threadId === threadId && job.state !== "running" && !job.turnId,
+    ).length;
+  }
+  previews(threadId: string): UiItem[] {
+    return [...this.jobs.values()]
+      .filter((job) => job.threadId === threadId && job.state !== "saving")
+      .map((job) => ({
+        ...job.item,
+        ...(job.turnId && { turnId: job.turnId }),
+        delivery: job.unconfirmed ? "unknown" : job.turnId ? "sent" : "queued",
+      }));
   }
   status(threadId: string) {
-    const job = [...this.jobs.values()].find((entry) => entry.threadId === threadId);
+    const job =
+      this.activeJob(threadId) ??
+      [...this.jobs.values()].find((entry) => entry.threadId === threadId);
     return job
       ? {
-          queued: job.state !== "running",
+          queued: job.state !== "running" && !job.turnId,
           messageId: job.messageId,
           turnId: job.turnId,
           unconfirmed: Boolean(job.unconfirmed),
@@ -74,7 +78,7 @@ export class TurnQueue {
       : null;
   }
   started(threadId: string, turnId: string) {
-    const job = [...this.jobs.values()].find((entry) => entry.threadId === threadId);
+    const job = this.activeJob(threadId);
     if (job && (job.state === "starting" || job.unconfirmed) && !job.turnId) {
       job.turnId = turnId;
       if (job.unconfirmed) {
@@ -86,10 +90,12 @@ export class TurnQueue {
             messageId: job.messageId,
             turnId,
             running: true,
+            item: job.item,
           }),
         );
       }
     }
+    return job?.turnId === turnId ? job.messageId : undefined;
   }
   private remember(key: string, value: any) {
     value.receiptVersion = ++this.version;
@@ -108,8 +114,6 @@ export class TurnQueue {
         messageId: payload.clientUserMessageId,
         message: "This message is still being saved; delivery is unconfirmed",
       };
-    if ([...this.jobs.values()].some((job) => job.threadId === payload.threadId))
-      throw new Error("This thread already has a pending turn");
     if (this.jobs.size >= this.capacity + this.concurrency)
       throw new Error("Task queue is full; try again when a task finishes");
     const job: Job = {
@@ -120,6 +124,18 @@ export class TurnQueue {
       state: "saving",
       cancelled: false,
       generation: this.generation,
+      item: {
+        type: "user_message",
+        id: payload.clientUserMessageId,
+        text: payload.text.length > 4096 ? payload.text.slice(0, 4096) + "…" : payload.text,
+        timestamp: Date.now(),
+        delivery: "queued",
+        attachments: (payload.attachments || []).map((item: any) => ({
+          name: typeof item?.name === "string" ? item.name.slice(0, 240) : "Attachment",
+          kind: ["image", "audio", "text"].includes(item?.kind) ? item.kind : "file",
+          size: typeof item?.size === "number" ? item.size : undefined,
+        })),
+      },
     };
     this.jobs.set(key, job);
     try {
@@ -135,6 +151,7 @@ export class TurnQueue {
         type: "turn.queued",
         threadId: job.threadId,
         messageId: job.messageId,
+        item: job.item,
       });
       this.emit(receipt);
       this.pump();
@@ -150,9 +167,15 @@ export class TurnQueue {
       this.externalActive() +
       [...this.jobs.values()].filter((job) => job.state === "starting" || job.state === "running")
         .length;
+    const occupied = new Set<string>();
+    for (const job of this.jobs.values()) {
+      if (job.state === "starting" || job.state === "running") occupied.add(job.threadId);
+    }
     for (const job of this.jobs.values()) {
       if (active >= this.concurrency) break;
-      if (job.state !== "queued") continue;
+      if (occupied.has(job.threadId)) continue;
+      occupied.add(job.threadId);
+      if (job.state !== "queued" || this.threadActive(job.threadId)) continue;
       active++;
       job.state = "starting";
       void this.run(job);
@@ -167,6 +190,7 @@ export class TurnQueue {
         () => job.cancelled || job.generation !== this.generation,
       );
       if (job.generation !== this.generation) return;
+      receipt.item = job.item;
       if (this.jobs.get(job.key) === job) {
         job.state = "running";
         job.turnId = receipt.turnId;
@@ -195,6 +219,7 @@ export class TurnQueue {
                   messageId: job.messageId,
                   turnId: job.turnId,
                   running: true,
+                  item: job.item,
                 }
               : {
                   type: "turn.unconfirmed",
@@ -213,6 +238,7 @@ export class TurnQueue {
         threadId: job.threadId,
         messageId: job.messageId,
         message: error instanceof Error ? error.message : String(error),
+        ...(job.cancelled && { cancelled: true }),
       };
       this.remember(job.key, receipt);
       this.emit(receipt);
@@ -244,18 +270,23 @@ export class TurnQueue {
       }
     this.pump();
   }
-  async cancel(threadId: string) {
-    const job = [...this.jobs.values()].find((entry) => entry.threadId === threadId);
-    if (!job || job.state === "running") return false;
+  async cancel(threadId: string, messageId?: string) {
+    const job = messageId
+      ? this.jobs.get(`${threadId}:${messageId}`)
+      : (this.activeJob(threadId) ??
+        [...this.jobs.values()].find((entry) => entry.threadId === threadId));
+    if (!job || job.state === "running" || job.turnId || (messageId && job.state !== "queued"))
+      return false;
     job.cancelled = true;
     if (job.state === "starting" || job.state === "saving") return true;
     this.jobs.delete(job.key);
-    await fs.rm(job.file, { force: true });
+    await fs.rm(job.file, { force: true }).catch(() => {});
     const receipt = {
       type: "turn.failed",
       threadId,
       messageId: job.messageId,
       message: "Queued turn cancelled",
+      cancelled: true,
     };
     this.remember(job.key, receipt);
     this.emit(receipt);

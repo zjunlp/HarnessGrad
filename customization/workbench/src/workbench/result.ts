@@ -40,3 +40,26 @@ export function downloadFile(name: string, value: string, type: string) {
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+// Forward complete, explicitly named JSON blocks from the latest final answer.
+export function latestArtifacts(items: UiItem[], formats: string[]) {
+  if (!formats.length) return [];
+  for (let index = items.length - 1; index >= 0; index--) {
+    const item = items[index];
+    if (item.type === "user_message") break;
+    if (item.type !== "assistant_message" || item.streaming || item.phase === "commentary")
+      continue;
+    const artifacts = new Map<string, { id: string; format: string; data: unknown }>();
+    const blocks = item.text.matchAll(/^```([a-z0-9-]+)[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/gm);
+    for (const [, format, body] of blocks) {
+      if (!formats.includes(format) || body.length > 12_000) continue;
+      try {
+        artifacts.set(format, { id: `${item.id}:${format}`, format, data: JSON.parse(body) });
+      } catch {
+        // Incomplete or malformed JSON is visible in chat only.
+      }
+    }
+    return [...artifacts.values()];
+  }
+  return [];
+}

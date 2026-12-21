@@ -32,6 +32,41 @@ node customization/src/main.ts 4460
 
 用同一台机器的浏览器访问 [Console](http://127.0.0.1:4460/domain.html)。工作台只适用于可信的单用户本机环境。每次启动绑定随机的回环端口，地址中含访问凭据。请勿分享链接、截图地址栏、公开监听或暴露给多人。使用 SSH 时，除 Console 端口外，还需要把工作台端口转发到本机同一端口。
 
+## Codex 领域侧栏
+
+进入项目的「交付」页，在「领域侧栏」选择已安装的界面，点「打开工作台」。已绑定的交付包会预选对应版本。未安装侧栏时使用原有会话界面。运行中需要更换领域时，请先导出图纸或保存并下载场景，再停止工作台、选择新领域并新建会话。原有会话的动态工具在创建时注册，不能直接换一套工具。收起侧栏不会卸载编辑器，刷新页面会重新加载，浏览器内未保存的修改可能丢失。
+
+在仓库根目录使用 Node 26 完成上面的宿主构建后，按需安装。省略末尾名称会构建全部三个包。
+
+```sh
+cd customization/workbench
+npm run sidebar:setup -- ocean cadcraft blender
+```
+
+- 海洋侧栏读取 NOAA 数据，支持用自然语言读取站点、当前图表选区和最近 96 个样本，或切换同一网络中的站点与时间范围。需要宿主可访问 NOAA。示例请求为「读取我框选的时间段，告诉我潮位样本的单位和数量，再把本站切到过去 72 小时」。
+- CAD 侧栏支持 DXF 导入导出。构建时校验 CADCraft 0.21.0 发布包，离线时指定 `CADCRAFT_ARCHIVE` 指向官方 ZIP。示例请求为「先检查图纸，在 (10, 10) 画一个半径 2 的圆，再读回它的句柄」。
+- Blender 侧栏连接宿主上的原生桌面。启动定制服务前安装 Xvfb、xauth 和 x11vnc，设置 `BLENDER_WORKBENCH_BIN` 和 `BLENDER_WORKBENCH_VNC` 为 Blender 和 x11vnc 的绝对路径。默认按系统命令名查找。示例请求为「读取当前选区，将选中的立方体移动到 (2, 3, 4)，复查并保存」。保存后两分钟内下载一次，失效后可重新保存。桌面由宿主账号运行，只打开可信文件。编辑器数据不自动复制到 Codex 的 /work。
+- 写操作默认需要在侧栏确认。打开前勾选「允许 Agent 直接修改侧栏内容」可授权遵循该设置的插件在本次启动内直接修改。规划模式仍只读。这个选项不会扩大 Codex 的终端权限。工具结果会进入模型上下文。
+
+### 定制和绑定
+
+从 [生成技能](../../customization/workbench/skills/codex-workbench-sidebar/SKILL.md) 开始。让 Agent 根据公开任务、组件接口和实际工作对象编写清单与 domain.mjs。使用交付报告中的 archiveSha256 绑定，不能用单个文件或评估报告的摘要代替。以下两种命令任选一种，在 customization/workbench 下执行。
+
+```sh
+# 新领域，生成、构建、验证、发布并绑定
+npm run sidebar:deliver -- /path/interface.json /path/domain-source /path/new-package "$ARCHIVE_SHA256"
+# 已有构建产物，发布并绑定。省略摘要则只加入可选列表
+npm run sidebar:publish -- workbenches/cadcraft "$ARCHIVE_SHA256"
+```
+
+绑定是本机部署配置，不改变已评测的 ZIP 和结果。同一交付摘要的项目共享默认选项，项目文件和会话仍分别隔离。发布到默认目录 `customization/workbench/.run/sidebars` 或在发布和服务启动时设置同一绝对路径 `HG_SIDEBAR_DIR`。仅允许可信维护者写入。重新发布不同内容须增加版本。可将已审查的第三方静态包通过同一命令发布，不会自动执行交付物里的安装脚本。未接入旧 Python 定制流程。侧栏选择不会重新评测 Harness，单独验证结果后再交付。
+
+GET 工作台状态可返回 sidebars、suggested 和运行中的 sidebar、direct。POST 打开请求可指定 sidebar 为目录中包的内容摘要，空串表示仅会话，省略则复用运行中的工作台或采用默认绑定。direct 默认关闭。宿主只复制选中的一个包，重新计算清单和资源摘要，校验失败时停止启动。iframe 仅收到短期资源地址，不持有项目访问地址。Blender 桌面单独使用临时连接地址。海洋读操作只开放包内声明的服务。
+
+### 本地回归
+
+从 customization 目录运行 `HG_TEST_SIDEBARS=1 node --test test/sidebar-live.test.mjs`。需预先构建宿主、发布三个包，并按本机部署文档设置 HG_CODEX_BIN、HG_BWRAP_BIN、HG_CUSTOMIZATION_PLAYWRIGHT 与 Blender 路径。测试使用临时交付物、原生 Codex、Chromium 和本地模型响应，使用合成海洋观测，不读取个人会话。覆盖实际工具调用、收起后的 CAD 读写、场景保存下载、选区读回、错误摘要和篡改包拒绝。
+
 ## 打开与授权
 
 - 服务核对原始交付包与报告的摘要、底座、平台、版本、可执行文件及依赖。缺少对应版本时请恢复原安装。服务不会从 PATH 或其他底座选择替代品。需要的第三方 Python 包须按交付锁在 `HG_CUSTOMIZATION_SKILL_PACKAGES` 中提供。构建、安装、终端或权限检查失败会阻止启动。任务成绩、工具效果和未完成的验证请另看交付报告。

@@ -1,0 +1,69 @@
+{
+  "format": "domain-workbench.v1",
+  "id": "blender",
+  "version": "1.0.1",
+  "replacesVersions": ["1.0.0"],
+  "followsSessionApproval": true,
+  "title": "Blender",
+  "entry": "dist/index.html",
+  "hostBridgeVersion": 1,
+  "permissions": ["context:read", "draft:insert", "agent-tools:expose", "runtime:blender"],
+  "tools": [
+    {
+      "name": "blender_inspect_scene",
+      "description": "Read the live Blender scene in the right workbench. Returns the selected objects or a page of all objects, their IDs, transforms, materials, the current mode and the scene revision.",
+      "access": "read",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "scope": { "type": "string", "enum": ["selection", "scene"] },
+          "objectIds": { "type": "array", "items": { "type": "integer" }, "maxItems": 40 },
+          "offset": { "type": "integer", "minimum": 0 },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 40 }
+        }
+      }
+    },
+    {
+      "name": "blender_list_commands",
+      "description": "Discover Blender operators by ID in the live session. Returns Blender RNA parameter descriptions and whether each operator is enabled in the current mode. Search a specific name or namespace.",
+      "access": "read",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": { "type": "string", "maxLength": 120 },
+          "offset": { "type": "integer", "minimum": 0 },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 12 }
+        }
+      }
+    },
+    {
+      "name": "blender_run_command",
+      "description": "Run a Blender operator on the live scene in the right workbench and return Blender's actual result, following the session approval mode. Use the current selection and scene revision. Examples include transform.translate, mesh.primitive_cube_add, object.modifier_add, object.set_transform and object.set_material. Discover the parameter schema first.",
+      "access": "confirm",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "command": { "type": "string", "maxLength": 110 },
+          "arguments": { "type": "object", "additionalProperties": true },
+          "expectedRevision": { "type": "string" }
+        },
+        "required": ["command", "expectedRevision"]
+      }
+    },
+    {
+      "name": "blender_save_project",
+      "description": "Save the current Blender scene as project.blend, following the session approval mode. The workbench shows a download when Blender has saved it.",
+      "access": "confirm",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": { "expectedRevision": { "type": "string" } },
+        "required": ["expectedRevision"]
+      }
+    }
+  ],
+  "toolInstructions": "When the user refers to the Blender view, read the live scene or selection with blender_inspect_scene. Discover operation IDs and arguments with blender_list_commands. Execute structured commands through blender_run_command with the revision from inspection. Use the actual selection visible in the desktop. Check for an ambiguous or empty selection before editing. For a .blend artifact, use blender_save_project. Only report a save or mutation after the tool confirms completion."
+}

@@ -1183,7 +1183,7 @@ export function Conversation({
               <span>
                 {statusError ||
                   (progress.phase === "queued"
-                    ? "Waiting for another task to finish. You can cancel with Stop."
+                    ? "Waiting for a task slot. You can cancel from the message queue."
                     : progress.phase === "starting"
                       ? "Codex is preparing the turn"
                       : "Waiting for the next update")}

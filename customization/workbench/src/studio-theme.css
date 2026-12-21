@@ -321,14 +321,6 @@
   flex: none;
 }
 
-.app-shell.workbench-expanded .workbench-trigger .workbench-live-dot {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  width: 5px;
-  height: 5px;
-}
-
 /* Quick light/dark theme toggle */
 .theme-quick-toggle .theme-icon-sun {
   display: none;
@@ -781,6 +773,14 @@
 .send:hover:not(:disabled) {
   transform: translateY(-1px);
   filter: brightness(1.08);
+}
+.send.composer-stop {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+}
+.send.composer-stop:hover {
+  background: var(--line);
 }
 
 :root[data-theme="dark"] .send {

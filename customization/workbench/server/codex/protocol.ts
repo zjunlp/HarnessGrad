@@ -34,6 +34,7 @@ export type UiItem = TimedItem &
         type: "user_message";
         id: string;
         text: string;
+        delivery?: "queued" | "sent" | "unknown";
         attachments?: Array<{
           id?: string;
           name: string;

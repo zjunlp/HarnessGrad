@@ -20,6 +20,10 @@ type Active = {
 type Status = {
   state: 'stopped' | 'running' | 'starting' | 'unavailable';
   active?: Active;
+  sidebar?: string;
+  direct?: boolean;
+  suggested?: string;
+  sidebars?: { key: string; title: string; digest: string }[];
   evaluation?: DeliveryEvaluation & { sha256: string };
   code?: string;
   model?: string;
@@ -128,14 +132,15 @@ function Installation({ active, harness, mismatch }: { active: Active; harness: 
 function Workbench({ id, archiveSha256, harness, verified, hasMcp }: Props) {
   const { t } = useI18n();
   const name = harnessName(harness);
+  const [direct, setDirect] = useState(false);
+  const [sidebar, setSidebar] = useState<string>();
   const [action, setAction] = useState<Action>();
   const [error, setError] = useState('');
   const request = useRef<AbortController | null>(null);
   const path = runsPath + '/' + encodeURIComponent(id) + '/workbench';
   const status = usePollingResource<Status>(path, 2000, {
     enabled: !action,
-    // Legacy startup status is cheap. New sessions check the installation on demand.
-    shouldPoll: (data, failure) => !failure && data?.state === 'starting' && !data.active,
+    shouldPoll: (data, failure) => !failure && data?.state === 'starting',
   });
   useEffect(() => {
     window.addEventListener(settingsSaved, status.refresh);
@@ -186,6 +191,7 @@ function Workbench({ id, archiveSha256, harness, verified, hasMcp }: Props) {
   const data = status.error ? undefined : status.data;
   const state = data?.state;
   const running = state === 'running';
+  const selected = data?.active ? data.sidebar ?? '' : sidebar ?? data?.suggested ?? '';
   const starting = state === 'starting';
   const active = running || starting ? data?.active : undefined;
   const mismatch = !!active && active.sha256 !== archiveSha256;
@@ -196,7 +202,8 @@ function Workbench({ id, archiveSha256, harness, verified, hasMcp }: Props) {
     : environment === 'both' ? t('read-only task tools in /tools and external task components', '只读任务工具（/tools）和外部任务组件')
     : undefined;
   const busy = !!action || status.loading || status.refreshing;
-  const canOpen = !busy && !mismatch && (running || state === 'stopped');
+  const missingSidebar = !!selected && !data?.sidebars?.some(item => item.digest === selected);
+  const canOpen = !busy && !mismatch && (running || (state === 'stopped' && !missingSidebar));
   const canStop = !busy && (running || starting) && (!active || isDigest(active.sha256));
   const description = [evaluation && 'workbench-version', active && 'workbench-installation', trialResources && 'workbench-scope'].filter(Boolean).join(' ');
   const unavailable = !status.loading && !running && !starting && state !== 'stopped';
@@ -220,7 +227,7 @@ function Workbench({ id, archiveSha256, harness, verified, hasMcp }: Props) {
     try {
       const { signal } = controller;
       const target = next === 'stop' && active ? active.sha256 : archiveSha256;
-      const result = await postJson<Status & { url?: string }>(path, { action: next, archiveSha256: target },
+      const result = await postJson<Status & { url?: string }>(path, { action: next, archiveSha256: target, ...(next === 'open' && !running && data?.sidebars && { sidebar: selected, direct: !!selected && direct }) },
         { signal, cache: 'no-store', redirect: 'error' });
       signal.throwIfAborted();
       const confirmed = next === 'stop' ? result?.state === 'stopped' : result?.state === 'running' &&
@@ -250,6 +257,21 @@ function Workbench({ id, archiveSha256, harness, verified, hasMcp }: Props) {
           : busy ? t('Checking…', '正在检查…') : starting ? t('Starting…', '正在启动…') : unavailable ? t('Unavailable', '暂不可用')
           : running ? t('Running', '运行中') : t('Stopped', '已停止')}
       </span>
+      {data?.sidebars && <label className="flex items-center gap-2 text-xs">
+        {t('Domain sidebar', '领域侧栏')}
+        <select className="rounded-md border bg-surface p-1" value={selected} disabled={busy || !!active}
+          onChange={event => { setSidebar(event.target.value); setDirect(false); }}>
+          <option value="">{t('Chat only', '仅会话')}</option>
+          {missingSidebar &&
+            <option disabled value={selected}>{t('Package unavailable', '绑定包不可用')}</option>}
+          {data.sidebars.map(item => <option key={item.digest} value={item.digest}>{item.title} · {item.key}</option>)}
+        </select>
+      </label>}
+      {selected && !missingSidebar && <label className="flex items-center gap-1 text-xs">
+        <input type="checkbox" disabled={busy || !!active} checked={active ? !!data?.direct : direct}
+          onChange={event => setDirect(event.target.checked)} />
+        {t('Allow direct sidebar edits', '允许 Agent 直接修改侧栏内容')}
+      </label>}
       <div className="ms-auto flex flex-wrap gap-2">
         <DeliveryTryout id={id} archiveSha256={archiveSha256} name={name} diagnostic={diagnostic} />
         <button type="button" className="btn btn--sm" id="workbench-refresh" disabled={busy}

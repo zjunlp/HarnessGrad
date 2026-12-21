@@ -259,14 +259,17 @@ export function DeliveryDetails({
   const dialog = useRef<HTMLDialogElement>(null);
   const { components, harnessVersion, model, sha256, runRef, evaluation } = delivery;
   const guidance = evaluation && recommendationNotes(evaluation);
-  const historical = evaluation?.historical === "changed"
-    ? label("Historical results · answer settings changed", "历史结果 · 答题配置已变化")
-    : evaluation?.historical === "unknown"
-      ? label("Historical results · settings unverified", "历史结果 · 答题配置一致性未核实")
-      : undefined;
+  const historical =
+    evaluation?.historical === "changed"
+      ? label("Historical results · answer settings changed", "历史结果 · 答题配置已变化")
+      : evaluation?.historical === "unknown"
+        ? label("Historical results · settings unverified", "历史结果 · 答题配置一致性未核实")
+        : undefined;
   const summary =
     evaluation &&
-    [historical, candidate(evaluation), reuse[evaluation.reuse], guidance?.warning].filter(Boolean).join(" · ");
+    [historical, candidate(evaluation), reuse[evaluation.reuse], guidance?.warning]
+      .filter(Boolean)
+      .join(" · ");
   const title = label("View delivery details", "查看交付详情");
   const packageInfo = (
     <>
@@ -310,14 +313,25 @@ export function DeliveryDetails({
             <X />
           </button>
         </header>
-        {historical && <p><strong>{historical}</strong></p>}
+        {delivery.sidebar && (
+          <p>
+            {label("Domain sidebar", "领域侧栏")} · {delivery.sidebar}
+          </p>
+        )}
+        {historical && (
+          <p>
+            <strong>{historical}</strong>
+          </p>
+        )}
         {evaluation && guidance && (
           <EvaluationDetails evaluation={evaluation} notes={guidance.notes} />
         )}
         <p>
           {label(
             "Codex uses the verified component copies from workbench startup. Refresh the delivery page in Console to check the installation on disk. Task environments, credentials and external services from customization are excluded.",
-            "工作台只加载交付包中的组件，未接入定制时的任务环境、凭据或外部服务。Codex 使用启动时已核验的只读副本。在 Console 交付页点「刷新状态」可核对磁盘上的安装。",
+            delivery.sidebar
+              ? "工作台加载已核验的交付组件和所选侧栏，不继承定制时的任务环境和凭据。使用侧栏会将工具返回的数据发送给当前答题模型。"
+              : "工作台只加载交付包中的组件，未接入定制时的任务环境、凭据或外部服务。Codex 使用启动时已核验的只读副本。在 Console 交付页点「刷新状态」可核对磁盘上的安装。",
           )}
         </p>
         <p>

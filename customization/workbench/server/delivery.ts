@@ -54,6 +54,7 @@ type Evaluation = {
 };
 
 export type Delivery = {
+  sidebar?: string;
   runRef?: string;
   sha256: string;
   harnessVersion: string;
@@ -278,6 +279,7 @@ export function deliveryConfig() {
     throw new Error("Delivery requires loopback, a private base path and a production build");
   return {
     delivery: {
+      ...(parsed.sidebar && { sidebar: parsed.sidebar }),
       sha256,
       harnessVersion,
       components,

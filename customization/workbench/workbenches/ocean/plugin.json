@@ -1,11 +1,68 @@
 {
   "format": "domain-workbench.v1",
   "id": "coastal-observatory",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "title": "海洋观测",
   "entry": "dist/index.html",
   "hostBridgeVersion": 1,
-  "permissions": ["context:read", "draft:insert", "agent-results:subscribe", "data:read"],
-  "results": [{ "server": "ocean", "tool": "observations" }],
-  "reads": ["coastal.stations", "coastal.readings"]
+  "permissions": [
+    "context:read",
+    "draft:insert",
+    "agent-results:subscribe",
+    "data:read",
+    "agent-tools:expose"
+  ],
+  "results": [
+    {
+      "server": "ocean",
+      "tool": "observations"
+    }
+  ],
+  "reads": [
+    "coastal.stations",
+    "coastal.readings"
+  ],
+  "tools": [
+    {
+      "name": "ocean_inspect",
+      "access": "read",
+      "description": "Read the live ocean panel. Returns the current network, matching stations, selected station, time range, brushed chart window and up to 96 recent samples. Query by station ID or name.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 100
+          }
+        }
+      }
+    },
+    {
+      "name": "ocean_view",
+      "access": "read",
+      "description": "Navigate the current observation network to a station returned by ocean_inspect. Optional lookback in hours. Only changes the display. Read ocean_inspect after data loads.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "stationId": {
+            "type": "string"
+          },
+          "hours": {
+            "type": "integer",
+            "enum": [
+              24,
+              72,
+              168
+            ]
+          }
+        },
+        "required": [
+          "stationId"
+        ]
+      }
+    }
+  ],
+  "toolInstructions": "Use ocean_inspect for the current selection. Only report measurements from returned samples and indicate caching or missing data. Use ocean_view to show a station, then inspect the chart."
 }
