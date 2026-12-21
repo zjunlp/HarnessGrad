@@ -46,7 +46,18 @@ import _siblings  # noqa: E402
 
 protocol = _siblings.load("protocol")                        # noqa: E402
 emit = protocol.emit                                         # noqa: E402
-read_request = protocol.read_request                         # noqa: E402
+# One method process handles one request, including any concurrent siblings.
+_batches = None
+
+
+def read_request():
+    global _batches
+    request = protocol.read_request()
+    _batches = None
+    if (request.get("lightrsi") or {}).get("variant") in ("ua", "both"):
+        from lightrsi.ua.session import Batches
+        _batches = Batches(request)
+    return request
 require_api = protocol.require_api                           # noqa: E402
 # `methods/apply.py`, not `eval/candidate.py`: a method's sandbox hides the platform, so
 # an `import eval.*` here fails inside a run (`ModuleNotFoundError: No module named
@@ -1415,6 +1426,15 @@ def ask_parent(request, prompt, *, system, base, parent, actor=None):
     if (request.get("improver") or {}).get("kind") != "self":
         return ask(prompt, system=system, base=base, parent=parent)
 
+    def propose(current, extra, previous):
+        return _self_edit(request, prompt + extra, base, parent, actor, previous)
+
+    if _batches is not None:
+        return _batches.propose(parent, channel(base), propose)
+    return propose(parent, "", None)
+
+
+def _self_edit(request, prompt, base, parent, actor, previous):
     import socket
     from types import SimpleNamespace
 
@@ -1428,6 +1448,8 @@ def ask_parent(request, prompt, *, system, base, parent, actor=None):
     message = {"round": number, "sha": sha, "prompt": prompt,
                "editor_round": executor["selected_parent_round"],
                "editor_sha": executor["selected_parent_sha"]}
+    if previous:
+        message["previous_call"] = previous["call"]
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.connect(request["parent_editor_socket"])
         client.sendall(json.dumps(message).encode() + b"\n")
@@ -1450,6 +1472,8 @@ def ask_parent(request, prompt, *, system, base, parent, actor=None):
     if not _SPENT["unknown_endpoint_usage"]:
         _SPENT["source"] = "parent_harness"
     if "error" in response:
+        if _batches is not None and execution.get("status") == "failed":
+            return {"no_change": "editor failed", "execution": execution}
         raise RuntimeError(response["error"])
     if (execution["editor_sha"] != message["editor_sha"] or execution["editor_round"] != message["editor_round"]
             or execution["patch_base_sha"] != sha or execution["parent_round"] != number):
@@ -1457,6 +1481,7 @@ def ask_parent(request, prompt, *, system, base, parent, actor=None):
     if not response["files"]:
         return {"no_change": "parent made no changes", "execution": execution}
     return {"files": response["files"], "execution": execution,
+            "artifacts": response.get("artifacts", {}),
             "hypothesis": f"harness r{execution['editor_round']} edited parent r{number}"}
 
 
@@ -1965,8 +1990,13 @@ def ask(prompt: str, system: str = DEFAULT_SYSTEM, base: Path | None = None,
             return _ask_cli(f"{system}\n\n{prompt}", Path(empty), Path(empty), cli,
                             evidence_channel=False, structured_cli=True)
     tree = Path(parent) if parent is not None else Path(base)
-    return _ask_cli(prompt, Path(base) if base is not None else tree, tree, cli,
-                    evidence_channel=evidence_root if evidence_root is not None else False)
+    def propose(current, extra, previous):
+        return _ask_cli(prompt + extra, Path(base) if base is not None else tree, current, cli,
+                        evidence_channel=evidence_root if evidence_root is not None else False)
+
+    if _batches is not None:
+        return _batches.propose(tree, evidence_root, propose)
+    return propose(tree, "", None)
 
 
 # ------------------------------------------------------------- the candidate ---
@@ -2018,6 +2048,8 @@ def apply_edits(base: Path, dest: Path, edits: list) -> tuple[bool, list[str], s
             problems = [f"the candidate keeps {after} of the {before} characters of harness "
                         f"source ({after / before:.0%}) -- a rewrite that lost most of the "
                         f"tree is a deletion, and it is measured only if a human says so"]
+    if _batches is not None and not problems and applied:
+        _batches.applied(edits, dest)
     return (not problems and bool(applied), applied, "; ".join(problems))
 
 
@@ -2183,6 +2215,8 @@ def report(req: dict, *, method: str, harness_dir: Path, changed: bool,
                 "refusing to report a candidate that is not a harness: "
                 + "; ".join(problems))
 
+    if _batches is not None and changed:
+        method_reported = _batches.annotate(harness_dir, method_reported)
     trajectory = {
         "steps": [{
             "harness_dir": str(harness_dir),
@@ -2393,6 +2427,9 @@ def report_many(req: dict, *, method: str, steps: list[dict],
                 raise CandidateInvalid(
                     f"step {index}: refusing to report a candidate that is not a harness: "
                     + "; ".join(problems))
+        if _batches is not None and changed:
+            entry = {**entry, "method_reported": _batches.annotate(
+                entry["harness_dir"], entry.get("method_reported"))}
         payloads.append(_step_payload(
             harness_dir=entry["harness_dir"], label=entry.get("label") or "",
             edit_kind=entry.get("edit_kind"), changed=changed,

@@ -504,6 +504,7 @@ data/candidates/
 !/docs/bring-your-own-method.md
 !/docs/rsi-experiments.md
 !/docs/editor-binding.md
+!/docs/lightrsi.md
 !/docs/release-validation.md
 
 # The upstream comparison page: the release date depends on a reader being able to check

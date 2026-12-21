@@ -86,7 +86,7 @@ EXTRACTED_UNIT_IMPORTS = {
     "eval/run/outcomes.py": {"__future__", "eval.observe.tracing", "eval.run.model_failure"},
     "console/runs/record_reader.py": {"__future__", "json", "math", "os", "pathlib", "re", "stat", "time"},
     "harnessgrad/execution/parent_editor.py": {
-        "__future__", "contextlib", "contextvars", "hashlib", "json", "pathlib",
+        "__future__", "base64", "contextlib", "contextvars", "hashlib", "json", "pathlib",
         "socketserver", "stat", "tempfile", "threading", "time",
         "eval.ckpt.git_state", "eval.observe.tracing", "eval.run.artifacts"},
     "harnessgrad/execution/method_runner.py": {

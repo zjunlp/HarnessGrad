@@ -44,6 +44,10 @@ digests are checked once on migration. See [resume](resume-design.md).
 
 ### LightRSI training-task selection
 
+For the study protocol, use [LightRSI training](lightrsi.md) with the host
+method and `--lightrsi both`. The custom selector interface below supports
+additional allocation studies.
+
 Use `--round-task-selector /path/to/policy.py` with a train-side
 `--sampling all` run. The policy file exports a trusted `select` callable.
 For example, a study can define a fixed group in its policy file:

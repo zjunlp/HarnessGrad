@@ -137,6 +137,15 @@ def _history(curve, run_id, round_no, pool):
     return history, observations
 
 
+def light_settings(args):
+    """Keep inactive runs byte-compatible with pre-LightRSI metadata."""
+    variant = getattr(args, "lightrsi", None)
+    if not variant:
+        return None
+    return {"variant": variant, "attempts": 3 if variant in ("ua", "both") else 1,
+            "missing_h0": getattr(args, "lightrsi_missing_h0", "reject")}
+
+
 def load_policy(path):
     """Load the same trusted source bytes that are bound in the run metadata."""
     if path is None:
@@ -261,7 +270,8 @@ def _source_parent(run_dir, curve, reported):
 
 
 def select_round(run_dir, *, run_id, round_no, candidate_sha, curve,
-                 treatment_sha256, method_base_round, method_reported=None, select=None):
+                 treatment_sha256, method_base_round, method_reported=None, select=None,
+                 missing_h0=None):
     """Return a candidate-bound receipt, replaying a prior decision if present.
 
     Call after a candidate has been committed and its platform snapshot written.
@@ -298,6 +308,15 @@ def select_round(run_dir, *, run_id, round_no, candidate_sha, curve,
         raise ValueError("H0 does not identify a training pool")
     anchor = h0_source(curve[0])
     history, history_evidence = _history(curve, run_id, round_no, pool)
+    if missing_h0 == "zero":
+        # A scheduling prior only. Never change the native point, evidence or score denominator.
+        invalid = set(curve[0].get("invalid") or {})
+        missing = set(pool) - set(curve[0]["per_task"])
+        if not missing <= invalid:
+            raise ValueError("H0 tasks without recorded invalid judgments cannot be imputed")
+        anchor = {**anchor, "missing_for_selection": sorted(missing)}
+        for tid in missing:
+            history[tid].insert(0, (0, 0.0))
     source_parent = _source_parent(run_dir, curve, method_reported)
     source = source_parent.get("snapshot") or {}
     binding = {

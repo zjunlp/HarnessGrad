@@ -39,7 +39,8 @@ def _ci_lower(point: dict) -> float:
     bound by accident.
     """
     ci = point.get("score_ci95")
-    if isinstance(ci, list) and len(ci) == 2 and isinstance(ci[0], (int, float)):
+    if (isinstance(ci, list) and len(ci) == 2 and isinstance(ci[0], (int, float))
+            and math.isfinite(ci[0])):
         return float(ci[0])
     return float(point.get("score") or 0.0)
 

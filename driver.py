@@ -457,6 +457,8 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
             recorded = (treatment_metadata.get("config") or {}).get("run") or {}
             if recorded.get("editor_binding", "fixed") != args.editor_binding:
                 raise ValueError("editor binding changed on resume")
+        if args.resume and treatment_metadata.get("lightrsi") != round_tasks.light_settings(args):
+            raise ValueError("LightRSI treatment changed on resume")
         selector_path = getattr(args, "round_task_selector", None)
         if selector_path and (args.side != "train" or args.sampling != "all" or args.resume_supplement_run):
             raise ValueError("--round-task-selector requires train-side --sampling all; "
@@ -1038,6 +1040,8 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
         attribution=run_metadata.AttributionRecord(model["model"], model["backend"], FRAMEWORK_VERSION,
             improver, improver_tool_calls, improver_tool_calls_detail), web_record=web_record)
     metadata_fields.update(asset_metadata)
+    if round_tasks.light_settings(args):
+        metadata_fields["lightrsi"] = round_tasks.light_settings(args)
     if args.round_selector_sha is not None:
         metadata_fields["round_task_selector_sha256"] = args.round_selector_sha
     if args.action_policy_socket:

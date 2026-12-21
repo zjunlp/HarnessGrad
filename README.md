@@ -108,7 +108,7 @@ harnessgrad run --preset gsm8k-dgm-study
 
 Open `runs/gsm8k-dgm-study/end-summary.md` to compare the two rounds. For a repeat run, add `--run-id` with a new name.
 
-The example uses a fixed editor. To let an archived task harness perform the next edit, see [fixed editing and recursive self-improvement](docs/editor-binding.md).
+The example uses a fixed editor. To let an archived task harness perform the next edit, see [fixed editing and recursive self-improvement](docs/editor-binding.md). Add [LightRSI training](docs/lightrsi.md) to a supported host with `--lightrsi both` to sample half of the training tasks and accumulate up to three edits per proposal.
 
 ### 🔬 From a question to an experiment
 
