@@ -263,7 +263,16 @@ def test_runs_colors_follow_the_selected_theme(themed_page):
     expect(marker).to_be_visible()
     expect(marker).to_have_css('background-color', colors['accent-soft'])
     assert colors['accent-line'] in marker.evaluate('element => getComputedStyle(element).boxShadow')
-    assert marker.bounding_box() == pytest.approx(kind.bounding_box(), abs=1)
+    # ResizeObserver can start an indicator transition on the initial layout.
+    page.wait_for_function("""() => {
+        const group = document.querySelector('[role="group"][aria-label="Run type"]');
+        const indicator = group?.querySelector('.segmented-indicator');
+        const active = group?.querySelector('[aria-pressed="true"]');
+        if (!indicator || !active) return false;
+        const actual = indicator.getBoundingClientRect();
+        const expected = active.getBoundingClientRect();
+        return ['x', 'y', 'width', 'height'].every(key => Math.abs(actual[key] - expected[key]) <= 1);
+    }""")
     expect(kind).to_have_css('color', colors['accent-ink'])
     expect(page.locator('#runs-table tr[data-active="true"]')).to_have_css('background-color', colors['accent-soft'])
 
