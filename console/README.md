@@ -249,6 +249,21 @@ Console 启动的实验即使在建立 run 目录前失败，也会在 Runs 中�
 | `POST /api/domain/<id>/add-reference` | 在作业边界给未冻结的运行补充资料。在 `source` 中提供一个 `path`、`url` 或 `text` |
 | `POST /api/domain/<id>/retry-reference` | 重试指定 `source_id`。可在 `replacement` 中提供一个 `path`、`url` 或 `text` |
 
+### 服务商与模型选择
+
+在「设置 → 模型 → 服务商」点击「添加服务商」，自行填写服务商名称、服务地址和 API 密钥。
+点击「获取模型」，选定默认模型并保存服务商。
+如果服务不支持列出模型，可直接输入模型 ID。只有点击「获取模型」才会请求服务商的
+`GET /models`，超时为 12 秒，响应上限为 2 MB，最多保留 500 个去重后的模型 ID。
+包含 API 密钥或非公开地址路径片段的模型 ID 会被过滤。测试和保存使用相同的校验规则。
+
+配置服务商后，在「定制 Harness」编辑任一角色或在「编辑 Harness」配置助手时，可在配置来源中
+切换到「服务商」，一键选取服务商与模型并直接测试或保存。在「服务商」页签编辑地址和密钥会同步到
+关联角色，修改默认模型不会覆盖各角色的选型。切换到自定义端点、服务端配置或继承模式可解除关联。
+仍有关联角色的服务商无法删除。若草稿使用的服务商已删除，需要重新选择服务商及模型才能测试或保存。
+密钥跟随地址一起保存在 Console 的本地设置文件中，权限为
+`0600`。浏览器只能读取密钥是否已设置。换地址时需要重新填写密钥。
+
 模型设置使用 `GET /api/settings` 和 `POST /api/settings`。四项定制设置分别使用
 `customization`、`domain_actor`、`domain_judge`、`domain_judge_review`。
 向对应项提交 `base_url`、`model` 和 `api_key` 保存独立模型。提交
@@ -256,6 +271,13 @@ Console 启动的实验即使在建立 run 目录前失败，也会在 Runs 中�
 保存这两种模式时会移除该角色之前保存的独立端点配置。
 `GET` 返回脱敏配置及 `domain_models` 中各项生效的模型与来源。
 `POST /api/settings/test` 指定 `side` 可测试生效配置，也可附上草稿字段或 `mode` 测试后再保存。
+
+向 `POST /api/settings` 提交 `provider` 对象可新增或更新服务商。字段包括 `name`、
+`base_url`、`api_key`、`models`（首项为默认模型），更新时附带 `id`。新建时可用 `from_side`
+导入已有端点。提交 `{"provider":{"id":"…","delete":true}}` 删除服务商。
+使用 `GET /api/settings` 返回的 `providers` 中的 ID，向角色提交
+`{"domain_actor":{"provider":"…","model":"vendor/model"}}` 即可关联，可同时提交多个角色。
+`POST /api/settings/providers/models` 接收地址和密钥或已有服务商的 `id`，仅返回筛选后的模型列表和数量。
 
 ### `GET /api/runs/<id>/history?from=1&to=N`
 

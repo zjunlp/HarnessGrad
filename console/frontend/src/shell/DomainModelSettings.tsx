@@ -6,20 +6,21 @@ import { ApiError, asRecord, postJson } from '../core/http'
 import { modelProbeStatus, nativeWebSearchStatus, type DomainModelReadiness } from '../core/modelCapabilities'
 import { useI18n } from '../core/preferences'
 import ModelProfileFields, {
-  modelFieldId, ModelStatusMessage, ModelSummary, profileDraft,
+  modelFieldId, ModelStatusMessage, ModelSummary, profileDraft, ProviderModelPicker,
   type DomainModelSide, type ModelDraft, type ModelField, type ModelFieldErrors, type ModelProfile,
-  type ModelProfileMode, type ProbeReply, type SettingsReply,
+  type ModelProfileMode, type ModelProvider, type ProbeReply, type SettingsReply,
 } from './ModelProfileFields'
 
 type Translate = ReturnType<typeof useI18n>['t']
-type ProfilePayload = ModelDraft | { mode: Exclude<ModelProfileMode, 'custom'> }
+type EditMode = ModelProfileMode | 'provider'
+type ProfilePayload = ModelDraft | { mode: Exclude<ModelProfileMode, 'custom'> } | { provider: string; model: string }
 type ProfileAction = 'test' | 'save'
 type Result = { kind: 'tested'; reply: ProbeReply } | { kind: 'saved' } | { kind: 'save_failed'; code: unknown }
 type Feedback = { side: DomainModelSide; result: Result }
-type EditDraft = { mode: ModelProfileMode; fields: ModelDraft }
+type EditDraft = { mode: EditMode; fields: ModelDraft; providerId: string; providerModel: string }
 type StatusMessage = { message: string; detail?: string }
 
-const roles: readonly {
+export const roles: readonly {
   side: DomainModelSide
   status: keyof Omit<DomainModelReadiness, 'native_web_search'>
   label: readonly [string, string]
@@ -36,7 +37,9 @@ function resultMessage(result: Result | undefined, t: Translate, language: Retur
   if (result.kind === 'save_failed') return {
     message: result.code === 'settings-key-required'
       ? t('Enter an API key for the new address.', '请为新的服务地址填写 API 密钥。')
-      : t('Could not save the model settings.', '无法保存模型设置。'),
+      : result.code === 'invalid-provider-model'
+        ? t('Check the model ID.', '请检查模型名称。')
+        : t('Could not save the model settings.', '无法保存模型设置。'),
   }
 
   const status = modelProbeStatus(result.reply, language)
@@ -58,10 +61,11 @@ function resultTone(result?: Result) {
   return result.kind === 'saved' || (result.kind === 'tested' && result.reply.ok) ? 'ok' : 'bad'
 }
 
-function ProfileEditor({ side, label, profile, draft, visible, busy, status, tone, onCancel, onAction, onEdit }: {
+function ProfileEditor({ side, label, profile, providers, draft, visible, busy, status, tone, onCancel, onAction, onEdit }: {
   side: DomainModelSide
   label: string
   profile: ModelProfile | undefined
+  providers: readonly ModelProvider[]
   draft: EditDraft
   visible: boolean
   busy: boolean
@@ -75,24 +79,32 @@ function ProfileEditor({ side, label, profile, draft, visible, busy, status, ton
   const form = useRef<HTMLFormElement>(null)
   const [touched, setTouched] = useState<Partial<Record<ModelField, boolean>>>({})
   const [attempted, setAttempted] = useState(false)
-  const { mode, fields } = draft
+  const { fields } = draft
+  const activeProvider = providers.find(p => p.id === draft.providerId)
+  const mode = draft.mode
+  const providerUnavailable = mode === 'provider' && !activeProvider
   useEffect(() => {
     form.current?.parentElement?.scrollIntoView({ block: 'nearest' })
   }, [mode])
   const options = [
+    ...(providers.length || mode === 'provider' ? [{ value: 'provider', label: t('Provider', '服务商') }] : []),
     { value: 'custom', label: t('Custom endpoint', '自定义端点') },
     { value: 'server', label: t('Server configuration', '服务端配置') },
     ...(side === 'domain_judge' || side === 'domain_judge_review'
       ? [{ value: 'inherit', label: inheritanceLabel(side, t) }] : []),
   ]
-  const payload: ProfilePayload = mode === 'custom'
-    ? { base_url: fields.base_url.trim(), model: fields.model.trim(), api_key: fields.api_key.trim() }
-    : { mode }
+  const payload: ProfilePayload = mode === 'provider'
+    ? { provider: draft.providerId, model: draft.providerModel.trim() }
+    : mode === 'custom'
+      ? { base_url: fields.base_url.trim(), model: fields.model.trim(), api_key: fields.api_key.trim() }
+      : { mode: mode as Exclude<ModelProfileMode, 'custom'> }
   const changedAddress = 'base_url' in payload && Boolean(payload.base_url && profile?.api_key_set
     && payload.base_url !== profile.base_url)
   const required = { base_url: !profile?.base_url_redacted, model: true, api_key: !profile?.api_key_set || changedAddress }
   const errors: ModelFieldErrors = {}
-  if ('base_url' in payload) {
+  if ('provider' in payload) {
+    if (!payload.model) errors.model = t('Enter the model name.', '请填写模型名称。')
+  } else if ('base_url' in payload) {
     if (required.base_url && !payload.base_url) errors.base_url = t('Enter the service address.', '请填写服务地址。')
     if (!payload.model) errors.model = t('Enter the model name.', '请填写模型名称。')
     if (required.api_key && !payload.api_key) {
@@ -106,10 +118,11 @@ function ProfileEditor({ side, label, profile, draft, visible, busy, status, ton
     if (attempted || touched[field]) visibleErrors[field] = errors[field]
   }
   const submit = (kind: ProfileAction) => {
-    if (busy) return
+    if (busy || providerUnavailable) return
     if (invalidFields.length) {
       setAttempted(true)
-      form.current?.querySelector<HTMLElement>(`#${modelFieldId(side, invalidFields[0])}`)?.focus()
+      const targetId = mode === 'provider' ? `sh-${side}-provider-model` : modelFieldId(side, invalidFields[0])
+      form.current?.querySelector<HTMLElement>(`#${targetId}`)?.focus()
       return
     }
     onAction(kind, payload)
@@ -127,22 +140,38 @@ function ProfileEditor({ side, label, profile, draft, visible, busy, status, ton
           if (mode !== option.value) {
             setTouched({})
             setAttempted(false)
-            onEdit({ ...draft, mode: option.value as ModelProfileMode })
+            const nextMode = option.value as EditMode
+            const fallback = providers[0]
+            onEdit({
+              ...draft,
+              mode: nextMode,
+              ...(nextMode === 'provider' && fallback && !draft.providerId
+                ? { providerId: fallback.id, providerModel: fallback.models[0] ?? '' } : {}),
+            })
           }
         }}>{option.label}</button>)}
     </SegmentedControl>
+    {mode === 'provider' && <ProviderModelPicker idPrefix={`sh-${side}`} providers={providers}
+      providerId={draft.providerId} model={draft.providerModel}
+      savedModel={activeProvider && profile?.provider === activeProvider.id ? profile?.model : undefined}
+      disabled={busy} error={visibleErrors.model}
+      onBlur={() => setTouched(previous => ({ ...previous, model: true }))}
+      onChange={(providerId, providerModel) => onEdit({ ...draft, providerId, providerModel })} />}
+    {mode === 'custom' && profile?.provider && <p className="text-xs text-muted">
+      {t('Saving this custom endpoint unlinks this role from its provider.', '保存自定义端点后，此角色将不再跟随服务商更新。')}
+    </p>}
     {mode === 'custom' && <ModelProfileFields side={side} profile={profile} draft={fields} disabled={busy} visible={visible}
       keepSavedKey={!changedAddress} required={required} errors={visibleErrors}
       onBlur={field => setTouched(previous => ({ ...previous, [field]: true }))}
       edit={(key, value) => onEdit({ ...draft, fields: { ...fields, [key]: value } })} />}
     <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
-      <ModelStatusMessage id={`sh-${side}-draft-state`} className="mr-auto" tone={tone} {...status} />
+      <ModelStatusMessage id={`sh-${side}-draft-state`} className="mr-auto" tone={tone} {...(providerUnavailable ? undefined : status)} />
       <div className="flex flex-wrap gap-2">
         <button type="button" className="btn btn--sm" disabled={busy} onClick={onCancel}>{t('Cancel', '取消')}</button>
-        <button type="button" className="btn btn--sm" data-probe={side} disabled={busy}
+        <button type="button" className="btn btn--sm" data-probe={side} disabled={busy || providerUnavailable}
           onClick={() => submit('test')}>{t('Test model', '测试模型')}</button>
         <button type="submit" className="btn btn--sm btn--primary" id={`sh-${side}-save`}
-          disabled={busy}>{t('Save', '保存')}</button>
+          disabled={busy || providerUnavailable}>{t('Save', '保存')}</button>
       </div>
     </div>
   </form>
@@ -236,6 +265,8 @@ export default function DomainModelSettings({ settings, visible, loadFailed, rel
   </div>
   if (!current) return <Skeleton label={t('Loading settings…', '正在载入设置…')} />
 
+  const providers = current.providers ?? []
+
   function renderRow(role: typeof roles[number]) {
     const { side } = role
     const label = t(...role.label)
@@ -243,7 +274,8 @@ export default function DomainModelSettings({ settings, visible, loadFailed, rel
     const profile = current?.[side]
     const capability = side === 'customization' ? current?.domain_models?.native_web_search : undefined
     const search = capability !== 'unconfigured' ? nativeWebSearchStatus(capability, language) : undefined
-    const origin = effective?.source === 'saved' ? t('Saved in Console', 'Console 配置')
+    const provider = providers.find(p => p.id === profile?.provider)
+    const origin = effective?.source === 'saved' ? provider?.name ?? t('Saved in Console', 'Console 配置')
       : effective?.source === 'inherited' ? inheritanceLabel(side, t)
         : effective?.source === 'server' ? t('Server configuration', '服务端配置') : undefined
     const state = effective?.ready ? 'ready' : effective?.model || profile?.api_key_set || profile?.base_url ? 'incomplete' : 'unset'
@@ -256,7 +288,10 @@ export default function DomainModelSettings({ settings, visible, loadFailed, rel
     const rowStatus = (!pending?.draft ? working : undefined) ?? resultMessage(rowResult, t, language)
     const rowTone = resultTone(rowResult)
     const draft: EditDraft = drafts[side] ?? {
-      mode: effective?.ready ? profile?.mode ?? 'server' : 'custom', fields: profileDraft(profile),
+      mode: provider ? 'provider' : effective?.ready ? profile?.mode ?? 'server' : 'custom',
+      fields: profileDraft(profile),
+      providerId: provider?.id ?? providers[0]?.id ?? '',
+      providerModel: provider ? (profile?.model ?? provider.models[0] ?? '') : (providers[0]?.models[0] ?? ''),
     }
     return <div key={side} className="settings__model-row" data-model-side={side} role="group" aria-label={label}>
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2.5">
@@ -282,7 +317,7 @@ export default function DomainModelSettings({ settings, visible, loadFailed, rel
             }}>{isOpen ? t('Collapse', '收起') : t('Edit', '编辑')}</button>
         </div>
       </div>
-      {isOpen && <ProfileEditor label={label} side={side} profile={profile} draft={draft} visible={visible} busy={pending !== null || reloadPending}
+      {isOpen && <ProfileEditor label={label} side={side} profile={profile} providers={providers} draft={draft} visible={visible} busy={pending !== null || reloadPending}
         status={editorStatus} tone={resultTone(editorResult)} onEdit={draft => {
           setDrafts(previous => ({ ...previous, [side]: draft }))
           setFeedback(null)
