@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react'
 import { FieldError, FieldLabel } from '../components/primitives/Feedback'
+import { ModelSuggestions } from '../components/primitives/ModelSuggestions'
 import { useI18n } from '../core/preferences'
 import type { DomainModelReadiness, NativeWebSearchCapability } from '../core/modelCapabilities'
 
 export type DomainModelSide = 'customization' | 'domain_actor' | 'domain_judge' | 'domain_judge_review'
-type ModelSide = 'assistant' | DomainModelSide
+export type ModelSide = 'assistant' | DomainModelSide
 export type ModelProfileMode = 'custom' | 'server' | 'inherit'
 
 export interface ModelProfile {
+  provider?: string
   mode?: ModelProfileMode
   base_url?: string
   base_url_redacted?: boolean
@@ -15,7 +17,14 @@ export interface ModelProfile {
   api_key_set?: boolean
 }
 
+export interface ModelProvider extends ModelProfile {
+  id: string
+  name: string
+  models: string[]
+}
+
 export interface SettingsReply extends Partial<Record<ModelSide, ModelProfile>> {
+  providers?: ModelProvider[]
   domain_models?: DomainModelReadiness
   customization_web_proxy?: { url: string }
 }
@@ -84,6 +93,53 @@ export function ModelStatusMessage({ id, message, detail, tone, className = '' }
     <span data-model-status-message>{message}</span>
     {detail && <span data-model-status-detail>{detail}</span>}
   </span>
+}
+
+export function ProviderModelPicker({ idPrefix, providers, providerId, model, savedModel, disabled, error, onChange, onBlur }: {
+  idPrefix: string
+  providers: readonly ModelProvider[]
+  providerId: string
+  model: string
+  savedModel?: string
+  disabled: boolean
+  error?: string
+  onChange: (providerId: string, model: string) => void
+  onBlur?: () => void
+}) {
+  const { t } = useI18n()
+  const selected = providers.find(p => p.id === providerId)
+  const options = selected
+    ? [...new Set([...selected.models, ...(savedModel ? [savedModel] : [])])]
+    : []
+  const modelId = `${idPrefix}-provider-model`
+  const modelLabel = t('Model name', '模型名称')
+  return <>
+    <div className="field">
+      <FieldLabel required>{t('Provider', '服务商')}</FieldLabel>
+      <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('Provider', '服务商')}>
+        {providers.map(p => <button key={p.id} type="button" disabled={disabled} className="btn btn--sm settings__provider"
+          aria-pressed={selected?.id === p.id} onClick={() => {
+            if (p.id !== selected?.id) onChange(p.id, p.models[0] ?? '')
+          }}>{p.name}</button>)}
+      </div>
+      {!selected && <p role="alert" className="text-xs text-warn">
+        {providers.length
+          ? t('Select a provider before testing or saving.', '请选择服务商后再测试或保存。')
+          : t('Add a provider in the Providers tab.', '请先在服务商页签添加服务商。')}
+      </p>}
+    </div>
+    <div className="field" onBlur={onBlur}>
+      <label htmlFor={modelId}>
+        <FieldLabel required>{modelLabel}</FieldLabel>
+      </label>
+      <ModelSuggestions id={modelId} label={modelLabel} value={selected ? model : ''} options={options} disabled={disabled || !selected}
+        placeholder={t('Select or enter a model', '选择或输入模型')}
+        aria-invalid={Boolean(error) || undefined}
+        aria-describedby={error ? `${modelId}-error` : undefined}
+        onValueChange={next => onChange(selected?.id ?? providerId, next)} />
+      {error && <FieldError id={`${modelId}-error`}>{error}</FieldError>}
+    </div>
+  </>
 }
 
 export default function ModelProfileFields({

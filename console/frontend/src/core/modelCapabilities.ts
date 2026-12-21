@@ -51,6 +51,8 @@ export function modelProbeStatus(reply: { ok?: unknown; code?: unknown; protocol
   switch (reply.code) {
     case 'api-key-required-for-different-base-url':
       message = t('Enter an API key for the new address.', '请为新的服务地址填写 API 密钥。'); break;
+    case 'invalid_provider_model':
+      message = t('Check the model ID.', '请检查模型名称。'); break;
     case 'invalid_configuration':
       message = t('Check the address, model name, and API key.', '请检查服务地址、模型名称和 API 密钥。'); break;
     case 'authentication':

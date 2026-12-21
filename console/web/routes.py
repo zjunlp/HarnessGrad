@@ -723,12 +723,23 @@ class SettingsPostEndpoints:
     domain_model_sides: object
     load_settings: Callable
     probe_endpoint: Callable
+    provider_models: Callable
+    probe_provider: Callable
     probe_domain_model: Callable
     save_settings: Callable
     settings_for_ui: Callable
 
 
 def settings_post(self, route, url, ports):
+    if route == "api/settings/providers/models":
+        body = self._json_body()
+        if body is None:
+            return self._error('bad-json', 400)
+        try:
+            return self._send(ports.provider_models(body))
+        except ValueError as exc:
+            return self._error(getattr(exc, 'code', 'invalid-provider'), 400)
+
     if route == "api/settings":
         body = self._json_body()
         if body is None:
@@ -751,6 +762,12 @@ def settings_post(self, route, url, ports):
             return self._send(payload, status)
         if side not in ports.SETTINGS_SIDES:
             return self._send({"error": "unknown-side"}, 400)
+        if side == "assistant" and "provider" in body:
+            uid = body.get("provider")
+            model = body.get("model", "")
+            if not isinstance(uid, str) or not isinstance(model, str) or set(body) - {"side", "provider", "model"}:
+                return self._error("invalid-provider", 400)
+            return self._send(ports.probe_provider(uid, model))
         current = ports.load_settings().get(side, {})
         base_url = str(body.get("base_url") or current.get("base_url") or "")
         api_key = str(body.get("api_key") or "")
