@@ -8,7 +8,7 @@ import ScienceWorldReport from '../../../components/ScienceWorldReport.astro';
 
 ScienceWorld evaluates an agent's ability to complete science tasks in a simulated environment. The score is the mean of the environment's per-task scores.
 
-Seven methods train the task harness from Loop 0.2.0 with Qwen3.5-9B. DeepSeek Harness remains the fixed editor. In the separate [recursive self-improvement experiments](https://huggingface.co/datasets/Xubqpanda/HarnessGrad/blob/main/Experiments/LightRSI/README.md), a parent harness performs the next edit itself.
+Seven methods train the task harness from Loop 0.2.0 with Qwen3.5-9B. DeepSeek Harness remains the fixed editor. In the separate [recursive self-improvement experiments](https://huggingface.co/datasets/Xubqpanda/HarnessGrad/blob/main/Tables/1-RSI/README.md), a parent harness performs the next edit itself.
 
 Each method runs for **15** rounds on **100** training tasks. Another **100** validation tasks select the highest-scoring checkpoint, with ties going to the earlier round. The held-out test split contains **100** tasks. Select `test` to see the chosen checkpoints, test scores and cumulative training usage.
 

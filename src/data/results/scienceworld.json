@@ -1,6 +1,6 @@
 {
  "slug": "scienceworld",
- "revision": "c44db1993b1cde42cddd0a3aa6efef612581da81",
+ "revision": "7d85cd05968ff7b5d5714410795822f814336748",
  "pools": {
   "train": 100,
   "dev": 100,
