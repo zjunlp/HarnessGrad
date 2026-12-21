@@ -414,3 +414,74 @@ def test_failed_actor_cannot_publish_partial_edits_or_fallback(tmp_path, mode):
         assert reply["execution"]["status"] == "failed"
     with pytest.raises(ValueError, match="exhausted"):
         server.edit(0, sha, "test", 0, sha)
+
+
+def test_self_search_environment_is_allowlisted(monkeypatch, tmp_path):
+    from harnessgrad.execution.method_runner import _method_env
+
+    for name in (
+        "HG_AGENT_API_KEY",
+        "HG_JUDGE_API_KEY",
+        "HG_ENV_API_KEY",
+        "HG_METHOD_API_KEY",
+        "GITHUB_TOKEN",
+        "CUSTOM_PROVIDER_TOKEN",
+    ):
+        monkeypatch.setenv(name, "fixture-secret")
+    monkeypatch.setenv("HG_DGM_CHILDREN", "2")
+    env = _method_env(tmp_path, {"kind": "self", "model": "test-model"})
+    assert "fixture-secret" not in env.values()
+    assert env["HG_DGM_CHILDREN"] == "2"
+    assert env["HG_IMPROVER_MODEL"] == "test-model"
+
+
+@pytest.mark.parametrize("where", ["path", "content"])
+def test_no_credential_in_returned_file_edits(tmp_path, where):
+    from eval.run.artifacts import check_edit_credentials
+    from eval.run.task_output import protect_agent_output
+
+    key = "local-fixture-secret"
+    env = {"HG_AGENT_API_KEY": key}
+    assert protect_agent_output("codex", env, editing=True) == key
+    parent = _agent(tmp_path / "parent")
+    candidate = tmp_path / "candidate"
+    shutil.copytree(parent, candidate)
+    (candidate / "safe.txt").write_text("ordinary source")
+    check_edit_credentials(parent_editor._changes(parent, candidate), key)
+    if where == "path":
+        (candidate / key).write_text("ordinary source")
+    else:
+        (candidate / "data.bin").write_bytes(b"\xff" + key.encode() + b"\x00")
+    with pytest.raises(ValueError, match="credential") as exc:
+        check_edit_credentials(parent_editor._changes(parent, candidate), key)
+    assert key not in str(exc.value)
+
+
+def test_driver_binds_self_edit_claims_to_distinct_calls():
+    record = {
+        "call": 1,
+        "selection_method": "dgm",
+        "status": "edited",
+        "parent_round": 1,
+        "editor_round": 1,
+        "editor_sha": "src",
+    }
+    step = {"method_reported": {"editor_execution": record.copy(), "dgm_parent": 1}}
+    kwargs = {"changed": True, "records": [record], "method": "dgm"}
+    parent_editor.verify_submission([step], **kwargs)
+    parent_editor.verify_submission([{"decision": "no_change"}], **kwargs)
+    for invalid in (
+        [step, step],
+        [{}],
+        [
+            {
+                "method_reported": {
+                    "editor_execution": {**record, "editor_sha": "different"},
+                    "dgm_parent": 1,
+                }
+            }
+        ],
+        [{"method_reported": {"editor_execution": record, "dgm_parent": 2}}],
+    ):
+        with pytest.raises(ValueError):
+            parent_editor.verify_submission(invalid, **kwargs)

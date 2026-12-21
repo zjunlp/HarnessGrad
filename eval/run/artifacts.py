@@ -31,3 +31,14 @@ def collect(root, paths, *, max_bytes=16*1024*1024):
         result[name]={'status':'submitted','bytes':len(data),'sha256':hashlib.sha256(data).hexdigest(),
                       'base64':base64.b64encode(data).decode()}
     return result
+
+
+def check_edit_credentials(edits, key):
+    """Reject the entire patch before it can leave the trusted capture path."""
+    if not key:
+        return
+    secret = key.encode("utf-8")
+    for edit in edits:
+        content = base64.b64decode(edit.get("content_b64", ""), validate=True)
+        if key in edit["path"] or secret in content:
+            raise ValueError("editor output contains the model credential")

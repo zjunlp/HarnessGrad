@@ -856,7 +856,8 @@ def _run_one(repo: Path, task: dict, timeout_s: int | None = None,
         if (os.environ.get("HG_CODEX_TASK_RELAY") == "1" and adapter == "codex"
                 and agent_backend != "mock" and task_budget_context is None and actor_network == "none"):
             upstream = InheritedChatRoute.bind_actor(child_env)
-        capture.credential = protect_agent_output(adapter, child_env, platform_mock=platform_mock)
+        capture.credential = protect_agent_output(
+            adapter, child_env, platform_mock=platform_mock, editing=edit_capture is not None)
         base = child_env.get("HG_AGENT_BASE_URL")
         # These Chat Completions adapters can exit while retrying, before the CLI
         # reports a terminal error. Keep observation independent of task networking.
@@ -1119,7 +1120,10 @@ def _run_one(repo: Path, task: dict, timeout_s: int | None = None,
         # workspace. No field in a task or dataset can opt into this path.
         if edit_capture is not None and exit_code == 0:
             try:
-                worker_artifacts["edits"] = edit_capture(workdir)
+                from eval.run.artifacts import check_edit_credentials
+                edits = edit_capture(workdir)
+                check_edit_credentials(edits, capture.credential)
+                worker_artifacts["edits"] = edits
             except (OSError, ValueError):
                 return {**_invalid(task, "invalid candidate tree", stage="editor output", service=None),
                         "trace": trace}

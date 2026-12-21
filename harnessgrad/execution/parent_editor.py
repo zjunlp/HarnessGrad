@@ -277,6 +277,40 @@ class ParentEditor:
             return {"files": edits, "execution": record}
 
 
+def verify_submission(steps, *, changed, records, method):
+    """Match each self-edit claim to a distinct completed driver-side call."""
+    used = set()
+    for step in steps:
+        report = step.get("method_reported") or {}
+        claim = report.get("editor_execution")
+        if claim is None and (not changed or step.get("decision") == "no_change"):
+            continue
+        call = claim.get("call") if isinstance(claim, dict) else None
+        if (
+            type(call) is not int
+            or not 1 <= call <= len(records)
+            or call in used
+            or records[call - 1] != claim
+            or claim.get("status") != "edited"
+        ):
+            raise ValueError("missing, duplicate or inconsistent editor receipt")
+        used.add(call)
+        if method == "sica_ci":
+            rule = report.get("sica_rule") or {}
+            parent = rule.get("selected_base_round")
+            actor = rule.get("editor_round")
+        else:
+            parent = actor = report.get(
+                "dgm_parent" if method == "dgm" else "hyper_parent"
+            )
+        if (
+            claim.get("selection_method") != method
+            or claim.get("parent_round") != parent
+            or claim.get("editor_round") != actor
+        ):
+            raise ValueError("editor receipt disagrees with method selection")
+
+
 class _Handler(socketserver.StreamRequestHandler):
     def handle(self):
         self.connection.settimeout(10)

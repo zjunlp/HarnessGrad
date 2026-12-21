@@ -675,6 +675,15 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
                                  'terminal_stop': dict(declared_terminal),
                                  'method_invocation_id': invocation_id})
             return None, None, gen_s
+        if editor_request:
+            try:
+                parent_editor.verify_submission(
+                    traj.get("steps") or [], changed=reply.get("changed", True),
+                    records=executor.records, method=executor.selection_method)
+            except (ValueError, TypeError, AttributeError) as exc:
+                failed_steps.append({"round": r, "why": f"invalid editor evidence: {exc}"})
+                console.note(f"round {r}: invalid editor evidence: {exc}", level="error")
+                return None, None, gen_s
         return reply, traj, gen_s
 
     #: What the method said about its own search, recorded from the first trajectory that
