@@ -53,23 +53,47 @@ class Batches:
                 "parent_sha": origin["selected_parent_sha"],
             }
 
+            # Keep protocol metadata outside the study loop. In particular, never
+            # add receipt IDs to the earlier outcomes shown in subsequent prompts.
+            replies = []
+            executions = {}
+
+            def request(current, prompt):
+                reply = ask(current, prompt, executions.get(current))
+                replies.append(reply)
+                return reply
+
+            def apply(current, trial, edits):
+                result = self.editor.apply_edits(current, trial, edits)
+                if result[0]:
+                    # The loop advances to this directory only if every check passes.
+                    executions[trial] = replies[-1].get("execution")
+                return result
+
             def audit(batch):
                 report.update(batch)
+                for row, response in zip(batch["attempts"], replies, strict=True):
+                    if "execution" in response:
+                        row["editor_call"] = response["execution"]["call"]
                 path = self.workspace / "lightrsi-ua.log"
                 with self.lock, path.open("a", encoding="utf-8") as log:
                     print(json.dumps(report, sort_keys=True), file=log)
 
             reply = accumulate(
                 parent=clean,
-                ask=ask,
-                apply_edits=self.editor.apply_edits,
+                ask=request,
+                apply_edits=apply,
                 check=probes.run,
                 cli=self.cli,
                 workspace=work,
                 audit=audit,
+                attempts=3,
             )
         if reply.get("files"):
-            reply["files"] = Proposal(reply["files"], report)
+            # Host-specific proposal cards and the final accepted actor receipt
+            # belong to the joint submission, even if a later attempt failed.
+            last = replies[report["accepted"][-1] - 1]
+            reply = {**last, **reply, "files": Proposal(reply["files"], report)}
         return reply
 
     def applied(self, edits, dest):

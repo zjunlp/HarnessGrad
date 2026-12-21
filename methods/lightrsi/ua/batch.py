@@ -49,32 +49,24 @@ def parse(reply):
     cross = item.get("cross_boundary_check")
     checks = [target, *normal] + ([] if cross is None else [cross])
     for c in checks:
-        require(
-            isinstance(c, dict)
-            and all(
-                isinstance(c.get(k), str) and c[k].strip() for k in ("code", "name")
-            ),
-            "invalid check",
-        )
+        require(isinstance(c, dict) and all(isinstance(c.get(k), str) and c[k].strip()
+                                            for k in ("code", "name")), "invalid check")
     return key[:96], need, target, normal, checks
 
 
 def accumulate(*, parent, ask, apply_edits, check, cli, workspace, audit, attempts=3):
     """Return one final native edit sequence relative to the chosen parent."""
-    require(type(attempts) is int and 1 <= attempts <= 3, "invalid attempt limit")
+    require(type(attempts) is int and attempts > 0, "invalid attempt limit")
     current = Path(parent)
     accepted, retained, history = [], [], []
     batch = {"initial_sha256": digest(current, cli), "attempts": history}
-    last = {}
     with TemporaryDirectory(prefix="ua-", dir=workspace) as folder:
         for j in range(1, attempts + 1):
             prompt = INSTRUCTIONS + f"\nAttempt {j} of {attempts}. Earlier outcomes:\n"
             prompt += json.dumps(history, ensure_ascii=True)
-            reply = ask(current, prompt, last.get("execution"))
+            reply = ask(current, prompt)  # provider failures go to native DGM
             row = {"attempt": j}
             history.append(row)
-            if "execution" in reply:
-                row["editor_call"] = reply["execution"]["call"]
             if "no_change" in reply or not reply.get("files"):
                 row.update(outcome="no_proposal")
                 continue
@@ -87,11 +79,7 @@ def accumulate(*, parent, ask, apply_edits, check, cli, workspace, audit, attemp
             row.update(behavior=key, checks_sha256=hashlib.sha256(frozen).hexdigest())
             before = check(current, target)["status"]
             if before != "fail":
-                row.update(
-                    outcome="no_visible_failure"
-                    if before == "pass"
-                    else "invalid_target"
-                )
+                row.update(outcome="no_visible_failure" if before == "pass" else "invalid_target")
                 continue
             trial = Path(folder) / f"attempt{j}"
             changed, _, _ = apply_edits(current, trial, reply["files"])
@@ -99,11 +87,8 @@ def accumulate(*, parent, ask, apply_edits, check, cli, workspace, audit, attemp
                 row.update(outcome="unusable_edit")
                 continue
             failed = []
-            for phase, tree, group in (
-                ("preserve", current, normal),
-                ("new", trial, checks),
-                ("retained", trial, retained),
-            ):
+            for phase, tree, group in (("preserve", current, normal),
+                                       ("new", trial, checks), ("retained", trial, retained)):
                 for c in group:
                     status = check(tree, c)["status"]
                     if status != "pass":
@@ -111,31 +96,17 @@ def accumulate(*, parent, ask, apply_edits, check, cli, workspace, audit, attemp
             if failed:
                 row.update(outcome="rejected", failed=failed[:6])
                 continue
-            last = reply
             current = trial
             retained.extend(checks)
             accepted.append(j)
             row.update(outcome="accepted", needs_environment=close)
             if close:
                 break
-        failed = [
-            c["name"][:96] for c in retained if check(current, c)["status"] != "pass"
-        ]
+        failed = [c["name"][:96] for c in retained if check(current, c)["status"] != "pass"]
         edits = delta(parent, current, cli) if accepted and not failed else []
-        batch.update(
-            accepted=accepted,
-            submitted=len(accepted) if edits else 0,
-            final_failed=failed,
-            final_sha256=digest(current, cli),
-        )
+        batch.update(accepted=accepted, submitted=len(accepted) if edits else 0,
+                     final_failed=failed, final_sha256=digest(current, cli))
         audit(batch)
         if not edits:
-            return {
-                "no_change": "UA final check failed" if failed else "no verified change"
-            }
-        # Keep the host's declaration / proposal card and the last accepted editor receipt.
-        return {
-            **last,
-            "files": edits,
-            "hypothesis": f"UA retained {len(accepted)} edits",
-        }
+            return {"no_change": "UA final check failed" if failed else "no verified change"}
+        return {"files": edits, "hypothesis": f"UA retained {len(accepted)} edits"}

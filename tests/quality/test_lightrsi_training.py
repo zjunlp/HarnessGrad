@@ -215,3 +215,53 @@ def test_independent_sibling_edits_and_branch_budget(tmp_path):
         (run / f"state_after_round{n}/marker.txt").read_text() == "initialxxx"
         for n in range(1, 4)
     )
+
+
+@pytest.mark.skipif(not shutil.which("bwrap"), reason="requires Linux sandbox")
+@pytest.mark.parametrize("stop_early", [False, True])
+def test_self_rejected_or_short_batch(tmp_path, stop_early):
+    """Actor receipts stay out of subsequent prompts and rejected trees stay out of edits."""
+    actor = _agent(tmp_path / "actor")
+    code = actor / "agent.py"
+    source = code.read_text()
+    code.write_text(
+        source[: source.index("    marker =")]
+        + EDIT
+        + f"""
+    assert 'editor_call' not in task['goal']
+    artifact = work / 'artifacts/item.json'
+    update(work / 'candidate', artifact)
+    checks = json.loads(artifact.read_text())
+    if {stop_early!r}:
+        checks['needs_environment'] = True
+    elif task['task_id'].endswith('child-2'):
+        checks['target_check']['code'] = 'assert True'
+    artifact.write_text(json.dumps(checks))
+"""
+        + source[source.index("(work / 'answer.txt')") :]
+    )
+    result = _run(
+        tmp_path,
+        "dgm",
+        "--editor-binding",
+        "self",
+        "--rounds",
+        "1",
+        "--lightrsi",
+        "both",
+    )
+    assert result.returncode == 0, result.stderr[-900:]
+    run = tmp_path / "runs/binding"
+    points = [json.loads(x) for x in (run / "curve.jsonl").read_text().splitlines()]
+    assert len(points) == 2
+    ua = points[1]["method_reported"]["update_accumulation"]
+    expected = [1] if stop_early else [1, 3]
+    assert ua["accepted"] == expected
+    assert ua["submitted"] == len(expected)
+    assert (run / "state_after_round1/marker.txt").read_text() == "initial" + "x" * len(
+        expected
+    )
+    assert len(ua["attempts"]) == expected[-1]
+    if not stop_early:
+        assert ua["attempts"][1]["outcome"] == "no_visible_failure"
+        assert points[1]["method_reported"]["editor_execution"]["previous_call"] == 1

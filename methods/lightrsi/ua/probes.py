@@ -129,13 +129,9 @@ def run(tree, check, timeout=120):
             0: ("pass", ""),
             41: ("fail", "AssertionError"),
             42: ("test_invalid", "import or syntax"),
-            43: ("test_invalid", "runtime exception"),
+            43: ("fail", "runtime exception"),
         }.get(proc.returncode, ("test_invalid", "worker failed"))
-    return {
-        "status": status,
-        "why": why,
-        "wall_s": round(time.monotonic() - started, 4),
-    }
+    return {"status": status, "why": why, "wall_s": round(time.monotonic() - started, 4)}
 
 
 def preflight():

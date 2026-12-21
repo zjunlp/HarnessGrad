@@ -57,8 +57,13 @@ The full ordered choices, strata, identities and policy hash are recorded in
 one additional change at a time. It writes a separate `artifacts/item.json`
 with a behavior ID, target check, preservation checks and optional interaction
 check. See the [schema and acceptance loop](../methods/lightrsi/ua/batch.py).
-The target must fail on the old code and pass on the proposed code. Previously
-accepted checks must keep passing. A rejected change leaves the working copy
+The target must fail on the old code and pass on the proposed code.
+Use assertions for behavioral checks. The study worker counts assertion
+failures, other runtime exceptions and nonzero Python exits as failures.
+Missing files, import errors, syntax errors, memory errors and timeouts
+invalidate the check. A runtime exception alone can therefore satisfy the
+pre-edit failure condition. Inspect the check when interpreting a repair.
+Previously accepted checks must keep passing. A rejected change leaves the working copy
 unchanged. An accepted edit with `needs_environment` closes the batch early.
 The editor and evidence identities remain fixed within the proposal. Only the
 final joint change goes to the host for its normal decision.
@@ -75,6 +80,17 @@ Inspect `method_logs/round-N/lightrsi-ua.log` for batch outcomes and
 `editor_calls` also records the actor, patch base and previous accepted call.
 The method attempt ledger counts the invocation once, including rejected
 proposals. Do not sum sibling copies of the same ledger entry.
+
+## Scope of the implementation
+
+The bundled allocator and SeqBatch decision loop reproduce the study rules.
+The host supplies source validation, candidate transport, feedback, retry
+budgets and the editor runtime. These can differ across hosts. A batch has
+at most three edits. Separate recovery batches used for infrastructure
+failures in some historical runs are outside this algorithm. For MiniSWE,
+install its locked dependencies into the method Python environment so that
+isolated subprocesses can import them. The generic worker does not mount a
+particular server's runtime directory.
 
 ## EngDesign-Open training and Frontier-Eng transfer
 
