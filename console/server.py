@@ -432,7 +432,9 @@ def _write_endpoints(services=None):
                                             read_selection=read_selection, workbench_edit=workbench_edit)),
         (http_routes.settings_post,
          http_routes.SettingsPostEndpoints(SETTINGS_SIDES=SETTINGS_SIDES, domain_model_sides=console_settings.DOMAIN_MODEL_SIDES,
-                                          load_settings=load_settings,
+                                           load_settings=load_settings,
+                                           provider_models=provider_models,
+                                           probe_provider=probe_provider,
                                            probe_endpoint=probe_endpoint, probe_domain_model=probe_domain_model,
                                            save_settings=save_settings,
                                            settings_for_ui=settings_for_ui)),
@@ -594,11 +596,19 @@ def save_settings(payload: dict) -> dict:
     return _settings_store().write(payload)
 
 
+def provider_models(body: dict) -> dict:
+    return console_settings.provider_models(body, _settings_store().read(include_providers=True))
+
+
+def probe_provider(uid: str, model: str = "") -> dict:
+    return console_settings.probe_provider(uid, model, _settings_store().read(include_providers=True))
+
+
 def settings_for_ui() -> dict:
     from console.domain.model_probe import model_status
     from harnessgrad.customization.workflow.contracts import WEB_PROXY_ENV
 
-    settings = load_settings()
+    settings = _settings_store().read(include_providers=True)
     result = console_settings.redacted(settings)
     try:
         env = _domain_workflow().model_environment(saved_models=settings)
@@ -613,11 +623,11 @@ def settings_for_ui() -> dict:
 def probe_domain_model(side: str, body: dict) -> tuple[int, dict]:
     from console.domain.model_probe import probe_role
 
-    return probe_role(_domain_workflow(), load_settings(), side, body)
+    return probe_role(_domain_workflow(), _settings_store().read(include_providers=True), side, body)
 
 
-def probe_endpoint(base_url: str, api_key: str) -> dict:
-    return console_settings.probe_endpoint(base_url, api_key)
+def probe_endpoint(base_url: str, api_key: str, model: str = "") -> dict:
+    return console_settings.probe_endpoint(base_url, api_key, model)
 
 def method_catalogue() -> list[dict]:
     return catalogue.method_catalogue(PLATFORM_ROOT)
