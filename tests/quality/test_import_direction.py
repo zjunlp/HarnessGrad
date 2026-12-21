@@ -85,6 +85,10 @@ EXTRACTED_UNIT_IMPORTS = {
     "eval/service/web_gateway.py": {"__future__", "argparse", "asyncio", "contextlib", "crawl4ai", "dataclasses", "http.client", "http.server", "ipaddress", "json", "os", "socket", "ssl", "subprocess", "sys", "threading", "time", "typing", "urllib.error", "urllib.parse", "urllib.request", "pathlib"},
     "eval/run/outcomes.py": {"__future__", "eval.observe.tracing", "eval.run.model_failure"},
     "console/runs/record_reader.py": {"__future__", "json", "math", "os", "pathlib", "re", "stat", "time"},
+    "harnessgrad/execution/parent_editor.py": {
+        "__future__", "contextlib", "contextvars", "hashlib", "json", "pathlib",
+        "socketserver", "stat", "tempfile", "threading", "time",
+        "eval.ckpt.git_state", "eval.observe.tracing", "eval.run.artifacts"},
     "harnessgrad/execution/method_runner.py": {
         "__future__", "contextlib", "pathlib", "json", "os", "shutil", "subprocess", "sys",
         "eval.ckpt.git_state",

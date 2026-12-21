@@ -13,8 +13,9 @@ comparison has an available CI. Without that evidence, the record explains why n
 kept round is specified. The platform owns measurement and stopping; the local
 `_worth_continuing` result is diagnostic only.
 
-Selection guides the editor prompt, but the supplied harness tree is still the
-platform's base: this port does not restore a chosen historical source snapshot.
+The fixed CLI retains the original port's incumbent workspace. In self mode
+the highest-mean agent operates on a copy of the confidence-selected base, as
+in upstream runner.py (select_base_agent and get_best_agent_iteration).
 """
 from __future__ import annotations
 
@@ -194,6 +195,11 @@ def main() -> int:
     base = Path(request["base_harness"])
     history = editor.load_history(base)
 
+    if (request.get("improver") or {}).get("kind") == "self":
+        history = [row for row in history if not row.get("unmeasured")
+                   and type(row.get("score")) in (int, float) and math.isfinite(row["score"])]
+        if not history:
+            return editor.fail(request, method="sica_ci", exc="no measured training parent", base=base)
     chosen, why = _select_base(history)
     cont, cont_why = _worth_continuing(history)
     incumbent_fields, incumbent_reason = _incumbent_fields(history, chosen)
@@ -212,8 +218,20 @@ def main() -> int:
     # _worth_continuing is an observation, not a gate: every admitted call still
     # asks for an edit, and no-change/unusable proposals keep stop=False.
     dest = editor.candidate_path(request)
+    edit_base = base
     try:
-        reply = editor.ask(build_prompt(base, request, chosen, why), system=SICA_SYSTEM, base=base)
+        prompt = build_prompt(base, request, chosen, why)
+        if (request.get("improver") or {}).get("kind") == "self":
+            # Upstream runs best_iter's agent_code to edit a copy of base_iter.
+            best = max(history, key=_score)
+            archive = editor.channel(base) / "states"
+            edit_base = archive / f"round-{chosen['round']}"
+            actor = archive / f"round-{best['round']}"
+            reply = editor.ask_parent(request, prompt, system=SICA_SYSTEM, base=base,
+                                      parent=edit_base, actor=actor)
+            rule_report["editor_round"] = best["round"]
+        else:
+            reply = editor.ask(prompt, system=SICA_SYSTEM, base=base)
     except SystemExit:
         raise
     except Exception as exc:                                   # noqa: BLE001
@@ -221,7 +239,7 @@ def main() -> int:
                            state={"sica_rule": rule_report})
 
     if "no_change" in reply:
-        editor.apply_edits(base, dest, [])
+        editor.apply_edits(edit_base, dest, [])
         return _report(
             request, method="sica_ci", harness_dir=dest, changed=False,
             stop=False, **incumbent_fields,
@@ -230,7 +248,7 @@ def main() -> int:
             acceptance_rule="SICA's rule admitted the round; the model found no edit",
             label=f"SICA rule: base round {chosen.get('round')}, no edit")
 
-    changed, files, note = editor.apply_edits(base, dest, reply.get("files"))
+    changed, files, note = editor.apply_edits(edit_base, dest, reply.get("files"))
     if not changed:
         return _report(
             request, method="sica_ci", harness_dir=dest, changed=False,
@@ -246,7 +264,8 @@ def main() -> int:
         hypothesis=(f"[SICA base r{chosen.get('round')}] "
                     + str(reply.get("hypothesis", "")))[:300],
         edit_kind="sica_rule",
-        method_reported={"sica_rule": rule_report},
+        method_reported={"sica_rule": rule_report,
+                         **({"editor_execution": reply["execution"]} if "execution" in reply else {})},
         acceptance_rule="The port's confidence-lower-bound comparison selects a "
                         "historical incumbent when its CI is available; the platform "
                         "measures candidates and controls the stopping budget",

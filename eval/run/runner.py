@@ -327,7 +327,7 @@ def run_one(repo: Path, task: dict, timeout_s: int | None = None,
             _worker: dict | None = None,
             _private_paths: tuple[Path, ...] = (), dataset_runtime_identity=None,
             task_budget_context=None, visual_trial=None, _expected_external: dict | None = None,
-            _plugin_activation_probe: bool = False) -> dict:
+            _plugin_activation_probe: bool = False, _edit_capture=None) -> dict:
     # Only the evaluator can choose an adapter path that skips answering. A
     # dataset field of the same name must never turn a formal trial into a probe.
     if _plugin_activation_probe or 'plugin_activation_probe' in task:
@@ -458,6 +458,7 @@ def run_one(repo: Path, task: dict, timeout_s: int | None = None,
                 repo, task, timeout_s, sandbox, setup, verifier, verify_timeout_s,
                 env, run_id, run_seed, recordings_root, trial_id=trial_id,
                 runtime_receipt=runtime_receipt, worker=_worker,
+                **({"edit_capture": _edit_capture} if _edit_capture is not None else {}),
                 dataset_runtime_identity=dataset_runtime_identity, bun_lifetime=bun_lifetime,
                 **({'visual_trial': visual_trial} if visual_trial is not None else {}),
                 **({'npm_mounts': npm_mounts} if npm_mounts else {}),
@@ -541,7 +542,7 @@ def _run_one(repo: Path, task: dict, timeout_s: int | None = None,
             private_paths: tuple[Path, ...] = (), dataset_runtime_identity=None,
             npm_mounts: tuple[tuple[Path, Path], ...] = (),
             bun_lifetime: ExitStack | None = None,
-            task_budget_context=None, visual_trial=None) -> dict:
+            task_budget_context=None, visual_trial=None, edit_capture=None) -> dict:
     """Run the harness on one task in a throwaway dir, off the platform's disk.
 
     Returns {task_id, answer, trace, exit_code}. A non-zero exit is recorded as
@@ -1114,6 +1115,14 @@ def _run_one(repo: Path, task: dict, timeout_s: int | None = None,
         env_usage = session.environment_usage(project_model=_environment_model_usage)
 
         worker_artifacts = {}
+        # Only a trusted Python caller can request capture from the throwaway
+        # workspace. No field in a task or dataset can opt into this path.
+        if edit_capture is not None and exit_code == 0:
+            try:
+                worker_artifacts["edits"] = edit_capture(workdir)
+            except (OSError, ValueError):
+                return {**_invalid(task, "invalid candidate tree", stage="editor output", service=None),
+                        "trace": trace}
         if worker is not None:
             from eval.run.artifacts import collect
             try:

@@ -15,6 +15,9 @@ def runtime_projection(args, *, environment, dump_config, load_profile):
                    'resume_supplement_run', 'resume_batch_supplement'}
     arguments = {key: str(value) if isinstance(value, Path) else value
                  for key, value in args._namespace_args.items() if key not in operational}
+    # Existing fixed-editor treatment receipts predate the explicit option.
+    if arguments.get('editor_binding') == 'fixed':
+        arguments.pop('editor_binding')
     arguments.pop('method_entrypoint', None)
     arguments['method_argv'] = shlex.split(args.method_entrypoint or '')
     profile = load_profile(args.budget_profile) if args.budget_profile else None
@@ -39,7 +42,8 @@ def capture_start(args, *, environment, metadata):
     declared = bool(metadata.get('treatment_manifest_declared'))
     treatment_environment = dict(environment)
     for key, value in improver_readiness.ImproverRequest(
-            args.improver, args.improver_model, args.improver_effort).environment_patch().items():
+            'none' if getattr(args, 'editor_binding', 'fixed') == 'self' else args.improver,
+            args.improver_model, args.improver_effort).environment_patch().items():
         if value is None:
             treatment_environment.pop(key, None)
         else:

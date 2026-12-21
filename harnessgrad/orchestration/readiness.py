@@ -210,6 +210,9 @@ def _method_plan(args):
         if not isinstance(base_requires, dict):
             raise ValueError('base method requires must be an object')
         name = path.parent.name
+        if (getattr(args, 'editor_binding', 'fixed') == 'self'
+                and path.resolve() != (PLATFORM_ROOT / 'methods' / name / 'run.py').resolve()):
+            return {'error': '--editor-binding self requires a bundled base method'}
         return {'name': name, 'requires': base_requires, 'wrapper': True,
                 'needs_editor': bool(base_requires.get('editor_model'))}
     manifest = json.loads((method / 'method.json').read_text())
@@ -220,8 +223,40 @@ def _method_plan(args):
 
 
 def needs_cli_editor(args):
-    """Does the selected experiment actually ask a model to improve the harness?"""
-    return bool((_method_plan(args) or {}).get('needs_editor'))
+    """Does this run require the separately installed CLI editor?"""
+    return (getattr(args, 'editor_binding', 'fixed') == 'fixed'
+            and bool((_method_plan(args) or {}).get('needs_editor')))
+
+
+def self_editor_declaration(args, model):
+    """Preserve the distinction between selecting an actor and selecting a patch base."""
+    method = _method_plan(args)
+    return {"ok": True, "kind": "self", "name": args.harness, "model": model,
+            "binding": "self", "selection_method": method["name"]}
+
+
+def self_editor_check(args, method):
+    """Validate the parent executor independently of the external CLI registry."""
+    def refuse(reason):
+        return Check('editor', True, False, '--editor-binding self: ' + reason)
+
+    if not method or method.get('name') not in ('dgm', 'hyperagents', 'sica_ci'):
+        return refuse('requires DGM, Hyperagents or SICA-CI on the training split with improvement rounds')
+    if not getattr(args, 'sandbox', True):
+        return refuse('requires sandboxed execution')
+    if (getattr(args, 'improver', None) not in (None, 'none') or
+            getattr(args, 'improver_model', None) or getattr(args, 'improver_effort', None)
+            or getattr(args, 'improver_connection', 'cli') != 'cli'):
+        return refuse('uses the task agent model and connection. Omit the fixed editor flags')
+    if getattr(args, 'budget_profile', None):
+        return refuse('strict task HTTP budgets do not cover parent editing')
+    root, error = _harness_dir(args)
+    if error:
+        return refuse(error)
+    manifest = json.loads((root / 'harness.json').read_text())
+    if 'files' not in manifest.get('env_kinds', ['files']):
+        return refuse('the parent harness must be able to edit a files workspace')
+    return Check('editor', True, True, 'an archived task harness runs the edit in a separate files sandbox')
 
 
 def _editor_check(args):
@@ -268,6 +303,9 @@ def configuration_checks(args):
             'configure ' + ', '.join(missing) if missing else f'{agent.backend}: {agent.model}; credential present'))
     try:
         method = _method_plan(args)
+        self_edit = getattr(args, 'editor_binding', 'fixed') == 'self'
+        if self_edit and not (method or {}).get('error'):
+            checks.append(self_editor_check(args, method))
         if method is None or method.get('custom'):
             return checks
         if method.get('error'):
@@ -276,7 +314,7 @@ def configuration_checks(args):
         # differently: `editor` is "the model that proposes edits is not configured",
         # `method` is "this method cannot run this experiment". Collapsing them made a
         # missing HG_METHOD_* look like a property of the method.
-        if method.get('needs_editor'):
+        if method.get('needs_editor') and not self_edit:
             editor = _editor_check(args)
             if not editor.ok and method.get('wrapper'):
                 editor = Check('editor', True, False, f"LightRSI base {method['name']}: {editor.detail}")
@@ -416,6 +454,8 @@ def selected_model_checks(args, *, verifiers=None, setups=None):
 
 def method_checks(args) -> list[Check]:
     """Validate declared method requirements without executing a method or model."""
+    if getattr(args, 'editor_binding', 'fixed') == 'self':
+        return [check for check in configuration_checks(args) if check.name in ("method", "editor")]
     if getattr(args, "side", "train") == "eval" or getattr(args, "rounds", 0) == 0:
         return [Check("method", False, True, "no improvement rounds requested")]
     entry = getattr(args, "method_entrypoint", None)

@@ -1410,6 +1410,56 @@ def cli_improver_identity(base: Path | None) -> dict | None:
     return None
 
 
+def ask_parent(request, prompt, *, system, base, parent, actor=None):
+    """Run an archive edit with the configured CLI or the selected parent's actor."""
+    if (request.get("improver") or {}).get("kind") != "self":
+        return ask(prompt, system=system, base=base, parent=parent)
+
+    import socket
+    from types import SimpleNamespace
+
+    _meta_admit()
+    identity = _editor_audit_identity(parent, channel(base))
+    number = identity["selected_parent_round"]
+    sha = identity["selected_parent_sha"]
+    if number is None or sha == "unknown":
+        raise ValueError("self editing requires a staged, identified parent")
+    executor = _editor_audit_identity(actor, channel(base)) if actor is not None else identity
+    message = {"round": number, "sha": sha, "prompt": prompt,
+               "editor_round": executor["selected_parent_round"],
+               "editor_sha": executor["selected_parent_sha"]}
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.connect(request["parent_editor_socket"])
+        client.sendall(json.dumps(message).encode() + b"\n")
+        with client.makefile("rb") as stream:
+            response = json.loads(stream.readline())
+    execution = response.get("execution") or {}
+    usage = execution.get("usage") or {}
+    inputs, outputs = usage.get("input_tokens"), usage.get("output_tokens")
+    cached = usage.get("cached_input_tokens")
+    # DSH reports fresh input and cache reads separately. Codex reports
+    # cache reads inside the prompt. Missing cache evidence stays unknown.
+    if execution.get("harness") == "deepseek-harness" and inputs is not None and cached is not None:
+        inputs += cached
+    total = inputs + outputs if inputs is not None and outputs is not None else None
+    _record_usage(SimpleNamespace(prompt_tokens=inputs, completion_tokens=outputs,
+                                  prompt_cache_hit_tokens=cached,
+                                  total_tokens=total) if usage else None, execution.get("model"))
+    if "calls" in usage:
+        _SPENT["calls"] += usage["calls"] - 1
+    if not _SPENT["unknown_endpoint_usage"]:
+        _SPENT["source"] = "parent_harness"
+    if "error" in response:
+        raise RuntimeError(response["error"])
+    if (execution["editor_sha"] != message["editor_sha"] or execution["editor_round"] != message["editor_round"]
+            or execution["patch_base_sha"] != sha or execution["parent_round"] != number):
+        raise ValueError("parent editor receipt does not match requested source")
+    if not response["files"]:
+        return {"no_change": "parent made no changes", "execution": execution}
+    return {"files": response["files"], "execution": execution,
+            "hypothesis": f"harness r{execution['editor_round']} edited parent r{number}"}
+
+
 def _method_workspace() -> Path:
     """The directory the platform copies a method's own `*.log` files out of.
 

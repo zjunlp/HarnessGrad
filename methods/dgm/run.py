@@ -508,7 +508,7 @@ def main() -> int:
 
         dest = editor.candidate_path(req, f"child{child + 1}")
         try:
-            reply = editor.ask(build_prompt(Path(parent_dir), req, parent, target, report),
+            reply = editor.ask_parent(req, build_prompt(Path(parent_dir), req, parent, target, report),
                                system=DGM_SYSTEM, base=base, parent=Path(parent_dir))
         except SystemExit:
             raise
@@ -539,6 +539,7 @@ def main() -> int:
             "method_reported": {
                 "dgm": report, "dgm_parent": parent.get("round"),
                 "target": target, "child": child + 1,
+                **({"editor_execution": reply["execution"]} if "execution" in reply else {}),
                 "artifact": {
                     "artifact_id": f"dgm-r{round_index}-child{child + 1}",
                     "parent_refs": [f"round-{parent.get('round')}"],
