@@ -105,6 +105,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="mode B only: argv for the method's own runner, e.g. "
                          "'python /path/to/rrsi_wrap.py'. Defaults to "
                          "harness.json's improve_entrypoint.")
+    ap.add_argument("--lightrsi", choices=("ara", "ua", "both"), default=argparse.SUPPRESS,
+                    help="Add adaptive rollout allocation, up to three sequential edits, or both to the chosen host")
+    ap.add_argument("--lightrsi-missing-h0", choices=("zero",), default=argparse.SUPPRESS,
+                    help="Seed explicitly invalid H0 tasks with zero for allocation only")
     ap.add_argument("--round-task-selector", type=Path, default=argparse.SUPPRESS,
                     help="trusted Python file selecting a training subset after each candidate is frozen")
     ap.add_argument("--treatment-manifest", type=Path, default=None,
@@ -322,6 +326,19 @@ def parse_run_args(
     for field, default in scenario_defaults.items():
         if not hasattr(args, field):
             setattr(args, field, default)
+    variant = getattr(args, "lightrsi", None)
+    if variant:
+        if args.side != "train" or args.rounds <= 0:
+            ap.error("--lightrsi needs a training run with improvement rounds")
+        if variant in ("ara", "both"):
+            if args.sampling != "all" or hasattr(args, "round_task_selector"):
+                ap.error("LightRSI allocation requires --sampling all and supplies its own selector")
+            args.round_task_selector = (Path(__file__).resolve().parents[2] /
+                                        "extras/lightrsi_selectors/adaptive_rollout_allocation.py")
+        if variant in ("ua", "both") and not args.sandbox:
+            ap.error("LightRSI sequential edits require sandboxed execution")
+    if hasattr(args, "lightrsi_missing_h0") and variant not in ("ara", "both"):
+        ap.error("--lightrsi-missing-h0 requires --lightrsi ara or both")
     if args.editor_binding == "self" and (getattr(args, "side", "train") != "train"
                                            or getattr(args, "rounds", 1) <= 0):
         ap.error("--editor-binding self needs training with at least one improvement round")

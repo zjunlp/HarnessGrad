@@ -7,6 +7,7 @@ be made visible to the method. A session lasts for one method submission.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import contextvars
 import hashlib
@@ -132,14 +133,28 @@ def _inputs(channel, number, source):
 
 class ParentEditor:
     def __init__(
-        self, base, *, run_one, timeout, limit, seed, model, receipts, selection_method
+        self,
+        base,
+        *,
+        run_one,
+        timeout,
+        limit,
+        seed,
+        model,
+        receipts,
+        selection_method,
+        attempts=1,
     ):
         self.selection_method = selection_method
         self.run_one = run_one
         self.receipts = receipts
         self.channel = Path(base) / "_harnessgrad"
         self.index = json.loads((self.channel / "states/index.json").read_bytes())
-        self.limit = limit
+        if attempts not in (1, 3):
+            raise ValueError("invalid edit allowance")
+        self.attempts = attempts
+        self.limit = limit * attempts
+        self.scratch = None
         self.seed = str(seed)
         self.model = model
         self.deadline = time.monotonic() + timeout
@@ -170,7 +185,55 @@ class ParentEditor:
             raise ValueError("source differs from the selected archive checkpoint")
         return dest
 
-    def edit(self, number, sha, prompt, editor_round, editor_sha):
+    def _carry(self, call, number, sha, editor_round, editor_sha):
+        if (
+            self.attempts == 1
+            or type(call) is not int
+            or not 1 <= call <= len(self.records)
+        ):
+            raise ValueError("invalid continuation")
+        row = self.records[call - 1]
+        if (
+            row["status"] != "edited"
+            or row["parent_round"] != number
+            or row["patch_base_sha"] != sha
+            or row["editor_round"] != editor_round
+            or row["editor_sha"] != editor_sha
+            or row["depth"] >= self.attempts
+        ):
+            raise ValueError("incompatible intermediate candidate")
+        return self.scratch / str(call), row["depth"] + 1
+
+    def _capture(self, source, work, call):
+        candidate = work / "candidate"
+        edits = _changes(source, candidate)
+        if self.attempts == 1 or not edits:
+            return edits
+        # The actor cannot choose the path of a subsequent request. Snapshot only
+        # bounded regular files after validation, never actor-created links.
+        staged = self.scratch / str(call)
+        staged.mkdir()
+        for name in _files(candidate):
+            path = staged / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            data = candidate / name
+            path.write_bytes(data.read_bytes())
+            path.chmod(0o700 if data.stat().st_mode & 0o111 else 0o600)
+        item = artifacts.collect(work, ["artifacts/item.json"], max_bytes=1 << 20)
+        payload = item["artifacts/item.json"]
+        if payload["status"] == "submitted":
+            # Use the same credential scan as the proposed files before separating
+            # the check artifact. It is never applied to the harness.
+            edits.append(
+                {
+                    "path": "artifacts/item.json",
+                    "check_artifact": True,
+                    "content_b64": payload["base64"],
+                }
+            )
+        return edits
+
+    def edit(self, number, sha, prompt, editor_round, editor_sha, previous_call=None):
         if (
             type(number) is not int
             or not isinstance(prompt, str)
@@ -188,6 +251,14 @@ class ParentEditor:
                 if number == editor_round and sha == editor_sha
                 else self._stage(number, sha, Path(tmp) / "base")
             )
+            depth = 1
+            if previous_call is not None:
+                source, depth = self._carry(
+                    previous_call, number, sha, editor_round, editor_sha
+                )
+                staged = Path(tmp) / "intermediate"
+                git_state.stage_workspace(source, staged)
+                source = staged
             manifest = git_state.manifest(actor)
             task_id = f"edit-r{number}-child-{len(self.records) + 1}"
             goal = (
@@ -206,6 +277,16 @@ class ParentEditor:
                 )
                 task["submission"] = {"kind": "files", "paths": ["candidate/agent.py"]}
             files = _inputs(self.channel, number, source)
+            if self.attempts > 1:
+                task["goal"] += (
+                    "\nWrite the required checks to artifacts/item.json next to "
+                    "candidate/. Checks run with candidate/ as their working directory."
+                )
+                files.append(
+                    {"path": "artifacts/README.txt", "content": "Submit checks here."}
+                )
+                if manifest["name"] == "miniswe":
+                    task["submission"]["paths"] = ["artifacts/item.json"]
             remaining = int(self.deadline - time.monotonic())
             if remaining < 1:
                 raise TimeoutError("editor deadline exceeded")
@@ -223,6 +304,12 @@ class ParentEditor:
                 "call": len(self.records) + 1,
                 "status": "started",
             }
+            if self.attempts > 1:
+                record.update(
+                    previous_call=previous_call,
+                    depth=depth,
+                    working_sha=git_state.content_sha(source),
+                )
             self.records.append(record)
             try:
                 result = self.run_one(
@@ -239,7 +326,9 @@ class ParentEditor:
                     run_id=task_id,
                     run_seed=self.seed,
                     trial_id="1",
-                    _edit_capture=lambda work: _changes(source, work / "candidate"),
+                    _edit_capture=lambda work: self._capture(
+                        source, work, record["call"]
+                    ),
                 )
             except (OSError, RuntimeError, ValueError, SystemExit) as exc:
                 # A launch failure has no attributed usage. Keep it separate
@@ -261,6 +350,12 @@ class ParentEditor:
                 or "edits" not in result
             )
             edits = result.get("edits", [])
+            checks = {}
+            if edits and edits[-1].get("check_artifact"):
+                data = base64.b64decode(edits.pop()["content_b64"], validate=True)
+                record["item_sha256"] = hashlib.sha256(data).hexdigest()
+                with contextlib.suppress(UnicodeDecodeError):
+                    checks["item.json"] = data.decode()
             record["status"] = (
                 "failed" if failed else "edited" if edits else "unchanged"
             )
@@ -274,7 +369,57 @@ class ParentEditor:
                 json.dump(record, f, indent=2)
             if failed:
                 return {"error": "parent editor failed", "execution": record}
-            return {"files": edits, "execution": record}
+            return {
+                "files": edits,
+                "execution": record,
+                **({"artifacts": checks} if checks else {}),
+            }
+
+
+def _verified_batch(report, records, claim):
+    """Match the accepted chain against driver receipts, including skipped proposals."""
+    batch = report.get("update_accumulation") or {}
+    attempts = batch.get("attempts")
+    if not isinstance(attempts, list) or not 1 <= len(attempts) <= 3:
+        raise ValueError("invalid self-edit batch")
+    calls = set()
+    retained = []
+    previous = None
+    for index, row in enumerate(attempts, 1):
+        call = row.get("editor_call")
+        if (
+            row.get("attempt") != index
+            or type(call) is not int
+            or not 1 <= call <= len(records)
+            or call in calls
+        ):
+            raise ValueError("invalid batch call")
+        actual = records[call - 1]
+        if actual.get("previous_call") != previous or any(
+            actual.get(k) != claim.get(k)
+            for k in (
+                "invocation_id",
+                "parent_round",
+                "editor_round",
+                "editor_sha",
+                "patch_base_sha",
+            )
+        ):
+            raise ValueError("self-edit batch changed its parent or actor")
+        calls.add(call)
+        if row.get("outcome") == "accepted":
+            if actual["status"] != "edited" or not actual.get("item_sha256"):
+                raise ValueError("missing accepted edit or local check")
+            retained.append(index)
+            previous = call
+    if (
+        retained != batch.get("accepted")
+        or len(retained) != batch.get("submitted")
+        or previous != claim["call"]
+        or batch.get("parent") != claim["parent_round"]
+    ):
+        raise ValueError("submission disagrees with accepted edits")
+    return calls
 
 
 def verify_submission(steps, *, changed, records, method):
@@ -294,7 +439,10 @@ def verify_submission(steps, *, changed, records, method):
             or claim.get("status") != "edited"
         ):
             raise ValueError("missing, duplicate or inconsistent editor receipt")
-        used.add(call)
+        calls = _verified_batch(report, records, claim) if "depth" in claim else {call}
+        if used.intersection(calls):
+            raise ValueError("repeated self-edit batch receipt")
+        used.update(calls)
         if method == "sica_ci":
             rule = report.get("sica_rule") or {}
             parent = rule.get("selected_base_round")
@@ -325,6 +473,7 @@ class _Handler(socketserver.StreamRequestHandler):
                 request["prompt"],
                 request["editor_round"],
                 request["editor_sha"],
+                request.get("previous_call"),
             )
         except Exception as exc:  # noqa: BLE001 - keep host details off the method channel
             response = {
@@ -338,7 +487,11 @@ class _Handler(socketserver.StreamRequestHandler):
 @contextlib.contextmanager
 def serve(editor):
     """Private read-only socket mount, one serialized executor per invocation."""
-    with tempfile.TemporaryDirectory(prefix="hg-ed-") as directory:
+    with (
+        tempfile.TemporaryDirectory(prefix="hg-ed-") as directory,
+        tempfile.TemporaryDirectory(prefix="hg-edit-trees-") as trees,
+    ):
+        editor.scratch = Path(trees)
         path = Path(directory).resolve() / "editor.sock"
         with socketserver.UnixStreamServer(str(path), _Handler) as server:
             server.editor = editor

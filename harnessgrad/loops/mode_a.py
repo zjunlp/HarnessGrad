@@ -541,13 +541,15 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
                           if visual_images is not None and visual_images.is_dir() else ())
         with ExitStack() as session, console.reporter.phase(
                 "agent", round_no=r, task_id="method", budget_s=args.method_timeout):
+            light = round_tasks.light_settings(args)
+            attempts = light["attempts"] if light else 1
             editor_request = {}
             if (improver or {}).get("kind") == "self":
                 if not args.sandbox:
                     raise ValueError("parent editing requires a sandbox")
                 executor = parent_editor.ParentEditor(
                     base_dir, run_one=run_one, timeout=args.method_timeout,
-                    limit=args.rounds - steps_done, model=improver["model"],
+                    limit=args.rounds - steps_done, model=improver["model"], attempts=attempts,
                     selection_method=improver["selection_method"],
                     seed=os.environ.get("HARNESSGRAD_SEED", args.seed),
                     receipts=run_dir / "editor_calls" / invocation_id)
@@ -558,6 +560,7 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
                 "platform_api_version": api_version,
                 "mode": "A",
                 "base_harness": str(base_dir),
+                **({"lightrsi": light} if light else {}),
                 # H0, unchanged since the run started. A method whose rule picks its own
                 # parent (DGM's archive, HyperAgents' population, Meta-Harness's frontier)
                 # needs this; one that always refines the incumbent ignores it.
@@ -1082,7 +1085,8 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
                 decision = round_tasks.select_round(
                     run_dir, run_id=run_id, round_no=r, candidate_sha=sha, curve=curve,
                     method_base_round=r - step_index, treatment_sha256=args.round_selector_sha,
-                    method_reported=step.get("method_reported"), select=selector)
+                    method_reported=step.get("method_reported"), select=selector,
+                    missing_h0=getattr(args, "lightrsi_missing_h0", None))
                 task_ids = decision["selected"]
                 train_ids = task_ids
                 by_id = {task["task_id"]: task for task in plan_tasks}

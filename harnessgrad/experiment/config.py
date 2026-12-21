@@ -58,6 +58,8 @@ _FLAGS: dict[str, str] = {
     "agent_backend": "--agent-backend",
     "agent_model": "--agent-model",
     "editor_binding": "--editor-binding",
+    "lightrsi": "--lightrsi",
+    "lightrsi_missing_h0": "--lightrsi-missing-h0",
     "improver": "--improver",
     "improver_model": "--improver-model",
     "side": "--side",

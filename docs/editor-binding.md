@@ -33,7 +33,7 @@ For an experiment file, set `"editor_binding": "self"` alongside `"method": "dgm
 | HarnessX | The CLI proposes edits. A rollback restores the historical best without an editor call. | Unsupported. The GAIA recipe keeps a separate meta-agent and can carry a memo across rounds. |
 | Other methods | Existing behavior is preserved. | Unsupported combinations fail at preflight. |
 
-The bundled LightRSI wrapper can pass the binding through to a supported base. Its own no-change decisions still apply. The binding controls the editor only. It does not select a rollout policy, add sequential updates, or choose which checkpoint to test.
+[LightRSI training](lightrsi.md) supports separate allocation and sequential edit controls. The legacy LightRSI wrapper can pass the binding through to a supported base. Its own no-change decisions still apply. The binding controls the editor only. It does not select a rollout policy, add sequential updates, or choose which checkpoint to test.
 
 ## Execution and evidence
 

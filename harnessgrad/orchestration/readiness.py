@@ -175,8 +175,17 @@ def _method_plan(args):
         if path.name == 'run.py' and path.parent.parent.resolve() == (PLATFORM_ROOT / 'methods').resolve():
             method = path.parent
             break
+    if getattr(args, "lightrsi", None) in ("ua", "both"):
+        if method is None or method.name not in {
+                "ahe", "dgm", "dream_rsi", "harnessx", "hyperagents", "meta_harness",
+                "rrsi", "sica_ci", "tthe"}:
+            return {"error": "LightRSI sequential edits require a bundled RSI host"}
+        if not shutil.which("bwrap"):
+            return {"error": "LightRSI sequential edits require bubblewrap"}
     if method is None:
         return {'custom': True}  # A self-contained external method may need no editor.
+    if getattr(args, "lightrsi", None) and method.name == "lightrsi":
+        return {"error": "Select the host method directly with --lightrsi, not the legacy wrapper"}
     if method.name == 'lightrsi':
         # LightRSI parses --base from the actual entrypoint argv, not from a
         # separate experiment field. It may skip the base only after observing
@@ -454,7 +463,7 @@ def selected_model_checks(args, *, verifiers=None, setups=None):
 
 def method_checks(args) -> list[Check]:
     """Validate declared method requirements without executing a method or model."""
-    if getattr(args, 'editor_binding', 'fixed') == 'self':
+    if getattr(args, 'editor_binding', 'fixed') == 'self' or getattr(args, 'lightrsi', None):
         return [check for check in configuration_checks(args) if check.name in ("method", "editor")]
     if getattr(args, "side", "train") == "eval" or getattr(args, "rounds", 0) == 0:
         return [Check("method", False, True, "no improvement rounds requested")]
