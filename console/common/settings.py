@@ -211,10 +211,26 @@ def redacted(data) -> dict:
     return result
 
 
-def probe_endpoint(base_url: str, api_key: str) -> dict:
-    """`GET {base_url}/models` -- the cheapest question that distinguishes "wrong URL" from "no key"."""
-    if not base_url:
-        return {"ok": False, "detail": "base_url 为空"}
+def _probe_failure(code: str, status: int | None = None) -> dict:
+    # Never forward upstream messages, URLs, model IDs or exception text.
+    result = {"ok": False, "code": code, "detail": "Endpoint probe failed; check the URL and server configuration."}
+    if status is not None:
+        result["status"] = status
+    return result
+
+
+def _has_exception_base(exc, modules: tuple[str, ...], name: str) -> bool:
+    return isinstance(exc, BaseException) and any(
+        cls.__module__ in modules and cls.__name__ == name for cls in type(exc).__mro__
+    )
+
+
+def probe_endpoint(base_url: str, api_key: str, model: str = "") -> dict:
+    """Read the model catalogue without sending a generation request."""
+    if _parse_base_url(base_url) is None:
+        return _probe_failure("invalid_address")
+    if not api_key.isascii() or any(ord(c) < 32 or ord(c) == 127 for c in api_key):
+        return _probe_failure("invalid_configuration")
     url = base_url.rstrip("/") + "/models"
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -225,9 +241,38 @@ def probe_endpoint(base_url: str, api_key: str) -> dict:
             "Authorization": f"Bearer {api_key or 'none'}",
             "User-Agent": "codex_cli_rs/0.1 (harnessgrad-console)"})
         with urllib.request.build_opener(NoRedirect()).open(request, timeout=12) as response:
-            body = json.loads(response.read().decode("utf-8", "replace"))
-    except Exception:  # Transport exceptions may contain URLs, headers, or credentials.
-        return {"ok": False, "detail": "Endpoint probe failed; check the URL and server configuration."}
-    names = [row.get("id") for row in (body.get("data") or []) if isinstance(row, dict)]
-    # Provider-controlled IDs can echo credentials; the UI only needs the count.
+            body = json.loads(response.read().decode("utf-8"))
+    except urllib.request.HTTPError as exc:
+        status = exc.code
+        exc.close()
+        code = {
+            401: "authentication", 403: "permission_denied", 404: "models_path_not_found",
+            408: "timeout", 429: "rate_limited", 504: "timeout",
+        }.get(status, "server_error" if 500 <= status < 600 else "http_error")
+        return _probe_failure(code, status)
+    except (urllib.request.URLError, OSError) as exc:
+        reason = exc.reason if isinstance(exc, urllib.request.URLError) else exc
+        if isinstance(reason, TimeoutError):
+            return _probe_failure("timeout")
+        if isinstance(reason, ConnectionRefusedError):
+            return _probe_failure("connection_refused")
+        if _has_exception_base(reason, ("socket", "_socket"), "gaierror"):
+            return _probe_failure("dns_error")
+        if _has_exception_base(reason, ("ssl", "_ssl"), "SSLError"):
+            return _probe_failure("tls_error")
+        return _probe_failure("unreachable")
+    except (ValueError, RecursionError):
+        return _probe_failure("invalid_response")
+    except Exception:
+        return _probe_failure("probe_failed")
+
+    rows = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(rows, list):
+        return _probe_failure("invalid_response")
+    names = [row["id"] for row in rows if isinstance(row, dict)
+             and isinstance(row.get("id"), str) and row["id"].strip()]
+    if rows and not names:
+        return _probe_failure("invalid_response")
+    if model and model not in names:
+        return _probe_failure("model_not_listed")
     return {"ok": True, "models": [], "count": len(names)}
