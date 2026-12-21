@@ -15,8 +15,8 @@
    "direction": "unknown"
   },
   {
-   "what": "The selected historical round is recorded and named in the prompt, but its source snapshot is not restored for editing.",
-   "why": "main() continues to pass request.base_harness to editor.ask and editor.apply_edits. The edit uses the shared platform editor rather than SICA's full per-iteration improvement machinery; incumbent_round records the choice but does not itself switch the tree being edited.",
+   "what": "In fixed mode the prompt names the selected historical round and the CLI edits the incumbent. In self mode the selected snapshot is the patch base.",
+   "why": "The fixed mode preserves the original port. Self mode models the upstream split between best_iter and base_iter using the mean on one training set and the existing CI rule.",
    "direction": "unknown"
   },
   {

@@ -110,7 +110,7 @@ def _skill_sha() -> str | None:
 #: what builds that command line. Filtered out of the request, a dsh run would have been
 #: handed codex's `exec --sandbox ... -C` and died looking like a method bug; recorded on the
 #: point, it is also what tells two improvers sharing one model apart.
-IMPROVER_IDENTITY_FIELDS = ("name", "kind", "argv_style", "base_url", "version", "sha256",
+IMPROVER_IDENTITY_FIELDS = ("name", "kind", "binding", "selection_method", "argv_style", "base_url", "version", "sha256",
                             "model", "requested", "modified", "path",
                             "provider", "profile", "wire", "api_key_env", "dsh_runtime",
                             "max_output_tokens")
@@ -207,6 +207,8 @@ def _identity(man: dict, sha: str, mode: str, method_model: str = "n/a",
         # comparison is exactly the paper's independent variable (does the improver share the
         # artefact's own surface?). Recorded as a boolean on every point so a table can group
         # by it without re-deriving the rule.
+        **({"editor_binding": "self" if improver.get("kind") == "self" else "fixed"}
+           if improver else {}),
         "self_referential": bool(improver) and (
             _improver_identity(improver).get("name") == man.get("name")),
         # **What the candidate tree was copied from.** A harness we ship is a candidate, not a

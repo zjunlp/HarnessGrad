@@ -108,6 +108,8 @@ harnessgrad run --preset gsm8k-dgm-study
 
 Open `runs/gsm8k-dgm-study/end-summary.md` to compare the two rounds. For a repeat run, add `--run-id` with a new name.
 
+The example uses a fixed editor. To let an archived task harness perform the next edit, see [fixed editing and recursive self-improvement](docs/editor-binding.md).
+
 ### 🔬 From a question to an experiment
 
 **Choose a harness → Select an RSI method → Run tasks → Inspect the evidence.** Use the same recorded conditions when comparing results, then explore the learning curve, versions and task trajectories in the Console.

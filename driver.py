@@ -453,6 +453,10 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
     # Corrupt historical JSON is a record error, not a treatment refusal.
     treatment_metadata = read_start_metadata(args, read_metadata=resume_planning.read_metadata)
     try:
+        if args.resume:
+            recorded = (treatment_metadata.get("config") or {}).get("run") or {}
+            if recorded.get("editor_binding", "fixed") != args.editor_binding:
+                raise ValueError("editor binding changed on resume")
         selector_path = getattr(args, "round_task_selector", None)
         if selector_path and (args.side != "train" or args.sampling != "all" or args.resume_supplement_run):
             raise ValueError("--round-task-selector requires train-side --sampling all; "
@@ -478,6 +482,8 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
               f"and write anywhere in the platform. Pass --work-root outside it.",
               file=sys.stderr)
         return 2
+    if args.editor_binding == "self":
+        args.harness_dir = str(harness_src)
     for check in readiness.method_checks(args):
         if check.required and not check.ok:
             print(f"refusing {check.name}: {check.detail}", file=sys.stderr)
@@ -744,7 +750,8 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
     # point's improver field then depended on a mutable global, and "what does this point
     # claim" could not be answered without running the program that produced it.
     improver_request = improver_readiness.ImproverRequest(
-        args.improver or platform_config.current().improver.name, args.improver_model, args.improver_effort,
+        "none" if args.editor_binding == "self" else args.improver or platform_config.current().improver.name,
+        args.improver_model, args.improver_effort,
         getattr(args, "improver_connection", "cli"))
     # Outputs inherited by method subprocesses intentionally persist after this run.
     for key, value in improver_request.environment_patch().items():
@@ -763,11 +770,18 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
         if treatment_nothing_to_do is not None:
             raise treatment_nothing_to_do
     try:
-        improver_ready = improver_readiness.resolve_readiness(
-            improver_request, reporter=console, load_config=load_improvers,
-            resolve_config=resolve_improver, provider_url=_cli_provider_base_url,
-            probe=_probe_tool_calls,
-            **({'before_probe': admit_treatment} if treatment_start is not None or treatment_declared else {}))
+        before_probe = treatment_start is not None or treatment_declared
+        if args.editor_binding == "self":
+            parent_editor = readiness.self_editor_declaration(args, model["model"])
+            if before_probe:
+                admit_treatment(parent_editor, "")
+            console.note("editor binding: the method selects an archived harness to run each edit")
+            improver_ready = improver_readiness.ImproverReadiness(parent_editor, None, "parent harness")
+        else:
+            improver_ready = improver_readiness.resolve_readiness(
+                improver_request, reporter=console, load_config=load_improvers,
+                resolve_config=resolve_improver, provider_url=_cli_provider_base_url,
+                probe=_probe_tool_calls, **({'before_probe': admit_treatment} if before_probe else {}))
     except treatment_identity.TreatmentRefused as exc:
         print(f'refusing treatment: {exc}', file=sys.stderr)
         return 2

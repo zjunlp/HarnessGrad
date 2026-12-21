@@ -13,10 +13,10 @@ PROTECTED_ADAPTERS = frozenset(("pi", "oh-my-pi", "hermes-agent", "opencode"))
 PUBLIC_KEY_ENV = "HG_AGENT_PUBLIC_CREDENTIAL"
 
 
-def protect_agent_output(adapter, env, *, platform_mock=False):
+def protect_agent_output(adapter, env, *, platform_mock=False, editing=False):
     """Project the platform's credential classification into the actor environment."""
     env.pop(PUBLIC_KEY_ENV, None)
-    if adapter not in PROTECTED_ADAPTERS:
+    if not editing and adapter not in PROTECTED_ADAPTERS:
         return None
     key = env.get("HG_AGENT_API_KEY")
     if platform_mock or (key == "local" and _public_local_endpoint(env.get("HG_AGENT_BASE_URL", ""))):

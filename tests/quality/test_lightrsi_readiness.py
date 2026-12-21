@@ -4,6 +4,7 @@ methods/lightrsi/run.py:178 requires --base; its saturation branch may skip the
 wrapped method only after inspecting the incumbent. These tests check that the
 entrypoint requirement and potential inner requirements are reported beforehand.
 """
+import json
 from pathlib import Path
 from types import SimpleNamespace
 import sys
@@ -49,11 +50,32 @@ def test_declared_editor_requirement_is_checked_before_run():
     assert any(row.name == 'editor' and not row.ok for row in rows)
 
 
-def test_inner_trials_and_instruction_requirements_are_checked():
-    rows = readiness.configuration_checks(args('--base', 'modular_rsi'))
-    assert any(row.name == 'method' and not row.ok and 'ModularRSI' in row.detail for row in rows)
-    rows = readiness.configuration_checks(args('--base', 'ace'))
-    assert any(row.name == 'method' and not row.ok and 'instruction' in row.detail for row in rows)
+def test_inner_trials_and_instruction_requirements_are_checked(tmp_path):
+    # Use a real wrapper manifest independent of the installed method roster.
+    script = tmp_path / 'run.py'
+    script.write_text('raise AssertionError("preflight must not execute the method")\n')
+    (tmp_path / 'method.json').write_text(json.dumps({
+        'requires': {'min_trials': 2, 'instruction_file': True},
+    }))
+    harness = tmp_path / 'harness'
+    harness.mkdir()
+    instruction = harness / 'AGENTS.md'
+    instruction.write_text('Fixture instructions')
+    request = args('--base', str(script))
+    request.harness_dir = str(harness)
+
+    def method_check():
+        rows = readiness.configuration_checks(request)
+        result, = [row for row in rows if row.name == 'method']
+        return result
+
+    insufficient = method_check()
+    assert not insufficient.ok and '--trials >= 2' in insufficient.detail
+    request.trials = 2
+    assert method_check().ok
+    instruction.unlink()
+    missing = method_check()
+    assert not missing.ok and 'instruction' in missing.detail
 
 
 def test_custom_absolute_method_remains_eligible_without_declared_editor(tmp_path):

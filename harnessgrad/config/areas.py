@@ -335,6 +335,7 @@ class RunConfig:
     budget_ledger: str | None = None
     budget_arm: str = "agent"
     budget_profile_hash: str | None = None
+    editor_binding: str = "fixed"
 
 
 @dataclass(frozen=True)

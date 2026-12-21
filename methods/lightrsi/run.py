@@ -294,9 +294,11 @@ def main() -> int:
         "steps": steps,
         "provenance": provenance,
     }, indent=1, ensure_ascii=False))
-    emit({"steps": len(steps),
-          "changed": bool(reply.get("changed", True)),
-          "generation_tokens": int(reply.get("generation_tokens") or 0),
+    # Preserve the base's batch continuation and usage. Dropping stop=False
+    # makes the driver treat the first multi-child submission as the last one.
+    emit({**{key: reply[key] for key in ("stop", "terminal_stop", "method_usage",
+                                        "method_model", "generation_tokens") if key in reply},
+          "steps": len(steps), "changed": bool(reply.get("changed", True)),
           "declared_no_change": declared})
     return 0
 

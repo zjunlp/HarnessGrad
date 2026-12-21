@@ -91,6 +91,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--agent-backend", choices=("openai", "mock"), default=argparse.SUPPRESS,
                     help="task-agent backend for this invocation (overrides HG_AGENT_BACKEND)")
     ap.add_argument("--agent-model", default=argparse.SUPPRESS, help="served task-agent model ID for this invocation (overrides HG_AGENT_MODEL)")
+    ap.add_argument("--editor-binding", choices=("fixed", "self"), default="fixed",
+                    help="fixed uses the configured editor. self runs an archived task harness "
+                         "as editor under the DGM, Hyperagents or SICA-CI selection rule.")
     ap.add_argument("--improver", default=None,
                     help="harnessgrad/improvers/improvers.json 里的名字,或一个可执行文件的路径")
     ap.add_argument("--improver-model", default=None, help="覆盖改进器自己的模型")
@@ -289,6 +292,12 @@ def parse_run_args(
                 seen.add(action.dest)
         if '--no-sandbox' in expanded:
             ap.error('reviewed source requires the sandbox request; --no-sandbox is unsupported')
+    else:
+        # --round was the unambiguous legacy abbreviation before
+        # --round-task-selector was added. Reviewed commands still use exact flags.
+        expanded = ["--rounds" + token[len("--round"):]
+                    if token == "--round" or token.startswith("--round=") else token
+                    for token in expanded]
     args = ap.parse_args(expanded)
     if args.resume_batch_supplement:
         if not args.resume_supplement_run:
@@ -313,6 +322,9 @@ def parse_run_args(
     for field, default in scenario_defaults.items():
         if not hasattr(args, field):
             setattr(args, field, default)
+    if args.editor_binding == "self" and (getattr(args, "side", "train") != "train"
+                                           or getattr(args, "rounds", 1) <= 0):
+        ap.error("--editor-binding self needs training with at least one improvement round")
     if args.h0_comparability == "content":
         if (not args.h0_from or args.resume or args.side != "train" or args.h0_subset_view
                 or not args.h0_agent_content or not args.h0_attestation_sha256):

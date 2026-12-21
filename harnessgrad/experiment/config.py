@@ -57,6 +57,7 @@ _FLAGS: dict[str, str] = {
     "harness_path": "--harness-path",
     "agent_backend": "--agent-backend",
     "agent_model": "--agent-model",
+    "editor_binding": "--editor-binding",
     "improver": "--improver",
     "improver_model": "--improver-model",
     "side": "--side",

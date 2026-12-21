@@ -344,8 +344,10 @@ def main() -> int:
     history = editor.load_history(base)
     round_index = int(req.get("round_index", 1))
     children = max(1, int(os.environ.get("HG_HYPERAGENTS_CHILDREN", "3")))
-    remaining = int(req.get("epochs_remaining") or req.get("epochs_total") or children)
-    children = max(1, min(children, remaining))
+    remaining = children if req.get("epochs_remaining") is None else int(req["epochs_remaining"])
+    if req.get("epochs_total") is not None:
+        remaining = min(remaining, int(req["epochs_total"]) - int(req.get("epochs_measured") or 0))
+    children = max(0, min(children, remaining))
 
     steps: list[dict] = []
     reports: list[dict] = []
@@ -373,7 +375,7 @@ def main() -> int:
 
         dest = editor.candidate_path(req, f"child{child + 1}")
         try:
-            reply = editor.ask(build_prompt(Path(parent_dir), req, parent, report),
+            reply = editor.ask_parent(req, build_prompt(Path(parent_dir), req, parent, report),
                                system=HYPER_SYSTEM, base=base, parent=Path(parent_dir))
         except SystemExit:
             raise
@@ -410,6 +412,7 @@ def main() -> int:
                 "hyper_parent": parent.get("round"),
                 "hyper_parents": [r.get("parent_round") for r in reports],
                 "child": child + 1,
+                **({"editor_execution": reply["execution"]} if "execution" in reply else {}),
                 "artifact": {
                     "artifact_id": f"hyper-r{round_index}-child{child + 1}",
                     "parent_refs": [f"round-{parent.get('round')}"],
@@ -425,7 +428,7 @@ def main() -> int:
                     "meta_agent": {
                         "declared_upstream_role": "meta_agent",
                         "declared_upstream_model": _meta_model(req),
-                        "status": "not_invoked",
+                        "status": "shared_parent_actor" if "execution" in reply else "not_invoked",
                         "artifact_ref": f"meta-r{round_index}-child{child + 1}",
                     },
                     "patch_identity": {

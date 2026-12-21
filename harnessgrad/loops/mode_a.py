@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from eval.ckpt.source_tree import copy_harness, copy_rejected_harness, runtime_spec
 
+from contextlib import ExitStack
 from pathlib import Path
 import json
 import math
@@ -27,7 +28,8 @@ import time
 from eval.ckpt.git_state import commit_state
 from eval.ckpt.git_state import reset_hard
 from eval.observe.console import CONSOLE as console
-from eval.run.runner import evaluate
+from eval.run.runner import evaluate, run_one
+from harnessgrad.execution import parent_editor
 from harnessgrad import PLATFORM_API_VERSION
 from harnessgrad.experiment.method_attempts import MethodAttempts
 from methods.stop_status import TerminalStop, terminal_stop
@@ -537,8 +539,21 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
         visual_images = visual_root / 'images' if visual_root is not None else None
         evidence_roots = ((visual_images.resolve(),)
                           if visual_images is not None and visual_images.is_dir() else ())
-        with console.reporter.phase("agent", round_no=r, task_id="method",
-                                   budget_s=args.method_timeout):
+        with ExitStack() as session, console.reporter.phase(
+                "agent", round_no=r, task_id="method", budget_s=args.method_timeout):
+            editor_request = {}
+            if (improver or {}).get("kind") == "self":
+                if not args.sandbox:
+                    raise ValueError("parent editing requires a sandbox")
+                executor = parent_editor.ParentEditor(
+                    base_dir, run_one=run_one, timeout=args.method_timeout,
+                    limit=args.rounds - steps_done, model=improver["model"],
+                    selection_method=improver["selection_method"],
+                    seed=os.environ.get("HARNESSGRAD_SEED", args.seed),
+                    receipts=run_dir / "editor_calls" / invocation_id)
+                socket = session.enter_context(parent_editor.serve(executor))
+                evidence_roots = (*evidence_roots, socket.parent)
+                editor_request["parent_editor_socket"] = str(socket)
             reply = _call_method(work, argv, {
                 "platform_api_version": api_version,
                 "mode": "A",
@@ -568,6 +583,7 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
                 # is also what keeps the record honest -- this is the same resolution the
                 # curve point names, so the method cannot run a different one.
                 "improver": _improver_identity(improver),
+                **editor_request,
             }, args.method_timeout, sandboxed=args.sandbox,
                 scratch=method_root, cwd=method_ws, readonly=(base_dir, *evidence_roots),
                 runtime=_improver_runtime(improver), improver=improver,
@@ -659,6 +675,15 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
                                  'terminal_stop': dict(declared_terminal),
                                  'method_invocation_id': invocation_id})
             return None, None, gen_s
+        if editor_request:
+            try:
+                parent_editor.verify_submission(
+                    traj.get("steps") or [], changed=reply.get("changed", True),
+                    records=executor.records, method=executor.selection_method)
+            except (ValueError, TypeError, AttributeError) as exc:
+                failed_steps.append({"round": r, "why": f"invalid editor evidence: {exc}"})
+                console.note(f"round {r}: invalid editor evidence: {exc}", level="error")
+                return None, None, gen_s
         return reply, traj, gen_s
 
     #: What the method said about its own search, recorded from the first trajectory that

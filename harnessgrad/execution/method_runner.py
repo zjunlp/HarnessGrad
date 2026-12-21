@@ -183,6 +183,20 @@ def _method_env(work: Path, improver: dict | None = None) -> dict:
     env = {k: v for k, v in os.environ.items() if not k.startswith((
         "HG_AGENT_", "HG_CUSTOMIZATION_", "HG_TASK_WORKER", "HG_TASK_JUPYTER",
         "HG_TASK_DAEMON", "JUPYTER_", "JUPYTERHUB_"))}
+    if (improver or {}).get("kind") == "self":
+        # The rule never needs a provider credential. Only the isolated actor
+        # sees the task runtime's model gateway.
+        # In self mode the method is only a search rule. Forward its explicit
+        # switches and process basics, never arbitrary host/provider settings.
+        allowed = {
+            "PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR",
+            "PYTHONDONTWRITEBYTECODE", "PYTHONUTF8", "PYTHONIOENCODING",
+            "HG_DGM_CHILDREN", "HG_DGM_TARGET_MODE", "HG_DGM_NOISE_LEEWAY", "HG_DGM_RETAIN",
+            "HG_HYPERAGENTS_CHILDREN", "HG_HYPERAGENTS_DOMAIN", "HG_HYPERAGENTS_SELECT",
+        }
+        env = {k: v for k, v in env.items() if k in allowed}
+        if improver.get("model"):
+            env["HG_IMPROVER_MODEL"] = improver["model"]
     endpoint = (improver or {}).get("base_url")
     if endpoint:
         if improver.get("kind") != "cli":
