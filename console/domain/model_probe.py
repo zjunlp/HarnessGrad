@@ -1,11 +1,19 @@
 """Credential-safe manual model checks for the customization flow."""
 from __future__ import annotations
 
-from console.common.settings import DOMAIN_MODEL_INHERITANCE, SETTINGS_FIELDS, domain_model_mode
+from console.common.settings import DOMAIN_MODEL_INHERITANCE, SETTINGS_FIELDS, domain_model_mode, valid_provider_model
 from console.domain.workflow import (DOMAIN_MODEL_PREFIXES, _HARNESS_VERSION, _read, _validate_model_profile, codex_actor_problem,
                                      domain_model_environment, domain_model_prefix)
 
 MODEL_PROBE_TIMEOUT = 12
+
+
+def _effective_provider(profiles, prefix):
+    for side, configured_prefix in DOMAIN_MODEL_PREFIXES.items():
+        if prefix == configured_prefix:
+            uid = profiles.get(side, {}).get('provider')
+            return profiles.get('providers', {}).get(uid)
+    return None
 
 
 def model_status(env, profiles):
@@ -28,7 +36,12 @@ def model_status(env, profiles):
                 ready = False
             else:
                 ready = True
-        result[role] = {'model': env.get(prefix + 'MODEL', '').strip() or None, 'ready': ready, 'source': source}
+        model = env.get(prefix + 'MODEL', '').strip() or None
+        provider = _effective_provider(profiles, prefix)
+        if provider is not None and not valid_provider_model(model, provider):
+            model = None
+            ready = False
+        result[role] = {'model': model, 'ready': ready, 'source': source}
     return result
 
 
@@ -37,36 +50,58 @@ def probe_role(workflow, profiles, side, body):
     result = {'ok': False, 'protocol': 'responses' if side == 'domain_actor' else 'chat_completions',
               'code': 'invalid_configuration'}
     fields = set(SETTINGS_FIELDS)
-    if (set(body) - fields - {'side', 'mode'} or not all(isinstance(value, str) for value in body.values())):
+    if (set(body) - fields - {'side', 'mode', 'provider'} or not all(isinstance(value, str) for value in body.values())):
         return 200, result
     mode = body.get('mode')
-    if mode not in (None, 'custom', 'server', 'inherit') or (mode == 'inherit' and side not in DOMAIN_MODEL_INHERITANCE):
-        return 200, result
-    edited_fields = fields & body.keys()
-    if mode in ('server', 'inherit') and edited_fields:
-        return 200, result
-    try:
-        base_env = workflow.model_environment(saved_models={})
-    except (OSError, ValueError):
-        return 200, result
-    if mode in ('server', 'inherit'):
-        profiles = {**profiles, side: {'mode': mode}}
-    env = domain_model_environment(base_env, profiles)
-    if mode == 'custom' or edited_fields:
-        prefix = domain_model_prefix(side, env)
-        current_url = env.get(prefix + 'BASE_URL', '')
-        base_url = body.get('base_url', '').strip() or current_url
-        model = body.get('model', '').strip() or env.get(prefix + 'MODEL', '')
-        api_key = body.get('api_key', '').strip()
-        if not api_key and base_url != current_url:
-            result['error'] = 'api-key-required-for-different-base-url'
-            if side == 'customization':
-                from harnessgrad.customization.workflow.native_web import search_capability
-
-                result['native_web_search'] = search_capability(base_url, model)
-            return 400, result
-        draft = {'base_url': base_url, 'model': model, 'api_key': api_key or env.get(prefix + 'API_KEY', '')}
+    provider_id = body.get('provider')
+    if provider_id is not None:
+        if mode is not None or set(body) - {'side', 'provider', 'model'}:
+            return 200, result
+        provider = (profiles.get('providers') or {}).get(provider_id)
+        if not provider:
+            return 200, result
+        model = body.get('model', '')
+        if not valid_provider_model(model, provider):
+            return 200, {**result, 'code': 'invalid_provider_model'}
+        try:
+            base_env = workflow.model_environment(saved_models={})
+        except (OSError, ValueError):
+            return 200, result
+        draft = {'base_url': provider['base_url'], 'api_key': provider['api_key'], 'model': model}
         env = domain_model_environment(base_env, {**profiles, side: draft})
+    else:
+        if mode not in (None, 'custom', 'server', 'inherit') or (mode == 'inherit' and side not in DOMAIN_MODEL_INHERITANCE):
+            return 200, result
+        edited_fields = fields & body.keys()
+        if mode in ('server', 'inherit') and edited_fields:
+            return 200, result
+        try:
+            base_env = workflow.model_environment(saved_models={})
+        except (OSError, ValueError):
+            return 200, result
+        if mode in ('server', 'inherit'):
+            profiles = {**profiles, side: {'mode': mode}}
+        env = domain_model_environment(base_env, profiles)
+        if mode == 'custom' or edited_fields:
+            prefix = domain_model_prefix(side, env)
+            current_url = env.get(prefix + 'BASE_URL', '')
+            base_url = body.get('base_url', '').strip() or current_url
+            model = body.get('model', '').strip() or env.get(prefix + 'MODEL', '')
+            api_key = body.get('api_key', '').strip()
+            if not api_key and base_url != current_url:
+                result['error'] = 'api-key-required-for-different-base-url'
+                if side == 'customization':
+                    from harnessgrad.customization.workflow.native_web import search_capability
+
+                    result['native_web_search'] = search_capability(base_url, model)
+                return 400, result
+            draft = {'base_url': base_url, 'model': model, 'api_key': api_key or env.get(prefix + 'API_KEY', '')}
+            env = domain_model_environment(base_env, {**profiles, side: draft})
+        else:
+            prefix = domain_model_prefix(side, env)
+            provider = _effective_provider(profiles, prefix)
+            if provider is not None and not valid_provider_model(env.get(prefix + 'MODEL', ''), provider):
+                return 200, {**result, 'code': 'invalid_provider_model'}
     if side == 'domain_actor':
         from harnessgrad.customization.workflow.actor_preflight import probe_harness
 
