@@ -199,7 +199,8 @@ def test_installed_adapter_resource_readers_without_checkout(tmp_path):
     expected.update(f'data/{path}' for path in AUTHORED_EXAMPLE)
     expected.add(PLUGIN_CATALOG)
     expected.add('experiments/splits/harvey-lab/study.json')
-    expected.update({'base_harness/deepseek-harness/dsh_runtime.py',
+    expected.update({'eval/containers/admission_batch.py', 'eval/run/spare_trials.py',
+                     'base_harness/deepseek-harness/dsh_runtime.py',
                      'base_harness/pi/agent.py', 'base_harness/pi/harness.json',
                      'eval/service/mock_model.py', 'base_harness/pi/pi_runtime.py',
                      'base_harness/pi/task_support.py', 'base_harness/oh-my-pi/omp_runtime.py',

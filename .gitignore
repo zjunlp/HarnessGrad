@@ -290,6 +290,7 @@ harnessgrad_work/
 # repository root, is the contract and is public.
 /docs/*
 !/docs/getting-started.md
+!/docs/measurement-throughput.md
 !/docs/resume-design.md
 !/docs/writing_a_harness.md
 !/docs/adapter-spec.md

@@ -23,10 +23,10 @@ work = Path(sys.argv[sys.argv.index('--workdir')+1])
 def test_mixed_and_full_cache_count_dispatches_not_planned_slots(tmp_path, monkeypatch):
     repo = harness(tmp_path)
     admit = runner.evaluation_plan.admit_before_cache
-    def fixture_admission(repo, task, *args, **kwargs):
+    def fixture_admission(task, *args, **kwargs):
         if task['task_id'] == 'refused':
             return TaskRefusal({'stage':'fixture', 'detail':'before dispatch'}), None
-        return admit(repo, task, *args, **kwargs)
+        return admit(task, *args, **kwargs)
 
     monkeypatch.setattr(runner.evaluation_plan, 'admit_before_cache', fixture_admission)
     cache, points = {}, []

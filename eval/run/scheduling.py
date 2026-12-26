@@ -17,7 +17,7 @@ def _held(measure, index: int, task: dict) -> dict:
         return measure(index, task)
 
 
-def _in_parallel(tasks: list[dict], measure, jobs: int) -> dict[str, dict]:
+def _in_parallel(tasks: list[dict], measure, jobs: int, *, on_stop=None) -> dict[str, dict]:
     """Measure every task, up to `jobs` at a time, and collect the outcomes by task id.
 
     `jobs=1` stays a plain sequential loop, because the platform's default record must not
@@ -51,10 +51,24 @@ def _in_parallel(tasks: list[dict], measure, jobs: int) -> dict[str, dict]:
             # failure is task-independent, so `jobs` agreements are enough, and the rest
             # of the round can only return the same `0.000` at full price.
             if _all_unstarted(outcomes, jobs):
+                if on_stop is not None:
+                    on_stop()
                 for fut in pending:
                     fut.cancel()
+                # Already running tasks may have incurred costs. Never publish
+                # late scores, but keep those usage records in the cost totals.
+                if on_stop is not None:
+                    for task, fut in zip(tasks, pending):
+                        tid = task['task_id']
+                        if tid in outcomes or fut.cancelled():
+                            continue
+                        late = fut.result()
+                        outcomes[tid] = {'task_id': tid, 'not_run': True,
+                                         'usage_records': late.get('usage_records', [])}
                 break
     except BaseException:
+        if on_stop is not None:
+            on_stop()
         pool.shutdown(wait=True, cancel_futures=True)
         raise
     pool.shutdown(wait=True)
