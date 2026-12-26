@@ -1,9 +1,9 @@
 # Onboarding a dataset: the procedure
 
 This guide covers registered benchmark adapters used by `harnessgrad run`.
-For development-data imports and authored-QA execution in domain customization,
-see the [workflow guide](domain-customization.md). Adding records under an
-existing protocol does not require registering another dataset adapter.
+[Harness customization](customization/README.md#what-a-run-means) accepts public
+trials and separate acceptance checks directly, including [file tasks](customization/file-tasks.md).
+These cases require no dataset registration.
 
 ## Step 0: measure the baseline once, and share it
 
