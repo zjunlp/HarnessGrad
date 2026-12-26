@@ -32,7 +32,7 @@ from eval.service.unix_stepwise_relay import StepwiseRelay
 from eval.run import tool_relay as tool_relay_mod
 from eval.run import chess_stepwise, trial_evidence, model_failure
 from eval.run import evaluation_plan, measurement_cache, trial_worker, aggregation, evaluation_usage
-from eval.run import actor_environment, actor_spec, actor_execution
+from eval.run import actor_environment, actor_spec, actor_execution, spare_trials
 from eval.run.task_workspace import TaskWorkspace
 from eval.run.task_session import TaskSession
 from eval.run.task_output import (PUBLIC_KEY_ENV, TaskOutputCapture, credential_refusal,
@@ -1458,7 +1458,10 @@ def _evaluate(repo: Path, tasks: list[dict], scorable: dict[str, str],
             raise ValueError('visual evidence requires a run output directory')
         visual_archive = ImageArchive(progress_dir, round_no)
 
-    def measure_task(*args, visual_attempt=None, **kwargs):
+    spare = spare_trials.configure(trial_options, jobs, task_budget=task_budget_context,
+                                   executor=trial_executor, repeated=trial_protocol is not None)
+
+    def measure_task(*args, visual_attempt=None, _ordinal=None, **kwargs):
         if task_budget_stops:
             result = _invalid(args[1], ValueError('task budget already stopped'),
                               stage='task budget', service=None)
@@ -1470,7 +1473,7 @@ def _evaluate(repo: Path, tasks: list[dict], scorable: dict[str, str],
             number, trial_id = visual_attempt
             visual = visual_archive.start_trial(args[1]['task_id'], trial_id, trial_number=number)
         result = {}
-        row = {}
+        row = {} if _ordinal is None else {'ordinal': _ordinal}
         dispatch_rows[args[1]["task_id"]].append(row)
         marker = trial_dispatch.enter(row)
         try:
@@ -1493,7 +1496,7 @@ def _evaluate(repo: Path, tasks: list[dict], scorable: dict[str, str],
         return result
     task_worker = trial_worker.TaskTrialWorker(
         trial_options, trial_worker.RunBindings(selected_harness, runtime_identities),
-        measure=measure_task,
+        measure=measure_task, spare=spare,
         write_progress=lambda *a, **kw: _write_progress(*a, **kw))
 
     def _measure(task_index: int, task: dict) -> dict:
@@ -1553,7 +1556,13 @@ def _evaluate(repo: Path, tasks: list[dict], scorable: dict[str, str],
         return task_worker.run(plan, inputs, journal)
 
     with verification_context_mod.watch_asset_directories() as capture_task_context:
-        outcomes = _in_parallel(tasks, _measure, jobs)
+        if spare:
+            outcomes = _in_parallel(tasks, spare.track(_measure), jobs, on_stop=spare.stop)
+        else:
+            outcomes = _in_parallel(tasks, _measure, jobs)
+    if spare:
+        for records in dispatch_rows.values():
+            records.sort(key=lambda row: row.get('ordinal', 0))
 
     # The merge. Sequential and in **task order** on purpose: a run that used `--jobs 3`
     # and one that did not must produce comparable records, down to the order of
@@ -1620,6 +1629,9 @@ def _evaluate(repo: Path, tasks: list[dict], scorable: dict[str, str],
             task_budget_fields['task_budget_stop'] = {
                 'scope': 'task', 'split': task_budget_context.split,
                 'tasks': task_budget_stops, 'ledger_path': str(task_budget_context.binding.ledger_path)}
+    execution = trial_dispatch.receipt(outcomes, dispatch_rows, trials)
+    if spare:
+        execution['trial_parallelism'] = spare.receipt()
     return {**repeated, **task_budget_fields, **dataset_runtime_identity_mod.fields(runtime_identity),
             **measurement_components_mod.fields(measurement_components),
             **verification_context_mod.fields(context),
@@ -1654,7 +1666,7 @@ def _evaluate(repo: Path, tasks: list[dict], scorable: dict[str, str],
             "runtime_diagnostics": runtime_evidence.diagnostics,
             "env_usage": env_usage,
             "harness_usage_by_task": harness_usage_by_task,
-            "actor_execution": trial_dispatch.receipt(outcomes, dispatch_rows, trials),
+            "actor_execution": execution,
             "environment_usage_by_task": environment_usage.by_task,
             "model_gateway": runtime_evidence.model_gateway,
             # The receipts that admitted these tasks, deduplicated. They are the evidence

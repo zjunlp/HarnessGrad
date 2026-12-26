@@ -261,6 +261,10 @@ def test_jobs_reaches_the_run_through_the_driver(tmp_path, isolated_platform):
                     platform / "base_harness" / "loop_plain", symlinks=True,
                     ignore=shutil.ignore_patterns("__pycache__"))
 
+    # npm_runtime imports the platform's Pi resolver even for offline file tasks.
+    (platform / "base_harness/pi").mkdir()
+    shutil.copy2(ROOT / "base_harness/pi/pi_runtime.py", platform / "base_harness/pi")
+
     runs = tmp_path / "runs"
     env = {**os.environ, "HG_AGENT_BACKEND": "mock"}
     proc = subprocess.run(

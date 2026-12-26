@@ -13,8 +13,9 @@ import os
 import stat
 from pathlib import Path
 
+from harnessgrad import config
 from harnessgrad.paths import main_checkout
-from eval.containers import bun_runtime, npm_runtime, openclaw_runtime
+from eval.containers import admission_batch, bun_runtime, npm_runtime, openclaw_runtime
 
 ROOT = Path(__file__).resolve().parents[2]
 KINDS = frozenset({'bun', 'openclaw', 'codex', 'opencode', 'dsh', 'claude', 'pi', 'oh-my-pi', 'hermes-agent', 'external'})
@@ -180,6 +181,8 @@ def identities(repo, env=None, *, content=False, _npm_mount_paths=None):
                     forbidden += (Path(os.environ['HARNESSGRAD_WORK_ROOT']),)
                 if kind == 'pi' and editable_pi:
                     record = npm_runtime.identity(repo, mount_paths=_npm_mount_paths)
+                elif kind == 'dsh' and config.current().runtime.batch_runtime_checks:
+                    record = admission_batch.resolve(helper, repo, environment, forbidden)
                 else:
                     record = helper.resolve(repo, environment, forbidden=forbidden)
                     if kind in ('pi', 'oh-my-pi', 'opencode') and unverified:

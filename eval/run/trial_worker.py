@@ -237,16 +237,24 @@ def classify_trial(result, measured, *, task_id, trial, repeated):
 
 
 class TaskTrialWorker:
-    def __init__(self, options, bindings, *, measure, write_progress):
+    def __init__(self, options, bindings, *, measure, write_progress, spare=None):
+        self.spare = spare
         self.options, self.bindings = options, bindings
         self.measure, self.write_progress = measure, write_progress
 
     def run(self, plan: TaskPlan, inputs: TaskInputPort, journal: TaskEvidenceJournal):
         state = TrialState()
         journal.start(plan.task)
-        for trial in range(self.options.trials):
-            if self.run_one_trial(plan, inputs, journal, state, trial) == 'break':
-                break
+        # Integrations may wrap the serial entrypoint to enforce local
+        # admission limits. Never bypass a custom hook by executing a wave.
+        if (self.spare is not None
+                and getattr(self.run_one_trial, '__func__', None) is _NATIVE_TRIAL
+                and self.spare.accepts(plan, inputs, journal)):
+            self.spare.run(self, plan, inputs, journal, state)
+        else:
+            for trial in range(self.options.trials):
+                if self.run_one_trial(plan, inputs, journal, state, trial) == 'break':
+                    break
         return self.finish_task(plan, inputs, journal, state)
 
     def execute_actor(self, plan, inputs, journal, trial, held):
@@ -263,6 +271,7 @@ class TaskTrialWorker:
                    if self.options.visual_evidence else {}),
                 **({'trial_id': self.options.trial_identity(trial)}
                    if inputs.fresh() or declared_class(inputs.read('verifier')) == 'pristine-offline' else {}),
+                **({'_ordinal': trial} if self.spare else {}),
                 **({'diagnostic_authorization': self.options.authorization}
                    if self.options.authorization is not None else {}),
                 **({'observation': plan.observation} if plan.observation is not None else {}))
@@ -271,23 +280,31 @@ class TaskTrialWorker:
             journal.save_raised(exc, trial, plan.runtime_fields)
             raise
 
+    usage = staticmethod(trial_usage)
+
+    def trial_progress(self, plan):
+        return progress.task_progress(plan.task_id, round_no=self.options.round_no, index=plan.index,
+                                      total=self.options.task_count)
+
     def run_one_trial(self, plan, inputs, journal, state, trial):
-        with progress.task_progress(plan.task_id, round_no=self.options.round_no, index=plan.index,
-                                    total=self.options.task_count) as held:
+        with self.trial_progress(plan) as held:
             result = self.execute_actor(plan, inputs, journal, trial, held)
-            state.last_result = result
-            state.usage_records.append(trial_usage(result, inputs))
-            validate_trial_result(result, plan, self.bindings, self.options, inputs, trial)
-            journal.record(result, trial)
-            decision = classify_trial(result, state.measured, task_id=plan.task_id, trial=trial,
-                                      repeated=bool(journal.protocol))
-            if decision.reason is not None:
-                state.unmeasured, state.diagnostic = decision.reason, result
-                held.failed(str(decision.reason.get('detail') or '')[:200])
-            if decision.action != 'measure':
-                return decision.action
-            held.score = float((result.get('verdict') or {}).get(
-                'score', 1.0 if (result.get('verdict') or {}).get('passed') else 0.0))
+            return self.consume(plan, inputs, journal, state, trial, held, result)
+
+    def consume(self, plan, inputs, journal, state, trial, held, result):
+        state.last_result = result
+        state.usage_records.append(trial_usage(result, inputs))
+        validate_trial_result(result, plan, self.bindings, self.options, inputs, trial)
+        journal.record(result, trial)
+        decision = classify_trial(result, state.measured, task_id=plan.task_id, trial=trial,
+                                  repeated=bool(journal.protocol))
+        if decision.reason is not None:
+            state.unmeasured, state.diagnostic = decision.reason, result
+            held.failed(str(decision.reason.get('detail') or '')[:200])
+        if decision.action != 'measure':
+            return decision.action
+        held.score = float((result.get('verdict') or {}).get(
+            'score', 1.0 if (result.get('verdict') or {}).get('passed') else 0.0))
         state.measured.append(result)
         return 'measure'
 
@@ -325,3 +342,6 @@ class TaskTrialWorker:
         return {'task_id': plan.task_id, 'invalid': state.unmeasured, 'usage_records': state.usage_records,
                 'harness_runtime': (diagnostic or {}).get('harness_runtime'),
                 'runtime_services': (diagnostic or {}).get('runtime_services')}
+
+
+_NATIVE_TRIAL = TaskTrialWorker.run_one_trial
