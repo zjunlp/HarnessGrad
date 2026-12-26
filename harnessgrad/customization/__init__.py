@@ -1,1 +1,1 @@
-"""Building blocks for customization; experiment execution remains separate."""
+"""Standalone harness text editing and proposal review."""

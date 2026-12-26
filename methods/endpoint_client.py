@@ -11,8 +11,6 @@ import json
 import math
 import socket
 import time
-from contextlib import contextmanager
-from contextvars import ContextVar
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from types import SimpleNamespace
@@ -22,26 +20,6 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 MAX_RETRIES = 2
-_TRANSPORT_OBSERVER = ContextVar('method_endpoint_transport_observer', default=None)
-
-
-@contextmanager
-def observe_transport(observer):
-    """Receive safe transport status for requests in this context."""
-    token = _TRANSPORT_OBSERVER.set(observer)
-    try:
-        yield
-    finally:
-        _TRANSPORT_OBSERVER.reset(token)
-
-
-def _observe(status, **fields):
-    if (observer := _TRANSPORT_OBSERVER.get()) is not None:
-        try:
-            observer(status, **fields)
-        except Exception:
-            # An optional observer must not change delivery or retry semantics.
-            pass
 
 
 class EndpointError(RuntimeError):
@@ -194,10 +172,8 @@ def validate_config(*, base_url, api_key, timeout=180):
 
 def _wait_for_retry(delay, deadline, sent):
     if deadline is not None and time.monotonic() + delay >= deadline:
-        _observe('skipped', attempt=sent + 1, code='retry_deadline', wait_s=delay)
         raise EndpointError(f'method endpoint deadline prevents retry after {sent} attempt(s)',
                             attempts=sent, deadline_exhausted=True) from None
-    _observe('scheduled', attempt=sent + 1, code='retry_wait', wait_s=delay)
     time.sleep(delay)
 
 
@@ -266,11 +242,8 @@ class Client:
             if deadline is not None:
                 timeout = min(timeout, deadline - time.monotonic())
                 if timeout <= 0:
-                    _observe('skipped', attempt=attempt, code='request_deadline')
                     raise EndpointError(f'method endpoint deadline exceeded after {sent} attempt(s)',
                                         attempts=sent, deadline_exhausted=True)
-            attempt_started = time.monotonic()
-            _observe('started', attempt=attempt, request_bytes=len(payload))
             try:
                 request = Request(url, data=payload, method='POST', headers={
                     'Authorization': 'Bearer ' + self.api_key, 'Content-Type': 'application/json',
@@ -278,8 +251,6 @@ class Client:
                 response_deadline = time.monotonic() + timeout
                 sent += 1
                 with self.opener.open(request, timeout=timeout) as response:
-                    _observe('progress', attempt=attempt, code='response_headers',
-                             status_code=getattr(response, 'status', None), elapsed_s=time.monotonic() - attempt_started)
                     chunks, total = [], 0
                     while True:
                         remaining = response_deadline - time.monotonic()
@@ -303,13 +274,10 @@ class Client:
                 if deadline is not None and time.monotonic() >= deadline:
                     raise EndpointError(f'method endpoint deadline exceeded after {sent} attempt(s)',
                                         response_received=True, attempts=sent, deadline_exhausted=True)
-                _observe('completed', attempt=attempt, elapsed_s=time.monotonic() - attempt_started)
                 return result, sent
             except HTTPError as exc:
                 status = exc.code
                 exc.close()
-                _observe('failed', attempt=attempt, code='http_error', status_code=status,
-                         elapsed_s=time.monotonic() - attempt_started)
                 retry = status in (408, 409, 429) or 500 <= status <= 599
                 if str(exc.headers.get('x-should-retry', '')).strip().lower() == 'false':
                     retry = False
@@ -324,19 +292,9 @@ class Client:
                     continue
                 raise EndpointError(f'method endpoint HTTP {status} after {attempt} attempt(s)',
                                     attempts=sent, status=status) from None
-            except EndpointError as exc:
-                _observe('timeout' if exc.deadline_exhausted else 'failed', attempt=attempt,
-                         code='request_deadline' if exc.deadline_exhausted else 'invalid_response',
-                         elapsed_s=time.monotonic() - attempt_started)
-                raise
             except (ValueError, UnicodeError, OverflowError):
-                _observe('failed', attempt=attempt, code='invalid_request', elapsed_s=time.monotonic() - attempt_started)
                 raise EndpointError(f'invalid method endpoint request after {attempt} attempt(s)', attempts=sent) from None
-            except (URLError, TimeoutError, socket.timeout, OSError, http.client.HTTPException) as exc:
-                timed_out = isinstance(exc.reason if isinstance(exc, URLError) else exc, TimeoutError)
-                _observe('timeout' if timed_out else 'failed', attempt=attempt,
-                         code='request_timeout' if timed_out else 'transport_error',
-                         elapsed_s=time.monotonic() - attempt_started)
+            except (URLError, TimeoutError, socket.timeout, OSError, http.client.HTTPException):
                 if attempt < self.max_attempts:
                     _wait_for_retry(_retry_backoff(attempt), deadline, sent)
                     continue

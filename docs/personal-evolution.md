@@ -2,7 +2,7 @@
 
 # Test-time evolving
 
-Use this [customization workflow](customization.md) when a session reveals a change you want in your own harness. Select a project, a correction and the session excerpts that explain it. With a configured model, the local workspace can propose an edit and show its diff. Supported instruction checks compare the original and candidate and save a review receipt. Applying the change is a separate decision. [Review scope and receipts](personal-evolution-review.md)
+Use this personal workspace when a session reveals a change you want in your own harness. Select a project, a correction and the session excerpts that explain it. With a configured model, the local workspace can propose an edit and show its diff. Supported instruction checks compare the original and candidate and save a review receipt. Applying the change is a separate decision. [Review scope and receipts](personal-evolution-review.md)
 
 Run the workspace with `harnessgrad customize test-time`. The `harnessgrad personal` commands in this guide reach the same service and state directory.
 
@@ -110,9 +110,9 @@ or experiment default model. Configuration preview validates without constructin
 a client. Persistent identity contains the endpoint/model and a credential
 reference/presence flag; keys stay in memory.
 
-`improvement.model.JsonModel` extracts the original customization callback and
-parameterizes its system prompt. `customization.model.ProposalModel` preserves its
-import path, constructor, default prompt, JSON/error behavior and usage shape.
+`harnessgrad.improvement.model.JsonModel` accepts a configurable system prompt.
+The standalone text editor uses its subclass
+`harnessgrad.customization.text_edit.model.ProposalModel`.
 HTTP, retries and response bounds reuse `methods.endpoint_client.Client`.
 
 | Per-job default | Value |

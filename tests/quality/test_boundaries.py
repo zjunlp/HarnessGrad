@@ -63,13 +63,9 @@ def test_r1_platform_does_not_import_a_method():
     method frozen at import time cannot be measured while it rewrites itself."""
     bad: list[str] = []
     # Shared JSON model transport is deliberately exposed only to
-    # the customization and personal workflows. The experiment still reaches
+    # text editing and the personal workflow. The experiment still reaches
     # full method implementations through declared subprocess entrypoints.
     shared_imports = {
-        # Domain customization reuses only file-edit application. It does not
-        # import a method's search/selection logic, and authoritative validation
-        # remains in eval.run.candidate after these mechanics return.
-        'harnessgrad/customization/workflow/artifacts.py': {'methods.apply'},
         'harnessgrad/improvement/model.py': {'methods.endpoint_client'},
         'harnessgrad/personal/model.py': {'methods.endpoint_client'},
         'harnessgrad/personal/profile.py': {'methods.endpoint_client'},

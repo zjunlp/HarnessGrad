@@ -43,11 +43,6 @@ def response(content='{}', usage=None):
     return json.dumps({'choices':[{'message':{'content':content}}],'usage':usage}).encode()
 
 
-JUDGE_CONTEXT = {'answer': '24 hours', 'criteria': ['Give the retention duration.']}
-JUDGE_REPLY = {'reason': 'The answer states the duration.', 'criteria': [
-    {'index': 0, 'verdict': 'met', 'quotes': ['24 hours'], 'reason': 'Correct duration.'}]}
-
-
 @pytest.mark.parametrize('content',['[]','{"x":1,"x":2}','{"x":NaN}','not JSON'])
 def test_shared_callback_rejects_invalid_json_without_echoing(content):
     client=ScriptedModelClient([content])
@@ -221,93 +216,3 @@ def test_json_object_provider_rejection_does_not_silently_fallback(endpoint):
         callback('test')
     assert len(requests) == 1 and requests[0]['response_format'] == {'type': 'json_object'}
     assert 'private provider detail' not in str(caught.value)
-
-
-def test_domain_role_json_format_is_explicit_and_independent_by_role(endpoint):
-    from harnessgrad.customization.workflow.agents import invoke
-    from harnessgrad.customization.workflow.contracts import model_identity, scoring_model_identity
-    url, requests, plan = endpoint
-    trial = {'verify_mode': 'independent_trial', 'sources': [], 'expected_question_count': 1,
-             'questions': [{'id': 'question-1', 'turns': [{'prompt': 'Return ok.'}]}]}
-    trial_reply = {'solutions': [{'id': 'question-1', 'answers': ['ok'], 'evidence': 'Direct instruction.',
-                                  'ambiguities': []}]}
-    plan.extend([(200, response(json.dumps(trial_reply)), {}, False),
-                 (200, response(json.dumps(JUDGE_REPLY)), {}, False)])
-    env = {f'HG_CUSTOMIZATION{suffix}_{name}': value for suffix in ('', '_JUDGE')
-           for name, value in [('BASE_URL', url), ('API_KEY', KEY), ('MODEL', 'fixture')]}
-    env['HG_CUSTOMIZATION_RESPONSE_FORMAT'] = 'json_object'
-    invoke('verify', trial, timeout=10, env=env)
-    invoke('judge', JUDGE_CONTEXT, timeout=10, env=env)
-    assert requests[0]['response_format'] == {'type': 'json_object'}
-    assert 'response_format' not in requests[1]
-    identity = model_identity(env)
-    assert identity['CUSTOMIZATION']['parameters']['RESPONSE_FORMAT'] == 'json_object'
-    assert 'JUDGE' not in identity
-    assert 'RESPONSE_FORMAT' not in scoring_model_identity(env)['JUDGE']['parameters']
-
-
-@pytest.mark.parametrize('role', ['main', 'judge'])
-def test_domain_role_timeout_includes_transport_retry_wait(endpoint, role):
-    from harnessgrad.customization.workflow.agents import invoke
-    url, requests, plan = endpoint
-    plan.append((503, b'private failure', {'Retry-After': '1'}, False))
-    prefix = 'HG_CUSTOMIZATION_JUDGE_' if role == 'judge' else 'HG_CUSTOMIZATION_'
-    env = {prefix + key: value for key, value in
-           [('BASE_URL', url), ('API_KEY', KEY), ('MODEL', 'fixture')]}
-    started = time.monotonic()
-    with pytest.raises(EndpointError, match='deadline prevents retry') as caught:
-        invoke(role, {}, timeout=.3, env=env)
-    assert caught.value.attempts == 1 and len(requests) == 1
-    assert time.monotonic() - started < 1
-    assert 'private failure' not in str(caught.value)
-
-
-@pytest.mark.parametrize('role', ['analyze', 'judge'])
-def test_domain_role_can_retry_within_remaining_time(endpoint, role):
-    from harnessgrad.customization.workflow.agents import invoke
-    url, requests, plan = endpoint
-    context, reply = (JUDGE_CONTEXT, JUDGE_REPLY) if role == 'judge' else ({}, {'ok': True})
-    plan.extend([(503, b'private failure', {'Retry-After': '0.01'}, False),
-                 (200, response(json.dumps(reply)), {}, False)])
-    prefix = 'HG_CUSTOMIZATION_JUDGE_' if role == 'judge' else 'HG_CUSTOMIZATION_'
-    env = {prefix + key: value for key, value in
-           [('BASE_URL', url), ('API_KEY', KEY), ('MODEL', 'fixture')]}
-    result = invoke(role, context, timeout=2, env=env)
-    assert result['reply'] == reply and len(requests) == 2
-    assert result['usage']['transport_attempts'] == 2
-
-
-@pytest.mark.parametrize('role', ['analyze', 'judge'])
-def test_domain_role_slow_response_cannot_restart_timeout(endpoint, role):
-    from harnessgrad.customization.workflow.agents import invoke
-    url, requests, plan = endpoint
-    plan.append((200, response(), {}, True))
-    prefix = 'HG_CUSTOMIZATION_JUDGE_' if role == 'judge' else 'HG_CUSTOMIZATION_'
-    env = {prefix + key: value for key, value in
-           [('BASE_URL', url), ('API_KEY', KEY), ('MODEL', 'fixture')]}
-    started = time.monotonic()
-    with pytest.raises(EndpointError) as caught:
-        invoke(role, {}, timeout=.08, env=env)
-    assert caught.value.attempts == 1 and len(requests) == 1
-    assert time.monotonic() - started < 1
-
-
-def test_domain_worker_persists_timeout_without_resubmitting(endpoint, tmp_path, monkeypatch):
-    from harnessgrad.customization.workflow import worker
-    from harnessgrad.customization.workflow.contracts import digest, read_json
-    from harnessgrad.customization.workflow.store import atomic
-    url, requests, plan = endpoint
-    plan.append((503, b'private failure', {'Retry-After': '1'}, False))
-    for key, value in [('BASE_URL', url), ('API_KEY', KEY), ('MODEL', 'fixture')]:
-        monkeypatch.setenv('HG_CUSTOMIZATION_' + key, value)
-    request = {'id': 'bounded-role', 'kind': 'agent',
-               'payload': {'role': 'main', 'context': {}, 'timeout': .3}}
-    directory = tmp_path / 'job'
-    atomic(directory / 'request.json', request)
-    assert worker.main([str(directory)]) == 1
-    result = read_json(directory / 'result.json')
-    assert result['status'] == 'failed' and 'deadline prevents retry' in result['error']
-    assert result['input_sha256'] == digest(request) and result['elapsed_s'] < 1
-    assert 'private failure' not in json.dumps(result)
-    assert worker.main([str(directory)]) == 0 and len(requests) == 1
-    assert read_json(directory / 'result.json') == result
