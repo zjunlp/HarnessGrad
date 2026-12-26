@@ -21,7 +21,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 import tools.web_gateway as gateway_mod  # noqa: E402
-from tools.web_gateway import ProviderError, WebGateway, parse_fetched, parse_searxng, parse_serper  # noqa: E402
+from tools.web_gateway import ProviderError, WebGateway, parse_fetched, parse_keenable, parse_searxng, parse_serper  # noqa: E402
 import eval.containers.container as container  # noqa: E402
 import eval.service.services as services  # noqa: E402
 from eval.run.runner import run_one  # noqa: E402
@@ -575,3 +575,44 @@ def test_driver_writes_real_run_meta_before_task_launch(tmp_path, monkeypatch, p
             driver.main()
     finally:
         config.reset()
+
+
+def test_keenable_provider_parses_and_dispatches_synthetic_results(monkeypatch):
+    seen = {}
+
+    def fake_json_request(url, payload=None, headers=None, **kwargs):
+        seen["url"] = url
+        seen["payload"] = payload
+        seen["headers"] = headers
+        return 200, json.dumps({
+            "results": [
+                {"title": "Doc", "url": "https://example.org/doc", "snippet": "Synthetic snippet"}
+            ]
+        }).encode("utf-8")
+
+    monkeypatch.setenv("HG_WEB_SEARCH", "keenable")
+    monkeypatch.setenv("KEENABLE_API_KEY", "kn_synthetic_test")
+    monkeypatch.setattr(gateway_mod, "_json_request", fake_json_request)
+    out = WebGateway().search_request("synthetic query", num=3)
+    assert out == {"results": [{"title": "Doc", "url": "https://example.org/doc", "snippet": "Synthetic snippet"}]}
+    assert seen["url"] == "https://api.keenable.ai/v1/search"
+    assert seen["payload"] == {"query": "synthetic query", "max_results": 3}
+    assert seen["headers"]["X-API-Key"] == "kn_synthetic_test"
+
+
+def test_keenable_provider_without_key_refuses_to_start():
+    env = os.environ.copy()
+    env["HG_WEB_SEARCH"] = "keenable"
+    env.pop("KEENABLE_API_KEY", None)
+    proc = subprocess.run([sys.executable, "tools/web_gateway.py", "--port", "0"], cwd=ROOT,
+                          env=env, capture_output=True, text=True, timeout=10)
+    assert proc.returncode != 0
+    assert "keenable" in proc.stderr.lower()
+
+
+def test_parse_keenable_rejects_malformed_payload():
+    assert parse_keenable({"results": [{"title": "T", "url": "https://a", "snippet": "s"}]}) == [
+        {"title": "T", "url": "https://a", "snippet": "s"}
+    ]
+    with pytest.raises(ValueError):
+        parse_keenable({"error": "bad"})
