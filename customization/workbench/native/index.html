@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>交付工作台 · HarnessGrad</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <aside id="sidebar" aria-label="交付工作台">
+    <header class="brand">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M4 4v16m16-16v16M4 12h5l3-5 2 10 2-5h4"/>
+      </svg>
+      HarnessGrad
+      <button class="mobile" popovertarget="sidebar" popovertargetaction="hide" aria-label="收起侧栏">×</button>
+    </header>
+    <button id="new" class="outline" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      新会话
+    </button>
+    <button id="new-draft" hidden>带草稿新建会话</button>
+    <h2>历史会话</h2>
+    <nav id="threads" aria-label="历史会话"></nav>
+    <details>
+      <summary id="delivery">交付组件</summary>
+      <ul id="components"></ul>
+      <p>交付包 SHA-256</p>
+      <code id="digest"></code>
+    </details>
+  </aside>
+  <main>
+    <header class="toolbar">
+      <button class="mobile" popovertarget="sidebar" aria-label="打开侧栏">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+      </button>
+      <div class="identity">
+        <div class="run">
+          <h1 id="harness">交付工作台</h1>
+          <code id="run-ref" title="Console 项目历史中的运行编号" hidden></code>
+        </div>
+        <p id="model">正在连接…</p>
+      </div>
+      <button id="files-button" class="outline" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5h7l2 3h11v12H2z"/></svg>
+        项目文件 <span id="count"></span>
+      </button>
+    </header>
+    <details id="evaluation" hidden>
+      <summary></summary>
+      <div></div>
+    </details>
+    <section id="conversation" tabindex="0" aria-label="对话">
+      <div id="welcome" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 5 7 7-7 7m8 0h7"/></svg>
+        <h2 id="greeting"></h2>
+        <p>直接发送任务，或先上传文件。此项目的所有会话共享文件。每轮成功作答会保留文件版本，可在「项目文件」中清空历史。</p>
+      </div>
+      <button id="older" class="outline" hidden>加载更早的消息</button>
+      <div id="turns" class="column"></div>
+    </section>
+    <footer class="column">
+      <div id="feedback" role="alert"></div>
+      <div id="draft-change" role="alert" hidden>起草后项目文件有变化。请在「项目文件」中核对当前内容，发送前需确认。</div>
+      <div id="size" role="alert"></div>
+      <button id="retry" class="outline" hidden>重新连接</button>
+      <button id="running" hidden>其他会话正在作答，前往查看</button>
+      <form id="composer">
+        <textarea id="prompt" rows="2" aria-label="消息" aria-describedby="size" autocomplete="off" placeholder="输入消息…" disabled></textarea>
+        <div class="controls">
+          <input type="file" id="upload" hidden>
+          <button type="button" id="pick" title="替换同名文件前会请你确认" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg>
+            上传文件
+          </button>
+          <span id="status" role="status"></span>
+          <button type="button" id="interrupt" hidden>中断</button>
+          <button type="submit" id="send" disabled>
+            发送
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+          </button>
+        </div>
+      </form>
+      <p class="hint"><span id="context"></span>发送时可能向答题模型提供相关文件并产生费用。请勿分享工作台链接。</p>
+    </footer>
+  </main>
+  <dialog id="files-dialog" aria-labelledby="files-title" closedby="any">
+    <header>
+      <h2 id="files-title">项目文件</h2>
+      <button id="history-button" class="outline">全部变更</button>
+      <form method="dialog"><button aria-label="关闭">×</button></form>
+    </header>
+    <p>所有会话共用 <code>/work</code> 中的当前文件。中断或失败时保留作答前的版本。要查看某轮保存的内容，请到该条回复下打开「本轮文件」。</p>
+    <p id="usage"></p>
+    <p id="excess" role="alert" hidden>已超出当前项目配额。可先下载并整理文件，再继续上传或作答。</p>
+    <p id="file-error" role="alert"></p>
+    <ul id="files-list"></ul>
+    <div id="pages" class="controls" hidden>
+      <button id="prev">上一页</button><small id="page"></small><button id="next">下一页</button>
+    </div>
+    <p id="truncated" hidden>部分文件无法安全列出，请停止工作台后检查目录。</p>
+  </dialog>
+  <dialog id="history-dialog" aria-labelledby="history-title" closedby="any">
+    <header>
+      <h2 id="history-title">本轮文件</h2>
+      <form method="dialog"><button id="history-close" aria-label="关闭文件记录">×</button></form>
+    </header>
+    <p id="history-info"></p>
+    <div id="history-actions" hidden>
+      <button id="history-archive" class="outline"></button>
+      <button id="history-select">选择文件</button>
+      <button id="history-selected" class="outline" aria-live="polite" hidden></button>
+      <button id="history-cancel" hidden>取消选择</button>
+    </div>
+    <p id="history-status" role="status"></p>
+    <ul id="history-list"></ul>
+    <div id="history-pages" class="controls" hidden>
+      <button id="history-prev">上一页</button><small id="history-page"></small><button id="history-next">下一页</button>
+    </div>
+    <button id="clear-history" class="outline" hidden>清空项目文件历史</button>
+  </dialog>
+</body>
+</html>

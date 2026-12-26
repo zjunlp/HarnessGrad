@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "station-observations",
+  "version": "2.0.0",
+  "title": "Coastal observations",
+  "views": [
+    {
+      "id": "stations",
+      "title": "Analyze",
+      "blocks": [
+        {
+          "kind": "station-observations",
+          "title": "Coastal water levels",
+          "server": "ocean",
+          "tool": "observations"
+        }
+      ]
+    },
+    {
+      "id": "review",
+      "title": "Review",
+      "blocks": [
+        {
+          "kind": "text",
+          "text": "Check for gaps in coverage and compare only readings that use the same vertical datum."
+        },
+        {
+          "kind": "prompt",
+          "label": "Draft a quality check",
+          "text": "Check the station observations in this session for missing data, inconsistent units, and vertical-datum mismatches."
+        }
+      ]
+    }
+  ]
+}
