@@ -1,0 +1,163 @@
+import { isDeepStrictEqual } from 'node:util'
+import type { CatalogEntry, Harness, Skill } from '../contract.ts'
+import { readSkill } from './catalog.ts'
+import { requireHarness, supportsHarness } from './component-selection.ts'
+import { componentDigest, validateComponent } from './components.ts'
+import type { AuthorityRecords } from './controls.ts'
+import { portableOrigin } from './delivery.ts'
+import { deliveryGroup } from './plugins.ts'
+import { componentInfo } from './registry-manifest.ts'
+import { registryCatalog, registryId } from './registry-store.ts'
+
+type Snapshots = {
+  get(id: string): Skill | undefined
+  save(skill: Skill): void
+}
+
+// Keep the initial registry ID allowlist. A fetch may add a verified
+// snapshot to this run. Library refreshes can only restrict its choices.
+export class RunCatalog {
+  readonly harness: Harness
+  readonly #projectId?: string
+  readonly #entries = new Map<string, CatalogEntry>()
+  readonly #staged = new Map<string, Skill>()
+  readonly #snapshots: Snapshots
+  readonly #records?: AuthorityRecords
+
+  constructor(
+    snapshot: CatalogEntry[],
+    projectId: string | undefined,
+    harness: Harness,
+    snapshots?: Snapshots,
+    records?: AuthorityRecords,
+  ) {
+    this.#projectId = projectId
+    this.harness = harness
+    this.#records = records
+    const local = new Map<string, Skill>()
+    this.#snapshots = snapshots ?? {
+      get: (id) => local.get(id),
+      save: (skill) => local.set(skill.origin!.id, skill),
+    }
+    for (const entry of structuredClone(snapshot)) {
+      if (this.#entries.has(entry.id)) throw new Error('组件目录 ID 冲突，请核对来源和版本。')
+      this.#entries.set(entry.id, entry)
+    }
+  }
+
+  add(skills: Skill[], persist?: (skills: Skill[]) => void) {
+    // Check the entire batch before exposing any member to pluginIds or
+    // dependency resolution. Replaying a previously staged release is safe.
+    const pending = new Map<string, { skill: Skill; entry: CatalogEntry }>()
+    for (const item of skills) {
+      if (!item.origin) throw new Error('临时组件缺少可核对的来源。')
+      const origin = portableOrigin(item.origin)
+      validateComponent(item)
+      // Use the same representation as a resumed run, including omitted
+      // optional fields. The caller never receives the catalog's own copy.
+      const skill: Skill = JSON.parse(JSON.stringify({ ...item, origin }))
+      const { id } = origin
+      const prior = pending.get(id)?.skill ?? this.#staged.get(id)
+      if (prior && isDeepStrictEqual(prior, skill)) continue
+      if (prior || this.#entries.has(id)) throw new Error('临时组件与已有目录 ID 冲突，请核对来源和版本。')
+      // The host assigns a distinct source namespace to each remote archive.
+      // A third-party manifest alone cannot join a local plugin group.
+      const { name, summary, plugin } = skill
+      const entry: CatalogEntry = {
+        ...origin,
+        name,
+        description: summary,
+        tags: ['run'],
+        componentSha256: componentDigest(skill),
+        component: componentInfo(skill),
+        ...(plugin && { plugin, catalogGroup: id.split('/')[0] }),
+      }
+      pending.set(id, { skill, entry })
+    }
+    if (!pending.size) return
+    // The synchronous write must commit before any component becomes visible.
+    persist?.(structuredClone(Array.from(pending.values(), ({ skill }) => skill)))
+    for (const [id, { skill, entry }] of pending) {
+      this.#entries.set(id, entry)
+      this.#staged.set(id, skill)
+    }
+  }
+
+  entries(): CatalogEntry[] {
+    // Intersect with the launch snapshot. A withdrawal can shrink a group
+    // but cannot silently add a newly published member to an old selection.
+    const entries = [...this.#entries.values()]
+    if (!entries.some(entry => registryId(entry.id))) return structuredClone(entries)
+    const live = new Map(
+      registryCatalog(this.#projectId, { includeHistory: true, records: this.#records }).map(entry => [entry.id, entry]),
+    )
+    const visible: CatalogEntry[] = []
+    for (const entry of entries) {
+      if (!registryId(entry.id)) {
+        visible.push(entry)
+        continue
+      }
+      const current = live.get(entry.id)
+      if (!current || current.catalogGroup !== entry.catalogGroup ||
+          (current.componentSha256 && current.componentSha256 !== entry.componentSha256)) continue
+      // The previous published revision can become current again on withdrawal.
+      if (entry.historical && !current.historical) {
+        const { historical: _, ...promoted } = entry
+        visible.push(promoted)
+      } else visible.push(entry)
+    }
+    return structuredClone(visible)
+  }
+
+  has(id: string) {
+    const entry = this.#entries.get(id)
+    return !!entry && supportsHarness(entry.component, this.harness)
+  }
+
+  get projectId() {
+    return this.#projectId
+  }
+
+  isStaged(id: string) {
+    return this.#staged.has(id)
+  }
+
+  // Also used as the loader callback for comparison trials.
+  readonly read = (id: string): Skill => {
+    const entry = this.#entries.get(id)
+    if (!entry) throw new Error('技能不在本次运行的可用目录中。')
+    requireHarness(entry.component, this.harness, '所选组件')
+    const staged = this.#staged.get(id)
+    if (staged) return structuredClone(staged)
+    // Recheck publication and runtime even for pinned reads. A private copy
+    // is evidence of what was seen, never permission to install a withdrawal.
+    const skill = readSkill(id, this.#projectId, this.#records)
+    const prior = this.#snapshots.get(id)
+    const snapshot = JSON.parse(JSON.stringify(skill))
+    // Compare old inspection receipts against their original shape.
+    if (prior && prior.pluginGroup === undefined) delete snapshot.pluginGroup
+    if (
+      skill.origin?.id !== id ||
+      skill.origin.version !== entry.version ||
+      skill.origin.author !== entry.author ||
+      skill.origin.source !== entry.source ||
+      skill.origin.license !== entry.license ||
+      skill.origin.trialOnly !== entry.trialOnly ||
+      skill.origin.upstreamId !== entry.upstreamId ||
+      skill.name !== entry.name ||
+      skill.summary !== entry.description ||
+      !isDeepStrictEqual(componentInfo(skill), componentInfo(entry.component ?? {})) ||
+      !isDeepStrictEqual(skill.plugin, entry.plugin ?? entry.component?.plugin) ||
+      (registryId(id) && skill.pluginGroup !== deliveryGroup(entry)) ||
+      !supportsHarness(skill, this.harness) ||
+      (entry.componentSha256 && componentDigest(skill) !== entry.componentSha256) ||
+      (prior && !isDeepStrictEqual(prior, snapshot))
+    )
+      throw new Error('组件版本或来源已变更，请重新查阅目录。')
+    if (!prior) this.#snapshots.save(snapshot)
+    // Preserve group tokens for legacy package rows without a published
+    // digest. A standalone text-catalog entry learns its digest on first use.
+    if (!entry.plugin && !entry.component?.plugin) entry.componentSha256 ??= componentDigest(skill)
+    return skill
+  }
+}

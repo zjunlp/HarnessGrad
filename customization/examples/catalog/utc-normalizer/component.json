@@ -1,0 +1,7 @@
+{
+  "kind": "mcp",
+  "entry": "scripts/server.py",
+  "runtime": {
+    "python": ">=3.10"
+  }
+}

@@ -120,7 +120,6 @@ AUTHORED_EXAMPLE = (
     'authored/example-fix-bug/materials/t01/test_broken.py',
     'authored/example-fix-bug/oracle/t01.sh',
 )
-PLUGIN_CATALOG = 'harnessgrad/plugins/catalog.json'
 
 
 def test_reviewed_resource_allowlist_and_runtime_references():
@@ -139,8 +138,6 @@ def test_reviewed_resource_allowlist_and_runtime_references():
     assert declarations['data.datasets.tau_bench'] == ['PROVENANCE.json', 'PREPARED.md']
     assert set(AUTHORED_EXAMPLE) <= set(declarations['data'])
     assert not any(token in path for path in declarations['data'] for token in ('*', '?', '['))
-    assert declarations['harnessgrad.plugins'] == ['catalog.json']
-    assert (ROOT / PLUGIN_CATALOG).is_file()
 
 
 def test_installed_adapter_resource_readers_without_checkout(tmp_path):
@@ -197,7 +194,6 @@ def test_installed_adapter_resource_readers_without_checkout(tmp_path):
     expected.update(f'data/datasets/{dataset}/oracle_harness/harness.json' for dataset in ORACLES)
     expected.update(f'data/runtimes/{dataset}-native.json' for dataset in NATIVE)
     expected.update(f'data/{path}' for path in AUTHORED_EXAMPLE)
-    expected.add(PLUGIN_CATALOG)
     expected.add('experiments/splits/harvey-lab/study.json')
     expected.update({'eval/containers/admission_batch.py', 'eval/run/spare_trials.py',
                      'base_harness/deepseek-harness/dsh_runtime.py',
@@ -221,8 +217,7 @@ def test_installed_adapter_resource_readers_without_checkout(tmp_path):
         metadata, = (name for name in names if name.endswith('.dist-info/METADATA'))
         assert (ROOT / 'README.md').read_text().strip() in archive.read(metadata).decode()
         assert expected <= names, sorted(expected - names)
-        assert not any('/builtin_plugins/' in name or name.startswith('tests/fixtures/plugins/')
-                       for name in names)
+        assert not any(name.startswith('harnessgrad/plugins/') for name in names)
         assert 'base_harness/pi/mock_model.py' not in names
         for name in expected:
             assert archive.read(name) == (ROOT / name).read_bytes(), name
@@ -439,19 +434,6 @@ with contextlib.redirect_stdout(inspect_output):
 assert json.loads(inspect_output.getvalue())['components'] == {'context': ['skills/main.md']}
 component_review = review_proposal(patch_request, patch_doc, root=selected, include_components=True)
 assert component_review['component_attribution']['components'] == ['context']
-from harnessgrad.plugins import library as plugin_library
-assert Path(plugin_library.__file__).resolve().is_relative_to(installed)
-plugin_catalog = json.loads(Path(plugin_library.__file__).with_name('catalog.json').read_text())
-assert plugin_catalog['schema'] == 1
-assert isinstance(plugin_catalog['plugins'], list)
-assert plugin_library.list_plugins() == []
-plugin_source = Path.cwd() / 'example-plugin-source'
-plugin_source.mkdir()
-(plugin_source / 'SKILL.md').write_text('---\nname: example-check\ndescription: A local fixture.\n---\nCheck the input.\n')
-local_plugins = Path.cwd() / 'example-plugin-library'
-package = plugin_library.import_package(plugin_source, local_plugins, version='1.0.0')
-assert plugin_library.list_plugins(local_plugins) == [package.describe()]
-assert plugin_library.load('example-check@1.0.0', local_plugins) == package
 from tools.diagnostics import check_first_use, probe_tool_calls
 from harnessgrad.improvers import resolver as improver_resolver
 assert Path(improver_resolver.__file__).resolve().is_relative_to(installed)

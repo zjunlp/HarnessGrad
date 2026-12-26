@@ -1,0 +1,83 @@
+import type { Skill } from '../contract.ts'
+import type { Availability, RegistryInspection } from './registry-contract.ts'
+import { inspectPackages, matchesVersion, packageProblems, pythonVersion, skillPackages, supportedVersionRange } from './dependency-runtime.ts'
+import { skillRuntimeFields } from './bundle-files.ts'
+import { blocksInstallation, validateDependencies } from './import-dependencies.ts'
+import { answerCommands } from './answer-commands.ts'
+
+type Declaration = Pick<Skill, 'kind' | 'runtime' | 'dependencies'>
+
+const commands = new Set(answerCommands)
+
+export function dependencyStatus(
+  component: Declaration,
+  inspect = inspectPackages,
+  interpreter: 'system' | 'external' = 'system',
+): Availability {
+  const { dependencies, runtime } = component
+  if (dependencies) validateDependencies(dependencies)
+  const errors: string[] = []
+  const pending: string[] = []
+  const packages = skillPackages(component)
+  const specs = new Set(dependencies?.python)
+  if (runtime?.python) specs.add(runtime.python)
+  if (interpreter === 'external') {
+    for (const spec of specs)
+      if (!supportedVersionRange(spec)) errors.push('无法核对 Python 版本要求 ' + spec + '。')
+  } else if (packages.length || specs.size || dependencies?.commands.includes('python3')) {
+    const python = pythonVersion()
+    if (!python) errors.push('隔离环境无法确认 Python 3 版本。')
+    else
+      for (const spec of specs)
+        if (!matchesVersion(python, spec))
+          errors.push('需要 Python ' + spec + '，隔离环境为 ' + python + '。')
+  }
+  if (packages.length) {
+    if (component.kind === 'mcp') errors.push('本地 MCP 服务仅支持 Python 标准库。')
+    else {
+      const result = inspect(packages)
+      errors.push(...packageProblems(result))
+      if (result.invalid.length) pending.push('无法静态核验第三方包要求 ' + result.invalid.join('、') + '。')
+    }
+  }
+  if (dependencies) {
+    const absent = dependencies.commands.filter((c) => component.kind === 'mcp' || !commands.has(c))
+    if (absent.length) errors.push('隔离环境未提供命令 ' + absent.join('、') + '。')
+    if (dependencies.services.length)
+      errors.push('隔离环境未接入服务 ' + dependencies.services.join('、') + '。')
+    if (dependencies.network) errors.push('组件需要联网，试用环境禁止外网访问。')
+    errors.push(...dependencies.notes.filter(blocksInstallation))
+    if (dependencies.notes.some((note) => !blocksInstallation(note)))
+      pending.push('请先核实未能解析的依赖说明。')
+  }
+  if (errors.length || pending.length)
+    return { status: errors.length ? 'blocked' : 'unverified', reasons: [...errors, ...pending] }
+  return {
+    status: 'ready',
+    reasons: packages.length
+      ? ['已核对发行包名称与版本。运行前按组件核对文件摘要，间接依赖须显式声明，实际兼容性仍需试用确认。']
+      : [],
+  }
+}
+
+export function previewAvailability(
+  choice: RegistryInspection['components'][number],
+  inspect = inspectPackages,
+): Availability {
+  if (choice.problem) return { status: 'blocked', reasons: [choice.problem] }
+  const status = dependencyStatus({ dependencies: choice.inventory?.dependencies }, inspect)
+  if (status.status !== 'ready') return status
+  return {
+    status: 'unverified',
+    reasons: [
+      '预览未读取完整附件。导入后请阅读 SKILL.md，核实所需命令、版本和服务能否在离线环境中使用。禁止联网或自行安装依赖。',
+    ],
+  }
+}
+
+export function requireDependencies(skill: Declaration & Pick<Skill, 'name' | 'markdown'>) {
+  const status = dependencyStatus(skill)
+  if (status.status !== 'ready') throw new Error(skill.name + ' ' + status.reasons.join(' '))
+  if (skillRuntimeFields(skill.markdown).length)
+    throw new Error('组件的 SKILL.md 头部声明了不支持的工具或运行时能力。')
+}

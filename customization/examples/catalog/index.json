@@ -1,0 +1,83 @@
+[
+  {
+    "id": "harnessgrad/ocean-water-level-qc@0.1.0",
+    "description": "检查单站潮位或水位 CSV 的时间戳、缺值、重复记录冲突和采样间隔。附 Python 标准库检查脚本。",
+    "author": "Genius_XBQ",
+    "tags": ["海洋", "潮位", "水位", "验潮站", "质控", "缺测", "采样", "tide", "water level", "csv", "qc"],
+    "licenseFile": "LICENSE",
+    "files": ["scripts/inspect_levels.py"]
+  },
+  {
+    "id": "harnessgrad/ocean-series-comparison@1.0.0",
+    "description": "对齐两组海洋观测或预报与实测数据，检查站点、深度、单位和时区，按配对样本计算偏差和误差。",
+    "author": "Genius_XBQ",
+    "tags": ["海洋", "海温", "盐度", "浮标", "站点", "观测", "预报", "对齐", "偏差", "误差", "ocean", "forecast", "buoy", "rmse", "mae"],
+    "files": ["references/pairing.md"]
+  },
+  {
+    "id": "harnessgrad/ordered-routing@1.0.0",
+    "description": "按用户给出的规则和优先级逐条分流、分类或编码。处理例外、冲突和未匹配项，保留原始编号和顺序。",
+    "author": "Genius_XBQ",
+    "tags": ["工单", "分流", "客服", "分类", "编码", "优先级", "例外", "路由", "ticket", "routing", "classification"],
+    "files": ["references/decision-table.md"]
+  },
+  {
+    "id": "harnessgrad/record-extraction@1.0.0",
+    "description": "从多段原始材料按字段提取结构化记录，区分缺失、空值和冲突，校验 JSON、CSV 或表格输出。",
+    "author": "Genius_XBQ",
+    "tags": ["结构化", "字段", "提取", "抽取", "表格", "清洗", "发票", "json", "csv", "extraction", "schema"],
+    "files": ["references/serialization.md"]
+  },
+  {
+    "id": "harnessgrad/preserve-identifiers@1.0.0",
+    "description": "项目内处理记录时保留编号、前导零和原始标识，避免合并时混淆不同 ID。",
+    "author": "HarnessGrad",
+    "tags": ["项目指令", "标识符", "编号", "前导零", "identifier"],
+    "component": { "kind": "instruction" },
+    "files": []
+  },
+  {
+    "id": "harnessgrad/time-offset-guide@1.0.0",
+    "description": "查阅时区偏移、跨日和本地时间歧义的处理示例。",
+    "author": "HarnessGrad",
+    "tags": ["参考资料", "时间戳", "时区", "跨日", "timezone"],
+    "component": { "kind": "reference", "entry": "references/offsets.md" },
+    "files": ["references/offsets.md"]
+  },
+  {
+    "id": "harnessgrad/data-quality-report@1.0.0",
+    "description": "用 Markdown 模板汇报数据检查的范围、发现、未检查项和建议。",
+    "author": "HarnessGrad",
+    "tags": ["输出模板", "检查报告", "数据质量", "markdown"],
+    "component": { "kind": "template", "entry": "assets/report.md" },
+    "files": ["assets/report.md"]
+  },
+  {
+    "id": "harnessgrad/csv-structure@1.0.0",
+    "description": "用 Python 检查 CSV 的列数、表头重复或缺失、记录长度不一致，支持引号内换行。",
+    "author": "HarnessGrad",
+    "tags": ["共享工具", "表头", "列数", "csv"],
+    "component": { "kind": "tool", "entry": "scripts/inspect.py", "runtime": { "python": "3" } },
+    "files": ["scripts/inspect.py"]
+  },
+  {
+    "id": "harnessgrad/utc-normalizer@1.1.0",
+    "description": "通过本地 MCP 服务将带明确偏移的 ISO 时间戳换算为 UTC，保留小数秒。",
+    "author": "HarnessGrad",
+    "tags": ["时间换算", "偏移量", "时间戳", "utc", "mcp"],
+    "component": {
+      "kind": "mcp",
+      "entry": "scripts/server.py",
+      "runtime": { "python": ">=3.10" }
+    },
+    "files": ["scripts/server.py"]
+  },
+  {
+    "id": "k-dense/consciousness-council@0.1.0",
+    "author": "AHK Strategies (ashrafkahoush-ux)",
+    "description": "对多个可行方案做多视角决策分析，区分证据、假设和价值判断。各视角为模拟观点，无法充当独立专家证据。",
+    "tags": ["决策", "取舍", "多视角", "方案比较", "反方", "council", "perspectives", "decision", "tradeoffs"],
+    "licenseFile": "LICENSE.md",
+    "files": ["references/advanced-configurations.md"]
+  }
+]
