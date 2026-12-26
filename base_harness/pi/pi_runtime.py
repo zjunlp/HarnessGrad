@@ -21,11 +21,16 @@ SOURCE_RELEASES = {
               "e563ac817144441720a91873451260509fea21769b570d5a155f71f34798267f"),
     "1.8.0": ("867444aa64f64a5dd69efe74a620530fa5fd37ea",
               "ab0e8903c835ef4631e341049cefb4fd713cd1aaf6a5a3bb783a4b0d7f637d6e"),
+    "1.9.1": ("85d8aa1104042064da11f68c1f77cbd931dbb769",
+              "0a518ffda29b1157884a60fe573d614e8a73a52749a7c9e1ea9ada11668435f6"),
+    "1.10.0": ("23b38e60d3506a7fefc2b31db65e680f4d7a8350",
+              "72f70d8e9cfa430a7ab26761655e6e240fb706e7641af8377c481e2166b1a612"),
+    "1.11.0": ("968e93846beaa5c881d32ed95dd8b7be072e323f",
+              "74f2987a961c9ae631f22d1d739eecad8f3091da66e6aee44eb96e3c8ce09374"),
+    "1.12.0": ("145f6b3a1f9239e82e587ad60a17290227ae1b55",
+              "fd11c78280adc9c2c06e4c013e7639c598d4cc8e9a260c25160c294e7b64689d"),
 }
-NODE_VERSION = "24.22.2"
-NPM_VERSION = "11.19.1"
-NODE_DIST = f"node-v{NODE_VERSION}-linux-x64"
-NODE_ARCHIVE_SHA256 = "48cc0e21e048790e54c0cf5749c2725005313d652651c40b7a21feb9697aaf75"
+TOOL_VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 SOURCE_CLI = "packages/coding-agent/src/cli.ts"
 SOURCE_RESOLVER = "packages/coding-agent/src/experimental/source-resolver.ts"
 REMEDY = "prepare a copy with harnessgrad harness install pi"
@@ -41,6 +46,22 @@ RELEASES = {
     "1.8.0": {
         "x86_64": ("pi-linux-x64.tar.gz", "acb943e33e71fe6f4db786f869724d3f43fa20dccac5d6b6b7e0d7461831a2f0"),
         "aarch64": ("pi-linux-arm64.tar.gz", "028f26cc2d025091b994193660d5dc08ad50a71b4ec14928661ae3c9ab6e2f9e"),
+    },
+    "1.9.1": {
+        "x86_64": ("pi-linux-x64.tar.gz", "14ec898a01f6d0b7ab5a7ce4f91727a34f643ad4061bf1da33bdf3b9a0b242a0"),
+        "aarch64": ("pi-linux-arm64.tar.gz", "b746a2f2b2f0bb1d6c6219ae370c23b91170b33652423d6f138fce703f00f225"),
+    },
+    "1.10.0": {
+        "x86_64": ("pi-linux-x64.tar.gz", "9d3ab63c88f9974b74526b206592f50b2ef6e5858a5016d174a0234b28a6bd82"),
+        "aarch64": ("pi-linux-arm64.tar.gz", "8a481b3a167f8442813e2263b1f6025a99480ac39b1d02f841b4627a8b2aaaba"),
+    },
+    "1.11.0": {
+        "x86_64": ("pi-linux-x64.tar.gz", "347e2f9f2a33eca08b60587e227ea9262772bf1f344708a9b7fc31f7d2bcb6ba"),
+        "aarch64": ("pi-linux-arm64.tar.gz", "d13dfb0ea87bbac2b740b7a290e44aeded314aef8376a709cb01254528186ca9"),
+    },
+    "1.12.0": {
+        "x86_64": ("pi-linux-x64.tar.gz", "993e539ef8b49a0b90e6ea2bf343521af1f340917e4bbeef66c30b71711a0966"),
+        "aarch64": ("pi-linux-arm64.tar.gz", "5c3c02ebf6df79153b7dba9642b57f42868e00bc6439f43c258b80bb6ac270b7"),
     },
 }
 
@@ -124,8 +145,11 @@ def editable(harness, manifest):
     if (manifest.get("runtime") != {"kind": "npm", "source": "pi"} or not isinstance(paths, list)
             or len(paths) != 1 or not isinstance(paths[0], str)):
         raise ValueError("Invalid Pi editable runtime binding")
+    node_version, npm_version = record.get("node_version"), record.get("npm_version")
+    if any(not isinstance(v, str) or not TOOL_VERSION.fullmatch(v) for v in (node_version, npm_version)):
+        raise ValueError("Invalid Pi Node.js/npm toolchain versions")
     node = Path(paths[0])
-    if (not node.is_absolute() or node.name != NODE_DIST or node.resolve(strict=True) != node
+    if (not node.is_absolute() or node.name != f"node-v{node_version}-linux-x64" or node.resolve(strict=True) != node
             or not (node / "bin/node").is_file()):
         raise ValueError("Invalid Pi Node.js toolchain directory")
     if record.get("verified") is False:
@@ -140,7 +164,7 @@ def editable(harness, manifest):
         commit, sha = SOURCE_RELEASES[version]
         verification = {}
     expected = {"schema": EDITABLE_SCHEMA, "version": version, "release_commit": commit,
-                "source_archive_sha256": sha, "node_version": NODE_VERSION, "npm_version": NPM_VERSION,
+                "source_archive_sha256": sha, "node_version": node_version, "npm_version": npm_version,
                 "node_sha256": record.get("node_sha256"), "npm_sha256": record.get("npm_sha256"),
                 **verification}
     if record != expected or any(

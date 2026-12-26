@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from base_harness.pi import pi_runtime
 from eval.ckpt.source_tree import BUN_GENERATED, runtime_spec
 from eval.containers import sandbox
+from harnessgrad.execution import node_toolchain
 from harnessgrad.execution.python_runtime.python_artifacts import (
     atomic_json, digest, file_digest_cache, freeze, frozen_inventory_device, inventory_digest,
     locked, remove_instance,
@@ -95,7 +96,8 @@ def _binding(repo):
                 or any(path.is_relative_to(p) or p.is_relative_to(path) for p in blocked)):
             raise ValueError("Pi Node.js and npm dependencies require dedicated installation storage")
     receipt = json.loads((node / ".harnessgrad-node.json").read_text())
-    expected = {"archive_sha256": pi_runtime.NODE_ARCHIVE_SHA256, "node_sha256": record["node_sha256"],
+    toolchain = node_toolchain.recorded(record["node_version"], record["npm_version"])
+    expected = {"archive_sha256": toolchain.archive_sha256, "node_sha256": record["node_sha256"],
                 "npm_sha256": record["npm_sha256"]}
     if (receipt != expected or digest(node / "bin/node") != expected["node_sha256"]
             or digest(node / "lib/node_modules/npm/bin/npm-cli.js") != expected["npm_sha256"]):

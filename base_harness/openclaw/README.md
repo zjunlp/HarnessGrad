@@ -1,6 +1,8 @@
 # OpenClaw harness
 
-Harness adapter `0.7.0` has verified **OpenClaw 2026.12.6 (`d2bdde9`)**,
+Harness adapter `0.7.0` has verified **OpenClaw 2026.12.13 (`f3484c0`)**,
+**2026.12.12 (`7ee53db`)**,
+**2026.12.10 (`0f68edc`)**, **2026.12.8 (`d62c572`)**, **2026.12.6 (`d2bdde9`)**,
 **2026.12.4 (`ba32dcf`)**, **2026.12.1 (`6a27c35`)**, **2026.11.3 (`847611d`)**, and
 **2026.11.2 (`b556fdf`)**. The checked-in
 Harness is a portable adapter template. OpenClaw
@@ -16,23 +18,23 @@ which are removed on exit. Gateway startup and child work count against the task
 ## Prepare a local installation
 
 On Linux x86-64 with Bubblewrap and network access, install a dedicated copy
-with the bundled HarnessGrad command. All supported releases use Node.js
-24.22.2 and npm 11.19.1.
+with the bundled HarnessGrad command. New installations use Node.js `26.15.0`
+and npm `11.21.3`. Existing installations keep their recorded toolchain.
 
 ```sh
-harnessgrad harness list
+harnessgrad harness list --available
 harnessgrad harness install openclaw
 ```
 
-The installer defaults to the latest verified release in `harnessgrad harness list`,
-currently `2026.12.6`. It reports the selected version on stderr. Use `--version`
+The installer defaults to the latest verified release in `harnessgrad harness list --available`,
+currently `2026.12.13`. It reports the selected version on stderr. Use `--version`
 to select an exact `YYYY.M.D` release. An unlisted release produces a warning
 on stderr and is tried with the latest verified release's adapter profile.
 The binding records the exact release and its unverified status. Its config
 and session format must work with that profile for evaluation to succeed.
 
 The command prints the prepared directory for `harnessgrad run --harness-path`.
-Use `--install-root` to choose a dedicated runtime store outside the platform
+Use `--install-root` or `HG_HARNESS_INSTALL_ROOT` to choose a store outside the platform
 checkout and `/tmp`. The default is `harnessgrad/base-harnesses` under the user
 data directory. The installer retains the npm lockfile and rechecks the binding
 when reusing an installation. It uses `npm ci --ignore-scripts` to install from

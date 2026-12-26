@@ -46,7 +46,7 @@ def harness_env(*, credential_names) -> dict:
     variables the registry declares are stripped by name, and a new improver is covered
     the moment it is added rather than when someone remembers the prefix.
 
-    Domain customization orchestration uses its own `HG_CUSTOMIZATION_*` settings.
+    Customization credentials (`HG_CUSTOMIZATION_*`) stay out of experiment actors.
     """
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("HG_METHOD_", "HG_CUSTOMIZATION_", "HG_ENV_", "HG_JUDGE_",

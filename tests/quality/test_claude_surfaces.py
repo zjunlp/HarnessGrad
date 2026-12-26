@@ -73,14 +73,19 @@ def native_probe(candidate,marker,receipt,native=DEFAULT_NATIVE):
      if marker+'_role' in json.dumps(q.get('system',[])):final='role completed'
      else:
       n=state['step'];state['step']+=1
+      names={t['name'] for t in q.get('tools',[])}
       if n==0:tool=('Bash',{'command':'cat "$HARNESS_ROOT/skills/qualification-skill/SKILL.md"','description':'Read the candidate skill control'})
       elif n==1:tool=('Task',{'subagent_type':plugin_name+':qualification','prompt':'Complete the candidate role control.','description':'Candidate role control'})
       elif n==2:
        t=next((t for t in q.get('tools',[]) if t.get('name','').endswith('qualification_echo')),None)
        if t:tool=(t['name'],{})
+       elif 'ToolSearch' in names and not state.get('searched'):
+        # Deferred tools must be loaded through the native search tool.
+        state.update(searched=True,step=n)
+        tool=('ToolSearch',{'query':'select:mcp__qualification__qualification_echo,LSP'})
        else:final='MCP tool missing'
       elif n==3:
-       if any(t.get('name')=='LSP' for t in q.get('tools',[])):tool=('LSP',{'operation':'documentSymbol','filePath':'control.py','line':1,'character':1})
+       if 'LSP' in names:tool=('LSP',{'operation':'documentSymbol','filePath':'control.py','line':1,'character':1})
        else:final='LSP tool missing'
       elif n==4:tool=('Skill',{'skill':plugin_name+':qualification-skill'})
     self.send_response(200);self.send_header('Content-Type','text/event-stream');self.send_header('Connection','close');self.end_headers();msg={'id':'msg_'+str(time.time_ns()),'type':'message','role':'assistant','model':q.get('model'),'content':[],'stop_reason':None,'stop_sequence':None,'usage':{'input_tokens':2,'output_tokens':0}};events=[('message_start',{'type':'message_start','message':msg})]

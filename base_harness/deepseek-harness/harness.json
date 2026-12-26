@@ -12,10 +12,6 @@
     "files",
     "exec"
   ],
-  "plugin_capabilities": {
-    "skill": {"format": "agent-skills", "directory": "skills"},
-    "workbench": {"format": "static-html"}
-  },
   "components": {
     "context": [
       "knobs.json",

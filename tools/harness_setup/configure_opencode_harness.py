@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
 
 from harnessgrad.paths import main_checkout
 from eval.containers import sandbox
+from tools.harness_setup.probe import probe_command
 
 
 def _helper(harness: Path):
@@ -53,9 +54,8 @@ def configure(harness: Path, binary: Path, *, expected_version: str | None = Non
                "OPENCODE_DISABLE_AUTOUPDATE": "1", "OPENCODE_DISABLE_MODELS_FETCH": "1"}
         for key in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
             env[key] = str(task / key.lower())
-        command = sandbox.command([*record["argv"], "--version"], platform=ROOT,
-                                  work_root=work, repo=work, task_dir=task, env=env, network="none",
-                                  runtime_paths=tuple(map(Path, record["runtime_paths"])))
+        command = probe_command([*record["argv"], "--version"], work=work, task=task, env=env,
+                                runtime_paths=record["runtime_paths"])
         result = subprocess.run(command, cwd=task, env=env, input="", capture_output=True,
                                 text=True, errors="strict", timeout=30)
         if result.returncode or result.stdout.strip() not in (version, f"opencode v{version}"):

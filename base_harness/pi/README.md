@@ -7,20 +7,28 @@ HARNESS_DIR=$(harnessgrad harness install pi)
 harnessgrad run --harness-path "$HARNESS_DIR" ...
 ```
 
-The default release is [Pi v1.8.0](https://github.com/earendil-works/pi/releases/tag/v1.8.0).
+The default release is [Pi v1.12.0](https://github.com/earendil-works/pi/releases/tag/v1.12.0).
 
-- **Editable (default, Linux x86-64).** The installer verifies the upstream
+- **Fixed (default, `--mode fixed`, Linux x86-64 or ARM64).** The installer verifies
+  and uses the standalone release for the host CPU. The prepared manifest binds
+  the extracted binary and its embedded Bun runtime read-only outside the
+  candidate. The improve agent can edit the adapter.
+- **Editable (`--mode editable`, Linux x86-64).** The installer verifies the upstream
   source archive and places it under `pi/` in the H0 harness. The improve agent
   can edit Pi itself. Each round launches its own TypeScript source with the
-  upstream source resolver on Node.js `24.22.2`. npm `11.19.1` installs the
-  upstream lock with `npm ci --ignore-scripts`. The sandbox attaches dependencies
-  read-only, and candidate preparation reuses the install cache offline.
-- **Fixed (`--mode fixed`, Linux x86-64 or ARM64).** The installer verifies and uses
-  the standalone release for the host CPU. The prepared manifest binds the
-  extracted binary and its embedded Bun runtime read-only outside the candidate.
-  The improve agent can edit the adapter.
+  upstream source resolver on the Node.js version recorded for the installation.
+  New editable installations use Node.js `26.15.0` and npm `11.21.3`. Existing
+  installations retain their recorded Node.js and npm versions. The installer
+  runs `npm ci --ignore-scripts` against the upstream lockfile. The sandbox
+  attaches dependencies read-only, and candidate preparation reuses the install
+  cache offline.
 
-Use `--version 1.8.0` to select the release explicitly and `--install-root` to
+To edit Pi source, use `harnessgrad harness install pi --mode editable`.
+For a standalone answering runtime, `harnessgrad harness install pi --runtime-only`
+prints the native runtime directory. Customization also needs a separate Pi npm
+SDK for planning.
+
+Use `--version 1.12.0` to select the release explicitly and `--install-root` to
 choose a dedicated store outside the platform and temporary storage.
 Omitting `--version` selects the latest verified release for the chosen mode.
 On Linux x86-64, an exact unverified version prints a warning to stderr and

@@ -210,16 +210,15 @@ def _activation_failed(workdir: Path, code: str, *, plugin: str | None = None) -
 def run(task: dict, workdir: Path) -> int:
     workdir = workdir.resolve()
     workdir.mkdir(parents=True, exist_ok=True)
-    probe = task.get("plugin_activation_probe") is True
     try:
         selected = _runtime()
     except (OSError, ValueError, ImportError):
         return _activation_failed(workdir, "runtime_unavailable")
     answer = workdir / "answer.txt"
-    paths = None if probe else submission_paths(task)
+    paths = submission_paths(task)
     # Read the starting contents to distinguish a new answer from a supplied file.
-    before = _answer_stamp(answer) if paths is None and not probe else None
-    prompt = None if probe else task_prompt(task)
+    before = _answer_stamp(answer) if paths is None else None
+    prompt = task_prompt(task)
     # Only task settings select the model, provider, and credentials.
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("HG_METHOD_", "HG_CUSTOMIZATION_", "HG_ENV_", "HG_JUDGE_", "OPENAI_", "CODEX_"))
@@ -255,11 +254,7 @@ def run(task: dict, workdir: Path) -> int:
         try:
             resources = _resources()
             resource_identity = resources.stage(candidate, native_home)
-            installed = resources.installed_plugin_receipts(candidate)
-            effective = resources.configuration(
-                native_home, config,
-                plugin_servers=resources.installed_mcp_servers(candidate, native_home, receipts=installed),
-                plugin_receipts=installed)
+            effective = resources.configuration(native_home, config)
         except (OSError, ValueError, TypeError, KeyError, ImportError):
             return _activation_failed(workdir, "resource_preparation_failed")
         try:
@@ -281,10 +276,6 @@ def run(task: dict, workdir: Path) -> int:
             if plugin_receipts:
                 record({'codex_plugin_preparation': plugin_receipts})
             record({'codex_plugin_activation': {'status': 'ready'}})
-            if probe:
-                answer.write_text("OK\n", encoding="utf-8")
-                record({"submitted": True, "answer": "OK", "answer_source": "artifact"})
-                return 0
             trace_events = CodexTrace(record)
             # Keep the CLI response separate from a task-written answer file.
             last_message = Path(home, "last-message.txt")

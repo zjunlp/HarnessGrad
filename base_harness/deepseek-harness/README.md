@@ -9,11 +9,12 @@ harnessgrad run --harness-path "$HARNESS_DIR" ...
 ```
 
 Omit `--version` to select the latest verified release, currently the
-`0.2.2-rc.5` prerelease. The installer prints its selection on stderr. Explicit
+`0.3.0-rc.5` prerelease. The installer prints its selection on stderr. Explicit
 versions outside the verified list emit a warning and go through the same
 installation and sandbox probes.
 
-The installer uses Node.js `24.22.2` and npm `11.19.1` in the experiment store.
+New installations use Node.js `26.15.0` and npm `11.21.3` in the experiment store.
+Existing installations keep their recorded toolchain.
 Use `--install-root` to choose a store. It locks and installs `@deepseek-ai/dsh`
 with npm lifecycle scripts disabled, checks the CLI version, and boots the
 headless profile in a sandbox with network disabled. The prepared copy binds
@@ -115,6 +116,10 @@ locations, not automatic compatibility emulation. Register a JS/MJS plugin from
 `cordis.patch.yml` with `name: ./plugins/example.mjs`; it can register a tool,
 system-prompt section, command or native service. A style Markdown file or a
 subagent description must be consumed by that registration to have an effect.
+
+The default npm installation includes the MCP client. The Claude Code hooks
+and LSP controls below require a separate source checkout prepared with their
+plugins. The npm installation does not include those plugins.
 
 For hooks, insert the installed `@deepseek-ai/dsh-hooks-claude-code` or
 `@deepseek-ai/dsh-hooks-codex` plugin and configure its native fields. For example,

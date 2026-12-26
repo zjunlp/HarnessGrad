@@ -13,9 +13,12 @@ harnessgrad harness install codex
 
 Use the printed Harness directory with `harnessgrad run --harness-path`.
 Without `--version`, the installer selects the latest verified CLI release
-from `harnessgrad harness list` (currently `0.175.0`) and reports it on stderr.
+from `harnessgrad harness list --available` (currently `0.180.0`) and reports it on stderr.
 Use `--version` to pin the CLI release or `--install-root` to choose another
 store. [harness.json](harness.json) declares the adapter version.
+
+For a standalone answering runtime, `harnessgrad harness install codex --runtime-only`
+prints the runtime directory. Customization can discover either installation.
 
 Run the same install command with an explicit CLI version to refresh an existing
 Harness when the adapter template advances. The installer reuses the prepared CLI
@@ -113,8 +116,7 @@ TOML parsing, and shell hooks can use `$CODEX_HOME`. Platform model and sandbox
 settings are reserved. Staging a prompt or output style makes it available to the
 task. Its use depends on the selected CLI's configuration and instructions.
 
-See the [plugin guide](../../docs/harness-plugins.md#codex-marketplace-installation)
-for plugins installed through HarnessGrad. For manual configuration, place
+To configure a native Codex plugin, place
 `.agents/plugins/marketplace.json` under a staged directory such as `plugins/`.
 Declare its `[marketplaces.<name>]` with `source_type = "local"` and a `source`
 pointing to that staged directory, such as `${HARNESS_ROOT}/plugins`. Enable the

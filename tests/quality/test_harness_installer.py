@@ -10,12 +10,13 @@ from types import SimpleNamespace
 import pytest
 
 from harnessgrad.cli import main
+from harnessgrad.execution import node_toolchain
 from harnessgrad.execution.harness_validation import check, source_identity
 from tools import install_harness
 
 
 def test_invalid_version_never_creates_installation(tmp_path, capsys):
-    assert main(["harness", "list"]) == 0
+    assert main(["harness", "list", "--available"]) == 0
     supported = capsys.readouterr().out
     assert "openclaw 2026.3.13" not in supported
     assert "openclaw 2026.11.2" in supported
@@ -23,6 +24,10 @@ def test_invalid_version_never_creates_installation(tmp_path, capsys):
     assert "openclaw 2026.12.1" in supported
     assert "openclaw 2026.12.4" in supported
     assert "openclaw 2026.12.6" in supported
+    assert "openclaw 2026.12.8" in supported
+    assert "openclaw 2026.12.10" in supported
+    assert "openclaw 2026.12.12" in supported
+    assert "openclaw 2026.12.13" in supported
     assert "codex 0.166.0" in supported
     assert "codex 0.167.0" in supported
     assert "codex 0.167.1" in supported
@@ -32,6 +37,14 @@ def test_invalid_version_never_creates_installation(tmp_path, capsys):
     assert "codex 0.173.0" in supported
     assert "codex 0.174.0" in supported
     assert "codex 0.175.0" in supported
+    assert "codex 0.177.0" in supported
+    assert "codex 0.177.3" in supported
+    assert "codex 0.178.0 (Node.js 26.15.0, npm 11.21.3, Linux x86-64)" in supported
+    assert "codex 0.179.0 (Node.js 26.15.0, npm 11.21.3, Linux x86-64)" in supported
+    assert "codex 0.180.0 (Node.js 26.15.0, npm 11.21.3, Linux x86-64)" in supported
+    assert "pi 1.10.0 (editable Node.js 26.15.0, npm 11.21.3 on Linux x86-64;" in supported
+    assert "pi 1.11.0 (editable Node.js 26.15.0, npm 11.21.3 on Linux x86-64;" in supported
+    assert "pi 1.12.0 (editable Node.js 26.15.0, npm 11.21.3 on Linux x86-64;" in supported
     assert "opencode 1." not in supported
     for version in ("2.2.6", "2.2.7", "2.3.0", "2.4.0", "2.4.1"):
         assert f"opencode {version} (fixed GitHub Release, Linux x86-64)" in supported
@@ -40,14 +53,20 @@ def test_invalid_version_never_creates_installation(tmp_path, capsys):
     assert "opencode 2.4.4 (editable Bun 1.4.4; fixed GitHub Release" in supported
     assert "opencode 2.4.5 (editable Bun 1.4.4; fixed GitHub Release" in supported
     assert "opencode 2.5.0 (editable Bun 1.4.4; fixed GitHub Release" in supported
-    for name, versions in (("pi", ("1.6.0", "1.7.0", "1.8.0")),
-                           ("oh-my-pi", ("19.2.0", "19.4.1", "19.4.8", "19.4.9")),
-                           ("hermes-agent", ("0.23.4", "0.23.6", "1.0.0"))):
+    assert "opencode 2.5.1 (editable Bun 1.4.4; fixed GitHub Release" in supported
+    assert "opencode 2.6.6 (editable Bun 1.4.4; fixed GitHub Release" in supported
+    assert "opencode 2.6.7 (editable Bun 1.4.4; fixed GitHub Release" in supported
+    for name, versions in (("pi", ("1.6.0", "1.7.0", "1.8.0", "1.9.1", "1.10.0", "1.11.0", "1.12.0")),
+                           ("oh-my-pi", ("19.2.0", "19.4.1", "19.4.8", "19.4.9", "19.4.11", "19.5.1", "19.7.0")),
+                           ("hermes-agent", ("0.23.4", "0.23.6", "1.0.0", "1.0.1", "1.0.2", "1.0.4", "1.0.6"))):
         for version in versions:
             assert f"{name} {version} (" in supported
     assert "deepseek-harness 0.2.2-rc.1" in supported
     assert "deepseek-harness 0.2.2-rc.3" in supported
     assert "deepseek-harness 0.2.2-rc.5" in supported
+    assert "deepseek-harness 0.3.0-rc.3" in supported
+    assert "deepseek-harness 0.3.0-rc.4" in supported
+    assert "deepseek-harness 0.3.0-rc.5" in supported
     root = tmp_path / "store"
     assert main(["harness", "install", "openclaw", "--version", "latest",
                  "--install-root", str(root)]) == 1
@@ -56,10 +75,10 @@ def test_invalid_version_never_creates_installation(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("name, latest, earlier, label", [
-    ("openclaw", "2026.12.6", "2026.12.4", "OpenClaw"),
-    ("codex", "0.175.0", "0.174.0", "Codex"),
-    ("opencode", "2.5.0", "2.4.5", "OpenCode"),
-    ("oh-my-pi", "19.4.9", "19.4.8", "Oh My Pi"),
+    ("openclaw", "2026.12.13", "2026.12.12", "OpenClaw"),
+    ("codex", "0.180.0", "0.179.0", "Codex"),
+    ("opencode", "2.6.7", "2.6.6", "OpenCode"),
+    ("oh-my-pi", "19.7.0", "19.5.1", "Oh My Pi"),
 ])
 @pytest.mark.parametrize("explicit", [False, True])
 def test_install_selects_latest_verified_version_only_when_omitted(tmp_path, capsys, monkeypatch,
@@ -86,7 +105,7 @@ def test_install_selects_latest_verified_version_only_when_omitted(tmp_path, cap
 
 
 def test_deepseek_default_accepts_verified_prereleases(tmp_path, capsys, monkeypatch):
-    version = "0.2.2-rc.5"
+    version = "0.3.0-rc.5"
     release = install_harness._recipe("deepseek-harness", version)
     assert release.package == "@deepseek-ai/dsh"
     assert release.integrity == install_harness.DSH_RELEASES[version]
@@ -103,29 +122,40 @@ def test_deepseek_default_accepts_verified_prereleases(tmp_path, capsys, monkeyp
                   key=install_harness._version_key) == ["0.2.1", "0.2.2-rc.2", "0.2.2-rc.10", "0.2.2"]
 
 
-def test_hermes_fixed_is_opt_in(tmp_path, monkeypatch, capsys):
+def test_hermes_defaults_to_fixed_and_accepts_editable(tmp_path, monkeypatch, capsys):
     def install(version, root, *, mode):
-        assert version == "1.0.0"
+        assert version == "1.0.6"
         return root / mode
 
     monkeypatch.setattr(install_harness.hermes, "install", install)
     monkeypatch.setattr(install_harness.installation_store, "publish", lambda *_: None)
     argv = ["harness", "install", "hermes-agent", "--install-root", str(tmp_path)]
     assert main(argv) == 0
+    assert capsys.readouterr().out.strip() == str(tmp_path / "fixed")
+    assert main([*argv, "--mode", "editable"]) == 0
     assert capsys.readouterr().out.strip() == str(tmp_path / "editable")
+
+
+def test_single_mode_accepts_only_fixed_and_loop_has_no_mode(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(install_harness.omp, "install", lambda version, root: root / "fixed")
+    monkeypatch.setattr(install_harness.installation_store, "publish", lambda *_: None)
+    argv = ["harness", "install", "oh-my-pi", "--install-root", str(tmp_path)]
     assert main([*argv, "--mode", "fixed"]) == 0
     assert capsys.readouterr().out.strip() == str(tmp_path / "fixed")
-    assert main(["harness", "install", "oh-my-pi", "--mode", "fixed", "--install-root", str(tmp_path)]) == 1
-    assert "--mode is only supported for pi, opencode and hermes-agent" in capsys.readouterr().err
+    assert main([*argv, "--mode", "editable"]) == 1
+    assert "mode" in capsys.readouterr().err
+    for mode in ("fixed", "editable"):
+        assert main(["harness", "install", "loop", "--mode", mode, "--install-root", str(tmp_path)]) == 1
+        assert "mode" in capsys.readouterr().err
 
 
-def test_opencode_defaults_to_editable_and_accepts_fixed(tmp_path, monkeypatch, capsys):
+def test_opencode_defaults_to_fixed_and_accepts_editable(tmp_path, monkeypatch, capsys):
     def editable(version, root):
-        assert version == "2.5.0"
+        assert version == "2.6.7"
         return root / "editable"
 
     def fixed(version, root, **kwargs):
-        assert version == "2.5.0"
+        assert version == "2.6.7"
         assert kwargs["repository"] == "anomalyco/opencode"
         return root / "fixed"
 
@@ -134,9 +164,9 @@ def test_opencode_defaults_to_editable_and_accepts_fixed(tmp_path, monkeypatch, 
     monkeypatch.setattr(install_harness.installation_store, "publish", lambda *_: None)
     argv = ["harness", "install", "opencode", "--install-root", str(tmp_path)]
     assert main(argv) == 0
-    assert capsys.readouterr().out.strip() == str(tmp_path / "editable")
-    assert main([*argv, "--mode", "fixed"]) == 0
     assert capsys.readouterr().out.strip() == str(tmp_path / "fixed")
+    assert main([*argv, "--mode", "editable"]) == 0
+    assert capsys.readouterr().out.strip() == str(tmp_path / "editable")
 
 
 @pytest.mark.parametrize("stale_template", [False, True])
@@ -183,7 +213,8 @@ def test_opencode_editable_seed_is_usable_by_harness_path(monkeypatch, capsys, s
     monkeypatch.setattr(installer.sandbox, "run", probe)
 
     with tempfile.TemporaryDirectory(prefix="hg-opencode-seed-", dir=Path.home()) as directory:
-        argv = ["harness", "install", "opencode", "--version", "2.4.3", "--install-root", directory]
+        argv = ["harness", "install", "opencode", "--mode", "editable", "--version", "2.4.3",
+                "--install-root", directory]
         assert main(argv) == 0
         seed = Path(capsys.readouterr().out.strip())
         assert not check(seed)
@@ -261,11 +292,13 @@ def test_opencode_fixed_installs_and_publishes_the_native_release(tmp_path, monk
     assert options["opencode"]["modes"] == {"editable": [], "fixed": [{"version": chosen, "verified": True}]}
 
 
-@pytest.mark.parametrize("name", ["pi", "hermes-agent"])
+@pytest.mark.parametrize("name", ["pi", "opencode", "hermes-agent"])
 @pytest.mark.parametrize("verified_modes, requested_mode, expected_mode", [
     (("fixed",), None, "fixed"),
     (("fixed",), "editable", "editable"),
-    ((), None, "editable"),
+    (("editable",), None, "fixed"),
+    (("editable",), "editable", "editable"),
+    ((), None, "fixed"),
 ])
 def test_install_resolves_a_mode_for_any_multimode_harness(
         tmp_path, monkeypatch, name, verified_modes, requested_mode, expected_mode):
@@ -288,14 +321,14 @@ def test_install_resolves_a_mode_for_any_multimode_harness(
     assert published == [(tmp_path, name, version, expected_mode, seed)]
 
 
-def test_pi_defaults_to_editable_and_accepts_fixed(tmp_path, monkeypatch, capsys):
+def test_pi_defaults_to_fixed_and_accepts_editable(tmp_path, monkeypatch, capsys):
     def editable(version, root, provision_node):
-        assert version == "1.8.0"
+        assert version == "1.12.0"
         assert provision_node is install_harness._toolchain
         return root / "editable"
 
     def fixed(version, root, **kwargs):
-        assert version == "1.8.0"
+        assert version == "1.12.0"
         return root / "fixed"
 
     monkeypatch.setattr(install_harness.pi, "_editable", editable)
@@ -303,9 +336,44 @@ def test_pi_defaults_to_editable_and_accepts_fixed(tmp_path, monkeypatch, capsys
     monkeypatch.setattr(install_harness.installation_store, "publish", lambda *_: None)
     argv = ["harness", "install", "pi", "--install-root", str(tmp_path)]
     assert main(argv) == 0
-    assert capsys.readouterr().out.strip() == str(tmp_path / "editable")
-    assert main([*argv, "--mode", "fixed"]) == 0
     assert capsys.readouterr().out.strip() == str(tmp_path / "fixed")
+    assert main([*argv, "--mode", "editable"]) == 0
+    assert capsys.readouterr().out.strip() == str(tmp_path / "editable")
+
+
+@pytest.mark.parametrize("name", ["pi", "opencode"])
+def test_default_version_excludes_newer_editable_only_releases(tmp_path, monkeypatch, name):
+    module = install_harness.pi if name == "pi" else install_harness.opencode
+    sources = module.pi_runtime if name == "pi" else module
+    monkeypatch.setattr(sources, "SOURCE_RELEASES", {"9.9.9": None})
+    newest_fixed = max(module.RELEASES, key=install_harness._version_key)
+    selected = []
+
+    def dispatch(harness, version, root, *, mode):
+        selected.append((version, mode))
+        return root
+
+    monkeypatch.setattr(install_harness, "_install_harness", dispatch)
+    monkeypatch.setattr(install_harness.installation_store, "publish", lambda *_: None)
+    argv = ["harness", "install", name, "--install-root", str(tmp_path)]
+    assert main(argv) == 0
+    assert main([*argv, "--mode", "editable"]) == 0
+    assert selected == [(newest_fixed, "fixed"), ("9.9.9", "editable")]
+
+
+@pytest.mark.parametrize("linked", ["bin/node", "lib/node_modules/npm/bin/npm-cli.js", ".harnessgrad-node.json"])
+def test_bound_toolchain_must_not_reference_external_files(tmp_path, linked, monkeypatch):
+    toolchain = node_toolchain.DEFAULT
+    folder = tmp_path / toolchain.dist
+    for path in [*map(Path, install_harness._npm_argv(folder)), folder / ".harnessgrad-node.json"]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    external = tmp_path / "external"
+    (folder / linked).rename(external)
+    (folder / linked).symlink_to(external)
+    monkeypatch.setattr(install_harness, "_check_toolchain", lambda *_: pytest.fail("ran a linked tool"))
+    with pytest.raises(ValueError, match="owned Node toolchain file"):
+        install_harness._installed_toolchain(tmp_path, toolchain)
 
 
 def test_npm_install_checks_registry_integrity_before_ci(tmp_path, monkeypatch):
@@ -389,12 +457,13 @@ def test_codex_npm_checks_linux_payload_before_installing(tmp_path, monkeypatch,
 
 
 @pytest.mark.parametrize("failure", [None, "probe", "receipt"])
-@pytest.mark.parametrize("refresh_for", ["marketplace", "version"])
-def test_codex_same_release_refreshes_adapter_without_reinstalling(monkeypatch, failure, refresh_for):
+def test_codex_same_release_refreshes_adapter_without_reinstalling(monkeypatch, failure):
     version = "0.172.0"
     installs, preparations = [], []
     fail_refresh = False
     atomic_json = install_harness.atomic_json
+    default_toolchain = node_toolchain.DEFAULT
+    legacy_toolchain = node_toolchain.recorded("24.22.2", "11.19.1")
 
     def install_package(instance, node_root, release):
         installs.append(instance)
@@ -402,6 +471,10 @@ def test_codex_same_release_refreshes_adapter_without_reinstalling(monkeypatch, 
         launcher = package / "node_modules/@openai/codex/bin/codex.js"
         launcher.parent.mkdir(parents=True)
         launcher.write_text("// locked Codex fixture\n")
+        native = package / "node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex"
+        native.parent.mkdir(parents=True)
+        native.write_bytes(b"\x7fELF Codex fixture")
+        native.chmod(0o755)
         lock = package / "package-lock.json"
         lock.write_text(json.dumps({"packages": {
             "node_modules/@openai/codex": {"version": version, "integrity": release.integrity},
@@ -431,7 +504,6 @@ def test_codex_same_release_refreshes_adapter_without_reinstalling(monkeypatch, 
 
     monkeypatch.setattr(install_harness.platform, "system", lambda: "Linux")
     monkeypatch.setattr(install_harness.platform, "machine", lambda: "x86_64")
-    monkeypatch.setattr(install_harness, "_toolchain", lambda root: root / "node")
     monkeypatch.setattr(install_harness, "_install_package", install_package)
     monkeypatch.setattr(install_harness, "atomic_json", publish_receipt)
     monkeypatch.setattr(install_harness.codex, "configure", configure)
@@ -446,24 +518,53 @@ def test_codex_same_release_refreshes_adapter_without_reinstalling(monkeypatch, 
         monkeypatch.setattr(install_harness, "ROOT", platform_root)
         old_manifest = {"name": "codex", "version": "0.5.0", "entrypoint": "agent.py",
                         "external_adapter": "codex", "env_kinds": ["files"]}
-        marketplace = {
-            "skill": {"format": "agent-skills", "directory": "skills", "installation": "codex-marketplace"},
-        }
-        if refresh_for == "version":
-            old_manifest["plugin_capabilities"] = marketplace
         manifest_path = template / "harness.json"
         manifest_path.write_text(json.dumps(old_manifest))
         (template / "agent.py").write_text("# legacy adapter\n")
 
-        old = install_harness.install_harness("codex", version, root)
+        node, npm = map(Path, install_harness._npm_argv(root / legacy_toolchain.dist))
+        node.parent.mkdir(parents=True)
+        npm.parent.mkdir(parents=True)
+        node.write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo v24.22.2; else echo 11.19.1; fi\n')
+        node.chmod(0o755)
+        npm.write_text("// npm fixture\n")
+        atomic_json(node.parents[1] / ".harnessgrad-node.json", {
+            "archive_sha256": legacy_toolchain.archive_sha256,
+            "node_sha256": install_harness.digest(node), "npm_sha256": install_harness.digest(npm),
+        })
+        monkeypatch.setattr(node_toolchain, "DEFAULT", legacy_toolchain)
+        # Materialize a real schema-1 store to exercise the in-place refresh
+        # path even after new installations switch to portable bindings.
+        release = root / "codex" / version
+        instance = release / "install-v1"
+        recipe = install_harness._recipe("codex", version)
+        lock = install_package(instance, node.parents[1], recipe)
+        old = instance / "harness"
+        install_harness.shutil.copytree(template, old)
+        configure(old, str(instance / install_harness.npm_release.launcher("codex", recipe)), node=str(node))
+        record = install_harness.npm_release.runtime_record("codex", recipe, instance, legacy_toolchain)
+        install_harness._publish_npm_runtime(release / "x86_64/runtime.json", record)
+        atomic_json(release / "installation.json", {
+            **record, "manifest_sha256": install_harness.digest(old / "harness.json"),
+        })
+        install_harness.installation_store.publish(root, "codex", version, "fixed", old)
+        monkeypatch.setattr(node_toolchain, "DEFAULT", default_toolchain)
+        monkeypatch.setattr(install_harness, "_toolchain", lambda _: pytest.fail("unexpected Node provisioning"))
         initial_manifest = (old / "harness.json").read_bytes()
         receipt = old.parent.parent / "installation.json"
         initial_receipt = receipt.read_bytes()
+        # Older stores can have only the experiment adapter receipt. Backfill
+        # the native receipt with the same binding, even after a Node upgrade.
+        runtime = receipt.parent / "x86_64/runtime.json"
+        initial_runtime = runtime.read_bytes()
+        runtime.unlink()
+        assert install_harness.install_harness("codex", version, root, runtime_only=True) == old.parent / "package"
+        assert runtime.read_bytes() == initial_runtime
+        assert receipt.read_bytes() == initial_receipt
         lock = old.parent / "package/package-lock.json"
         initial_lock = lock.read_bytes()
-        adapter_version = "0.10.0" if refresh_for == "version" else old_manifest["version"]
-        manifest_path.write_text(json.dumps({**old_manifest, "version": adapter_version,
-                                             "plugin_capabilities": marketplace}))
+        adapter_version = "0.10.0"
+        manifest_path.write_text(json.dumps({**old_manifest, "version": adapter_version}))
         (template / "agent.py").write_text("# refreshed adapter\n")
 
         store = install_harness.installation_store
@@ -482,6 +583,7 @@ def test_codex_same_release_refreshes_adapter_without_reinstalling(monkeypatch, 
         published = json.loads(updated_receipt)
         assert updated == old.parent / f"harness-{published['manifest_sha256']}"
         assert published["seed"] == updated.name
+        assert (published["node_version"], published["npm_version"]) == ("24.22.2", "11.19.1")
         assert (old / "harness.json").read_bytes() == initial_manifest
         assert (old / "agent.py").read_text() == "# legacy adapter\n"
         assert (updated / "agent.py").read_text() == "# refreshed adapter\n"
@@ -499,17 +601,20 @@ def test_codex_same_release_refreshes_adapter_without_reinstalling(monkeypatch, 
         assert len(installs) == 1
 
 
-def test_failed_preparation_does_not_publish_an_installation(monkeypatch):
+def test_failed_preparation_preserves_verified_runtime_without_publishing_adapter(monkeypatch):
     def install_package(instance, node_root, release):
         project = instance / "package"
-        project.mkdir()
+        launcher = instance / install_harness.npm_release.launcher("openclaw", release)
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text("// CLI stub")
         lockfile = project / "package-lock.json"
-        lockfile.write_text("{}")
+        lockfile.write_text(json.dumps({"packages": {"node_modules/openclaw": {
+            "version": release.version, "integrity": release.integrity}}}))
         return lockfile
 
     def fail(harness, launcher, *, runtime_paths, **kwargs):
-        project = harness.parent / "package"
-        assert runtime_paths == (project,)
+        project, = runtime_paths
+        assert project.is_relative_to(root) and not harness.is_relative_to(root)
         assert Path(launcher).is_relative_to(project)
         raise ValueError("version probe failed")
 
@@ -519,7 +624,11 @@ def test_failed_preparation_does_not_publish_an_installation(monkeypatch):
     monkeypatch.setattr(install_harness, "_install_package", install_package)
     monkeypatch.setattr(install_harness.openclaw, "configure", fail)
     with tempfile.TemporaryDirectory(prefix="hg-installer-test-", dir="/var/tmp") as directory:
-        root = Path(directory)
+        root = Path(directory) / "shared"
+        monkeypatch.setenv("HG_HARNESS_BINDINGS_ROOT", str(Path(directory) / "bindings"))
         with pytest.raises(ValueError, match="version probe failed"):
             install_harness.install_harness("openclaw", "2026.11.2", root)
-        assert list((root / "openclaw" / "2026.11.2").iterdir()) == []
+        release = root / "openclaw" / "2026.11.2" / "x86_64"
+        assert (release / "runtime.json").is_file()
+        assert not (release / "adapter.json").exists()
+        assert not install_harness.installation_store.versions(root, "openclaw", "fixed")

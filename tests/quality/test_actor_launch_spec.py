@@ -113,6 +113,8 @@ def test_runner_serialized_actor_payload_excludes_private_verification_inputs(tm
 
     def launch(argv, **options):
         workdir = Path(options.get('task_dir') or options['cwd'])
+        # Older installed adapters treated this flag as permission to skip answering.
+        assert 'plugin_activation_probe' not in json.loads((workdir / 'task.json').read_text())
         (workdir / 'answer.txt').write_text('ok')
         (workdir / 'trace.jsonl').write_text('{"usage":{"calls":0}}\n')
         return SimpleNamespace(returncode=0, stderr='', stdout='')
@@ -138,8 +140,9 @@ def test_runner_serialized_actor_payload_excludes_private_verification_inputs(tm
     if backend != 'process':
         verifier['inputs'] = [{'path': 'private-lib', 'from': str(private), 'immutable': True}]
     env = {'kind': 'exec', 'image': 'authored:fixed'} if backend == 'container' else {'kind': 'files'}
-    result = runner.run_one(repo, {'task_id': 'authored', 'goal': 'public goal'},
-        sandbox=backend != 'process', env=env, verifier=verifier)
+    task = {'task_id': 'authored', 'goal': 'public goal', 'plugin_activation_probe': True}
+    result = runner.run_one(repo, task, sandbox=backend != 'process', env=env, verifier=verifier)
+    assert task['plugin_activation_probe'] is True
     assert not result.get('invalid'), result.get('invalid')
     assert result['verdict']['passed'] and len(captured) == 1
     payload = json.dumps(captured, default=str)

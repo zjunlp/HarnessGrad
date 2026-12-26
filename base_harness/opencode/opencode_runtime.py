@@ -37,6 +37,12 @@ RELEASES = {
               "2447043d446e3de367d76f2b9b46983d317c53ec058e020178b13ec096c02181"),
     "2.5.0": ("2f98ccdfaeb230b02cefc2088cf550bd35bc4e25118d1e4def4da953acd3e128",
               "ad7ec72fd40aa52e8d0e08061b1084f2eb3416a4eeb505078ec402c6f47e6bb5"),
+    "2.5.1": ("44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def",
+              "68a16c6e3c1ee6d1872bfdc8d5f42aeedfed863cfff3fc4a69e895678d9e025b"),
+    "2.6.6": ("66c939505a2f03124afbe472501be419ab12c41458563ae09932c8bc6aa5072e",
+              "5328c4344c275168580a3c44657079ecfa4edd5d63602cf98acd3aec76463134"),
+    "2.6.7": ("528ca8f31e1260ac12e3a1898227637fec5254fd0286f0b56dbe740b8ba87217",
+              "e92f7128630d206bd32ae5a8e9adfed106b1c97082ffdc591e742ae6a396d34f"),
 }
 SOURCE_RELEASES = {
     "2.4.2": ("fc31a485317970bcf6be7b431a9830aaef875731",
@@ -49,6 +55,12 @@ SOURCE_RELEASES = {
               "053bcf461a4a9e9fdaa61a78e3b184689da1dbf91bded696b6dc29cd4843a20f"),
     "2.5.0": ("e6b216fd824d02493c7696e0dd012ddead3e6135",
               "db0a2058e44a694dad241f471f0bbd32944f690b5fd56fe02ea1718c8e8c9adf"),
+    "2.5.1": ("d98c6c183c72d0f9aa66108721b2a27c04936df2",
+              "b1caaf0d861e96c3e40bbb1063ed12c80d2042062d89899f53b9e2e2f5cd3aa7"),
+    "2.6.6": ("bd15a6c20e7fc1af357e209f5627f184e644c40c",
+              "fa288235fea6b2f9c3d0dd0247ce2fec169098383017a6c1ef7fb341f4060372"),
+    "2.6.7": ("e78283a2217c8c7501c5b45a4687ab1781f8e8c2",
+              "0f77d5d2b259c8149bc89bbb5ef4d18cc659f336c64bca553aa8f103f2ef1f1c"),
 }
 UNVERIFIED_RECEIPT = "unverified-installation.json"
 

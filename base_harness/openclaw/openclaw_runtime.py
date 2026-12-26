@@ -304,7 +304,7 @@ def _resolve(harness: Path, env: dict, *, forbidden: tuple[Path, ...]) -> dict:
             or len(set(packages)) != len(packages) or str(package) not in packages
             or record.get("argv") != [str(node), str(entry)]
             or entry != package / "openclaw.mjs"
-            or node.resolve() != node or package.resolve() != package
+            or node.resolve(strict=True) != node or package.resolve(strict=True) != package
             or not entry.resolve().is_relative_to(package)
             or not (package / "package.json").resolve().is_relative_to(package)):
         raise ValueError(f"invalid prepared OpenClaw command or file identity; {REMEDY}")
