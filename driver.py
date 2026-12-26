@@ -313,8 +313,15 @@ def _main(attempt: dict) -> int:
 def _treatment_runtime(args):
     """Project treatment inputs, excluding continuation and output controls."""
     from harnessgrad.orchestration.treatment_workflow import runtime_projection
-    return runtime_projection(args, environment=os.environ, dump_config=platform_config.dump,
-                              load_profile=load_profile)
+    projection = runtime_projection(args, environment=os.environ, dump_config=platform_config.dump,
+                                    load_profile=load_profile)
+    # Keep the hash of pre-scheduling treatments at the historical defaults.
+    runtime = projection["platform_configuration"]["runtime"]
+    if not runtime["batch_runtime_checks"]:
+        runtime.pop("batch_runtime_checks")
+    if runtime["trial_parallelism"] == 1:
+        runtime.pop("trial_parallelism")
+    return projection
 
 def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
     sources.enter_context(datasets.provider_session())
@@ -454,6 +461,8 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
     treatment_metadata = read_start_metadata(args, read_metadata=resume_planning.read_metadata)
     try:
         if args.resume:
+            platform_config.current().runtime.check_scheduling(
+                (treatment_metadata.get("config") or {}).get("runtime", {}))
             recorded = (treatment_metadata.get("config") or {}).get("run") or {}
             if recorded.get("editor_binding", "fixed") != args.editor_binding:
                 raise ValueError("editor binding changed on resume")

@@ -54,6 +54,17 @@ def read_env_file(path: Path) -> dict[str, str]:
 
 def _parse(raw: str | None, default: Any, kind: str) -> Any:
     """One raw environment value, as the point-of-use read would have produced it."""
+    if kind == "batch_checks":
+        if raw not in (None, "0", "1"):
+            raise ValueError("HG_BATCH_RUNTIME_CHECKS must be 0 or 1")
+        return default if raw is None else raw == "1"
+    if kind == "trial_width":
+        if raw is None:
+            return default
+        digits = raw.lstrip("0")
+        if not digits.isascii() or not digits.isdecimal() or len(digits) > 2 or int(digits) > 64:
+            raise ValueError("HG_TRIAL_PARALLELISM must be an integer from 1 to 64")
+        return int(digits)
     if kind == "int":
         # `int(os.environ.get("HG_X", "0"))`: an empty or non-numeric value raises,
         # exactly as it did at the point of use.

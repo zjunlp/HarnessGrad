@@ -182,7 +182,8 @@ def _method_env(work: Path, improver: dict | None = None) -> dict:
     """
     env = {k: v for k, v in os.environ.items() if not k.startswith((
         "HG_AGENT_", "HG_CUSTOMIZATION_", "HG_TASK_WORKER", "HG_TASK_JUPYTER",
-        "HG_TASK_DAEMON", "JUPYTER_", "JUPYTERHUB_"))}
+        "HG_TASK_DAEMON", "JUPYTER_", "JUPYTERHUB_"))
+        and k not in ("HG_BATCH_RUNTIME_CHECKS", "HG_TRIAL_PARALLELISM")}
     if (improver or {}).get("kind") == "self":
         # The rule never needs a provider credential. Only the isolated actor
         # sees the task runtime's model gateway.

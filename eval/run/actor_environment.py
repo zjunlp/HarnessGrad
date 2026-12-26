@@ -53,6 +53,7 @@ def harness_env(*, credential_names) -> dict:
                                 "HARNESSGRAD_SEED",
                                 "HG_TASK_WORKER", "HG_TASK_JUPYTER", "HG_TASK_DAEMON",
                                 "JUPYTER_", "JUPYTERHUB_"))
+           and k not in ("HG_BATCH_RUNTIME_CHECKS", "HG_TRIAL_PARALLELISM")
            and k not in credential_names()}
     return env
 

@@ -31,6 +31,7 @@ loader keeps that exact behaviour:
                   preserves `int(os.environ.get("HG_X", "0") or "0")` and
                   `int(os.environ.get("HG_X") or 900)`).
 * `"float"`    -- `float(raw)`, with the default when unset.
+* `"batch_checks"`, `"trial_width"` -- strict host scheduling controls.
 """
 from __future__ import annotations
 
@@ -270,7 +271,7 @@ class EgressConfig:
 
 @dataclass(frozen=True)
 class RuntimeConfig:
-    """Overlay, registry and build settings -- where a harness's dependencies come from."""
+    """Dependency setup and host-side measurement scheduling."""
 
     overlay_root: str | None = _var(
         "HG_OVERLAY_ROOT", None,
@@ -283,6 +284,25 @@ class RuntimeConfig:
         "HG_REGISTRY_MIRRORS", None,
         "Comma-separated package-registry mirrors used when building overlays.",
         kind="opt")
+    batch_runtime_checks: bool = _var(
+        "HG_BATCH_RUNTIME_CHECKS", False,
+        "Set to 1 to group simultaneous DSH installation checks in this driver (0 or 1).",
+        kind="batch_checks")
+    trial_parallelism: int = _var(
+        "HG_TRIAL_PARALLELISM", 1,
+        "Maximum parallel trials per eligible task, using spare job slots only (1 to 64).",
+        kind="trial_width")
+
+    def check_scheduling(self, recorded: dict) -> None:
+        """Older records lack these keys and used serial trials and individual checks."""
+        if not isinstance(recorded, dict):
+            raise ValueError("invalid recorded runtime scheduling configuration")
+        defaults = RuntimeConfig()
+        for field in ("batch_runtime_checks", "trial_parallelism"):
+            previous = recorded.get(field, getattr(defaults, field))
+            actual = getattr(self, field)
+            if type(previous) is not type(actual) or previous != actual:
+                raise ValueError(f"runtime.{field} changed on resume")
 
 
 @dataclass(frozen=True)
