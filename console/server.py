@@ -6,7 +6,7 @@ owners. Request-time ports carry configured roots, authorization, settings and
 process capabilities; query and explanation caches each have one app owner.
 
 Observation reads stored records without inventing missing scores or costs.
-Mutations use explicit launch, candidate, workbench, domain and submission APIs.
+Mutations use explicit launch, candidate, workbench, customization and submission APIs.
 The listener is restricted to 127.0.0.1. Existing receipt roots are selected by
 HG_CONSOLE_RUNS and are never discovered, created or migrated implicitly.
 
@@ -17,32 +17,23 @@ Arbitrary-name importlib loading is retained for installed and test consumers.
 from __future__ import annotations
 
 import argparse
-import ast
 from collections import OrderedDict
 import errno
 import hashlib
-import http.client
-import importlib.util
 import importlib.metadata
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import re
-import shlex
-import stat
-import shutil
 import threading
 import time
 import urllib.error
 import urllib.request
-import ipaddress
-import tempfile
 import sysconfig
-from email import policy as email_policy
-from email.parser import BytesParser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 ROOT = pathlib.Path(__file__).resolve().parent
@@ -62,12 +53,9 @@ from console.runs.record_reader import (
 )
 from console.submission import controller as submission_controller
 from console.web import routes as http_routes, submission as submission_http, transport as http_transport
-from harnessgrad.plugins import catalog as plugin_catalog
-from harnessgrad.plugins.library import parse_reference as parse_plugin_reference
 
 # Composition binds configured roots and authorization at request time.
 _run_queries = run_query.RunQueryService()
-_plugin_catalog_refresh = plugin_catalog.OfficialCatalogRefresh()
 boot_time = run_query.boot_time
 kind_counts = run_query.kind_counts
 method_of_run = run_query.method_of_run
@@ -99,10 +87,7 @@ SETTINGS_ALIASES = console_settings.SETTINGS_ALIASES
 
 
 def _settings_store():
-    from eval.service.web_gateway import validate_proxy_url
-
-    return console_settings.SettingsStore(SETTINGS, LLM_CONFIG, os.environ,
-                                          validate_proxy_url=validate_proxy_url)
+    return console_settings.SettingsStore(SETTINGS, LLM_CONFIG, os.environ)
 
 
 def _launch_catalogue():
@@ -164,8 +149,8 @@ def _invocation_port(*, preview=False, services=None):
 
 def _harness_install_root():
     from tools import install_harness
-    custom = os.environ.get("HG_CONSOLE_HARNESS_INSTALL_ROOT")
-    return (pathlib.Path(custom).expanduser().resolve() if custom else install_harness.default_root()), bool(custom)
+    custom = os.environ.get("HG_HARNESS_INSTALL_ROOT") or os.environ.get("HG_CONSOLE_HARNESS_INSTALL_ROOT")
+    return install_harness.default_root(), bool(custom)
 
 
 _installation_previews = OrderedDict()
@@ -181,7 +166,8 @@ def _installed_harness(form, *, environment=None, preview=False):
     if environment is None:
         environment = launch_env(form)
     root, custom = _harness_install_root()
-    mode, version = form.get("harness_mode") or "", form.get("harness_version") or ""
+    mode = form.get("harness_mode") or installation_store.MODES[name][0]
+    version = form.get("harness_version") or ""
     ambient = dict(os.environ)
     if preview:
         # The launch form only overrides backend, model connection and OpenCode wire.
@@ -289,91 +275,9 @@ def _evidence_export(manifest):
     return evidence_service.execute(RUNS, manifest, is_export=True)
 
 
-def _domain_installed_source(name, environment):
-    from tools.harness_setup import installation_store
-
-    for mode in installation_store.MODES.get(name, ()):
-        try:
-            installation = _installed_harness({"harness": name, "harness_mode": mode}, environment=environment)
-            argv = installation["argv"]
-            return pathlib.Path(argv[argv.index("--harness-path") + 1])
-        except (OSError, TypeError, ValueError, KeyError, IndexError):
-            continue
-    return None
-
-
-def _domain_installed_selection(name, version, environment, *, validate=True):
-    from tools import install_harness
-    from tools.harness_setup import installation_store
-
-    root, _ = _harness_install_root()
-    installation = installation_store.read(
-        root, name, "fixed", version, approved=version in install_harness.verified_versions(name, "fixed"))
-    if not validate:
-        return {"path": str(installation.path)}
-
-    from harnessgrad.core.source_tree import identity
-    from harnessgrad.customization.workflow.contracts import digest
-
-    runtime = installation.validate({**os.environ, **environment})
-    base_sha256 = identity(installation.path)
-    binding = [name, version, installation.adapter_version, installation.verified,
-               str(installation.path), runtime, base_sha256]
-    return {"path": str(installation.path), "version": version, "adapter_version": installation.adapter_version,
-            "verified": installation.verified, "sha256": digest(binding), "base_sha256": base_sha256}
-
-
-def _domain_installation_catalogue(names):
-    from tools import install_harness
-    from tools.harness_setup import installation_store
-
-    root, _ = _harness_install_root()
-    return installation_store.catalogue(root, names, install_harness.verified_versions,
-                                        install_harness._version_key, include_adapter_version=True)
-
-
-def _domain_workflow():
-    if str(ROOT.parent) not in sys.path:
-        sys.path.insert(0, str(ROOT.parent))
-    from console.domain.workflow import DomainWorkflow
-    return DomainWorkflow(DOMAIN_RUNS, PLATFORM_ROOT, os.environ,
-                          installed_source=_domain_installed_source,
-                          installed_selection=_domain_installed_selection,
-                          installation_catalogue=_domain_installation_catalogue,
-                          load_domain_models=load_settings,
-                          plugin_catalog_feed=lambda env: _plugin_catalog_refresh.list_plugins(
-                              plugin_catalog.library_path(env=env), online=not plugin_catalog.offline_mode(env)))
-
-
-def _plugin_library():
-    from console.domain.workflow import operator_environment
-
-    env = operator_environment(os.environ, platform=PLATFORM_ROOT)
-    location = env.get('HG_PLUGIN_LIBRARY')
-    path = PLATFORM_ROOT / pathlib.Path(location).expanduser() if location else None
-    root = plugin_catalog.library_path(path, env=env)
-    return root, env.get('HG_PLUGIN_CATALOG_OFFLINE') != '1'
-
-
-def _plugins(*, force=False, status_only=False):
-    root, online = _plugin_library()
-    if status_only:
-        return [], _plugin_catalog_refresh.is_refreshing(root)
-    return _plugin_catalog_refresh.list_plugins(root, online=online, force=force)
-
-
-def _plugin_detail(ref):
-    root, _ = _plugin_library()
-    return plugin_catalog.plugin_detail(root, ref)
-
-
 def _read_endpoints():
     return (
         (http_routes.model_service_get, None),
-        (http_routes.domain_get, _domain_workflow),
-        (http_routes.plugins_get, _plugins),
-        (http_routes.plugin_detail_get,
-         http_routes.PluginDetailGetEndpoints(parse_reference=parse_plugin_reference, get_detail=_plugin_detail)),
         (http_routes.workbench_capabilities_get,
          http_routes.WorkbenchCapabilitiesEndpoints(capabilities=workbench_capabilities)),
         (http_routes.query_collection_get,
@@ -411,7 +315,6 @@ def _read_endpoints():
 def _write_endpoints(services=None):
     return (
         (http_routes.model_service_post, model_services.model_ids),
-        (http_routes.domain_post, _domain_workflow),
         (http_routes.evidence_post,
          http_routes.EvidencePostEndpoints(evidence_export=_evidence_export)),
         (http_routes.launch_preview_post,
@@ -431,9 +334,9 @@ def _write_endpoints(services=None):
          http_routes.WorkbenchPostEndpoints(valid_workbench_candidate_name=valid_workbench_candidate_name,
                                             read_selection=read_selection, workbench_edit=workbench_edit)),
         (http_routes.settings_post,
-         http_routes.SettingsPostEndpoints(SETTINGS_SIDES=SETTINGS_SIDES, domain_model_sides=console_settings.DOMAIN_MODEL_SIDES,
-                                          load_settings=load_settings,
-                                           probe_endpoint=probe_endpoint, probe_domain_model=probe_domain_model,
+         http_routes.SettingsPostEndpoints(SETTINGS_SIDES=SETTINGS_SIDES,
+                                           load_settings=load_settings,
+                                           probe_endpoint=probe_endpoint,
                                            save_settings=save_settings,
                                            settings_for_ui=settings_for_ui)),
         (http_routes.launch_start_post,
@@ -443,6 +346,8 @@ def _write_endpoints(services=None):
 
 
 STATIC = ROOT / "static"
+_dist_env = os.environ.get("HG_CONSOLE_DIST_DIR", "").strip()
+DIST_DIR: pathlib.Path | None = pathlib.Path(_dist_env).expanduser().resolve() if _dist_env else None
 # Installed distributions keep mutable state outside the package tree. Editable
 # checkouts retain their historical paths unless explicitly configured otherwise.
 def _installed_distribution() -> bool:
@@ -472,9 +377,6 @@ STATE_ROOT = pathlib.Path(os.environ.get("HG_CONSOLE_STATE_ROOT") or
 # created or populated implicitly).
 DEFAULT_RUNS = pathlib.Path.home() / ".local" / "share" / "harnessgrad" / "runs"
 RUNS = pathlib.Path(os.environ.get("HG_CONSOLE_RUNS", str(DEFAULT_RUNS)))
-DOMAIN_RUNS = pathlib.Path(os.environ.get("HG_CONSOLE_DOMAIN_RUNS") or
-                           ((STATE_ROOT if EXTERNAL_STATE else _state_base / "harnessgrad" / "console")
-                            / "domain-runs")).expanduser()
 PLATFORM_ROOT = ROOT.parent
 PLATFORM = pathlib.Path(os.environ.get("HG_CONSOLE_PLATFORM", str(PLATFORM_ROOT)))
 SKIP_DIRS = {"__pycache__", ".git", ".state"}
@@ -560,11 +462,6 @@ def task_models() -> list[str]:
     return catalogue.task_models(PLATFORM, load_settings=load_settings)
 
 
-def meta_harnesses() -> list[dict]:
-    """The improver harnesses, each with the models it can drive. One choice per side."""
-    return improvers()
-
-
 def improvers() -> list[dict]:
     registry = os.environ.get("HG_IMPROVER_CONFIG")
     return catalogue.improvers(PLATFORM, registry_path=PLATFORM / pathlib.Path(registry).expanduser() if registry else None)
@@ -595,25 +492,7 @@ def save_settings(payload: dict) -> dict:
 
 
 def settings_for_ui() -> dict:
-    from console.domain.model_probe import model_status
-    from harnessgrad.customization.workflow.contracts import WEB_PROXY_ENV
-
-    settings = load_settings()
-    result = console_settings.redacted(settings)
-    try:
-        env = _domain_workflow().model_environment(saved_models=settings)
-    except (OSError, ValueError):
-        env = {}
-    if WEB_PROXY_ENV in env:
-        result[console_settings.CUSTOMIZATION_WEB_PROXY_SETTING] = {'url': env[WEB_PROXY_ENV]}
-    result['domain_models'] = model_status(env, settings)
-    return result
-
-
-def probe_domain_model(side: str, body: dict) -> tuple[int, dict]:
-    from console.domain.model_probe import probe_role
-
-    return probe_role(_domain_workflow(), load_settings(), side, body)
+    return console_settings.redacted(load_settings())
 
 
 def probe_endpoint(base_url: str, api_key: str) -> dict:
@@ -819,8 +698,10 @@ def baseline_result(run_id):
 def api_health() -> dict:
     live, rows = live_drivers(), all_rows()
     _base, _model, _key, missing = explain_config()
-    return health.describe(live, rows, runs=RUNS, explain_missing=missing,
-                           lookup=find_run, read_json=read_json)
+    result = health.describe(live, rows, runs=RUNS, explain_missing=missing,
+                             lookup=find_run, read_json=read_json)
+    result['customization'] = bool(os.environ.get('HG_CUSTOMIZATION_SOCKET'))
+    return result
 
 
 def api_run(run_id: str) -> dict | None:
@@ -992,10 +873,6 @@ def _candidate_reusable(name: str, run_id: str, round_no: int) -> bool:
 ASSISTANT_THREADS = pathlib.Path(os.environ.get(
     "HG_CONSOLE_ASSISTANT_THREADS", (STATE_ROOT / ".local" / "assistant-threads.json" if EXTERNAL_STATE else PLATFORM_ROOT / ".local" / "assistant-threads.json")))
 
-
-def force_new_thread() -> bool:
-    """Legacy default; request session choice is now an explicit argument."""
-    return False
 
 def _threads() -> dict:
     return workbench.ThreadStore(ASSISTANT_THREADS).read()
@@ -1223,7 +1100,7 @@ def submission_env(scenario_name, *, settings=None, base_env=None):
 # Thin HTTP composition.
 class Handler(http_transport.HttpTransport):
     def _static(self, path: str) -> None:
-        return http_transport.static(self, path, root=STATIC)
+        return http_transport.static(self, path, root=STATIC, dist_root=DIST_DIR)
 
     def _submission_error(self, exc) -> None:
         return submission_http.error(self, exc, ports=_submission_endpoints())
@@ -1247,6 +1124,9 @@ class Handler(http_transport.HttpTransport):
             return self._submission_get(parts, parse_qs(url.query, keep_blank_values=True))
         if not parts or parts[0] != 'api':
             return self._static(url.path)
+        if parts[:2] == ['api', 'customization']:
+            from console.customization.proxy import dispatch
+            return dispatch(self, url.path, url.query)
         if parts == ['api', 'evidence', 'catalog']:
             if url.query:
                 return self._error('bad-query', 400)
@@ -1276,6 +1156,9 @@ class Handler(http_transport.HttpTransport):
             return self._submission_post()
         if not http_transport.post_framing(self):
             return
+        if parts[:2] == ['api', 'customization']:
+            from console.customization.proxy import dispatch
+            return dispatch(self, url.path, url.query)
         server = getattr(self, 'server', None)
         return http_routes.dispatch_post(self, route, url, _write_endpoints(getattr(server, 'model_services', None)))
 
@@ -1316,6 +1199,13 @@ def main() -> int:
             f"runs root not found: {RUNS} (set HG_CONSOLE_RUNS or provide an existing "
             "receipt directory; the default is not created automatically)"
         )
+    customization_parent = os.environ.pop("HG_CUSTOMIZATION_PARENT_PID", None)
+    if customization_parent:
+        # Only the Linux customization launcher owns this child. Arm
+        # PR_SET_PDEATHSIG before binding, then close the parent-exit race.
+        import ctypes
+        if ctypes.CDLL(None).prctl(1, signal.SIGTERM, 0, 0, 0) or os.getppid() != int(customization_parent):
+            raise SystemExit("customization launcher unavailable")
     try:
         httpd = ConsoleServer((args.host, args.port), Handler)
     except OSError as exc:
@@ -1329,6 +1219,9 @@ def main() -> int:
             submission_service(httpd).start()
         page = '/launch.html' if BUDGET_DIR else '/'
         print(f"hg-console on http://{args.host}:{httpd.server_port}{page}  (runs={RUNS})", flush=True)
+        if customization_parent:
+            os.write(3, b"1")
+            os.close(3)
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass

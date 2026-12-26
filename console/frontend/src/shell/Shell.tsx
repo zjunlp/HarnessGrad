@@ -16,7 +16,6 @@ import { SettingsDialog } from './SettingsDialog'
 import { ShellIcon } from './ShellIcon'
 import { ShortcutsDialog } from './ShortcutsDialog'
 import { activeHref, navSections } from './routes'
-import { OpenDomainModelSettings, type ModelSettingsDestination, type SettingsView } from './settingsNavigation'
 import './shell-chrome.css'
 import './settings-dialog.css'
 import './command-dialog.css'
@@ -57,7 +56,8 @@ function RunningRail({ health, count }: { health?: RunsHealth | null; count: num
 }
 
 export default function Shell({ children, page }: { children: ReactNode; page: ConsolePage }) {
-  const active = activeHref(useConsoleLocation())
+  const url = useConsoleLocation()
+  const active = activeHref(url)
   const { language, t, resolvedTheme, setTheme, setLanguage, density, setDensity, font,
     collapsed, setCollapsed, width, setWidth, storageUnavailable } = usePreferences()
   // Launch acceptance can precede the driver's appearance in /api/health.
@@ -73,7 +73,6 @@ export default function Shell({ children, page }: { children: ReactNode; page: C
   const unavailable = Boolean(healthError)
   const activeRunCount = health?.running?.filter(run => run.run_id).length ?? 0
   const [modal, setModal] = useState<ShellModal | null>(null)
-  const [settingsView, setSettingsView] = useState<SettingsView>({ section: 'general', modelPurpose: 'customization' })
   const [focused, setFocused] = useState(false)
   const [railLabel, setRailLabel] = useState<{ label: string; x: number; y: number } | null>(null)
   const toggle = useRef<HTMLButtonElement>(null)
@@ -101,12 +100,13 @@ export default function Shell({ children, page }: { children: ReactNode; page: C
 
   useLayoutEffect(() => {
     const item = navSections.flatMap(section => section.items).find(item => item.href === active)
-    document.title = item ? 'HarnessGrad · ' + t(...item.label) : 'HarnessGrad Console'
+    const label = item && t(...item.label)
+    document.title = label ? 'HarnessGrad · ' + label : 'HarnessGrad Console'
   }, [active, t])
 
   useLayoutEffect(() => {
     if (main.current) main.current.scrollTop = 0
-  }, [active])
+  }, [active, page])
 
   useLayoutEffect(() => {
     const nav = navigation.current
@@ -142,15 +142,9 @@ export default function Shell({ children, page }: { children: ReactNode; page: C
     setModal(next)
   }
 
-  function openDomainModelSettings(origin: HTMLElement, destination: ModelSettingsDestination) {
-    setSettingsView({ section: 'models', modelPurpose: 'customization', modelTarget: destination.side })
-    openModal('settings', origin)
-  }
-
   function closeModal() {
     const origin = modalOrigin.current
     modalOrigin.current = null
-    if (modal === 'settings') setSettingsView(view => ({ ...view, modelTarget: undefined }))
     setModal(null)
     if (origin?.isConnected) origin.focus({ preventScroll: true })
   }
@@ -294,10 +288,10 @@ export default function Shell({ children, page }: { children: ReactNode; page: C
             onScroll={() => setRailLabel(null)}>
             <span ref={indicator} className="sh-nav-indicator" hidden aria-hidden="true" />
             {navSections.map(section => (
-              <div className="sh-nav-group" data-independent={!section.title || undefined} key={section.items[0].href}>
+              <div className="sh-nav-group" data-independent={!section.title || undefined} key={section.items[0].icon}>
                 {section.title && <div className="sh-section">{t(...section.title)}</div>}
                 {section.items.map(item => (
-                  <a className="nav-item" href={item.href} key={item.href} aria-label={t(...item.label)}
+                  <a className="nav-item" href={item.href} key={item.icon} aria-label={t(...item.label)}
                     aria-current={active === item.href ? 'page' : undefined}
                     onPointerEnter={event => showRailLabel(event.currentTarget, t(...item.label))}
                     onPointerLeave={() => setRailLabel(null)}
@@ -331,9 +325,7 @@ export default function Shell({ children, page }: { children: ReactNode; page: C
           min={sidebarWidth.min} max={sidebarWidth.max} size={width} onResize={setWidth}
           onReset={() => setWidth(sidebarWidth.default)} />
         <main ref={main} className="main" id="console-main">
-          <OpenDomainModelSettings.Provider value={openDomainModelSettings}>
-            <RefreshRunsHealth.Provider value={refreshHealth}>{children}</RefreshRunsHealth.Provider>
-          </OpenDomainModelSettings.Provider>
+          <RefreshRunsHealth.Provider value={refreshHealth}>{children}</RefreshRunsHealth.Provider>
         </main>
       </div>
       {collapsed && railLabel && !focused && <div className="sh-rail-label" aria-hidden="true"
@@ -342,8 +334,8 @@ export default function Shell({ children, page }: { children: ReactNode; page: C
         ref={focusExit} onClick={toggleFocus} aria-keyshortcuts="Escape">
         <ShellIcon name="focus" />{t('Exit focus mode', '退出聚焦模式')}<kbd>Esc</kbd>
       </button>}
-      <SettingsDialog open={modal === 'settings'} view={settingsView} onNavigate={setSettingsView} onClose={closeModal} />
-      <CommandDialog open={modal === 'commands'} onClose={closeModal} onAction={runAction} />
+      <SettingsDialog open={modal === 'settings'} onClose={closeModal} />
+      <CommandDialog sections={navSections} open={modal === 'commands'} onClose={closeModal} onAction={runAction} />
       <ShortcutsDialog open={modal === 'shortcuts'} onClose={closeModal} page={page} />
       <DiscardDialog />
       {storageUnavailable && modal !== 'settings' && <p role="status" className="sh-storage-warning" id="hg-storage-warning">

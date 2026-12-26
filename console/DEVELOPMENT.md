@@ -11,7 +11,7 @@ supported. No service imports the server to recover configuration or state.
 | [`runs/`](runs/) | Record and snapshot loading, run and round history, traces, comparisons, health, evidence export and explanations. |
 | [`experiments/`](experiments/) | Launch options, method and baseline catalogues, custom methods, preflight, detached launch and logs. |
 | [`harness/`](harness/) | Candidate storage, round recovery, trial runs, workbench edits and assistant protocols. |
-| [`domain/`](domain/) | Domain run creation, detached controls and aggregate status. The canonical workflow owns initialization, execution, scoring and acceptance. |
+| [`customization/`](customization/) | Proxies `/api/customization/` to the [customization service](../customization/) over a private Unix socket. The service owns execution, scoring and acceptance. |
 | [`submission/`](submission/) | Submission service lifecycle and environment, durable admission, queue, quotas, retention and driver handoff. |
 | [`common/`](common/) | Endpoint settings, resolved path containment and serialization. |
 | [`frontend/`](frontend/) | React and TypeScript Console. Pages own their UI, and the shared shell owns navigation and preferences. Tailwind CSS v4 provides utilities and shared styles. |
@@ -62,8 +62,8 @@ python -m pytest tests/quality/test_console_ux_browser.py
 
 The page matrix checks light, dark and ink themes in compact and spacious
 density at 1152×900 and 1800×900. It checks horizontal overflow on Runs, Edit
-Harness, Plugins, a customization run and Launch, and viewport bounds for the
-plugin drawer, Launch select popup, Settings and command palette.
+Harness, the plugin library, a customization run and Launch, and viewport bounds
+for the component drawer, Launch select popup, Settings and command palette.
 
 For pixel comparisons, capture reference PNGs for the selected theme, density
 and width combinations from the design you want to preserve. Run both commands
@@ -90,22 +90,32 @@ one instance of each; separately spec-loaded apps have independent caches.
 
 `SettingsStore` merges role-specific settings under a lock and replaces the
 private JSON file atomically. Its redacted projection serves the UI. The
-customization controller resolves saved profiles with operator environment
-settings and uses that environment for preflight and the worker. Model tests
-require an explicit request.
+[customization launcher](../docs/customization/README.md#run-locally) starts
+both the Node.js service and Console. Open `/domain.html` to customize a harness
+and `/plugins.html` to browse its components. The Python Console returns HTTP
+503 for customization requests when started without the service. The Node.js
+service manages model and network overrides in `HG_CUSTOMIZATION_DIR/settings.json`.
+Model tests require an explicit request.
 
 Launch preflight checks shared capacity without reserving a run namespace or
 creating a lease. For external harnesses, the launcher reads the installation
-store used by `harnessgrad harness install`. Set
-`HG_CONSOLE_HARNESS_INSTALL_ROOT` on the Console server if installations use a
-custom `--install-root`. The version selector defaults to the highest usable
+store used by `harnessgrad harness install`. Set `HG_HARNESS_INSTALL_ROOT` on the
+Console server to match a custom `--install-root`. The legacy variable
+`HG_CONSOLE_HARNESS_INSTALL_ROOT` still works when the new setting is empty.
+Use the same persistent `HG_HARNESS_BINDINGS_ROOT` as the installer for local
+experiment adapters. A fresh runtime-only install needs a normal install to
+prepare its first adapter. After moving a schema 2 installation with a sealed
+template, [rebuild the adapter offline](../docs/getting-started.md#rebuild-an-experiment-adapter-offline)
+under the server account before launching an experiment.
+
+The version selector defaults to the highest usable
 verified installation in the selected mode. Unverified versions require an
 explicit selection. A successful preview pins the installed source and runtime
 for the launch request.
 
-For OpenCode v2 fixed mode, Console prefers the registered install, then the
-architecture-specific release directory. It can also use an older npm
-installation with its original receipt and package lock.
+For legacy OpenCode fixed installations, Console also supports the original
+architecture-specific release directory and npm installations with their
+original receipt and package lock.
 
 Both OpenCode installation modes require the live solver backend. Console
 resolves `HG_AGENT_OPENCODE_WIRE` using the driver's configuration precedence

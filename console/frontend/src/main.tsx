@@ -3,14 +3,14 @@ import { createRoot } from 'react-dom/client';
 import { ToastProvider } from './components/primitives/Toast';
 import { consolePage, useConsoleLocation, type ConsolePage } from './core/navigation';
 import { PreferencesProvider, useI18n } from './core/preferences';
-import DomainPage from './pages/domain/DomainPage';
+import CustomizationPage from './pages/customization/CustomizationPage';
+import CustomizationLibraryPage from './pages/customization/CustomizationLibraryPage';
 import EvidencePage from './pages/evidence/EvidencePage';
 import LaunchWorkspace from './pages/experiments/LaunchWorkspace';
 import HarnessPage from './pages/harness/HarnessPage';
 import TracePage from './pages/observability/TracePage';
 import VersionPage from './pages/observability/VersionPage';
 import EvolvePage from './pages/personal/EvolvePage';
-import PluginLibraryPage from './pages/plugins/PluginLibraryPage';
 import RunsPage from './pages/runs/RunsPage';
 import Shell from './shell/Shell';
 import './styles.css';
@@ -18,12 +18,12 @@ import './styles.css';
 // Page shells can render on the first navigation frame. Heavy widgets and
 // data load within their page so the content region never loses its layout.
 const pages: Record<ConsolePage, ComponentType> = {
-  domain: DomainPage,
+  domain: CustomizationPage,
   evidence: EvidencePage,
   evolve: EvolvePage,
   harness: HarnessPage,
   launch: LaunchWorkspace,
-  plugins: PluginLibraryPage,
+  plugins: CustomizationLibraryPage,
   runs: RunsPage,
   submit: LaunchWorkspace,
   trace: TracePage,

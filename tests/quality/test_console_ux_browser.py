@@ -1,17 +1,14 @@
 """Offline desktop visual and interaction checks against the Console bundle."""
 
 import os
-import re
-import time
 from base64 import b64encode
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from console.uat.dropdowns import dropdown_popup
-from test_console_plugins_browser import OCEAN, OCEAN_DETAIL, PLUGINS
-from test_console_theme_browser import BASE, RUN, serve_console
+from console.uat.dropdowns import choose_option, dropdown_popup
+from test_console_theme_browser import BASE, CUSTOMIZATION_SETTINGS, CUSTOMIZATION_STATUS, RUN, serve_console
 
 playwright = pytest.importorskip('playwright.sync_api')
 PREVIEW = {
@@ -20,19 +17,26 @@ PREVIEW = {
     'scope': {'dataset': 'fixture', 'side': 'train', 'sampling': 'all', 'task_count': 12,
               'solver': {'backend': 'mock', 'model': 'mock'}, 'editor': {'method': 'none', 'active': False}},
 }
-DOMAIN_RUN_ID = 'a' * 32
-DOMAIN_RUN = {
-    'id': DOMAIN_RUN_ID, 'title': 'Ocean observation workflow', 'stage': 'frozen', 'active': False,
-    'data_counts': {'train': 12, 'validation': 7},
-    'progress': {'completed_comparisons': 3, 'adopted_candidates': 1},
-    'comparison': {'incumbent_score': .5, 'candidate_score': .75, 'gain': .25, 'p_value': .01},
-    'plugin_bundle': {'status': 'ready'},
-    'frozen_outcome': {
-        'base_harness': {'name': 'codex', 'version': '0.6.0'},
-        'stop_basis': 'no_supported_plan', 'target': .9, 'target_met': False,
-        'plugin_changes': {'added': ['ocean-notes@1.0.0'], 'removed': [], 'modified': []},
-    },
+COMPONENT = {
+    'id': 'demo/ocean-notes@1.0.0', 'version': '1.0.0', 'name': 'ocean-notes',
+    'source': 'customization/catalog/ocean-notes', 'description': 'Review sea-level readings.',
 }
+CUSTOMIZATION_SUMMARY = {
+    'id': 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'title': 'Review ocean observation data.',
+    'stage': 'unchanged', 'mode': 'offline', 'harness': 'pi', 'harnessVersion': '2.0',
+    'createdAt': 1_785_000_000_000, 'updatedAt': 1_785_000_035_000,
+}
+CUSTOMIZATION_RUN = {
+    **CUSTOMIZATION_SUMMARY, 'goal': CUSTOMIZATION_SUMMARY['title'], 'policy': 'independent',
+    'actor': 'fixture', 'planner': 'fixture', 'activities': [],
+    'steps': [
+        {'tool': 'fetch_source', 'summary': 'Could not load example.org', 'outcome': 'error',
+         'startedAt': 1_785_000_000_000, 'endedAt': 1_785_000_002_000},
+        {'tool': 'finish', 'summary': 'Keep existing behavior.', 'outcome': 'done',
+         'startedAt': 1_785_000_002_000, 'endedAt': 1_785_000_035_000},
+    ],
+}
+CUSTOMIZATION_PATH = '/domain.html?run=' + CUSTOMIZATION_RUN['id']
 DESKTOP_WIDTHS = [pytest.param(1152, id='narrow'), pytest.param(1800, id='wide')]
 SCREENSHOT_CASES = {('light', 'compact', 1152), ('dark', 'spacious', 1800), ('ink', 'compact', 1800)}
 REVIEW_WIDTHS = [1280, 2560]
@@ -62,18 +66,17 @@ def desktop(chromium):
         if url.netloc == 'console.test':
             if url.path == '/api/launch/preview' and route.request.method == 'POST':
                 return route.fulfill(json=PREVIEW)
-            if url.path == '/api/plugins':
+            if url.path == '/api/customization/runs':
                 assert route.request.method == 'GET'
-                return route.fulfill(json={'plugins': PLUGINS, 'refreshing': False})
-            if url.path == '/api/plugins/detail' and parse_qs(url.query).get('ref') == [OCEAN['ref']]:
+                return route.fulfill(json=[CUSTOMIZATION_SUMMARY])
+            if url.path == '/api/customization/runs/' + CUSTOMIZATION_RUN['id']:
                 assert route.request.method == 'GET'
-                return route.fulfill(json={'plugin': OCEAN_DETAIL})
-            if url.path == '/api/domain':
-                assert route.request.method == 'GET'
-                return route.fulfill(json={'runs': [DOMAIN_RUN]})
-            if url.path == f'/api/domain/{DOMAIN_RUN_ID}':
-                assert route.request.method == 'GET'
-                return route.fulfill(json=DOMAIN_RUN)
+                return route.fulfill(json=CUSTOMIZATION_RUN)
+            if url.path == '/api/customization/catalog':
+                if url.query:
+                    assert parse_qs(url.query) == {'id': [COMPONENT['id']]}
+                    return route.fulfill(json={'markdown': 'Check measurement units.'})
+                return route.fulfill(json=[COMPONENT])
         return serve_console(route)
 
     context.route('**/*', serve)
@@ -104,176 +107,133 @@ def set_appearance(page, theme, density):
     )
 
 
-@pytest.mark.parametrize('has_gap', [False, True], ids=['overlapping-head', 'disjoint-head'])
-def test_domain_activity_groups_steps_appends_history_and_keeps_the_live_head_available(desktop, has_gap):
+def test_customize_harness_submits_once_and_reopens_the_same_run_from_history(desktop):
     page = desktop
-    path = f'/api/domain/{DOMAIN_RUN_ID}'
-    build_job = 'b' * 32
-    first = {'id': 120, 'event': 'tool', 'status': 'started', 'at': time.time() - 48, 'job': build_job,
-             'fields': {'role': 'build', 'tool': 'open_url', 'call_index': 2, 'call_count': 4}}
-    dns = {'id': 110, 'event': 'web_dns', 'status': 'completed', 'at': time.time() - 50, 'job': build_job,
-           'fields': {'role': 'build', 'host': 'example.org', 'elapsed_s': 0.2,
-                      'scenario_ids': ['case-ocean-01', 'case-ocean-02']}}
-    started = {'id': 100, 'event': 'job', 'status': 'started', 'at': time.time() - 60, 'job': build_job,
-               'fields': {'role': 'build', 'operation': 'build'}}
-    connected = {'id': 130, 'event': 'web_connect', 'status': 'completed', 'at': time.time() - 2, 'job': build_job,
-                 'fields': {'role': 'build', 'host': 'example.org'}}
-    prior_fetch = {'id': 3, 'event': 'web_fetch', 'status': 'started', 'at': time.time() - 62, 'job': build_job,
-                   'fields': {'host': 'earlier.example.org'}}
-    older = {'id': 1, 'event': 'model_request', 'status': 'completed', 'at': time.time() - 120,
-             'fields': {'role': 'verify', 'model': 'fixture-model', 'elapsed_s': 20}}
-    failed = {'id': 2, 'event': 'job', 'status': 'failed', 'at': time.time() - 100, 'job': 'c' * 32,
-              'fields': {'role': 'verify', 'code': 'worker_start_failed', 'exit_code': 23}}
-    active = {'id': DOMAIN_RUN_ID, 'stage': 'build', 'active': True, 'detail_revision': 'stable-revision',
-              'activity': {'latest': first, 'available': True}}
-    page_cursors = []
-    initial = {'events': [first, dns, started], 'before': 100, 'available': True}
+    expect = playwright.expect
+    submissions = []
+
+    def accept_run(route):
+        if route.request.method == 'POST':
+            submissions.append(route.request.post_data_json)
+            return route.fulfill(json=CUSTOMIZATION_RUN)
+        return route.fallback()
+
+    page.route('**/api/customization/runs', accept_run)
+    page.goto(BASE + '/domain.html')
+    expect(page.get_by_role('heading', level=1)).to_have_text('Customize Harness')
+    expect(page.locator('#customization-start')).to_be_disabled()
+    goal = page.get_by_role('textbox', name='Customization goal')
+    goal.fill(CUSTOMIZATION_RUN['goal'])
+    choose_option(page.locator('#customization-harness'), 'pi')
+    expect(page.locator('#customization-version')).to_have_attribute('value', '2.0')
+    page.locator('#sidebar a[href="/plugins.html"]').click()
+    page.get_by_role('alertdialog').get_by_role('button', name='Stay here').click()
+    expect(goal).to_have_value(CUSTOMIZATION_RUN['goal'])
+
+    goal.press('Control+Enter')
+    expect(page).to_have_url(BASE + CUSTOMIZATION_PATH)
+    expect(page.locator('#customization-stage')).to_have_attribute('data-stage', 'unchanged')
+    expect(page.locator('#sidebar a[aria-current="page"]')).to_have_attribute('href', '/domain.html')
+    page.get_by_role('link', name='New customization').click()
+    expect(page).to_have_url(BASE + '/domain.html')
+    expect(goal).to_have_value('')
+    page.get_by_role('button', name='Run history').click()
+    history = page.locator('#customization-history').get_by_role('link', name=CUSTOMIZATION_RUN['title'])
+    expect(history).to_have_attribute('href', CUSTOMIZATION_PATH)
+    with page.expect_request(BASE + '/api/customization/runs/' + CUSTOMIZATION_RUN['id']):
+        history.click()
+    expect(page).to_have_url(BASE + CUSTOMIZATION_PATH)
+    expect(page.get_by_role('heading', name=CUSTOMIZATION_RUN['title'], exact=True)).to_be_visible()
+    assert len(submissions) == 1
+    request = submissions[0]
+    assert request.pop('operationId')
+    assert request == {key: CUSTOMIZATION_RUN[key] for key in ('goal', 'harness', 'harnessVersion', 'policy')}
+
+
+def test_customization_preserves_opencode_version_when_testing_both_chat_targets(desktop):
+    page = desktop
+    expect = playwright.expect
+    status = {**CUSTOMIZATION_STATUS, 'harnesses': [
+        {'id': 'pi', 'versions': ['1.10.0']}, {'id': 'opencode', 'versions': ['2.5.1', '2.5.0']},
+    ]}
+    actor = {'model': 'mimo-v2.6-flash', 'baseUrl': 'https://fixture.test/v1', 'thinkingLevel': 'on'}
+    settings = {**CUSTOMIZATION_SETTINGS, 'actor': {**actor, 'hasKey': True, 'overridden': False}}
+    run = {**CUSTOMIZATION_RUN, 'harness': 'opencode', 'harnessVersion': '2.5.0'}
+    page.route('**/api/customization/status', lambda route: route.fulfill(json=status))
+    page.route('**/api/customization/settings', lambda route: route.fulfill(json=settings))
+    page.route('**/api/customization/settings/test',
+               lambda route: route.fulfill(json={'message': 'Chat Completions 已返回完整的流式回复。'}))
+    page.route('**/api/customization/runs',
+               lambda route: route.fulfill(json=run if route.request.method == 'POST' else [run]))
+    page.route('**/api/customization/runs/' + run['id'], lambda route: route.fulfill(json=run))
+    page.goto(BASE + '/domain.html')
+    harness = page.locator('#customization-harness')
+    version = page.locator('#customization-version')
+    expect(harness).to_have_attribute('value', 'pi')
+    expect(version).to_have_attribute('value', '1.10.0')
+    choose_option(harness, 'opencode')
+    expect(harness).to_contain_text('OpenCode')
+    expect(version).to_have_attribute('value', '2.5.1')
+    choose_option(version, '2.5.0')
+    page.locator('#customization-environment-trigger').click()
+    page.locator('#customization-settings-tab-actor').click()
+    target = page.locator('#customization-settings-harness')
+    for name in ('opencode', 'pi'):
+        if name == 'pi':
+            choose_option(target, name)
+        expect(target).to_have_attribute('value', name)
+        expect(target).to_contain_text('Chat Completions')
+        with page.expect_request(BASE + '/api/customization/settings/test') as probe:
+            page.locator('#customization-settings-test').click()
+        assert probe.value.post_data_json == {'target': name, 'revision': 'r1', 'actor': actor}
+        expect(page.locator('#customization-settings-message')).to_contain_text('Chat Completions')
+    page.get_by_role('button', name='Done', exact=True).click()
+    expect(harness).to_have_attribute('value', 'opencode')
+    expect(version).to_have_attribute('value', '2.5.0')
+    page.locator('#customization-goal').fill(run['goal'])
+    with page.expect_request(BASE + '/api/customization/runs') as submission:
+        page.locator('#customization-start').click()
+    for key in ('harness', 'harnessVersion'):
+        assert submission.value.post_data_json[key] == run[key]
+    expect(page).to_have_url(BASE + CUSTOMIZATION_PATH)
+    page.get_by_role('button', name='Project history').click()
+    expect(page.locator('#customization-history').get_by_role('link')).to_contain_text('OpenCode 2.5.0')
+
+
+def test_customization_service_retry_preserves_the_draft_and_restores_the_library(desktop):
+    page = desktop
+    expect = playwright.expect
+    unavailable = True
 
     def serve(route):
-        url = urlsplit(route.request.url)
-        if url.path in (path, path + '/summary'):
-            return route.fulfill(json=active)
-        if url.path == path + '/activity':
-            cursor = parse_qs(url.query).get('before', [None])[0]
-            page_cursors.append(cursor)
-            if cursor == '100':
-                return route.fulfill(json={'events': [prior_fetch, failed, older], 'before': None, 'available': True})
-            latest = active['activity']['latest']
-            if cursor == '130' or latest == first:
-                return route.fulfill(json=initial)
-            events = [latest, connected]
-            if has_gap:
-                return route.fulfill(json={'events': events, 'before': 130, 'available': True})
-            return route.fulfill(json={**initial, 'events': events + initial['events']})
-        return serve_console(route)
+        if unavailable:
+            return route.fulfill(status=503, json={'message': '请启动定制服务'})
+        return route.fallback()
 
-    page.route(f'**{path}**', serve)
-    page.goto(BASE + '/domain.html?run=' + DOMAIN_RUN_ID)
-    expect = playwright.expect
-    current = page.locator('#domain-current-activity')
-    history = page.locator('#domain-activity-history-content')
-    expect(current).to_contain_text('Opening webpage 2')
-    expect(page.locator('#domain-work-activity')).to_have_attribute('aria-pressed', 'true')
-    expect(history).to_be_visible()
-    timeline = history.get_by_role('list', name='Run activities')
-    webpage = timeline.get_by_text(re.compile(r'^Open(?:ing)? webpage 2$'))
-    dns_step = history.get_by_text('Resolve website address', exact=True)
-    build_group = timeline.locator(f'[data-job="{build_job}"]')
-    search = history.get_by_role('searchbox', name='Search activity')
-    role = page.locator('#domain-activity-role')
-    anomalies = history.get_by_role('button', name='Anomalies only')
-    anomaly_count = anomalies.locator('.domain-activity__filter-count')
-    expect(timeline.get_by_text('Question-writing Agent', exact=True)).to_be_visible()
-    expect(dns_step).to_be_hidden()
-    expect(build_group.locator('details')).to_have_count(1)
-    expect(build_group.locator('summary')).to_have_text('2 steps')
-    expect(history.locator('#domain-activity-scroll')).to_have_css('overscroll-behavior-y', 'auto')
-    expect(page.locator('#domain-control-rail').locator('#domain-activity-history-content')).to_have_count(0)
+    page.route('**/api/health', lambda route: route.fulfill(json={'running': [], 'customization': not unavailable}))
+    page.route('**/api/customization/**', serve)
+    page.goto(BASE + '/domain.html')
+    alert = page.locator('#console-main').get_by_role('alert')
+    expect(alert).to_contain_text('node customization/src/main.ts 4460')
+    goal = page.locator('#customization-goal')
+    goal.fill('Keep this draft.')
+    expect(page.locator('#customization-start')).to_be_disabled()
+    unavailable = False
+    alert.get_by_role('button', name='Retry').click()
+    expect(alert).to_be_hidden()
+    expect(goal).to_have_value('Keep this draft.')
+    expect(page.locator('#customization-start')).to_be_enabled()
 
-    role.click()
-    expect(dropdown_popup(role).get_by_role('option')).to_have_count(2)
-    page.keyboard.press('Escape')
-    expect(anomaly_count).to_have_text('0')
-    search.fill('CASE-OCEAN-02')
-    expect(dns_step).to_be_visible()
-    expect(webpage).to_have_count(0)
-    expect(timeline.locator('.timeline__chip[data-tone="ok"]')).to_have_count(0)
-    search.fill('no-such-event')
-    expect(history.get_by_text('No matching activity', exact=True)).to_be_visible()
-    history.get_by_role('button', name='Clear filters').click()
-    expect(search).to_have_value('')
-    expect(build_group).to_have_count(1)
-
-    page.get_by_role('button', name='All details').click()
-    expect(webpage).to_be_visible()
-    expect(history).to_contain_text('Resolve website address')
-    page.get_by_role('button', name='Load older activity').click()
-    expect(history).to_contain_text('fixture-model')
-    expect(webpage).to_be_visible()
-    assert '100' in page_cursors
-
-    expect(anomaly_count).to_have_text('1')
-    anomalies.click()
-    expect(anomalies).to_have_attribute('aria-pressed', 'true')
-    expect(history).to_contain_text('Exit code 23')
-    expect(webpage).to_have_count(0)
-    anomalies.click()
-    expect(anomalies).to_have_attribute('aria-pressed', 'false')
-    role.click()
-    expect(dropdown_popup(role).get_by_role('option')).to_have_count(3)
-    dropdown_popup(role).get_by_role('option', name='Question-review Agent').click()
-    expect(history).to_contain_text('fixture-model')
-    expect(webpage).to_have_count(0)
-    role.click()
-    dropdown_popup(role).get_by_role('option', name='All roles').click()
-    page.get_by_role('button', name='Key progress').click()
-    expect(build_group).to_have_count(1)
-    expect(build_group.locator('summary')).to_have_text('3 steps')
-    build_group.locator('summary').click()
-    expect(build_group.get_by_text('earlier.example.org', exact=True)).to_be_visible()
-    expect(dns_step).to_be_visible()
-    page.get_by_role('button', name='All details').click()
-
-    active['activity']['latest'] = {
-        'id': 140, 'event': 'web_download', 'status': 'progress', 'at': time.time(),
-        'job': build_job, 'fields': {'role': 'build', 'host': 'example.org', 'bytes_received': 1024, 'bytes_total': 4096},
-    }
-    expect(current).to_contain_text('Download content')
-    expect(current).to_contain_text('example.org')
-    expect(history).to_contain_text('fixture-model')
-    expect(history.get_by_text('Download content', exact=True)).to_have_count(0)
-    page.get_by_role('button', name='Jump to latest activity').click()
-    expect(history).to_contain_text('Download content')
-    if has_gap:
-        expect(history).not_to_contain_text('fixture-model')
-        page.get_by_role('button', name='Load older activity').click()
-        expect(webpage).to_be_visible()
-        assert '130' in page_cursors
-        page.get_by_role('button', name='Load older activity').click()
-    expect(history).to_contain_text('fixture-model')
-
-
-def test_domain_paused_run_can_add_reference_and_explicitly_change_model(desktop):
-    page = desktop
-    path = f'/api/domain/{DOMAIN_RUN_ID}'
-    token = 'c' * 64
-    detail = {'id': DOMAIN_RUN_ID, 'stage': 'build', 'active': False, 'can_add_reference': True,
-              'command': {'action': 'run', 'status': 'paused'}, 'references': [],
-              'workflow_model_change': {'current': 'old-fixture', 'next': 'new-fixture', 'token': token}}
-    actions = []
-
-    def serve(route):
-        url = urlsplit(route.request.url)
-        if url.path in (path, path + '/summary'):
-            return route.fulfill(json=detail)
-        if url.path == path + '/add-reference':
-            actions.append(route.request.post_data_json)
-            detail['references'] = [{'id': 'reference-text', 'status': 'loaded'}]
-            return route.fulfill(json=detail)
-        if url.path == path + '/resume':
-            actions.append(route.request.post_data_json)
-            detail.pop('workflow_model_change')
-            return route.fulfill(json=detail)
-        return serve_console(route)
-
-    page.route(f'**{path}**', serve)
-    page.goto(BASE + '/domain.html?run=' + DOMAIN_RUN_ID)
-    expect = playwright.expect
-    expect(page.locator('#domain-stage-status')).to_contain_text('Paused')
-    page.get_by_role('button', name='Add reference').click()
-    dialog = page.get_by_role('dialog', name='Add reference')
-    dialog.get_by_role('textbox').fill('Synthetic calibration details.')
-    dialog.get_by_role('button', name='Add', exact=True).click()
-    expect(dialog).to_be_hidden()
-    expect(page.locator('#domain-references')).to_contain_text('Loaded')
-    expect(page.locator('#domain-workflow-model-change')).to_contain_text('new-fixture')
-    page.locator('#domain-recovery-note').fill('Use the newly supplied fixture.')
-    page.get_by_role('button', name='Switch workflow model and resume').click()
-    expect(page.locator('#domain-workflow-model-change')).to_be_hidden()
-    assert actions == [
-        {'source': {'text': 'Synthetic calibration details.'}},
-        {'recovery_note': 'Use the newly supplied fixture.', 'workflow_model_change': token},
-    ]
+    unavailable = True
+    page.goto(BASE + '/plugins.html')
+    expect(page.locator('#customization-library-title')).to_have_text('Plugin library')
+    expect(alert).to_contain_text('node customization/src/main.ts 4460')
+    expect(page.locator('#customization-manage')).to_be_disabled()
+    unavailable = False
+    alert.get_by_role('button', name='Retry').click()
+    expect(alert).to_be_hidden()
+    expect(page.locator('#customization-manage')).to_be_enabled()
+    expect(page.locator('[data-component]')).to_contain_text(COMPONENT['name'])
 
 
 def assert_no_page_overflow(page):
@@ -355,10 +315,10 @@ def test_composer_and_launch_visual_controls(desktop, theme, density, control_px
     expect = playwright.expect
     expect(page.locator('html')).to_have_attribute('data-theme', theme)
     expect(page.locator('html')).to_have_attribute('data-density', density)
-    composer_start = page.locator('#domain-start')
+    composer_start = page.locator('#customization-start')
     expect(composer_start).to_be_in_viewport(ratio=1)
     expect(composer_start).to_be_disabled()
-    page.locator('#domain-goal').fill('Compare equivalent readings.')
+    page.locator('#customization-goal').fill('Compare equivalent readings.')
     expect(composer_start).to_be_enabled()
     assert contrast(composer_start) >= 4.5
     logo = page.locator('.sh-logo-mark')
@@ -400,19 +360,19 @@ def test_desktop_page_visual_matrix(desktop, visual_snapshot, width, theme, dens
     visual_snapshot(page, width, theme, density, 'harness')
 
     page.goto(BASE + '/plugins.html')
-    entries = page.locator('#plugin-results li[data-plugin-ref]')
-    expect(entries).to_have_count(len(PLUGINS))
+    entry = page.locator('[data-component]')
+    expect(entry).to_contain_text(COMPONENT['name'])
     assert_no_page_overflow(page)
     visual_snapshot(page, width, theme, density, 'plugins')
-    entries.first.get_by_role('button', name='View details for ocean-notes', exact=True).click()
-    drawer = page.get_by_role('dialog', name='ocean-notes', exact=True)
-    expect(drawer.get_by_text(OCEAN_DETAIL['description'], exact=True)).to_be_visible()
+    entry.click()
+    drawer = page.get_by_role('dialog', name=COMPONENT['name'], exact=True)
+    expect(drawer.locator('pre')).to_have_text('Check measurement units.')
     assert_floater_contained(drawer)
     visual_snapshot(page, width, theme, density, 'plugin-details')
 
-    page.goto(BASE + f'/domain.html?run={DOMAIN_RUN_ID}')
-    expect(page.get_by_role('heading', level=1)).to_have_count(1)
-    expect(page.get_by_role('heading', level=1).locator('#domain-overview')).to_have_text(DOMAIN_RUN['title'])
+    page.goto(BASE + CUSTOMIZATION_PATH)
+    expect(page.get_by_role('heading', level=1)).to_have_text('Customize Harness')
+    expect(page.get_by_role('heading', name=CUSTOMIZATION_RUN['title'], exact=True)).to_be_visible()
     assert_no_page_overflow(page)
     visual_snapshot(page, width, theme, density, 'customization-run')
 
@@ -448,10 +408,10 @@ def test_flow_pages_align_the_header_and_content_when_the_sidebar_collapses(desk
         ('/submit.html', '.page--centered > .page-head', '.page--centered > div:has(> form[aria-labelledby="submit-form-title"])'),
         ('/evidence.html', '.page--centered > .page-head', '.page--centered > .sticky-form-layout'),
         ('/evolve.html', '.personal-guide > .page-head', '.personal-guide > section'),
-        (f'/domain.html?run={DOMAIN_RUN_ID}', '#domain-detail > .page-head', '#domain-detail > .domain-run__layout'),
+        (CUSTOMIZATION_PATH, '.page--centered > .page-head', '.customization-run'),
     ]
 
-    def assert_edges(header, content):
+    def assert_edges(header, content, *, customization):
         expect(header).to_be_visible()
         expect(content).to_be_visible()
         bounds = header.bounding_box()
@@ -459,8 +419,10 @@ def test_flow_pages_align_the_header_and_content_when_the_sidebar_collapses(desk
         midpoint = page.locator('#console-main').evaluate(
             'element => element.getBoundingClientRect().left + element.clientLeft + element.clientWidth / 2',
         )
-        assert body['x'] == pytest.approx(bounds['x'], abs=1)
-        assert body['width'] == pytest.approx(bounds['width'], abs=1)
+        assert body['x'] + body['width'] / 2 == pytest.approx(midpoint, abs=1)
+        max_content = page.evaluate('80 * parseFloat(getComputedStyle(document.documentElement).fontSize)')
+        expected_width = min(bounds['width'], max_content) if customization else bounds['width']
+        assert body['width'] == pytest.approx(expected_width, abs=1)
         assert bounds['x'] + bounds['width'] / 2 == pytest.approx(midpoint, abs=1)
         maximum = page.evaluate('90 * parseFloat(getComputedStyle(document.documentElement).fontSize)')
         assert bounds['width'] <= maximum + 1
@@ -474,10 +436,10 @@ def test_flow_pages_align_the_header_and_content_when_the_sidebar_collapses(desk
         content = page.locator(content_selector).first
         sidebar = page.locator('#sidebar-toggle')
         expect(sidebar).to_have_attribute('aria-expanded', 'true')
-        assert_edges(header, content)
+        assert_edges(header, content, customization=route == CUSTOMIZATION_PATH)
         sidebar.click()
         expect(sidebar).to_have_attribute('aria-expanded', 'false')
-        assert_edges(header, content)
+        assert_edges(header, content, customization=route == CUSTOMIZATION_PATH)
         if route == '/launch.html':
             fields = page.locator('section[aria-labelledby="launch-solver"]')
             preflight = page.locator('section[aria-labelledby="launch-preflight"]')
@@ -496,22 +458,8 @@ def test_run_process_and_trace_share_the_timeline_in_desktop_themes(desktop, vis
     page.set_viewport_size({'width': width, 'height': 900 if width == 1280 else 1440})
     set_appearance(page, theme, 'default')
     expect = playwright.expect
-    domain_path = f'/api/domain/{DOMAIN_RUN_ID}'
     trace_run_path = f'/api/runs/{RUN["id"]}'
     trace_round_path = trace_run_path + '/rounds/1'
-    at = 1_785_000_000
-    verified = {
-        'id': 3, 'event': 'job', 'status': 'completed', 'at': at + 35, 'job': 'v' * 32,
-        'fields': {'role': 'verify', 'elapsed_s': 14},
-    }
-    source_timeout = {
-        'id': 2, 'event': 'web_tls', 'status': 'timeout', 'at': at + 20, 'job': 'b' * 32,
-        'fields': {'role': 'build', 'host': 'example.org', 'elapsed_s': 12},
-    }
-    batch = {
-        'id': 1, 'event': 'job', 'status': 'failed', 'at': at, 'job': 'b' * 32,
-        'fields': {'role': 'build', 'batch': 1, 'batch_count': 3, 'elapsed_s': 20},
-    }
     trace = [
         {'kind': 'command', 'step': 1, 'exit': 0, 'command': 'fixture --check', 'output': 'Fixture check passed', 'command_ms': 125},
         {'kind': 'command', 'step': 2, 'exit': 1, 'command': 'fixture --validate', 'output': 'Synthetic error detail'},
@@ -520,12 +468,6 @@ def test_run_process_and_trace_share_the_timeline_in_desktop_themes(desktop, vis
 
     def serve(route):
         path = urlsplit(route.request.url).path
-        if path in (domain_path, domain_path + '/summary'):
-            return route.fulfill(json={**DOMAIN_RUN, 'activity': {'available': True, 'latest': verified}})
-        if path == domain_path + '/activity':
-            return route.fulfill(json={'events': [verified, source_timeout, batch], 'before': None, 'available': True})
-        if path == domain_path + '/prompt':
-            return route.fulfill(json={'prompt': 'Review ocean observation data.\nCheck the units, then compare the readings.'})
         if path == trace_run_path:
             return route.fulfill(json={'row': RUN, 'rounds': [{'round': 1, 'traces': 1, 'score': 0}]})
         if path == trace_round_path + '/traces':
@@ -535,16 +477,22 @@ def test_run_process_and_trace_share_the_timeline_in_desktop_themes(desktop, vis
         return route.fallback()
 
     page.route('**/api/**', serve)
-    page.goto(BASE + f'/domain.html?run={DOMAIN_RUN_ID}')
+    page.goto(BASE + CUSTOMIZATION_PATH)
     expect(page.locator('html')).to_have_attribute('data-theme', theme)
-    page.locator('#domain-work-activity').click()
-    domain = page.locator('#domain-activity-history-content .domain-activity__timeline')
-    expect(domain).to_contain_text('Question-review Agent')
-    expect(domain).to_contain_text('example.org')
-    tones = ('ok', 'bad')
+    expect(page.locator('#hg-tab-overview')).to_have_attribute('aria-selected', 'true')
+    page.locator('#hg-tab-process').click()
+    actions = page.locator('.hg-process-list')
+    expect(page.locator('.hg-operation')).to_contain_text('Keep existing behavior.')
+    actions.locator('[data-status="error"]').click()
+    expect(page.locator('.hg-operation')).to_contain_text('example.org')
+    page.get_by_role('button', name='Issues only').click()
+    expect(actions.get_by_role('button')).to_have_count(1)
+    page.get_by_role('button', name='Issues only').click()
+    expect(actions).to_contain_text('Keep existing behavior.')
+    expect(actions).to_contain_text('example.org')
     marker_colors = {}
-    for tone in tones:
-        marker = domain.locator(f':scope > .timeline__item > .timeline__marker[data-tone="{tone}"]')
+    for tone, scope in [('ok', page.locator('#customization-stage')), ('bad', actions)]:
+        marker = scope.locator(f'.timeline__marker[data-tone="{tone}"]')
         expect(marker).to_have_count(1)
         expect(marker).to_be_visible()
         marker_colors[tone] = marker.evaluate('element => getComputedStyle(element).backgroundColor')
@@ -563,6 +511,74 @@ def test_run_process_and_trace_share_the_timeline_in_desktop_themes(desktop, vis
     expect(failure.get_by_text('Synthetic error detail')).to_be_visible()
     assert_no_page_overflow(page)
     visual_snapshot(page, width, theme, 'default', 'trace-timeline')
+
+
+def test_customization_process_pauses_following_history_and_applies_parallel_updates(desktop):
+    page = desktop
+    expect = playwright.expect
+    run = {**CUSTOMIZATION_RUN, 'stage': 'validating', 'steps': []}
+    start = run['updatedAt']
+    page.route(BASE + '/api/customization/runs/' + run['id'], lambda route: route.fulfill(json=run))
+    page.add_init_script('''window.EventSource = class {
+        constructor(url) { this.url = url; window.runEvents = this; }
+        close() { if (window.runEvents === this) window.runEvents = null; }
+    }''')
+    page.goto(BASE + CUSTOMIZATION_PATH)
+    page.wait_for_function('() => window.runEvents?.onmessage && window.runEvents.url.endsWith("/events?delta=1")')
+
+    def send(frame):
+        page.evaluate('''frame => window.runEvents.onmessage(
+            new MessageEvent("message", {data: JSON.stringify(frame)}))''', frame)
+
+    def append(sequence, offset, activities):
+        send({'kind': 'delta', 'id': run['id'], 'sequence': sequence, 'from': offset, 'activities': activities,
+              'changes': {'updatedAt': activities[-1]['at']}, 'unset': []})
+
+    def operation(offset, tool, state):
+        return {'at': start + offset, 'role': 'reviewer', 'text': tool,
+                'trace': {'operationId': tool, 'work': 'acceptance', 'tool': tool, 'state': state}}
+
+    initial = [{'at': start + i, 'role': 'service', 'text': f'Checkpoint {i}'} for i in range(50)]
+    initial.extend([operation(50, 'verify_python', 'started'), operation(51, 'inspect_execution', 'started')])
+    send({**run, 'activities': initial, 'updatedAt': initial[-1]['at']})
+    jobs = page.locator('.hg-live-job')
+    timeline = page.locator('.hg-process-list')
+    rows = timeline.get_by_role('button')
+    follow = page.get_by_role('button', name='Follow latest')
+    at_bottom = 'el => el.scrollHeight > el.clientHeight && Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1'
+    expect(jobs).to_have_count(2)
+    expect(timeline.locator('[data-status="live"]')).to_have_count(2)
+    expect(follow).to_have_attribute('aria-pressed', 'true')
+    assert timeline.evaluate(at_bottom)
+
+    position = timeline.evaluate('el => { el.scrollTop = el.scrollHeight / 3; return el.scrollTop; }')
+    expect(follow).to_have_attribute('aria-pressed', 'false')
+    updates = [operation(52, 'verify_python', 'completed'),
+               {'at': start + 53, 'role': 'service', 'text': 'New checkpoint while browsing'}]
+    append(1, len(initial), updates)
+    expect(rows.last).to_contain_text('New checkpoint while browsing')
+    expect(jobs).to_have_count(1)
+    expect(jobs).to_contain_text('Inspect an answer')
+    expect(timeline.locator('[data-tool="verify_python"]')).to_have_attribute('data-status', 'done')
+    expect(timeline.locator('[data-tool="inspect_execution"]')).to_have_attribute('data-status', 'live')
+    expect(follow).to_have_attribute('aria-pressed', 'false')
+    assert abs(timeline.evaluate('el => el.scrollTop') - position) <= 1
+
+    follow.click()
+    expect(follow).to_have_attribute('aria-pressed', 'true')
+    assert timeline.evaluate(at_bottom)
+    append(2, len(initial) + len(updates), [{'at': start + 54, 'role': 'service', 'text': 'Newest checkpoint'}])
+    expect(rows.last).to_contain_text('Newest checkpoint')
+    expect(rows.last).to_have_attribute('aria-pressed', 'true')
+    assert timeline.evaluate(at_bottom)
+
+    search = page.get_by_role('searchbox', name='Search activity')
+    search.fill('Checkpoint 17')
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text('Checkpoint 17')
+    search.fill('')
+    expect(rows.last).to_contain_text('Newest checkpoint')
+    expect(jobs).to_have_count(1)
 
 
 def test_command_panel_pointer_and_keyboard_share_one_active_result(desktop):
@@ -656,26 +672,26 @@ def test_neutral_segment_hover_differs_from_the_control_surface(desktop, theme):
     playwright.expect(active).to_have_css('background-color', active_color)
 
 
-def test_domain_arrow_geometry_and_single_primary_action(desktop):
+def test_customization_arrow_geometry_and_single_primary_action(desktop):
     page = desktop
     page.goto(BASE + '/domain.html')
     expect = playwright.expect
-    start = page.locator('#domain-start')
-    harness = page.locator('#domain-harness')
-    advanced = page.locator('#domain-advanced-button')
-    primary = page.locator('#domain-create-form button[type=submit]')
+    start = page.locator('#customization-start')
+    version = page.locator('#customization-version')
+    settings = page.locator('#customization-environment-trigger')
+    primary = page.locator('#customization-create button[type=submit]')
 
     def check_action_row():
         expect(primary).to_have_count(1)
         expect(start).to_be_visible()
-        expect(harness).to_be_visible()
-        start_box, harness_box = page.evaluate(
-            """() => ['#domain-start', '#domain-harness']
+        expect(version).to_be_visible()
+        start_box, version_box = page.evaluate(
+            """() => ['#customization-start', '#customization-version']
                 .map(selector => document.querySelector(selector).getBoundingClientRect().toJSON())"""
         )
-        assert 0 <= start_box['x'] - (harness_box['x'] + harness_box['width']) <= 16
+        assert 0 <= start_box['x'] - (version_box['x'] + version_box['width']) <= 16
         assert start_box['y'] + start_box['height'] / 2 == pytest.approx(
-            harness_box['y'] + harness_box['height'] / 2, abs=2,
+            version_box['y'] + version_box['height'] / 2, abs=2,
         )
 
     check_action_row()
@@ -694,15 +710,15 @@ def test_domain_arrow_geometry_and_single_primary_action(desktop):
     assert 9 <= ink['height'] <= 12
     assert ink['width'] >= ink['height'] * .5
 
-    page.locator('#domain-goal').fill('Review model behavior.')
+    page.locator('#customization-goal').fill('Review model behavior.')
     expect(start).to_be_enabled()
     original_box = start.bounding_box()
-    advanced.click()
-    expect(page.locator('#domain-advanced')).to_be_visible()
+    settings.click()
+    expect(page.locator('#customization-settings')).to_be_visible()
     check_action_row()
     assert start.bounding_box() == pytest.approx(original_box, abs=1)
     page.keyboard.press('Escape')
-    expect(advanced).to_be_focused()
+    expect(settings).to_be_focused()
     check_action_row()
 
 
@@ -721,7 +737,9 @@ def test_launch_keeps_preflight_visible_while_editing_a_long_form(desktop):
     expect(panel.locator('#go')).to_be_in_viewport(ratio=1)
 
 
-@pytest.mark.parametrize('route,selector', [('/plugins.html', '#plugin-search'), ('/#/runs', '#f-q')])
+@pytest.mark.parametrize('route,selector', [
+    ('/plugins.html', '#customization-library-search'), ('/#/runs', '#f-q'),
+])
 def test_search_shortcut_preserves_typing_and_is_inactive_in_modal(desktop, route, selector):
     page = desktop
     page.goto(BASE + route)
@@ -749,57 +767,20 @@ def test_search_shortcut_preserves_typing_and_is_inactive_in_modal(desktop, rout
     expect(field).not_to_be_focused()
 
 
-def test_plugin_search_view_and_detail_restore_from_history(desktop):
-    page = desktop
-    page.goto(BASE + '/plugins.html')
-    expect = playwright.expect
-    field = page.locator('#plugin-search')
-    entries = page.locator('#plugin-results li[data-plugin-ref]')
-    expect(entries).to_have_count(len(PLUGINS))
-    field.fill('sea-level')
-    expect(entries).to_have_count(1)
-    page.locator('#plugin-view').get_by_role('button', name='List', exact=True).click()
-    page.locator('#plugin-results').get_by_role('button', name='View details for ocean-notes', exact=True).click()
-    detail = page.get_by_role('dialog', name='ocean-notes', exact=True)
-    expect(detail.get_by_text(OCEAN_DETAIL['description'], exact=True)).to_be_visible()
-    assert parse_qs(urlsplit(page.url).query) == {'q': ['sea-level'], 'view': ['list'], 'ref': [OCEAN['ref']]}
-    shared_link = page.url
-
-    page.evaluate('history.back()')
-    expect(detail).to_be_hidden()
-    expect(field).to_have_value('sea-level')
-    expect(page.locator('#plugin-results')).to_have_attribute('data-view', 'list')
-    page.evaluate('history.forward()')
-    expect(detail).to_be_visible()
-    expect(page).to_have_url(shared_link)
-
-    page.reload()
-    expect(field).to_have_value('sea-level')
-    expect(page.locator('#plugin-results')).to_have_attribute('data-view', 'list')
-    expect(entries).to_have_count(1)
-    expect(detail.get_by_text(OCEAN_DETAIL['description'], exact=True)).to_be_visible()
-
-
-def test_wide_plugin_grid_keeps_drawer_heading_and_close_control_visible(desktop):
+def test_component_drawer_keeps_heading_and_close_control_visible(desktop):
     page = desktop
     page.set_viewport_size({'width': 1800, 'height': 900})
     page.emulate_media(reduced_motion='no-preference')
     usage = '\n'.join(f'Observation step {index}' for index in range(80))
-    page.route('**/api/plugins/detail?*', lambda route: route.fulfill(json={'plugin': {**OCEAN_DETAIL, 'usage': usage}}))
+    page.route('**/api/customization/catalog?id=*', lambda route: route.fulfill(json={'markdown': usage}))
     page.goto(BASE + '/plugins.html')
     expect = playwright.expect
-    entries = page.locator('#plugin-results li[data-plugin-ref]')
-    expect(entries).to_have_count(len(PLUGINS))
-    boxes = [entry.bounding_box() for entry in entries.all()]
-    assert all(box['y'] == pytest.approx(boxes[0]['y'], abs=1) for box in boxes[:4])
-    assert boxes[4]['y'] > boxes[0]['y']
-
-    opener = entries.first.get_by_role('button', name='View details for ocean-notes', exact=True)
+    opener = page.locator('[data-component]')
     opener.click()
-    drawer = page.get_by_role('dialog', name='ocean-notes', exact=True)
-    heading = drawer.get_by_role('heading', name='ocean-notes', exact=True)
-    close = drawer.get_by_role('button', name='Close plugin details')
-    expect(drawer.get_by_role('heading', name='Usage', exact=True)).to_be_visible()
+    drawer = page.get_by_role('dialog', name=COMPONENT['name'], exact=True)
+    heading = drawer.get_by_role('heading', name=COMPONENT['name'], exact=True)
+    close = drawer.get_by_role('button', name='Close', exact=True)
+    expect(drawer.locator('pre')).to_have_text(usage)
     drawer.evaluate('dialog => Promise.all(dialog.getAnimations().map(animation => animation.finished))')
     assert 'display' in drawer.evaluate('dialog => getComputedStyle(dialog).transitionProperty')
     before = heading.bounding_box()

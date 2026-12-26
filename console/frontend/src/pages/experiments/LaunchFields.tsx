@@ -31,7 +31,8 @@ export function HarnessFields({ catalogue, config, source, disabled, selectSourc
 }) {
   const versions = catalogue.installations?.[config.harness];
   const modes = Object.keys(versions?.modes ?? {});
-  const installed = versions?.modes[config.harness_mode] ?? [];
+  const mode = config.harness_mode || versions?.default_mode || "";
+  const installed = versions?.modes[mode] ?? [];
   const sources = [
     { value: "builtin", label: t("Built-in", "内置 Harness") },
     { value: "import", label: t("Import your own", "自己导入") },
@@ -67,15 +68,17 @@ export function HarnessFields({ catalogue, config, source, disabled, selectSourc
       {source !== "builtin" && fieldIssue?.fieldId === "f-harness" &&
         <FieldError id="f-harness-error">{fieldIssue.message}</FieldError>}
       {modes.length > 1 && <Field label={t("Installation mode", "安装模式")}>
-        <Select className="input" id="f-harness-mode" aria-label={t("Installation mode", "安装模式")} value={config.harness_mode}
+        <Select className="input" id="f-harness-mode" aria-label={t("Installation mode", "安装模式")} value={mode}
           onValueChange={(harness_mode) => changes({harness_mode, harness_version: ""})}
-          options={modes.map((mode) => ({ value: mode, label: mode + (versions?.modes[mode]?.length ? "" : t(" (not installed)", "（未安装）")) }))} />
+          options={modes.map((value) => ({ value, label: value +
+            (value === versions?.default_mode ? t(" (default)", "（默认）") : "") +
+            (versions?.modes[value]?.length ? "" : t(" (no experiment adapter)", "（缺少实验适配器）")) }))} />
       </Field>}
       {versions && <Field label={t("Installation version", "安装版本")}>
         <Select className="input" id="f-harness-version" aria-label={t("Installation version", "安装版本")} value={config.harness_version}
           disabled={!installed.length} onValueChange={(harness_version) => changes({harness_version})} options={[
             { value: "", label: installed.length ? t("Automatic, highest verified version", "自动选择最高已验证版本")
-              : t("No installed version available", "当前环境未找到可用的安装版本") },
+              : t("No experiment adapter found for this mode", "当前模式下未找到实验适配器") },
             ...installed.map(({ version, verified }) =>
               ({ value: version, label: version + (verified ? "" : t(" (unverified)", "（未验证）")) })),
           ]} />

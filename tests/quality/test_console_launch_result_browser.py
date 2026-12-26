@@ -220,11 +220,11 @@ def test_edit_during_installation_preview_reuses_check_and_refusal_refreshes_it(
     sha = "a" * 64
     fixture = {
         "datasets": [{"name": "fixture"}], "harnesses": ["pi"],
-        "installations": {"pi": {"default_mode": "editable", "modes": {
-            "editable": [{"version": "1.6.0", "verified": True}], "fixed": []}}},
+        "installations": {"pi": {"default_mode": "fixed", "modes": {
+            "editable": [{"version": "1.7.0", "verified": True}], "fixed": [{"version": "1.6.0", "verified": True}]}}},
         "defaults": {"dataset": "fixture", "harness": "pi", "task_model": "mock"},
     }
-    installation = {"version": "1.6.0", "mode": "editable", "verified": True, "sha256": sha}
+    installation = {"version": "1.6.0", "mode": "fixed", "verified": True, "sha256": sha}
     preview = {"argv": ["python3", "driver.py"], "preflight": {"ok": True}, "installation": installation}
     requests, first = [], []
     with playwright.sync_playwright() as p:
@@ -263,6 +263,7 @@ def test_edit_during_installation_preview_reuses_check_and_refusal_refreshes_it(
         # Filling the budget may scroll the form. Compare the sticky action at the same scroll position.
         before_preview = opener.evaluate(placement)
         assert len(requests) == 1 and not requests[0]["installation_sha256"]
+        assert requests[0]["harness_mode"] == "fixed"
         with page.expect_request("**/api/launch/preview") as updated:
             first[0].fulfill(json=preview)
         assert updated.value.post_data_json["jobs"] == 2
@@ -271,7 +272,7 @@ def test_edit_during_installation_preview_reuses_check_and_refusal_refreshes_it(
         playwright.expect(opener).to_be_enabled()
         assert opener.evaluate(placement) == pytest.approx(before_preview, abs=1)
         page.locator("#go").click()
-        assert "editable / 1.6.0" in page.locator("#launch-confirm-summary").inner_text()
+        assert "fixed / 1.6.0" in page.locator("#launch-confirm-summary").inner_text()
         with page.expect_request("**/api/launch/preview") as refreshed:
             page.locator("#launch-confirm").click()
         assert not refreshed.value.post_data_json["installation_sha256"]

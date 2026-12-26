@@ -6,11 +6,13 @@ import pytest
 
 from console.uat.dropdowns import choose_option
 from console.web.transport import static_path
+from test_console_theme_browser import CUSTOMIZATION_SETTINGS, CUSTOMIZATION_STATUS
 
 playwright = pytest.importorskip('playwright.sync_api')
 STATIC = Path(__file__).resolve().parents[2] / 'console' / 'static'
 BASE = 'http://console.test'
-PAGES = ['/', '/trace.html', '/submit.html', '/domain.html', '/harness.html', '/launch.html', '/plugins.html']
+PAGES = ['/', '/trace.html', '/submit.html', '/domain.html', '/harness.html', '/launch.html',
+         '/plugins.html']
 
 
 def serve_console(route):
@@ -23,9 +25,11 @@ def serve_console(route):
     path = url.path
     if path.startswith('/api/'):
         return route.fulfill(json={
-            '/api/domain': {'runs': []},
-            '/api/health': {'disk_free_gb': 42.5, 'running': [{'run_id': 'fixture-active', 'elapsed_s': 42}]},
-            '/api/plugins': {'plugins': []},
+            '/api/customization/status': CUSTOMIZATION_STATUS,
+            '/api/customization/runs': [],
+            '/api/customization/catalog': [],
+            '/api/health': {'disk_free_gb': 42.5, 'customization': True,
+                            'running': [{'run_id': 'fixture-active', 'elapsed_s': 42}]},
         }.get(path, {}))
     file = static_path(path, root=STATIC)
     if file is None:
@@ -69,6 +73,7 @@ def test_storage_boundary(blocked):
             playwright.expect(page.get_by_role('dialog', name='Settings')).to_be_visible()
             playwright.expect(page.locator('#sh-set-close')).to_be_focused()
             assert page.locator('#sh-language').is_visible()
+            playwright.expect(page.locator('#sh-set-customization')).to_have_accessible_name('Customize Harness')
             page.locator('#sh-theme [data-theme="dark"]').click()
             playwright.expect(page.locator('html')).to_have_attribute('data-theme', 'dark')
             playwright.expect(page.locator('#sh-env')).to_have_attribute('data-state', 'ok')
@@ -94,7 +99,7 @@ def test_storage_boundary(blocked):
             playwright.expect(page.locator('html')).to_have_attribute('data-theme', 'ink')
             playwright.expect(page.locator('html')).to_have_attribute('data-density', 'compact')
             page.goto(BASE + '/domain.html')
-            draft = page.locator('#domain-goal')
+            draft = page.locator('#customization-goal')
             draft.fill('A draft that must survive the language switch')
             header = page.locator('.sh-bar').element_handle()
             page.locator('#shell-open-settings').click()
@@ -117,7 +122,7 @@ def test_storage_boundary(blocked):
             playwright.expect(page.locator('html')).to_have_attribute('lang', 'zh-CN')
             playwright.expect(page.get_by_role('dialog', name='设置')).to_be_visible()
             playwright.expect(language).to_be_focused()
-            playwright.expect(draft).to_have_text('A draft that must survive the language switch')
+            playwright.expect(draft).to_have_value('A draft that must survive the language switch')
             assert page.locator('.sh-bar').evaluate('(node, original) => node === original', header)
             page.reload()
             playwright.expect(page.locator('html')).to_have_attribute('lang', 'zh-CN')
@@ -125,6 +130,151 @@ def test_storage_boundary(blocked):
         assert all(method == 'GET' for method, _ in requests)
         context.close()
         browser.close()
+
+
+def test_customization_uses_the_same_routes_for_sidebar_and_commands():
+    expect = playwright.expect
+    domain, plugins = '/domain.html', '/plugins.html'
+    label = '定制 Harness'
+
+    def serve(route):
+        if route.request.url == BASE + '/api/customization/catalog':
+            return route.fulfill(json=[{
+                'id': 'demo/record@1.0.0', 'version': '1.0.0', 'name': 'record',
+                'source': 'customization/catalog/record', 'description': 'Keep identifiers.',
+            }])
+        if route.request.url == BASE + '/api/customization/catalog?id=demo%2Frecord%401.0.0':
+            return route.fulfill(json={'markdown': 'Review the sample.', 'files': {'example.csv': 'id,weight'}})
+        return serve_console(route)
+
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except playwright.Error as exc:
+            pytest.skip(f'Chromium unavailable: {exc}')
+        try:
+            page = browser.new_page(locale='zh-CN', reduced_motion='reduce')
+            errors = []
+            page.on('pageerror', lambda error: errors.append(str(error)))
+            page.route('**/*', serve)
+            sidebar = page.locator('#sidebar')
+            active = sidebar.locator('.nav-item[aria-current="page"]')
+            commands = page.locator('#sh-commands')
+
+            def check(path):
+                expect(page).to_have_url(BASE + path)
+                expect(active).to_have_attribute('href', path)
+                expect(sidebar.locator('.sh-nav-indicator')).to_be_visible()
+                expect(page.locator('#customization-goal' if path == domain else '#customization-library-search')).to_be_visible()
+
+            page.goto(BASE + plugins)
+            check(plugins)
+            expect(sidebar.locator('.nav-item[href^="/domain.html"]')).to_have_count(1)
+            expect(sidebar.locator('.nav-item[href^="/plugins.html"]')).to_have_count(1)
+            sidebar.get_by_role('link', name=label, exact=True).click()
+            check(domain)
+            expect(page.get_by_role('heading', level=1)).to_have_text(label)
+            sidebar.get_by_role('link', name='插件库', exact=True).click()
+            check(plugins)
+            page.locator('#customization-library-search').fill('record')
+            choose_option(page.locator('#customization-available-kind'), 'skill')
+            expect(page).to_have_url(BASE + plugins + '?q=record&kind=skill')
+            page.reload()
+            expect(page.locator('#customization-library-search')).to_have_value('record')
+            expect(page.locator('#customization-available-kind')).to_have_attribute('value', 'skill')
+            page.locator('[data-component="demo/record@1.0.0"]').click()
+            details = page.locator('#customization-library-panel')
+            expect(details.locator('pre')).to_have_text('Review the sample.')
+            page.locator('#customization-component-file').click()
+            page.get_by_role('option', name='example.csv').click()
+            expect(details.locator('pre')).to_have_text('id,weight')
+            page.keyboard.press('Escape')
+            expect(details).not_to_be_visible()
+            for chord, name, path in [('Meta+k', label, domain), ('Control+k', '插件库', plugins)]:
+                page.keyboard.press(chord)
+                commands.get_by_role('searchbox').fill(name)
+                expect(commands.locator('.command-result')).to_have_count(1)
+                page.keyboard.press('Enter')
+                check(path)
+            page.go_back()
+            check(domain)
+            assert not errors
+        finally:
+            browser.close()
+
+
+def test_customization_settings_are_global_and_preserve_the_assistant_draft():
+    expect = playwright.expect
+    assistant = {'base_url': 'http://127.0.0.1:8001/v1', 'model': 'saved-assistant', 'api_key_set': True}
+    writes = []
+
+    def serve(route):
+        request = route.request
+        if request.method == 'POST':
+            writes.append((request.url, request.post_data_json))
+        if request.url == BASE + '/api/customization/settings':
+            return route.fulfill(json=CUSTOMIZATION_SETTINGS)
+        if request.url == BASE + '/api/settings':
+            return route.fulfill(json={'assistant': assistant})
+        if request.url == BASE + '/api/settings/test':
+            return route.fulfill(json={'ok': True, 'count': 3})
+        return serve_console(route)
+
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except playwright.Error as exc:
+            pytest.skip(f'Chromium unavailable: {exc}')
+        try:
+            page = browser.new_page(locale='en-US')
+            page.route('**/*', serve)
+            for path in ['/', '/plugins.html']:
+                page.goto(BASE + path)
+                page.locator('#shell-open-settings').click()
+                dialog = page.locator('#sh-set')
+                expect(dialog.locator('#sh-set-nav button')).to_have_text([
+                    'General', 'Customize Harness', 'Editing assistant',
+                ])
+                customization = dialog.get_by_role('button', name='Customize Harness', exact=True)
+                dialog.get_by_role('button', name='Editing assistant', exact=True).click()
+                url = dialog.locator('#sh-assistant-url')
+                model = dialog.locator('#sh-assistant-model')
+                key = dialog.locator('#sh-assistant-key')
+                expect(dialog.locator('#sh-save')).to_be_in_viewport(ratio=1)
+                expect(model).to_have_value('saved-assistant')
+                expect(key).to_have_value('')
+                url.fill('http://127.0.0.1:9001/v1')
+                model.fill('draft-assistant')
+                key.fill('synthetic-assistant-draft-key')
+                previous = page.url
+                page.evaluate("window.addEventListener('customization-settings-saved', () => window.wasSaved = true)")
+                customization.click()
+                expect(dialog).not_to_be_visible()
+                expect(page.locator('#customization-settings')).to_have_accessible_name('Harness customization settings')
+                expect(page.locator('#customization-settings-planner-model')).to_have_value('fixture')
+                page.locator('#customization-settings-tab-network').click()
+                page.locator('#customization-settings-enabled').check()
+                page.locator('#customization-settings-save').click()
+                expect(page.locator('#customization-settings-message')).to_have_text('Settings saved.')
+                page.keyboard.press('Escape')
+                expect(customization).to_be_focused()
+                assert page.evaluate('window.wasSaved')
+                assert page.url == previous
+                expect(url).to_have_value('http://127.0.0.1:9001/v1')
+                expect(model).to_have_value('draft-assistant')
+                expect(key).to_have_value('synthetic-assistant-draft-key')
+                dialog.get_by_role('button', name='Test connection', exact=True).click()
+                result = dialog.locator('#sh-assistant-state')
+                expect(result.locator('[data-model-status-message]')).to_have_text('Connected')
+                expect(result.locator('[data-model-status-detail]')).to_have_text('3 models')
+            assert writes == [
+                (BASE + '/api/customization/settings', {'revision': 'r1', 'network': {'enabled': True, 'proxy': ''}}),
+                (BASE + '/api/settings/test', {
+                    'side': 'assistant', 'base_url': 'http://127.0.0.1:9001/v1', 'api_key': 'synthetic-assistant-draft-key',
+                }),
+            ] * 2
+        finally:
+            browser.close()
 
 
 def test_settings_tabs_are_stable_while_models_load_and_preserve_drafts():
@@ -158,7 +308,6 @@ def test_settings_tabs_are_stable_while_models_load_and_preserve_drafts():
             nav = dialog.locator('#sh-set-nav')
             general = nav.locator('[data-section="general"]')
             models = nav.locator('[data-section="models"]')
-            edit_harness = dialog.locator('[aria-controls="sh-model-assistant"]')
             language = dialog.locator('#sh-language')
             general_hints = dialog.locator('.settings__label span')
             model = dialog.locator('#sh-assistant-model')
@@ -185,9 +334,7 @@ def test_settings_tabs_are_stable_while_models_load_and_preserve_drafts():
                 models.click()
             expect(models).to_have_attribute('aria-current', 'page')
             assert geometry() == pytest.approx(first_geometry, abs=0.5)
-            expect(dialog.get_by_role('button', name='Customize Harness', exact=True)).to_have_attribute('aria-pressed', 'true')
-            expect(dialog.locator('#sh-model-customization .feedback-skeleton')).to_be_visible()
-            edit_harness.click()
+            expect(dialog.locator('#sh-model-assistant')).to_be_visible()
             for control in controls:
                 expect(control).to_be_visible()
                 expect(control).to_be_disabled()
@@ -250,335 +397,6 @@ def test_settings_tabs_are_stable_while_models_load_and_preserve_drafts():
         finally:
             for route in delayed:
                 route.abort()
-            context.close()
-            browser.close()
-
-
-def test_network_settings_save_and_clear_a_single_proxy_address():
-    setting = 'customization_web_proxy'
-    settings_url = BASE + '/api/settings'
-    inherited = {'url': 'http://server-proxy.example:8080'}
-    writes = []
-    saved = None
-    reads = 0
-
-    def serve(route):
-        nonlocal reads, saved
-        if route.request.url == settings_url:
-            if route.request.method == 'POST':
-                payload = route.request.post_data_json
-                writes.append(payload)
-                saved = payload[setting]
-            else:
-                reads += 1
-            return route.fulfill(json={setting: inherited if saved is None else saved})
-        return serve_console(route)
-
-    with playwright.sync_playwright() as p:
-        try:
-            browser = p.chromium.launch()
-        except playwright.Error as exc:
-            pytest.skip(f'Chromium unavailable: {exc}')
-        page = browser.new_page(locale='en-US', viewport={'width': 1440, 'height': 900})
-        try:
-            page.route('**/*', serve)
-            page.goto(BASE + '/')
-            page.locator('#shell-open-settings').click()
-            dialog = page.get_by_role('dialog', name='Settings')
-            nav = dialog.get_by_role('navigation', name='Settings sections')
-            playwright.expect(nav.get_by_role('button')).to_have_count(2)
-            models = nav.get_by_role('button', name='Models', exact=True)
-            models.click()
-            proxy_form = dialog.locator('#sh-model-customization #sh-web-proxy')
-            address = proxy_form.get_by_role('textbox', name='HTTP proxy address')
-            save = proxy_form.get_by_role('button', name='Save', exact=True)
-            playwright.expect(proxy_form.get_by_role('textbox')).to_have_count(1)
-            for label in ('Server configuration', 'Direct connection', 'Custom proxy'):
-                playwright.expect(proxy_form.get_by_role('button', name=label, exact=True)).to_have_count(0)
-            playwright.expect(address).to_have_value(inherited['url'])
-            playwright.expect(proxy_form.get_by_text('Clear the address and save to connect directly')).to_be_visible()
-            playwright.expect(save).to_be_disabled()
-            assert reads == 1
-
-            address.fill('https://proxy.example:8080')
-            playwright.expect(save).to_be_disabled()
-            proxy = 'http://proxy.example:8080'
-            address.fill(proxy)
-            dialog.get_by_role('button', name='Edit Harness', exact=True).click()
-            playwright.expect(proxy_form).to_be_hidden()
-            dialog.get_by_role('button', name='Customize Harness', exact=True).click()
-            playwright.expect(address).to_have_value(proxy)
-            nav.get_by_role('button', name='General', exact=True).click()
-            models.click()
-            playwright.expect(address).to_have_value(proxy)
-            assert reads == 1
-            dialog.get_by_role('button', name='Close', exact=True).click()
-            with page.expect_response(lambda res: res.url == settings_url and res.request.method == 'GET'):
-                page.locator('#shell-open-settings').click()
-            playwright.expect(models).to_have_attribute('aria-current', 'page')
-            playwright.expect(address).to_have_value(proxy)
-            playwright.expect(save).to_be_enabled()
-            assert not writes
-            with page.expect_response(lambda res: res.url == settings_url and res.request.method == 'POST'):
-                save.click()
-            playwright.expect(address).to_have_value(proxy)
-            playwright.expect(save).to_be_disabled()
-
-            page.reload()
-            page.locator('#shell-open-settings').click()
-            models.click()
-            playwright.expect(address).to_have_value(proxy)
-            address.fill('')
-            with page.expect_response(lambda res: res.url == settings_url and res.request.method == 'POST'):
-                save.click()
-            playwright.expect(address).to_have_value('')
-            playwright.expect(save).to_be_disabled()
-            assert writes == [{setting: {'url': proxy}}, {setting: {'url': ''}}]
-
-            page.reload()
-            page.locator('#shell-open-settings').click()
-            models.click()
-            playwright.expect(address).to_have_value('')
-            playwright.expect(save).to_be_disabled()
-        finally:
-            browser.close()
-
-
-def test_customization_model_settings_save_and_test_each_role():
-    expect = playwright.expect
-    settings_url = BASE + '/api/settings'
-    test_url = settings_url + '/test'
-    roles = {
-        'customization': ('workflow', 'Customization workflow model', 'chat_completions'),
-        'domain_actor': ('actor', 'Answer model', 'responses'),
-        'domain_judge': ('judge', 'Scoring model', 'chat_completions'),
-        'domain_judge_review': ('judge_review', 'Review model', 'chat_completions'),
-    }
-    protocols = {'chat_completions': 'Chat Completions', 'responses': 'Responses'}
-    inherited_roles = {'domain_judge': 'workflow', 'domain_judge_review': 'judge'}
-    profiles = {
-        side: {'mode': 'inherit' if side in inherited_roles else 'server', 'base_url': '', 'model': '', 'api_key_set': False}
-        for side in roles
-    }
-    assistant = {
-        'base_url': 'http://127.0.0.1:8001/v1', 'model': 'saved-assistant', 'api_key_set': True,
-    }
-    posts = []
-
-    def settings_reply():
-        effective = {'native_web_search': 'unavailable'}
-        for side, (role, _, _) in roles.items():
-            profile = profiles[side]
-            if profile['mode'] == 'inherit':
-                model = effective[inherited_roles[side]]['model']
-                source = 'inherited'
-            elif profile['mode'] == 'server':
-                model = f'server-{role}'
-                source = 'server'
-            else:
-                model = profile['model']
-                source = 'saved'
-            effective[role] = {'model': model, 'ready': True, 'source': source}
-        return {'assistant': assistant, **profiles, 'domain_models': effective}
-
-    def serve(route):
-        request = route.request
-        if request.url == settings_url and request.method == 'GET':
-            return route.fulfill(json=settings_reply())
-        if request.method == 'POST' and request.url in (settings_url, test_url):
-            payload = request.post_data_json
-            posts.append((request.url, payload))
-            if request.url == test_url:
-                side = payload['side']
-                if side == 'assistant':
-                    return route.fulfill(json={'ok': True, 'count': 3})
-                if side == 'domain_actor' and set(payload) == {'side'}:
-                    return route.fulfill(json={
-                        'ok': False, 'protocol': 'responses', 'code': 'model_unavailable', 'status': 404,
-                        'installation': {'version': '0.174.0', 'adapter_version': '0.6.0'},
-                    })
-                reply = {'ok': True, 'protocol': roles[side][2]}
-                if side == 'customization':
-                    reply['native_web_search'] = 'unavailable'
-                return route.fulfill(json=reply)
-            (side, update), = payload.items()
-            if 'mode' in update:
-                profiles[side] = {'mode': update['mode'], 'base_url': '', 'model': '', 'api_key_set': False}
-            else:
-                profiles[side] = {
-                    'mode': 'custom', 'base_url': update['base_url'], 'model': update['model'], 'api_key_set': True,
-                }
-            return route.fulfill(json=settings_reply())
-        return serve_console(route)
-
-    with playwright.sync_playwright() as p:
-        try:
-            browser = p.chromium.launch()
-        except playwright.Error as exc:
-            pytest.skip(f'Chromium unavailable: {exc}')
-        context = browser.new_context(locale='en-US', viewport={'width': 1440, 'height': 900}, reduced_motion='reduce')
-        context.route('**/*', serve)
-        page = context.new_page()
-        try:
-            page.goto(BASE + '/')
-            page.locator('#shell-open-settings').click()
-            dialog = page.get_by_role('dialog', name='Settings')
-            dialog.get_by_role('button', name='Models', exact=True).click()
-            customize = dialog.get_by_role('button', name='Customize Harness', exact=True)
-            edit_harness = dialog.get_by_role('button', name='Edit Harness', exact=True)
-            customization = dialog.locator('#sh-model-customization')
-            assistant_url = dialog.locator('#sh-assistant-url')
-            assistant_model = dialog.locator('#sh-assistant-model')
-            assistant_key = dialog.locator('#sh-assistant-key')
-
-            def group(side):
-                return customization.get_by_role('group', name=roles[side][1], exact=True)
-
-            def field(side, name):
-                return dialog.locator(f'#sh-{side}-{name}')
-
-            def test_model(side, protocol):
-                field(side, 'form').get_by_role('button', name='Test model', exact=True).click()
-                result = field(side, 'draft-state')
-                expect(result.locator('[data-model-status-message]')).to_have_text('Model test passed')
-                expect(result.locator('[data-model-status-detail]')).to_have_text(protocols[protocol])
-
-            def choose_mode(side, mode):
-                field(side, 'mode').locator(f'button[value="{mode}"]').click()
-                expect(field(side, 'mode').locator(f'button[value="{mode}"]')).to_have_attribute('aria-pressed', 'true')
-
-            expect(customize).to_have_attribute('aria-pressed', 'true')
-            expect(customization.locator('input[type=password]:visible')).to_have_count(0)
-            expect(customization.get_by_role('button', name='Test model', exact=True)).to_have_count(4)
-            expect(group('customization')).to_contain_text('server-workflow')
-            expect(group('domain_actor')).to_contain_text('server-actor')
-            expect(group('domain_judge')).to_contain_text('Inherit the workflow model')
-            expect(group('domain_judge_review')).to_contain_text('Inherit the scoring model')
-            expect(group('domain_actor').locator('.settings__model-light')).to_have_attribute('data-state', 'ready')
-            group('domain_actor').get_by_role('button', name='Test model', exact=True).click()
-            result = field('domain_actor', 'state')
-            expect(result.locator('[data-model-status-message]')).to_have_text('The model or Responses API path is unavailable.')
-            expect(result.locator('[data-model-status-detail]')).to_have_text('HTTP 404 / Tested Codex 0.174.0 (adapter 0.6.0)')
-            capability = customization.locator('#sh-customization-native-search')
-            expect(capability.locator('[data-model-capability-label]')).to_have_text('Native Web Search')
-            expect(capability.locator('[data-model-capability-status]')).to_have_text('Not supported with these settings')
-            edit_harness.click()
-            expect(customization).to_be_hidden()
-            expect(dialog.locator('#sh-save')).to_be_in_viewport(ratio=1)
-            expect(assistant_model).to_have_value('saved-assistant')
-            expect(assistant_key).to_have_value('')
-            assistant_url.fill('http://127.0.0.1:9001/v1')
-            assistant_model.fill('draft-assistant')
-            assistant_key.fill('synthetic-assistant-draft-key')
-            customize.click()
-            expect(assistant_model).to_be_hidden()
-
-            expected_posts = [(test_url, {'side': 'domain_actor'})]
-            for side, (role, _, protocol) in roles.items():
-                update = {
-                    'base_url': f'https://fixture-{role.replace("_", "-")}.invalid/v1',
-                    'model': f'saved-{role}',
-                    'api_key': f'synthetic-{role}-key',
-                }
-                group(side).get_by_role('button', name='Edit', exact=True).click()
-                expect(group(side).get_by_role('button', name='Collapse', exact=True)).to_be_visible()
-                expect(field(side, 'mode').locator('button[aria-pressed="true"]')).to_have_attribute('value', profiles[side]['mode'])
-                expect(field(side, 'key')).to_be_hidden()
-                choose_mode(side, 'custom')
-                expect(field(side, 'save')).to_be_in_viewport(ratio=1)
-                expect(customization.locator('input[type=password]:visible')).to_have_count(1)
-                expect(field(side, 'key')).to_have_attribute('type', 'password')
-                expect(field(side, 'key')).to_have_value('')
-                expect(field(side, 'form').get_by_role('button', name='Show typed API key')).to_have_count(0)
-                for name in ('url', 'model', 'key'):
-                    expect(field(side, f'{name}-error')).to_be_hidden()
-                field(side, 'url').fill(update['base_url'])
-                field(side, 'model').fill(update['model'])
-                expect(field(side, 'save')).to_be_enabled()
-                expect(field(side, 'key-error')).to_be_hidden()
-                field(side, 'save').click()
-                expect(field(side, 'key-error')).to_have_text('Enter an API key.')
-                expect(field(side, 'key')).to_have_attribute('aria-invalid', 'true')
-                assert posts == expected_posts
-                field(side, 'key').fill(update['api_key'])
-                expect(field(side, 'key-error')).to_be_hidden()
-                if side == 'customization':
-                    field(side, 'form').get_by_role('button', name='Show typed API key').click()
-                    expect(field(side, 'key')).to_have_attribute('type', 'text')
-                    edit_harness.click()
-                    expect(assistant_model).to_have_value('draft-assistant')
-                    customize.click()
-                    expect(field(side, 'model')).to_have_value(update['model'])
-                    expect(field(side, 'key')).to_have_value(update['api_key'])
-                    expect(field(side, 'key')).to_have_attribute('type', 'password')
-                test_model(side, protocol)
-                field(side, 'save').click()
-                expect(field(side, 'state')).to_contain_text('Saved')
-                expect(dialog.locator('.feedback-toast').get_by_text(f'{roles[side][1]} saved', exact=True).last).to_be_visible()
-                expect(customization.locator('input[type=password]:visible')).to_have_count(0)
-                expect(group(side)).to_contain_text(update['model'])
-                group(side).get_by_role('button', name='Edit', exact=True).click()
-                expect(field(side, 'model')).to_have_value(update['model'])
-                expect(field(side, 'key')).to_have_value('')
-                expect(field(side, 'key')).to_have_attribute('placeholder', 'Configured (leave blank to keep)')
-                test_model(side, protocol)
-                field(side, 'form').get_by_role('button', name='Cancel', exact=True).click()
-                expected_posts.extend([
-                    (test_url, {'side': side, **update}),
-                    (settings_url, {side: update}),
-                    (test_url, {'side': side, **update, 'api_key': ''}),
-                ])
-
-            group('customization').get_by_role('button', name='Edit', exact=True).click()
-            expect(field('customization', 'model')).to_have_value('saved-workflow')
-            expect(field('customization', 'key')).to_have_value('')
-            field('customization', 'model').fill('unsaved-workflow')
-            field('customization', 'key').fill('unsaved-workflow-key')
-            field('customization', 'form').get_by_role('button', name='Show typed API key').click()
-            group('domain_actor').get_by_role('button', name='Edit', exact=True).click()
-            expect(field('customization', 'form')).to_be_hidden()
-            expect(group('customization')).to_contain_text('Unsaved')
-            expect(field('domain_actor', 'form')).to_be_visible()
-            expect(customization.locator('[data-model-side]').get_by_role('form')).to_have_count(1)
-            group('domain_actor').get_by_role('button', name='Cancel', exact=True).click()
-            group('customization').get_by_role('button', name='Edit', exact=True).click()
-            expect(field('customization', 'key')).to_have_attribute('type', 'password')
-            expect(field('customization', 'key')).to_have_value('unsaved-workflow-key')
-            expect(field('customization', 'model')).to_have_value('unsaved-workflow')
-            group('customization').get_by_role('button', name='Cancel', exact=True).click()
-
-            for side, mode, model in [
-                ('domain_judge_review', 'inherit', 'saved-judge'),
-                ('domain_judge', 'inherit', 'saved-workflow'),
-                ('domain_actor', 'server', 'server-actor'),
-            ]:
-                group(side).get_by_role('button', name='Edit', exact=True).click()
-                choose_mode(side, mode)
-                expect(field(side, 'key')).to_be_hidden()
-                test_model(side, roles[side][2])
-                field(side, 'save').click()
-                expect(field(side, 'state')).to_contain_text('Saved')
-                expect(group(side)).to_contain_text(model)
-                expected_posts.extend([
-                    (test_url, {'side': side, 'mode': mode}),
-                    (settings_url, {side: {'mode': mode}}),
-                ])
-            expect(group('domain_judge_review')).to_contain_text('saved-workflow')
-
-            edit_harness.click()
-            expect(customization).to_be_hidden()
-            expect(assistant_url).to_have_value('http://127.0.0.1:9001/v1')
-            expect(assistant_model).to_have_value('draft-assistant')
-            expect(assistant_key).to_have_value('synthetic-assistant-draft-key')
-            dialog.get_by_role('button', name='Test connection', exact=True).click()
-            result = dialog.locator('#sh-assistant-state')
-            expect(result.locator('[data-model-status-message]')).to_have_text('Connected')
-            expect(result.locator('[data-model-status-detail]')).to_have_text('3 models')
-            expected_posts.append((test_url, {
-                'side': 'assistant', 'base_url': 'http://127.0.0.1:9001/v1', 'api_key': 'synthetic-assistant-draft-key',
-            }))
-            assert posts == expected_posts
-        finally:
             context.close()
             browser.close()
 
@@ -674,7 +492,7 @@ def test_desktop_sidebar_persists_and_keeps_the_current_route():
         try:
             page.goto(BASE + '/')
             expect_sidebar('/#/runs', expanded=True)
-            expect(sidebar.locator('.sh-section')).to_have_text(['Experiments & evaluation', 'Customize Harness'])
+            expect(sidebar.locator('.sh-section')).to_have_text(['Experiments & evaluation', 'Harness'])
             expect(sidebar.locator('.nav-item[href^="/harness.html"]')).to_have_count(1)
             live = sidebar.locator('.side-status #live')
             expect(live.locator('a[href="/#/runs/fixture-active"]')).to_be_visible()
@@ -779,7 +597,7 @@ def test_desktop_sidebar_persists_and_keeps_the_current_route():
             search = palette.get_by_role('searchbox')
             expect(search).to_be_focused()
             expect(palette.locator('.command-group .sh-section')).to_have_text([
-                'Experiments & evaluation', 'Customize Harness', 'Workspaces', 'Appearance and navigation',
+                'Experiments & evaluation', 'Harness', 'Workspaces', 'Appearance and navigation',
             ])
             palette_position = palette.bounding_box()
             search_position = search.bounding_box()
@@ -795,8 +613,8 @@ def test_desktop_sidebar_persists_and_keeps_the_current_route():
                 assert compact_search['y'] - box['y'] == pytest.approx(search_position['y'] - palette_position['y'], abs=0.5)
                 expect(search).to_be_focused()
 
-            search.fill('Domain workflow')
-            expect(palette.get_by_role('button', name='Domain workflow')).to_be_visible()
+            search.fill('Customize Harness')
+            expect(palette.get_by_role('button', name='Customize Harness')).to_be_visible()
             expect_palette_compact()
             search.fill('not a page name')
             expect(palette.get_by_role('status')).to_have_text('No matching pages or commands.')
@@ -851,14 +669,14 @@ def test_shell_shortcuts_keep_the_draft_and_sidebar_preference():
             shell = page.locator('.console-shell')
             sidebar = page.locator('#sidebar')
             toggle = page.get_by_role('button', name='Close sidebar')
-            goal = page.locator('#domain-goal')
+            goal = page.locator('#customization-goal')
             focus_exit = page.locator('#shell-exit-focus')
             shortcuts = page.get_by_role('dialog', name='Keyboard shortcuts')
 
             goal.focus()
             goal.press('[')
             goal.press('?')
-            expect(goal).to_have_text('[?')
+            expect(goal).to_have_value('[?')
             expect(toggle).to_have_attribute('aria-expanded', 'true')
             expect(shortcuts).to_be_hidden()
 
@@ -870,10 +688,10 @@ def test_shell_shortcuts_keep_the_draft_and_sidebar_preference():
             expect(toggle).to_be_focused()
             page.keyboard.press('[')
             expect(sidebar).to_have_css('width', '56px')
-            domain = sidebar.get_by_role('link', name='Domain workflow')
+            domain = sidebar.get_by_role('link', name='Customize Harness')
             expect(domain).to_have_attribute('aria-current', 'page')
             domain.focus()
-            expect(page.locator('.sh-rail-label')).to_have_text('Domain workflow')
+            expect(page.locator('.sh-rail-label')).to_have_text('Customize Harness')
             assert page.evaluate("localStorage.getItem('hg.sidebar')") == 'collapsed'
 
             goal.focus()
@@ -892,7 +710,7 @@ def test_shell_shortcuts_keep_the_draft_and_sidebar_preference():
             expect(shell).to_have_attribute('data-focus-mode', 'true')
             expect(focus_exit).to_be_focused()
             expect(sidebar).to_be_hidden()
-            expect(goal).to_have_text('[?')
+            expect(goal).to_have_value('[?')
             page.keyboard.press('Escape')
             expect(focus_exit).to_be_hidden()
             expect(goal).to_be_focused()

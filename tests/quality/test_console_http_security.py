@@ -8,7 +8,9 @@ from __future__ import annotations
 import http.client
 import importlib.util
 import json
+import socket
 import threading
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -97,10 +99,83 @@ def test_cross_site_or_ambiguous_origin_never_reaches_sensitive_handlers(console
     assert not console.calls
 
 
+def test_retired_routes_are_absent_while_customization_proxy_remains(console, monkeypatch):
+    monkeypatch.delenv("HG_CUSTOMIZATION_SOCKET", raising=False)
+    for path in ("/api/domain", "/api/domain/base-harnesses", "/api/domain/fixture/records",
+                 "/api/plugins", "/api/plugins/detail?ref=demo%2Frecord%401.0.0"):
+        assert request(console, "GET", path)[0] == 404
+    for path in ("/api/domain", "/api/domain/preview", "/api/domain/fixture/pause"):
+        assert request(console, "POST", path, JSON_HEADERS, b"{}")[0] == 404
+    for path in ("/api/customization/runs", "/api/customization/catalog", "/api/customization/library"):
+        assert request(console, "GET", path)[0] == 503
+    assert not console.calls
+
+
+def test_customization_requests_use_only_the_local_service(console, monkeypatch):
+    from unittest.mock import MagicMock, call
+    from console.customization import proxy
+
+    connection = MagicMock()
+    response = connection.getresponse.return_value.__enter__.return_value
+    response.status = 200
+    response.getheader.side_effect = lambda key, default=None: default
+    response.read.return_value = b'{"source":"fixture"}'
+    monkeypatch.setattr(proxy, "_CustomizationConnection", lambda host: connection)
+    monkeypatch.setenv("HG_CUSTOMIZATION_SOCKET", "private-fixture.sock")
+    monkeypatch.setenv("HG_CUSTOMIZATION_BODY_BYTES", "1")
+    assert request(console, "POST", "/api/customization/runs", JSON_HEADERS, b"{}")[0] == 413
+    monkeypatch.setenv("HG_CUSTOMIZATION_BODY_BYTES", "2")
+    for path in ("/api/customization/runs?limit=1", "/api/customization/catalog?id=demo%2Frecord%401.0.0",
+                 "/api/customization/library"):
+        assert request(console, "GET", path) == (200, b'{"source":"fixture"}')
+    assert request(console, "POST", "/api/customization/runs", JSON_HEADERS, b"{}") == (200, b'{"source":"fixture"}')
+    assert request(console, "POST", "/api/domain", JSON_HEADERS, b"{}")[0] == 404
+    assert connection.request.call_args_list == [
+        call("GET", "/api/customization/runs?limit=1", body=None, headers={}),
+        call("GET", "/api/customization/catalog?id=demo%2Frecord%401.0.0", body=None, headers={}),
+        call("GET", "/api/customization/library", body=None, headers={}),
+        call("POST", "/api/customization/runs", body=b"{}", headers={"Content-Type": "application/json"}),
+    ]
+    assert not console.calls
+
+
 def test_localhost_host_is_accepted_for_ordinary_api(console):
     status, _ = request(console, "POST", "/api/launch/preview", [("Host", "localhost:{port}")] + JSON_HEADERS, b"{}", host=False)
     assert status == 200
     assert console.calls[0][0] == "preview"
+
+
+@pytest.mark.parametrize("endpoint", ["regrade", "delivery-checks"])
+def test_customization_proxy_forwards_json_and_cancels_on_disconnect(console, monkeypatch, tmp_path, endpoint):
+    path = "/api/customization/runs/test/" + endpoint
+    body = b'{"comparison":1,"reason":"review","scoring":{"criteria":[]}}'
+    headers = [("Content-Type", "application/json"), ("Content-Length", str(len(body)))]
+    # The local service is a socket fixture and never executes a grading program.
+    socket_name = str(tmp_path / "fixture.sock")
+    monkeypatch.setenv("HG_CUSTOMIZATION_SOCKET", socket_name)
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(socket_name)
+        listener.listen()
+        listener.settimeout(3)
+        with closing(http.client.HTTPConnection("127.0.0.1", console.httpd.server_port, timeout=3)) as browser:
+            browser.request("POST", path, body, dict(headers))
+            with listener.accept()[0] as upstream:
+                upstream.settimeout(3)
+                received = b""
+                while not received.endswith(body):
+                    chunk = upstream.recv(4096)
+                    assert chunk
+                    received += chunk
+                assert received.startswith(f"POST {path} HTTP/1.1".encode())
+                upstream.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}")
+                assert browser.getresponse().read() == b"{}"
+        browser = http.client.HTTPConnection("127.0.0.1", console.httpd.server_port, timeout=3)
+        browser.request("POST", path, body, dict(headers))
+        with listener.accept()[0] as upstream:
+            upstream.settimeout(3)
+            browser.close()
+            while upstream.recv(4096):
+                pass
 
 
 def test_submission_upload_still_requires_numeric_host(console):

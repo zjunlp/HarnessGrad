@@ -1,59 +1,23 @@
 import { useEffect, useRef, useState } from 'react'
-import SegmentedControl from '../components/primitives/SegmentedControl'
 import { useToast } from '../components/primitives/Toast'
 import { postJson } from '../core/http'
 import { useI18n } from '../core/preferences'
 import { useResource } from '../core/resources'
-import DomainModelSettings from './DomainModelSettings'
-import NetworkSettings from './NetworkSettings'
-import type { SettingsView } from './settingsNavigation'
 import ModelProfileFields, {
   modelFieldId, ModelStatusMessage, ModelSummary, profileDraft, type ModelDraft, type ModelField,
   type ModelProfile, type ProbeReply, type SettingsReply,
 } from './ModelProfileFields'
 
 type AssistantResult = { kind: 'saved' | 'failed' } | { kind: 'connection'; count: number }
-type SavedReply<T> = { read: SettingsReply | undefined; value: T }
 
-export default function ModelSettings({ open, visible, view, onNavigate }: {
-  open: boolean
-  visible: boolean
-  view: SettingsView
-  onNavigate: (view: SettingsView) => void
-}) {
-  const { t } = useI18n()
-  const side = view.modelPurpose
+export default function ModelSettings({ open, visible }: { open: boolean; visible: boolean }) {
   const { data: settings, error, refresh, refreshing } = useResource<SettingsReply>('/api/settings', { enabled: open })
-  const [savedDomainSettings, setSavedDomainSettings] = useState<SavedReply<SettingsReply>>()
-  const [savedAssistantProfile, setSavedAssistantProfile] = useState<SavedReply<ModelProfile>>()
+  const [saved, setSaved] = useState<{ read: SettingsReply | undefined; value: ModelProfile }>()
 
-  function selectSide(modelPurpose: SettingsView['modelPurpose']) {
-    onNavigate({ ...view, modelPurpose, modelTarget: undefined })
-  }
-
-  return <div className="grid gap-4 py-4">
-    <SegmentedControl label={t('Model purpose', '模型用途')} selection={side}>
-      <button type="button" className="btn btn--sm" aria-pressed={side === 'customization'}
-        aria-controls="sh-model-customization" onClick={() => selectSide('customization')}>
-        {t('Customize Harness', '定制 Harness')}
-      </button>
-      <button type="button" className="btn btn--sm" aria-pressed={side === 'assistant'}
-        aria-controls="sh-model-assistant" onClick={() => selectSide('assistant')}>
-        {t('Edit Harness', '编辑 Harness')}
-      </button>
-    </SegmentedControl>
-    <div id="sh-model-customization" className="grid max-w-2xl gap-4" hidden={side !== 'customization'}>
-      {open && <DomainModelSettings settings={savedDomainSettings?.read === settings && savedDomainSettings ? savedDomainSettings.value : settings}
-        loadFailed={Boolean(error)} reloadPending={refreshing} retry={refresh}
-        focusSide={view.modelTarget}
-        visible={visible && side === 'customization'} onSaved={value => setSavedDomainSettings({ read: settings, value })} />}
-      <NetworkSettings settings={error ? undefined : settings} refreshing={refreshing} />
-    </div>
-    {open && <div id="sh-model-assistant" hidden={side !== 'assistant'}>
-      <AssistantModelSettings profile={savedAssistantProfile?.read === settings && savedAssistantProfile ? savedAssistantProfile.value : settings?.assistant}
-        ready={Boolean(settings)} reloadPending={refreshing} visible={visible && side === 'assistant'}
-        onSaved={value => setSavedAssistantProfile({ read: settings, value })} loadFailed={Boolean(error)} retry={refresh} />
-    </div>}
+  return open && <div id="sh-model-assistant" className="py-4">
+    <AssistantModelSettings profile={saved && saved.read === settings ? saved.value : settings?.assistant}
+      ready={Boolean(settings)} reloadPending={refreshing} visible={visible}
+      onSaved={value => setSaved({ read: settings, value })} loadFailed={Boolean(error)} retry={refresh} />
   </div>
 }
 
@@ -109,7 +73,7 @@ function AssistantModelSettings({ profile, ready, reloadPending, visible, onSave
     const invalid = issue(kind)
     if (invalid) {
       setAttempt(kind)
-      document.getElementById(modelFieldId('assistant', invalid.field))?.focus()
+      document.getElementById(modelFieldId(invalid.field))?.focus()
       return
     }
     setAttempt(null)
@@ -167,7 +131,7 @@ function AssistantModelSettings({ profile, ready, reloadPending, visible, onSave
         source={state === 'unset' ? undefined : t('Saved in Console', 'Console 配置')} />
     </div>
     <div className="settings__model-editor grid gap-2.5">
-      <ModelProfileFields side="assistant" profile={profile} draft={draft} edit={edit} disabled={disabled} visible={visible}
+      <ModelProfileFields profile={profile} draft={draft} edit={edit} disabled={disabled} visible={visible}
         keepSavedKey={!changedAddress} required={{ api_key: changedAddress && Boolean(profile?.api_key_set) }}
         errors={invalid ? { [invalid.field]: invalid.message } : undefined}
         onBlur={field => { if (field === 'api_key') setKeyTouched(true) }} />

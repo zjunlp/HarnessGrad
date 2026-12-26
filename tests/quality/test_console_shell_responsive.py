@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from console.web.transport import static_path
+from test_console_theme_browser import CUSTOMIZATION_SETTINGS, CUSTOMIZATION_STATUS
 
 playwright = pytest.importorskip("playwright.sync_api")
 STATIC = Path(__file__).resolve().parents[2] / "console" / "static"
@@ -28,9 +29,11 @@ def test_shell_fits_mobile_in_both_languages():
                         path = urlparse(route.request.url).path
                         if path.startswith('/api/'):
                             route.fulfill(json={
-                                '/api/domain': {'runs': []},
+                                '/api/customization/status': CUSTOMIZATION_STATUS,
+                                '/api/customization/settings': CUSTOMIZATION_SETTINGS,
+                                '/api/customization/runs': [],
+                                '/api/customization/catalog': [],
                                 '/api/launch/form': {'datasets': [{'name': 'demo'}], 'harnesses': ['loop']},
-                                '/api/plugins': {'plugins': []},
                             }.get(path, {}))
                             return
                         file = static_path(path, root=STATIC)
@@ -64,12 +67,10 @@ def test_shell_fits_mobile_in_both_languages():
                         assert result['bar'] and result['logo'] and result['commands'] and result['toggle'] and result['nav'] and result['settings'], (width, language, path, result)
                         assert result['scrollWidth'] <= width, (width, language, path, result)
                         if path == "/domain.html":
-                            playwright.expect(page.locator('#domain-goal')).to_be_visible()
-                            start_label = "Start run" if language == "en" else "开始运行"
+                            playwright.expect(page.locator('#customization-goal')).to_be_visible()
+                            start_label = "Start customization" if language == "en" else "开始定制"
                             playwright.expect(page.get_by_role("button", name=start_label, exact=True)).to_be_visible()
-                            playwright.expect(page.locator('#domain-create-form [role="textbox"]:visible')).to_have_count(1)
-                            playwright.expect(page.locator('#domain-rules')).to_be_hidden()
-                            playwright.expect(page.locator('#domain-network')).to_be_hidden()
+                            playwright.expect(page.locator('#customization-create').get_by_role('textbox')).to_have_count(1)
                             sidebar_toggle = page.locator('#sidebar-toggle')
                             playwright.expect(sidebar_toggle).to_have_attribute('aria-expanded', 'false')
                             playwright.expect(page.locator('#sidebar')).to_be_hidden()
@@ -79,15 +80,18 @@ def test_shell_fits_mobile_in_both_languages():
                             sidebar_toggle.click()
                             playwright.expect(sidebar_toggle).to_have_attribute('aria-expanded', 'false')
                             playwright.expect(page.locator('#sidebar')).to_be_hidden()
-                            page.locator('#domain-advanced-button').click()
-                            playwright.expect(page.locator('#domain-advanced')).to_be_visible()
-                            playwright.expect(page.locator('#domain-rules')).to_be_visible()
-                            playwright.expect(page.locator('#domain-network')).to_be_visible()
-                            playwright.expect(page.locator('#domain-network')).not_to_be_checked()
-                            page.locator('#domain-advanced-done').click()
-                            playwright.expect(page.locator('#domain-advanced')).to_be_hidden()
-                    sections = (['Experiments & evaluation', 'Customize Harness'] if language == 'en'
-                                else ['实验与评测', '定制 Harness'])
+                            page.locator('#customization-environment-trigger').click()
+                            settings = page.locator('#customization-settings')
+                            playwright.expect(settings).to_be_visible()
+                            settings.locator('#customization-settings-tab-network').click()
+                            online = settings.locator('#customization-settings-enabled')
+                            playwright.expect(online).to_be_visible()
+                            playwright.expect(online).not_to_be_checked()
+                            assert settings.evaluate('panel => panel.scrollWidth <= panel.clientWidth + 1')
+                            page.keyboard.press('Escape')
+                            playwright.expect(settings).to_be_hidden()
+                    sections = (['Experiments & evaluation', 'Harness'] if language == 'en'
+                                else ['实验与评测', 'Harness'])
                     heading = 'Personal workspace' if language == 'en' else '个人工作台'
                     selected_link = page.locator('.side .nav-item[aria-current="page"]')
                     section_titles = page.locator('.side .sh-section')

@@ -1,0 +1,204 @@
+.customization-composer {
+  box-shadow: var(--sheet-shadow), 0 8px 28px -14px var(--edge-shadow);
+  transition: border-color var(--motion-fast) var(--ease-ui), box-shadow var(--motion-fast) var(--ease-ui);
+}
+
+.customization-composer:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft), var(--sheet-shadow);
+}
+
+.customization-goal {
+  field-sizing: content;
+  min-block-size: 7rem;
+  max-block-size: 36vh;
+  inline-size: 100%;
+  resize: none;
+  padding: .375rem .5rem;
+  outline: none;
+  font-size: 1rem;
+  line-height: 1.65;
+}
+
+.customization-goal::placeholder, .customization-trial::placeholder { color: var(--n-600); }
+.customization-trial {
+  field-sizing: content;
+  min-block-size: 6.5rem;
+  max-block-size: 32vh;
+  line-height: 1.6;
+}
+
+.customization-trial[required] { min-block-size: 10rem; }
+
+.customization-run { container-type: inline-size; }
+.customization-goal-details[open] { flex-basis: 100%; }
+.customization-goal-details summary { width: fit-content; cursor: pointer; }
+.customization-goal-details summary:hover { color: var(--accent-ink); }
+
+.customization-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--workspace-gap);
+  margin-block-start: .25rem;
+}
+
+.customization-output {
+  min-block-size: 11rem;
+  padding: clamp(1rem, 2cqi, 1.5rem);
+}
+
+.customization-output--candidate {
+  border-color: var(--accent-line);
+  background: linear-gradient(var(--accent-soft), transparent 5rem), var(--surface-sheet);
+}
+
+.customization-output--candidate h3 { color: var(--accent-ink); }
+
+#customization-skill-view { inline-size: min(46rem, 100%); }
+#customization-library-view { inline-size: min(46rem, 100%); }
+#customization-knowledge-view { inline-size: min(36rem, 100%); }
+
+.customization-file-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: .875rem;
+  min-inline-size: 0;
+}
+
+.customization-file-view {
+  min-inline-size: 0;
+  position: relative;
+  padding: .625rem .75rem;
+  background: var(--surface-well);
+  border-radius: .5rem;
+  overflow-wrap: anywhere;
+}
+
+.customization-file-view summary { padding-inline-end: 4.5rem; }
+.customization-file-view button { position: absolute; inset: .7rem .75rem auto auto; }
+
+@container (width < 43rem) {
+  .customization-comparison { grid-template-columns: minmax(0, 1fr); }
+}
+
+.customization-toolbar {
+  display: flex;
+  min-inline-size: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .375rem;
+}
+
+.customization-toolbar > button, #customization-version, #customization-harness {
+  border-radius: 2rem;
+  padding-inline: .625rem;
+  color: var(--n-600);
+  box-shadow: none;
+}
+
+.customization-toolbar > button:hover, #customization-version:hover, #customization-harness:hover { color: var(--n-900); }
+.customization-toolbar > button > svg { flex: none; }
+
+:is(#customization-policy-options, #customization-baseline-options, #tryout-history-options) .dropdown-option {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .125rem .5rem;
+  padding: .55rem .625rem;
+}
+
+:is(#customization-policy-options, #customization-baseline-options, #tryout-history-options) .dropdown-option > span:nth-child(2) {
+  grid-column: 1;
+  margin: 0;
+  text-align: start;
+  line-height: 1.5;
+}
+
+#customization-baseline-options .dropdown-option > span:nth-child(2) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:is(#customization-policy-options, #customization-baseline-options, #tryout-history-options) .dropdown-option > svg { grid-area: 1 / 2; }
+
+#tryout-history-options .dropdown-option > span:nth-child(2) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+.customization-fields {
+  min-inline-size: 0;
+  display: grid;
+  gap: .45rem;
+  padding: .8rem .375rem 0;
+  border-block-start: 1px solid var(--n-200);
+}
+
+.customization-fields .customization-trial {
+  min-block-size: 5rem;
+  max-block-size: 27vh;
+}
+
+.customization-edit, #customization-create form {
+  container-type: inline-size;
+}
+
+@container (width < 32rem) {
+  .customization-toolbar {
+    gap: .25rem;
+  }
+
+  .customization-toolbar > button {
+    padding-inline: .375rem;
+    font-size: .8125rem;
+    gap: .25rem;
+  }
+
+  .customization-toolbar > div {
+    flex-basis: 100%;
+    justify-content: end;
+    row-gap: .5rem;
+  }
+
+  .customization-composer {
+    padding: .75rem;
+  }
+
+  .customization-composer #customization-version { margin-inline-end: auto; }
+}
+
+@container (width < 19rem) {
+  .customization-toolbar > button > svg { display: none; }
+}
+
+/* Keep the controls visible while long replies and operation logs scroll. */
+.tryout-dialog {
+  width: min(62rem, 100% - 3rem);
+  max-height: calc(100dvh - 3rem);
+  padding: 0;
+  overflow: clip;
+}
+.tryout-dialog[open] { display: flex; flex-direction: column; }
+@media (width < 40rem) {
+  .tryout-dialog { width: calc(100% - 1.5rem); max-height: calc(100dvh - 1.5rem); }
+}
+
+/* On a laptop, keep the model and cost notice in sight with Start.
+   Let the whole form scroll on small screens and with the keyboard open. */
+@media (width >= 48rem) and (height >= 30rem) {
+  #tryout-content[data-view="task"], #tryout-editor:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+  }
+  #tryout-content[data-view="task"] { padding-block: 0; }
+  #tryout-content[data-view="task"] > :first-child:not(#tryout-editor) { margin-block: 1rem 0; }
+  #tryout-editor { min-height: 8rem; }
+  #tryout-fields {
+    overflow: auto;
+    margin-inline: -1.75rem;
+    padding: 1rem 1.75rem;
+  }
+  #tryout-editor footer { flex: none; margin-top: 0; padding-block: 1rem; }
+}

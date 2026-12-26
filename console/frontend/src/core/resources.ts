@@ -5,7 +5,7 @@ interface ResourceOptions<T> {
   cache?: boolean;
   enabled?: boolean;
   timeoutMs?: number;
-  load?: (url: string, signal: AbortSignal, context: { data: T | undefined; polling: boolean }) => Promise<T>;
+  load?: (url: string, signal: AbortSignal, context: { data: T | undefined }) => Promise<T>;
 }
 
 interface PollingOptions<T> extends ResourceOptions<T> {
@@ -48,8 +48,8 @@ function useReadResource<T>(url: string | null, intervalMs: number, options: Pol
   const pending = enabled && url !== null && (current?.revision !== revision || current.pending);
   const startWith = useEffectEvent(() => data);
   const shouldPoll = useEffectEvent((value: T | undefined, error: Error | null) => options.shouldPoll?.(value, error) ?? true);
-  const load = useEffectEvent((path: string, signal: AbortSignal, data: T | undefined, polling: boolean) => options.load
-    ? options.load(path, signal, { data, polling }) : getJson<T>(path, { signal }));
+  const load = useEffectEvent((path: string, signal: AbortSignal, data: T | undefined) => options.load
+    ? options.load(path, signal, { data }) : getJson<T>(path, { signal }));
   const refresh = useCallback(() => setRevision(value => value + 1), []);
 
   useEffect(() => {
@@ -68,7 +68,7 @@ function useReadResource<T>(url: string | null, intervalMs: number, options: Pol
     function poll() {
       if (request || (!idleIntervalMs && !shouldPoll(data, error))) return;
       if (document.hidden) nextPoll = setTimeout(poll, idleIntervalMs || intervalMs);
-      else read(true);
+      else read();
     }
 
     function resume() {
@@ -77,7 +77,7 @@ function useReadResource<T>(url: string | null, intervalMs: number, options: Pol
       poll();
     }
 
-    function read(polling = false) {
+    function read() {
       const controller = new AbortController();
       request = controller;
       setSnapshot({ url: path, revision, data, error, pending: true });
@@ -106,7 +106,7 @@ function useReadResource<T>(url: string | null, intervalMs: number, options: Pol
           settle(new Error('Request timed out'));
         }, timeoutMs);
       }
-      void load(path, controller.signal, data, polling).then(
+      void load(path, controller.signal, data).then(
         result => settle(null, result),
         error => settle(error instanceof Error ? error : new Error(String(error))),
       );

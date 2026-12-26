@@ -13,7 +13,6 @@ from base_harness.opencode import opencode_runtime
 from console import server
 from console.common import settings
 from console.experiments import baselines, catalogue, custom_methods, launch
-from eval.service.web_gateway import validate_proxy_url
 from tools import install_harness
 from tools.harness_setup import installation_store
 
@@ -37,8 +36,7 @@ def ready(tmp_path):
         lambda: [{'name': 'authored-cli', 'kind': 'cli', 'model': ''},
                  {'name': 'endpoint', 'kind': 'openai', 'model': 'suggested'}],
         lambda: ['mock'], lambda: [])
-    store = settings.SettingsStore(tmp_path / 'settings.json', tmp_path / 'legacy.json', {},
-                                   validate_proxy_url=validate_proxy_url)
+    store = settings.SettingsStore(tmp_path / 'settings.json', tmp_path / 'legacy.json', {})
     environment = lambda data: launch.build_environment(data, load_settings=store.read)
     validate = lambda data, **kwargs: launch.validate_launch_request(data, paths=paths,
         catalogue=catalog, python_supported=lambda: True,
@@ -173,7 +171,7 @@ def test_external_installation_selection_and_preview_binding(ready, tmp_path, mo
     experimental = install("2.99.0", "install-experimental", verified=False)
     options = installation_store.catalogue(root, ["opencode"], install_harness.verified_versions,
                                            install_harness._version_key)["opencode"]
-    assert options == {"default_mode": "editable", "modes": {"editable": [], "fixed": [
+    assert options == {"default_mode": "fixed", "modes": {"editable": [], "fixed": [
         {"version": "2.99.0", "verified": False}, {"version": "2.4.2", "verified": True},
         {"version": "2.4.0", "verified": True}]}}
 
@@ -187,13 +185,17 @@ def test_external_installation_selection_and_preview_binding(ready, tmp_path, mo
                    argv=lambda data, run_id, **kw: launch.build_argv(
                        data, run_id, paths=ready.paths, budget_capacity=lambda: 3, **kw))
     request = form(harness="opencode", rounds=0)
-    missing = launch.preview(request, plan=plan, catalogue=ready.catalogue)
+    missing = launch.preview({**request, "harness_mode": "editable"}, plan=plan, catalogue=ready.catalogue)
     assert not missing["preflight"]["ok"] and missing["argv"] == []
     assert f"harnessgrad harness install opencode --mode editable --install-root {root}" in missing["preflight"]["detail"]
-    request["harness_mode"] = "fixed"
     preview = launch.preview(request, plan=plan, catalogue=ready.catalogue)
     assert preview["preflight"]["ok"] and preview["installation"]["version"] == "2.4.2"
+    assert preview["installation"]["mode"] == "fixed"
+    assert resolve({**request, "harness_mode": "fixed"})["sha256"] == preview["installation"]["sha256"]
     assert preview["argv"][2:4] == ["--harness-path", str(latest)]
+    binding = baselines.binding(request, {"HG_AGENT_BACKEND": "mock", "HG_AGENT_MODEL": "mock"},
+                                ready.paths, preview["argv"], preview["installation"])
+    assert binding["config"]["harness_mode"] == "fixed"
     explicit = launch.preview({**request, "harness_version": "2.99.0"}, plan=plan, catalogue=ready.catalogue)
     assert explicit["argv"][2:4] == ["--harness-path", str(experimental)]
     assert explicit["installation"]["verified"] is False
@@ -214,6 +216,37 @@ def test_external_installation_selection_and_preview_binding(ready, tmp_path, mo
     assert fallback["argv"][2:4] == ["--harness-path", str(older)]
     code, body = start({**request, "installation_sha256": fallback["installation"]["sha256"]})
     assert code == 202 and body["argv"][2:4] == ["--harness-path", str(older)] and len(spawned) == 1
+
+
+def test_legacy_blank_mode_requires_the_identical_installation(ready, monkeypatch):
+    ready.paths.launch_dir.mkdir()
+    record = {"source": "1" * 64, "installation": "2" * 64, "config": {"harness_mode": ""}}
+    baselines.save(ready.paths, "console-legacy", record)
+    monkeypatch.setattr(baselines, "_result", lambda *_: {"status": "ready"})
+    current = {**record, "config": {"harness_mode": "editable"}}
+    baselines.require_compatible(ready.paths, "console-legacy", current)
+    with pytest.raises(baselines.BaselineRefused, match="changed"):
+        baselines.require_compatible(ready.paths, "console-legacy", {
+            **current, "installation": "3" * 64, "config": {"harness_mode": "fixed"},
+        })
+
+
+@pytest.mark.parametrize("version", [None, "1.10.0"])
+def test_missing_fixed_mode_does_not_fall_back_to_an_editable_install(tmp_path, version):
+    harness = tmp_path / "pi/1.10.0/seed"
+    harness.mkdir(parents=True)
+    (harness / "harness.json").write_text(json.dumps({
+        "name": "pi", "runtime": {"kind": "npm"}, "_pi_runtime": {"version": "1.10.0"},
+    }))
+    installation_store.publish(tmp_path, "pi", "1.10.0", "editable", harness)
+    options = installation_store.catalogue(tmp_path, ["pi"], install_harness.verified_versions,
+                                           install_harness._version_key)["pi"]
+    assert options == {"default_mode": "fixed", "modes": {
+        "fixed": [], "editable": [{"version": "1.10.0", "verified": True}],
+    }}
+    with pytest.raises(ValueError, match="harnessgrad harness install pi --mode fixed"):
+        installation_store.select(tmp_path, "pi", None, version, env={},
+            verified_versions=install_harness.verified_versions, version_key=install_harness._version_key)
 
 
 @pytest.fixture
@@ -264,7 +297,7 @@ def test_console_selects_legacy_opencode_npm_only_as_fixed(old_opencode_npm):
     old_receipt.write_text(json.dumps(receipt))
     options = installation_store.catalogue(root, ["opencode"], install_harness.verified_versions,
                                            install_harness._version_key)["opencode"]
-    assert options == {"default_mode": "editable", "modes": {
+    assert options == {"default_mode": "fixed", "modes": {
         "editable": [], "fixed": [{"version": "2.4.2", "verified": True}],
     }}
 
@@ -272,12 +305,13 @@ def test_console_selects_legacy_opencode_npm_only_as_fixed(old_opencode_npm):
         return installation_store.select(root, "opencode", mode, version, env={},
             verified_versions=install_harness.verified_versions, version_key=install_harness._version_key)
 
-    for version in (None, "2.4.2"):
-        selected = select("fixed", version)
-        assert selected["argv"][:2] == ["--harness-path", str(harness)]
-        assert selected["verified"]
+    for mode in (None, "fixed"):
+        for version in (None, "2.4.2"):
+            selected = select(mode, version)
+            assert selected["argv"][:2] == ["--harness-path", str(harness)]
+            assert selected["verified"]
     with pytest.raises(ValueError, match="No usable installation of opencode editable"):
-        select(None, None)
+        select("editable", None)
     with pytest.raises(ValueError, match="requires an exact v2 release"):
         select("fixed", "1.19.5")
 
@@ -401,13 +435,13 @@ def test_console_reuses_confirmed_preview_but_rechecks_installation_on_start(ope
 
     monkeypatch.setattr(installation_store, "select", check)
     monkeypatch.setattr(server.subprocess, "Popen", lambda *a, **kw: pytest.fail("unconfirmed launch"))
-    form_data = form(harness="opencode", harness_mode="fixed", task_backend="openai", rounds=0,
+    form_data = form(harness="opencode", task_backend="openai", rounds=0,
                      task_model="synthetic", task_base_url="http://127.0.0.1:1/v1",
                      task_api_key="fixture-key", task_key_present=True)
     first = server.launch_preview(form_data)
     assert first["preflight"]["ok"]
     request = {**form_data, "installation_sha256": first["installation"]["sha256"]}
-    edited = server.launch_preview({**request, "jobs": 2, "trials": 3})
+    edited = server.launch_preview({**request, "harness_mode": "fixed", "jobs": 2, "trials": 3})
     assert edited["preflight"]["ok"] and edited["installation"] == first["installation"]
     for flag, number in (("--jobs", "2"), ("--trials", "3")):
         assert edited["argv"][edited["argv"].index(flag) + 1] == number
@@ -466,11 +500,13 @@ def test_settings_owner_preserves_alias_binding_format_and_permissions(tmp_path)
     legacy = tmp_path / 'legacy.json'
     legacy.write_text(json.dumps({'base_url': 'http://legacy.invalid/v1', 'api_key': 'legacy-key'}))
     store = settings.SettingsStore(path, legacy, {'HG_CONSOLE_TASK_BASE_URL': 'http://solver.invalid/v1',
-                                                 'HG_CONSOLE_TASK_API_KEY': 'task-key'},
-                                   validate_proxy_url=validate_proxy_url)
+                                                 'HG_CONSOLE_TASK_API_KEY': 'task-key'})
     merged = store.write({'chat': {'model': 'editor'}, 'task': {'model': 'solver'}})
     assert merged['meta']['api_key'] == 'legacy-key' and merged['meta']['model'] == 'editor'
-    assert path.read_text() == json.dumps(merged, indent=1) + '\n'
+    assert merged['task'] == {'base_url': 'http://solver.invalid/v1', 'api_key': 'task-key', 'model': 'solver'}
+    # The effective task endpoint includes process defaults. Only the explicit edit belongs on disk.
+    saved = {**merged, 'task': {'base_url': '', 'api_key': '', 'model': 'solver'}}
+    assert path.read_text() == json.dumps(saved, indent=1) + '\n'
     assert path.stat().st_mode & 0o777 == 0o600
     assert set(json.loads(path.read_text())) == {'task', 'meta', 'assistant'}
     with pytest.raises(ValueError, match='explicit API key'):

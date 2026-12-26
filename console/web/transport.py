@@ -4,12 +4,11 @@ Business endpoints are capabilities supplied by the composition root. No server
 or application service is imported here.
 """
 from __future__ import annotations
-from io import SEEK_END
 import ipaddress
 import json
+import os
 import pathlib
 import re
-import shutil
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import unquote, urlparse
 from console.common.path_policy import within
@@ -44,28 +43,20 @@ class HttpTransport(BaseHTTPRequestHandler):
 
     def _send(self, payload, status: int = 200,
               ctype: str = "application/json; charset=utf-8",
-              cache_control: str | None = None, disposition: str | None = None) -> None:
+              cache_control: str | None = None, disposition: str | None = None,
+              extra_headers: dict[str, str] | None = None) -> None:
         body = payload if isinstance(payload, bytes) else json.dumps(
             json_safe(payload), ensure_ascii=False, allow_nan=False,
             default=str).encode("utf-8")
         try:
-            self._response_headers(status, ctype, len(body), cache_control, disposition)
+            self._response_headers(status, ctype, len(body), cache_control, disposition, extra_headers)
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
             pass
 
 
-    def _send_file(self, stream, *, ctype: str, disposition: str) -> None:
-        length = stream.seek(0, SEEK_END)
-        stream.seek(0)
-        try:
-            self._response_headers(200, ctype, length, None, disposition)
-            shutil.copyfileobj(stream, self.wfile)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
-
-
-    def _response_headers(self, status, ctype, length, cache_control, disposition):
+    def _response_headers(self, status, ctype, length, cache_control, disposition,
+                          extra_headers: dict[str, str] | None = None):
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(length))
@@ -73,6 +64,9 @@ class HttpTransport(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         if disposition:
             self.send_header("Content-Disposition", disposition)
+        if extra_headers:
+            for name, value in extra_headers.items():
+                self.send_header(name, value)
         self.end_headers()
 
 
@@ -147,7 +141,10 @@ def post_framing(self) -> bool:
         self.close_connection = True
         self._error('bad-length', 400)
         return False
-    if int(lengths[0]) > 1024 * 1024:
+    limit = 1024 * 1024
+    if getattr(self, "path", "").startswith("/api/customization/") and os.environ.get("HG_CUSTOMIZATION_SOCKET"):
+        limit = int(os.environ.get("HG_CUSTOMIZATION_BODY_BYTES", limit))
+    if int(lengths[0]) > limit:
         self.close_connection = True
         self._error('payload-too-large', 413)
         return False
@@ -159,20 +156,33 @@ def post_framing(self) -> bool:
     return True
 
 
-def static_path(path: str, *, root: pathlib.Path) -> pathlib.Path | None:
+def static_path(path: str, *, root: pathlib.Path, dist_root: pathlib.Path | None = None) -> pathlib.Path | None:
     rel = unquote(path.lstrip("/")) or "index.html"
     if rel.endswith("/"):
         rel += "index.html"
-    if rel in _CONSOLE_PAGES:
+    if dist_root is not None:
+        if rel in _CONSOLE_PAGES:
+            target = (dist_root / "index.html").resolve()
+            return target if within(dist_root, target) and target.is_file() else None
+        if rel.startswith("dist/"):
+            target = (dist_root / rel[len("dist/"):]).resolve()
+            return target if within(dist_root, target) and target.is_file() else None
+    elif rel in _CONSOLE_PAGES:
         rel = "dist/index.html"
     target = (root / _LEGACY_ASSETS.get(rel, rel)).resolve()
     return target if within(root, target) and target.is_file() else None
 
 
-def static(self, path: str, *, root) -> None:
-    target = static_path(path, root=root)
+def static(self, path: str, *, root, dist_root: pathlib.Path | None = None) -> None:
+    target = static_path(path, root=root, dist_root=dist_root)
     if target is None:
         if unquote(path.lstrip("/")) in _CONSOLE_PAGES | {""}:
+            if dist_root is not None:
+                return self._error(
+                    "Isolated v2 Console assets are missing. Run `npm --prefix console/frontend run build:v2` "
+                    "or set HG_CONSOLE_DIST_DIR to a built Console dist directory.",
+                    503,
+                )
             return self._error("Console assets are missing. Build console/frontend or install a complete wheel.", 503)
         return self._error("not found", 404)
     ctype = {
@@ -191,6 +201,7 @@ def static(self, path: str, *, root) -> None:
         body = target.read_bytes()
     except OSError:
         return self._error("not found", 404)
-    immutable = target.parent == root / "dist" / "assets"
+    assets_dir = (dist_root / "assets") if dist_root is not None else (root / "dist" / "assets")
+    immutable = target.parent == assets_dir
     cache_control = "public, max-age=31536000, immutable" if immutable else None
     return self._send(body, ctype=ctype, cache_control=cache_control)

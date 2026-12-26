@@ -7,7 +7,7 @@ export interface NavItem {
   href: string
   icon: ShellIconName
 }
-interface NavSection {
+export interface NavSection {
   title?: Label
   items: readonly NavItem[]
 }
@@ -24,9 +24,9 @@ export const navSections: readonly NavSection[] = [
     ],
   },
   {
-    title: ['Customize Harness', '定制 Harness'],
+    title: ['Harness', 'Harness'],
     items: [
-      { label: ['Domain workflow', '领域定制'], href: '/domain.html', icon: 'domain' },
+      { label: ['Customize Harness', '定制 Harness'], href: '/domain.html', icon: 'domain' },
       { label: ['Plugin library', '插件库'], href: '/plugins.html', icon: 'plugins' },
     ],
   },

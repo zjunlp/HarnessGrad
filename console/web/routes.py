@@ -6,185 +6,10 @@ explicit endpoint capabilities, never imported from server or a world context.
 from __future__ import annotations
 import re
 from dataclasses import dataclass
-from tempfile import TemporaryFile
 from typing import Callable
 from urllib.parse import parse_qs
 
 UNHANDLED = object()
-
-
-def domain_get(self, parts, query, raw_query, service):
-    if parts[:2] != ["api", "domain"]:
-        return UNHANDLED
-    if parts[2:] == ["plugin-availability"]:
-        fields = {"base", "external", "network"}
-        version = query.get("version", [None])
-        if (set(query) not in (fields, fields | {"version"})
-                or len(query["base"]) != 1 or not query["base"][0]
-                or len(version) != 1 or version[0] == ""
-                or query["external"] not in (["0"], ["1"])
-                or query["network"] not in (["0"], ["1"])
-                or query["network"] == ["1"] and query["external"] != ["1"]):
-            return self._error("bad-query", 400)
-        status, payload = service().plugin_availability(
-            query["base"][0], external=query["external"] == ["1"], network=query["network"] == ["1"],
-            version=version[0])
-        return self._send(payload, status)
-    if len(parts) == 4 and parts[3] == 'activity':
-        before = None
-        if raw_query:
-            try:
-                query = parse_qs(raw_query, strict_parsing=True, keep_blank_values=True)
-                values = query['before']
-                if set(query) != {'before'} or len(values) != 1 or not re.fullmatch(r'[0-9]+', values[0]):
-                    raise ValueError('invalid cursor')
-                before = int(values[0])
-            except (KeyError, ValueError):
-                return self._error('bad-query', 400)
-        status, payload = service().activity(parts[2], before=before)
-        return self._send(payload, status)
-    if len(parts) == 4 and parts[3] == "observations":
-        try:
-            query = parse_qs(raw_query, strict_parsing=True, keep_blank_values=True)
-        except ValueError:
-            return self._error("bad-query", 400)
-        kind = query.get('kind')
-        task_list = kind == ['tasks']
-        fields = {'kind', 'page', 'split'} if task_list else {'kind', 'page'}
-        pages = query.get('page', [])
-        split = query.get('split')
-        if (kind not in (['tasks'], ['comparisons']) or set(query) != fields
-                or task_list and split not in (['train'], ['validation'])
-                or len(pages) != 1 or not re.fullmatch(r'[1-9][0-9]*', pages[0])):
-            return self._error("bad-query", 400)
-        try:
-            page = int(pages[0])
-        except ValueError:
-            return self._error("bad-query", 400)
-        status, payload = service().observations(parts[2], kind=kind[0], page=page, split=split[0] if split else None)
-        return self._send(payload, status)
-    if raw_query:
-        return self._error("bad-query", 400)
-    if len(parts) == 2:
-        status, payload = service().catalogue()
-    elif parts[2:] == ["base-harnesses"]:
-        status, payload = service().base_harness_catalogue()
-    elif len(parts) == 3:
-        status, payload = service().detail(parts[2])
-    elif len(parts) == 4 and parts[3] == "summary":
-        status, payload = service().detail(parts[2], include_details=False)
-    elif len(parts) == 4 and parts[3] == "prompt":
-        status, payload = service().prompt(parts[2])
-    elif len(parts) == 4 and parts[3] == 'plugin-bundle':
-        try:
-            bundle = TemporaryFile()
-        except OSError:
-            return self._error('domain-plugin-bundle-unavailable', 503)
-        with bundle:
-            status, payload = service().write_plugin_bundle(parts[2], bundle)
-            if status == 200:
-                return self._send_file(bundle, ctype='application/zip',
-                                       disposition=f'attachment; filename="harnessgrad-plugins-{parts[2]}.zip"')
-    else:
-        return self._error("unknown endpoint", 404)
-    return self._send(payload, status)
-
-
-def domain_post(self, route, url, service):
-    parts = route.split("/")
-    if parts[:2] != ["api", "domain"]:
-        return UNHANDLED
-    if url.query:
-        return self._error("bad-query", 400)
-    creating = len(parts) == 2
-    previewing = parts == ["api", "domain", "preview"]
-    actions = ("resume", "step", "pause", "add-reference", "retry-reference", "rename")
-    if not (creating or previewing) and (len(parts) != 4 or parts[3] not in actions):
-        return self._error("unknown endpoint", 404)
-    body = self._json_body(strict=True)
-    if body is None:
-        return self._error("bad-json", 400)
-    if creating:
-        status, payload = service().create(body)
-    elif previewing:
-        status, payload = service().preview(body)
-    else:
-        status, payload = service().action(parts[2], parts[3], body)
-    return self._send(payload, status)
-
-
-def _public_plugin(row):
-    return {
-        'ref': row['ref'],
-        'description': row.get('description', ''),
-        'domains': row.get('domains', []),
-        'categories': row.get('categories', []),
-        'kinds': sorted({component['kind'] for component in row['components']}),
-        'license': row.get('license'),
-        'official': row['official'],
-        'local': row['local'],
-        'conflict': row.get('conflict', False),
-    }
-
-
-def plugins_get(self, parts, query, raw_query, list_plugins):
-    if parts != ['api', 'plugins']:
-        return UNHANDLED
-    if raw_query not in ('', 'refresh=1', 'status=1'):
-        return self._error('bad-query', 400)
-    status_only = raw_query == 'status=1'
-    try:
-        rows, refreshing = list_plugins(force=raw_query == 'refresh=1', status_only=status_only)
-    except (OSError, ValueError):
-        return self._error('plugin-library-unavailable', 503)
-    if status_only:
-        return self._send({'refreshing': refreshing})
-    return self._send({'plugins': [_public_plugin(row) for row in rows], 'refreshing': refreshing})
-
-
-@dataclass(frozen=True)
-class PluginDetailGetEndpoints:
-    parse_reference: Callable
-    get_detail: Callable
-
-
-def plugin_detail_get(self, parts, query, raw_query, ports):
-    if parts != ['api', 'plugins', 'detail']:
-        return UNHANDLED
-
-    try:
-        parameters = parse_qs(raw_query, strict_parsing=True, keep_blank_values=True,
-                              errors='strict', max_num_fields=1)
-    except ValueError:
-        return self._error('bad-query', 400)
-    if not (refs := parameters.get('ref')) or not refs[0]:
-        return self._error('bad-query', 400)
-    ref = refs[0]
-    try:
-        ports.parse_reference(ref)
-    except ValueError:
-        return self._error('bad-plugin-ref', 400)
-    try:
-        row = ports.get_detail(ref)
-    except (OSError, ValueError):
-        return self._error('plugin-library-unavailable', 503)
-    if row is None:
-        return self._error('plugin-not-found', 404)
-    upstream = row.get('upstream')
-    detail = {
-        **_public_plugin(row),
-        'components': [{key: component[key] for key in ('name', 'kind', 'format')}
-                       for component in row['components']],
-        'external_knowledge': row['external_knowledge'],
-        'network': row['network'],
-        'upstream': ({key: upstream[key] for key in ('repository', 'commit', 'path', 'url') if key in upstream}
-                     if upstream else None),
-        'source_kind': row.get('source_kind'),
-        'license_files': row.get('license_files', []),
-    }
-    if 'usage' in row:
-        detail['usage'] = row['usage']
-    return self._send({'plugin': detail})
 
 
 @dataclass(frozen=True)
@@ -720,10 +545,8 @@ def workbench_post(self, route, url, ports):
 @dataclass(frozen=True)
 class SettingsPostEndpoints:
     SETTINGS_SIDES: object
-    domain_model_sides: object
     load_settings: Callable
     probe_endpoint: Callable
-    probe_domain_model: Callable
     save_settings: Callable
     settings_for_ui: Callable
 
@@ -746,9 +569,6 @@ def settings_post(self, route, url, ports):
         if body is None:
             return self._error('bad-json', 400)
         side = str(body.get("side") or "task")
-        if side in ports.domain_model_sides:
-            status, payload = ports.probe_domain_model(side, body)
-            return self._send(payload, status)
         if side not in ports.SETTINGS_SIDES:
             return self._send({"error": "unknown-side"}, 400)
         current = ports.load_settings().get(side, {})

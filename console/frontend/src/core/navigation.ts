@@ -45,7 +45,7 @@ function canonical(url: URL): URL {
 
 function writeLocation(url: URL, replace: boolean) {
   if (!replace) position += 1;
-  const state = { ...history.state, [entry]: position };
+  const state = { ...(replace ? history.state : {}), [entry]: position };
   if (replace) history.replaceState(state, '', url);
   else history.pushState(state, '', url);
 }

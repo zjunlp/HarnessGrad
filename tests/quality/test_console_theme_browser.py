@@ -28,6 +28,21 @@ ROUNDS = [
 ]
 PYTHON_SOURCE = "def build():\n    return 'example'"
 HARNESS_FILES = {'example.py': PYTHON_SOURCE, 'config.json': '{"limit": 42}'}
+CUSTOMIZATION_STATUS = {
+    'mode': 'offline', 'available': True, 'planner': 'fixture', 'actor': 'fixture', 'catalog': [],
+    'harnesses': [{'id': 'codex', 'versions': ['1.0']}, {'id': 'pi', 'versions': ['2.0']}],
+    'example': {'goal': 'Keep identifiers.', 'trial': 'Record 12.'},
+}
+CUSTOMIZATION_SETTINGS = {
+    'revision': 'r1',
+    'planner': {'baseUrl': 'https://example.test/v1', 'model': 'fixture', 'wireApi': 'openai-completions',
+                'hasKey': True, 'overridden': False},
+    'actor': {'baseUrl': '', 'model': '', 'hasKey': False, 'overridden': False},
+    'network': {'enabled': False, 'proxy': '', 'overridden': False},
+    'search': {'provider': 'disabled', 'hasKey': False, 'overridden': False,
+               'status': {'provider': 'disabled', 'state': 'off', 'label': 'Off'}},
+    'services': [],
+}
 
 
 def serve_console(route):
@@ -41,7 +56,7 @@ def serve_console(route):
         return route.abort()
     if url.path == '/api/health':
         return route.fulfill(json={
-            'runs_count': 4, 'platform_content_sha': 'fixture001',
+            'runs_count': 4, 'platform_content_sha': 'fixture001', 'customization': True,
             'running': [{'run_id': RUN['id'], 'elapsed_s': 60}, {'run_id': PEER['id'], 'elapsed_s': 120}],
         })
     if url.path == '/api/runs':
@@ -64,12 +79,10 @@ def serve_console(route):
     if url.path == '/api/harness/file':
         path = parse_qs(url.query)['path'][0]
         return route.fulfill(json={'text': HARNESS_FILES[path]})
-    if url.path == '/api/domain/base-harnesses':
-        return route.fulfill(json={'harnesses': ['codex'], 'installations': {'codex': {
-            'default_mode': 'fixed', 'modes': {'fixed': [
-                {'version': '0.175.0', 'adapter_version': '0.7.0', 'verified': True},
-            ]},
-        }}})
+    if url.path == '/api/customization/status':
+        return route.fulfill(json=CUSTOMIZATION_STATUS)
+    if url.path == '/api/customization/settings':
+        return route.fulfill(json=CUSTOMIZATION_SETTINGS)
     if url.path == '/api/submissions/fixture-failed':
         return route.fulfill(json={
             'submission_id': 'fixture-failed', 'status': 'failed',
@@ -333,18 +346,18 @@ def test_primary_actions_and_field_focus_follow_the_selected_theme(themed_page):
     page.goto(BASE + '/domain.html')
     colors = palette(page, theme)
     expect = playwright.expect
-    send = page.locator('#domain-start')
+    send = page.locator('#customization-start')
     expect(send).to_be_disabled()
-    goal = page.locator('#domain-goal')
+    goal = page.locator('#customization-goal')
     goal.fill('Compare equivalent readings.')
     expect(send).to_be_enabled()
     expect(send).to_have_css('background-color', colors['accent'])
-    harness = page.locator('#domain-harness')
+    harness = page.locator('#customization-harness')
     expect(harness).to_contain_text('Codex')
-    expect(harness).to_have_attribute('data-value', 'codex')
+    expect(harness).to_have_attribute('value', 'codex')
     expect(goal).to_be_focused()
     expect(goal).to_have_css('outline-style', 'none')
-    expect(page.locator('#domain-create-form > .card')).to_have_css('border-top-color', colors['accent'])
+    expect(page.locator('.customization-composer')).to_have_css('border-top-color', colors['accent'])
     expect(page.locator('html')).to_have_css('color-scheme', theme)
 
     page.goto(BASE + '/launch.html')

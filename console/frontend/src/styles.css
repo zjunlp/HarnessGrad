@@ -274,7 +274,6 @@
 }
 
 .console-shell :where(.harness-editor, .dropdown-trigger) { box-shadow: var(--well-shadow); }
-#domain-harness.dropdown-trigger { box-shadow: none; }
 
 .console-shell dialog[open], .console-shell .dropdown-popup:popover-open {
   background: var(--surface-glass);

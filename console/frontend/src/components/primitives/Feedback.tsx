@@ -42,14 +42,13 @@ function placeTooltip(anchor: HTMLElement, popup: HTMLElement, align: 'center' |
 }
 
 export function Tooltip({ description, children, align = 'center', side = 'top',
-  whenTruncated = false, anchorSelector, disabled = false }: {
+  whenTruncated = false, anchorSelector }: {
   description: ReactNode;
   children: ReactElement<{ 'aria-describedby'?: string }>;
   align?: 'center' | 'end';
   side?: 'top' | 'bottom';
   whenTruncated?: boolean;
   anchorSelector?: string;
-  disabled?: boolean;
 }) {
   const id = useId();
   const popup = useRef<HTMLSpanElement>(null);
@@ -57,7 +56,7 @@ export function Tooltip({ description, children, align = 'center', side = 'top',
   const suppressFocus = useRef(false);
   const [intent, setIntent] = useState<TooltipIntent | null>(null);
   const [shown, setShown] = useState<TooltipIntent | null>(null);
-  const visible = intent !== null && shown === intent && !disabled;
+  const visible = intent !== null && shown === intent;
 
   function anchorOf(wrapper: HTMLElement) {
     if (anchorSelector) return wrapper.querySelector<HTMLElement>(anchorSelector);
@@ -65,15 +64,8 @@ export function Tooltip({ description, children, align = 'center', side = 'top',
     return wrapper;
   }
 
-  useLayoutEffect(() => {
-    if (disabled) {
-      suppressFocus.current = true;
-      setIntent(null);
-    }
-  }, [disabled]);
-
   useEffect(() => {
-    if (!intent || disabled) return;
+    if (!intent) return;
     const { anchor, source } = intent;
     const dismiss = () => setIntent(null);
     const show = () => {
@@ -104,7 +96,7 @@ export function Tooltip({ description, children, align = 'center', side = 'top',
       window.removeEventListener('blur', dismiss);
       document.removeEventListener('focusin', onFocusIn);
     };
-  }, [intent, disabled, whenTruncated]);
+  }, [intent, whenTruncated]);
 
   useLayoutEffect(() => {
     if (!visible || !intent || !popup.current) return;
@@ -141,7 +133,7 @@ export function Tooltip({ description, children, align = 'center', side = 'top',
   return (
     <span className="feedback-tooltip"
       onPointerMove={event => {
-        if (disabled || event.pointerType === 'touch') return;
+        if (event.pointerType === 'touch') return;
         const target = anchorOf(event.currentTarget);
         const anchor = target?.contains(event.target as Node) ? target : null;
         if (anchor === pointerAnchor.current) return;
@@ -153,7 +145,7 @@ export function Tooltip({ description, children, align = 'center', side = 'top',
       onPointerLeave={() => { pointerAnchor.current = null; setIntent(null); }}
       onPointerCancel={() => { pointerAnchor.current = null; setIntent(null); }}
       onFocus={event => {
-        if (disabled || suppressFocus.current || !event.target.matches(':focus-visible')) return;
+        if (suppressFocus.current || !event.target.matches(':focus-visible')) return;
         const anchor = anchorOf(event.currentTarget);
         if (anchor && (!whenTruncated || isTruncated(anchor))) setIntent({ anchor, source: 'focus' });
       }}
@@ -252,41 +244,15 @@ export function Copyable({ value, label, children }: { value: string; label: str
 
 export function Skeleton({ label, kind = 'lines', className = '' }: {
   label: string;
-  kind?: 'cards' | 'chart' | 'lines';
+  kind?: 'chart' | 'lines';
   className?: string;
 }) {
   return (
     <div role="status" className={'feedback-skeleton ' + className} data-kind={kind}>
-      {kind === 'cards' ? (
-        <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3" aria-hidden="true">
-          {Array.from({ length: 6 }, (_, index) => (
-            <div key={index} className="card feedback-skeleton-shape feedback-skeleton-card">
-              <div className="flex items-center gap-2.5">
-                <i className="size-9 shrink-0 rounded-lg" />
-                <div className="grid flex-1 gap-1.5">
-                  <i className="h-2.5 w-3/4 rounded-sm" />
-                  <i className="h-2 w-1/2 rounded-sm" />
-                </div>
-                <i className="h-2 w-1/5 rounded-sm" />
-              </div>
-              <div className="grid gap-1.5">
-                <i className="h-2 w-11/12 rounded-sm" />
-                <i className="h-2 w-3/4 rounded-sm" />
-              </div>
-              <div className="flex gap-1.5 border-t border-line pt-2.5">
-                <i className="h-4 w-9 rounded-full" />
-                <i className="h-4 w-12 rounded-full" />
-                <i className="h-4 w-8 rounded-full" />
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <div className="feedback-skeleton-shape" aria-hidden="true">
-          {kind === 'lines' && <><i /><i /><i /></>}
-        </div>
-      )}
-      <span className={kind === 'cards' ? 'sr-only' : undefined}>{label}</span>
+      <div className="feedback-skeleton-shape" aria-hidden="true">
+        {kind === 'lines' && <><i /><i /><i /></>}
+      </div>
+      <span>{label}</span>
     </div>
   );
 }
