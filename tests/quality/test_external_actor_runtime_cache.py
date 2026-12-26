@@ -346,3 +346,77 @@ def test_managed_python_name_does_not_invent_external_provenance(tmp_path, name)
     (repo / 'requirements.lock').write_text('# empty\n')
     (repo / 'agent.py').write_text('raise AssertionError("never import")\n')
     assert external.identities(repo) == {}
+
+
+def test_opt_in_admission_keeps_post_run_drift_check(installed, monkeypatch):
+    from eval.containers import admission_batch
+    monkeypatch.setenv('HG_BATCH_RUNTIME_CHECKS', '1')
+    repo, dependency, _, kind = installed
+    batches = []
+    original = admission_batch.resolve
+
+    def observed(*args):
+        batches.append(args[1])
+        return original(*args)
+
+    monkeypatch.setattr(admission_batch, 'resolve', observed)
+    before = dependency.stat()
+
+    def alter():
+        dependency.write_bytes(b'other bytes')
+        os.utime(dependency, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    measure, calls, cache = evaluate(repo, monkeypatch, action=alter)
+    outcome = measure()
+    assert calls == ['t'] and not cache and not outcome['per_task']
+    assert outcome['invalid']['t']['stage'] == 'harness runtime identity'
+    assert batches == ([repo] * 3 if kind == 'dsh' else [])
+
+
+@pytest.mark.parametrize('installed', ['dsh'], indirect=True)
+@pytest.mark.parametrize('change', ['same_stat', 'path', 'link', 'mode'])
+def test_check_arriving_during_scan_revalidates_installation(installed, monkeypatch, change):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    repo, dependency, _, _ = installed
+    expected = external.identities(repo)
+    monkeypatch.setenv('HG_BATCH_RUNTIME_CHECKS', '1')
+    provider = external._provider('deepseek-harness/dsh_runtime.py')
+    resolve = provider.resolve
+    scanned, release = Event(), Event()
+
+    def pause_first(*args, **kwargs):
+        result = resolve(*args, **kwargs)
+        if not scanned.is_set():
+            scanned.set()
+            assert release.wait(10)
+        return result
+
+    monkeypatch.setattr(external, '_provider', lambda _: provider)
+    monkeypatch.setattr(provider, 'resolve', pause_first)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(external.identities, repo)
+        try:
+            assert scanned.wait(10)
+            before = dependency.stat()
+            if change == 'same_stat':
+                dependency.write_bytes(b'other bytes')
+                os.utime(dependency, ns=(before.st_atime_ns, before.st_mtime_ns))
+                assert dependency.stat().st_size == before.st_size
+                assert dependency.stat().st_mtime_ns == before.st_mtime_ns
+            elif change == 'path':
+                dependency.rename(dependency.with_name('alternate.dat'))
+            elif change == 'link':
+                dependency.unlink()
+                dependency.symlink_to(dependency.parent / 'node')
+            else:
+                dependency.chmod(0o755)
+            second = pool.submit(external.identities, repo)
+        finally:
+            release.set()
+        assert first.result(timeout=10) == expected
+        with pytest.raises(external.RuntimeUnavailable, match='contents changed'):
+            second.result(timeout=10)
+    with pytest.raises(external.RuntimeUnavailable, match='contents changed'):
+        external.identities(repo)

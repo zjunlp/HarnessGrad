@@ -296,6 +296,8 @@ EXTRACTED_UNIT_IMPORTS = {
 
 # Exact file/module edges, not permission for all of eval to depend on config.
 ALLOWED_EVAL_CONFIG_EDGES = {
+    ("eval/containers/external_runtime.py", "harnessgrad.config"):
+        "Reads the host switch for grouping concurrent DSH installation checks.",
     ("eval/service/judge.py", "harnessgrad.config"):
         "Reads only the explicitly configured verifier judge identity and credential.",
     ("eval/containers/harness_runtime.py", "harnessgrad.config"):
