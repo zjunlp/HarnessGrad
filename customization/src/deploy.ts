@@ -1,4 +1,3 @@
-import { archiveEvaluation } from './delivery-field.ts'
 import type { Runtime } from './config.ts'
 import { customizationTimeoutMs } from './resource-limits.ts'
 import { unzipSync } from 'fflate'
@@ -78,7 +77,6 @@ export function inspectZip(bytes: Uint8Array) {
   const text = read('manifest.json')
   read('README.md')
   const metadata = parseMetadata(text)
-  const evaluation = archiveEvaluation(metadata)
   const { harness, harnessVersion, harnessSha256, dependencyLock, taskEnvironments } = metadata as {
     harness?: Harness; harnessVersion?: string; harnessSha256?: unknown; dependencyLock?: unknown; taskEnvironments?: unknown
   }
@@ -111,7 +109,6 @@ export function inspectZip(bytes: Uint8Array) {
   }
   if (names.size) throw new Error(invalid)
   return { skills, harness, harnessVersion, harnessSha256, target, native, dependencyLock, profiles, files,
-    ...(evaluation && { evaluation }),
     sha256: createHash('sha256').update(bytes).digest('hex') }
 }
 

@@ -12,6 +12,8 @@ import type { Workflow } from './workflow.ts'
 import type { Runtime } from './config.ts'
 import type { inspectZip } from './deploy.ts'
 import { deliveryProblem, launchErrors as errors, LaunchError, preflight } from './delivery-launch.ts'
+import { canCallModelDestination, canRunIsolatedUse, effectiveOutboundPolicy } from './controls.ts'
+import type { Records } from './records.ts'
 import { customizationHome } from './state-paths.ts'
 import type { DeploymentComparison } from './delivery-contract.ts'
 import { deploymentComparison, installedEvaluation } from './deployment-comparison.ts'
@@ -19,13 +21,26 @@ import { answerModel } from './execution.ts'
 import { applyFiles, receiptPath } from './deploy-files.ts'
 import { prepareWorkbenchSandbox } from './workbench-sandbox.ts'
 import { nativeWorkbench } from './native-workbench.ts'
+import { WorkbenchPolicyError } from './workbench-conversations.ts'
 
 const assets = fileURLToPath(new URL('../workbench/', import.meta.url))
 const main = join(assets, 'dist-server/index.js')
-function prerequisites(run: Run, runtime: Runtime) {
-  const problem = deliveryProblem(run, runtime, 'workbench')
+function liveWorkbenchGate(run: Run, model: Runtime['actor'], records?: Records) {
+  return () => {
+    const liveRun = records?.get(run.id) ?? run
+    const isolated = canRunIsolatedUse(liveRun, records)
+    if (!isolated.allowed) throw new WorkbenchPolicyError(isolated.reason)
+    const dest = canCallModelDestination(model.baseUrl, effectiveOutboundPolicy(liveRun, records))
+    if (!dest.allowed) throw new WorkbenchPolicyError(dest.reason)
+  }
+}
+
+function prerequisites(run: Run, runtime: Runtime, records?: Records) {
+  const liveRun = records?.get(run.id) ?? run
+  if (!canRunIsolatedUse(liveRun, records).allowed) return 'blocked'
+  const problem = deliveryProblem(liveRun, runtime, 'workbench', records)
   if (problem) return problem
-  if ((run.harness ?? 'codex') === 'codex' && (!existsSync(main) || !existsSync(join(assets, 'dist/index.html'))))
+  if ((liveRun.harness ?? 'codex') === 'codex' && (!existsSync(main) || !existsSync(join(assets, 'dist/index.html'))))
     return 'not_built'
 }
 
@@ -121,7 +136,7 @@ function trialResources(run: Run, profiles: ReturnType<typeof inspectZip>['profi
   if (types.size) return 'external'
 }
 
-function install(home: string, run: Run, runtime: Runtime, archive?: Buffer) {
+function install(home: string, run: Run, runtime: Runtime, archive?: Buffer, records?: Records) {
   const { bundle, verifyRuntime, launcher, bin, harness, dependencySha256 } = preflight(run, runtime, archive, 'workbench')
   const tree = worktree(home, run.id, bundle)
   const recheck = () => {
@@ -129,7 +144,7 @@ function install(home: string, run: Run, runtime: Runtime, archive?: Buffer) {
     checkedTree(tree.dir, bundle)
   }
   return { ...tree, skills: bundle.skills, bin, launcher, dependencySha256, harness, recheck,
-    evaluation: installedEvaluation(run, runtime, bundle.evaluation),
+    evaluation: installedEvaluation(run, runtime, undefined, records),
     timeoutMs: runtime.timeoutMs, taskEnvironment: trialResources(run, bundle.profiles) }
 }
 
@@ -138,7 +153,7 @@ type Session = {
   direct?: boolean
   comparison: DeploymentComparison
   runRef?: string
-  evaluation?: ReturnType<typeof inspectZip>['evaluation']
+  evaluation?: ReturnType<typeof installedEvaluation>
   sha256: string
   harnessVersion: string
   recheck(): void
@@ -179,25 +194,37 @@ export class Workbenches {
     return this.active.get(run.id)?.comparison ?? deploymentComparison(run, runtime)
   }
 
-  status(run: Run, runtime: Runtime, archive?: () => Buffer | undefined) {
+  status(run: Run, runtime: Runtime, archive?: () => Buffer | undefined, records?: Records) {
+    const liveRun = records?.get(run.id) ?? run
+    if (!canRunIsolatedUse(liveRun, records).allowed) {
+      return { state: 'unavailable', code: 'blocked' as const, message: errors.blocked }
+    }
     const session = this.active.get(run.id)
-    if (session) return { state: session.url ? 'running' : 'starting', model: session.model, ...(session.sidebar && { sidebar: session.sidebar.digest, direct: session.direct }), active: activeVersion(session),
-      ...(session.evaluation && { evaluation: { ...session.evaluation, sha256: session.sha256 } }),
-      ...(session.taskEnvironment && { taskEnvironment: session.taskEnvironment }) }
-    let code = prerequisites(run, runtime)
+    if (session) {
+      const liveEvaluation = installedEvaluation(liveRun, runtime, undefined, records) ?? session.evaluation
+      return {
+        state: session.url ? 'running' : 'starting',
+        model: session.model,
+        ...(session.sidebar && { sidebar: session.sidebar.digest, direct: session.direct }),
+        active: activeVersion(session),
+        ...(liveEvaluation && { evaluation: { ...liveEvaluation, sha256: session.sha256 } }),
+        ...(session.taskEnvironment && { taskEnvironment: session.taskEnvironment }),
+      }
+    }
+    let code = prerequisites(liveRun, runtime, records)
     if (!code) {
       try {
-        const bundle = archive && preflight(run, runtime, archive(), 'workbench').bundle
+        const bundle = archive && preflight(liveRun, runtime, archive(), 'workbench').bundle
         // A status request must not install a project or repair an old one.
         if (bundle) {
-          const { parent, dir } = location(this.home, run.id, bundle.sha256)
+          const { parent, dir } = location(this.home, liveRun.id, bundle.sha256)
           if (lstatSync(parent, { throwIfNoEntry: false })) {
             privateDir(parent)
             if (lstatSync(dir, { throwIfNoEntry: false })) checkedTree(dir, bundle)
           }
         }
-        const taskEnvironment = trialResources(run, bundle?.profiles)
-        const evaluation = installedEvaluation(run, runtime, bundle?.evaluation)
+        const taskEnvironment = trialResources(liveRun, bundle?.profiles)
+        const evaluation = installedEvaluation(liveRun, runtime, undefined, records)
         return { state: 'stopped', model: runtime.actor.model, ...(taskEnvironment && { taskEnvironment }),
           ...(evaluation && bundle && { evaluation: { ...evaluation, sha256: bundle.sha256 } }) }
       } catch (error) {
@@ -207,23 +234,28 @@ export class Workbenches {
     return { state: 'unavailable', code, message: errors[code] }
   }
 
-  async open(run: Run, runtime: Runtime, sha256: string, archive: () => Buffer | undefined, selected?: string, direct = false) {
+  async open(run: Run, runtime: Runtime, sha256: string, archive: () => Buffer | undefined, selected?: string, direct = false, records?: Records) {
     if (this.closing) throw new LaunchError('unavailable')
-    if (run.delivery?.archiveSha256 !== sha256 || run.delivery?.report?.archiveSha256 !== sha256) throw new LaunchError('changed')
+    const liveRun = records?.get(run.id) ?? run
+    if (!canRunIsolatedUse(liveRun, records).allowed) throw new LaunchError('blocked')
+    if (liveRun.delivery?.archiveSha256 !== sha256 || liveRun.delivery?.report?.archiveSha256 !== sha256) throw new LaunchError('changed')
     let session = this.active.get(run.id)
     if (session && (session.sha256 !== sha256 || session.abort.signal.aborted)) throw new LaunchError('changed')
-    const codex = (run.harness ?? 'codex') === 'codex'
+    const codex = (liveRun.harness ?? 'codex') === 'codex'
     const requested = selected ?? (session ? session.sidebar?.digest : codex ? boundSidebar(sha256) : undefined)
     if (session && (session.sidebar?.digest ?? '') !== (requested ?? '')) throw new LaunchError('changed')
     if (!session) {
       const sidebar = requested && codex
         ? sidebarCatalog().find(s => s.digest === requested) : undefined
       if (requested && !sidebar) throw new LaunchError('changed')
-      const problem = prerequisites(run, runtime)
+      const problem = prerequisites(liveRun, runtime, records)
       if (problem) throw new LaunchError(problem)
+      const initialModel = answerModel(liveRun, runtime)
+      if (!canCallModelDestination(initialModel.baseUrl, effectiveOutboundPolicy(liveRun, records)).allowed)
+        throw new LaunchError('outbound_blocked')
       let setup
       try {
-        setup = install(this.home, run, runtime, archive())
+        setup = install(this.home, liveRun, runtime, archive(), records)
       } catch (err) {
         throw err instanceof LaunchError ? err : new LaunchError('changed')
       }
@@ -231,13 +263,13 @@ export class Workbenches {
       // Match Console history even when two projects have exactly the same ZIP.
       // Never send the project title, task text or full run ID into the workbench.
       const runRef = /^[a-f0-9]{8}-/i.test(run.id) ? run.id.slice(0, 7) : undefined
-      const current: Session = { sidebar, direct: !!sidebar && direct, comparison: deploymentComparison(run, runtime), sha256, runRef, evaluation: setup.evaluation, harnessVersion: run.harnessVersion, recheck: setup.recheck,
+      const current: Session = { sidebar, direct: !!sidebar && direct, comparison: deploymentComparison(liveRun, runtime), sha256, runRef, evaluation: setup.evaluation, harnessVersion: liveRun.harnessVersion, recheck: setup.recheck,
         model: runtime.actor.model, taskEnvironment: setup.taskEnvironment, abort: new AbortController(),
         ready: promise, closed: Promise.resolve() }
       session = current
       this.active.set(run.id, current)
-      const model = answerModel(run, runtime)
-      current.closed = this.launch(current, setup, model, run.harnessVersion, resolve)
+      const beforeSend = liveWorkbenchGate(liveRun, initialModel, records)
+      current.closed = this.launch(current, setup, initialModel, liveRun.harnessVersion, resolve, beforeSend)
         .catch(() => reject(new LaunchError('startup_failed')))
         .finally(() => {
           reject(new LaunchError('startup_failed'))
@@ -251,11 +283,11 @@ export class Workbenches {
   }
 
   private async launch(session: Session, setup: ReturnType<typeof install>, model: Runtime['actor'],
-      harnessVersion: string, ready: (url: string) => void) {
+      harnessVersion: string, ready: (url: string) => void, beforeSend?: () => void) {
     const base = '/' + randomBytes(32).toString('base64url') + '/'
     if (setup.harness !== 'codex') {
       return nativeWorkbench({
-        ...setup, harness: setup.harness, model, harnessVersion, runRef: session.runRef, sha256: session.sha256,
+        ...setup, harness: setup.harness, model, harnessVersion, runRef: session.runRef, sha256: session.sha256, beforeSend,
       }, base, session.abort.signal, url => {
         session.url = url
         ready(url)
@@ -270,7 +302,7 @@ export class Workbenches {
     try {
       privateDir(home, true)
       const legacyPaths = !existsSync(join(setup.dir, 'codex-workdir'))
-      sandbox = await prepareWorkbenchSandbox({ ...setup, legacyPaths, root, signal, model })
+      sandbox = await prepareWorkbenchSandbox({ ...setup, legacyPaths, root, signal, model, beforeSend })
       signal.throwIfAborted()
       const child = fork(main, [], {
         cwd: assets, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], execArgv: [],
@@ -341,7 +373,10 @@ export function registerWorkbench(app: FastifyInstance, flow: Workflow, route: s
   app.get<{ Params: Params }>(route + '/workbench', async (req, reply) => {
     reply.header('Cache-Control', 'no-store')
     const run = get(req.params.id)
-    const status = workbenches.status(run, flow.runtime, () => flow.records.archive(run.id, run.delivery!.archiveSha256!))
+    if (!canRunIsolatedUse(run, flow.records).allowed) {
+      return reply.code(409).send({ code: 'blocked', message: errors.blocked })
+    }
+    const status = workbenches.status(run, flow.runtime, () => flow.records.archive(run.id, run.delivery!.archiveSha256!), flow.records)
     const sidebars = (run.harness ?? 'codex') === 'codex' ? sidebarCatalog() : []
     const suggested = (run.harness ?? 'codex') === 'codex' && run.delivery?.archiveSha256
       ? boundSidebar(run.delivery.archiveSha256) : undefined
@@ -360,7 +395,8 @@ export function registerWorkbench(app: FastifyInstance, flow: Workflow, route: s
     const run = get(req.params.id)
     try {
       if (action === 'stop') return await workbenches.stop(run.id, archiveSha256)
-      return await workbenches.open(run, flow.runtime, archiveSha256, () => flow.records.archive(run.id, archiveSha256), req.body.sidebar, req.body.direct)
+      if (!canRunIsolatedUse(run, flow.records).allowed) throw new LaunchError('blocked')
+      return await workbenches.open(run, flow.runtime, archiveSha256, () => flow.records.archive(run.id, archiveSha256), req.body.sidebar, req.body.direct, flow.records)
     } catch (err) {
       const code = err instanceof LaunchError ? err.code : 'unavailable'
       return reply.code(409).send({ code, message: errors[code] })

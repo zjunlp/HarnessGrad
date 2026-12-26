@@ -6,10 +6,10 @@
 > someone will break.
 
 This document specifies the experiment protocol and shared Harness execution contracts.
-Domain customization has its own [workflow guide](docs/domain-customization.md) and
-[design](docs/domain-customization-design.md); experiment rules for a fixed task set,
-shared H0 and round budgets do not define that workflow's data lifecycle. Historical
-design rationale is labeled where it has been superseded by the current interface.
+The [customization workflow](docs/customization/README.md) has its own
+[trial and acceptance rules](docs/customization/evidence.md), independent of the
+fixed task sets, shared H0 and round budgets defined here. Historical design
+rationale is labeled where it has been superseded by the current interface.
 
 ---
 
@@ -132,8 +132,7 @@ prose.**
 selected editing path and admission checks. It may not change `name` or `version`.**
 The shared editor in `methods/apply.py` protects the entire root `harness.json`;
 experiment candidate admission also rejects widening `env_kinds` or changing `role`.
-Domain customization's adaptation step can supply a complete manifest separately from
-ordinary improvement. The component map attributes edits; it does not grant permission.
+The component map attributes edits. It does not grant permission.
 
 ### 1.2 Entrypoint contract
 

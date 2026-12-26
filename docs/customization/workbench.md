@@ -23,14 +23,14 @@
 pnpm --dir customization install --frozen-lockfile --ignore-scripts
 # 使用 Codex Web UI 时还需要构建它的客户端和服务端
 (cd customization/workbench && npm ci && npm run build)
-node customization/src/main.ts 4460
+node customization/src/main.ts 4461
 ```
 
-通用工作台的页面随服务源码提供。只用 Pi、OpenCode 或 DeepSeek Harness 时可以跳过 Codex Web UI 构建。仓库附有构建好的 Console。修改 Console 后请在启动前运行 `(cd console/frontend && npm ci && npm run build)`。切换分支后请重新构建对应界面。
+通用工作台的页面随服务源码提供。只用 Pi、OpenCode 或 DeepSeek Harness 时可以跳过 Codex Web UI 构建。仓库附有构建好的 Console。修改 Console 后请在启动前运行 `npm --prefix console/frontend run build:v2`。切换分支后请重新构建对应界面。
 
 通用工作台需要 Bubblewrap 支持 `--size`，包内 MCP 服务还需要 `--disable-userns`。交付页会在启动前列出缺少的选项。请升级 Bubblewrap，或将 `HG_BWRAP_BIN` 设为满足要求的本机可执行文件绝对路径，再重启定制服务。
 
-用同一台机器的浏览器访问 [Console](http://127.0.0.1:4460/domain.html)。工作台只适用于可信的单用户本机环境。每次启动绑定随机的回环端口，地址中含访问凭据。请勿分享链接、截图地址栏、公开监听或暴露给多人。使用 SSH 时，除 Console 端口外，还需要把工作台端口转发到本机同一端口。
+用同一台机器的浏览器访问 [Console](http://127.0.0.1:4461/domain.html)。工作台只适用于可信的单用户本机环境。每次启动绑定随机的回环端口，地址中含访问凭据。请勿分享链接、截图地址栏、公开监听或暴露给多人。使用 SSH 时，除 Console 端口外，还需要把工作台端口转发到本机同一端口。
 
 ## Codex 领域侧栏
 
@@ -59,7 +59,7 @@ npm run sidebar:deliver -- /path/interface.json /path/domain-source /path/new-pa
 npm run sidebar:publish -- workbenches/cadcraft "$ARCHIVE_SHA256"
 ```
 
-绑定是本机部署配置，不改变已评测的 ZIP 和结果。同一交付摘要的项目共享默认选项，项目文件和会话仍分别隔离。发布到默认目录 `customization/workbench/.run/sidebars` 或在发布和服务启动时设置同一绝对路径 `HG_SIDEBAR_DIR`。仅允许可信维护者写入。重新发布不同内容须增加版本。可将已审查的第三方静态包通过同一命令发布，不会自动执行交付物里的安装脚本。未接入旧 Python 定制流程。侧栏选择不会重新评测 Harness，单独验证结果后再交付。
+绑定是本机部署配置，不改变已评测的 ZIP 和结果。同一交付摘要的项目共享默认选项，项目文件和会话仍分别隔离。发布到默认目录 `customization/workbench/.run/sidebars` 或在发布和服务启动时设置同一绝对路径 `HG_SIDEBAR_DIR`。仅允许可信维护者写入。重新发布不同内容须增加版本。可将已审查的第三方静态包通过同一命令发布，不会自动执行交付物里的安装脚本。侧栏选择不会重新评测 Harness，单独验证结果后再交付。
 
 GET 工作台状态可返回 sidebars、suggested 和运行中的 sidebar、direct。POST 打开请求可指定 sidebar 为目录中包的内容摘要，空串表示仅会话，省略则复用运行中的工作台或采用默认绑定。direct 默认关闭。宿主只复制选中的一个包，重新计算清单和资源摘要，校验失败时停止启动。iframe 仅收到短期资源地址，不持有项目访问地址。Blender 桌面单独使用临时连接地址。海洋读操作只开放包内声明的服务。
 
@@ -70,12 +70,16 @@ GET 工作台状态可返回 sidebars、suggested 和运行中的 sidebar、dire
 ## 打开与授权
 
 - 服务核对原始交付包与报告的摘要、底座、平台、版本、可执行文件及依赖。缺少对应版本时请恢复原安装。服务不会从 PATH 或其他底座选择替代品。需要的第三方 Python 包须按交付锁在 `HG_CUSTOMIZATION_SKILL_PACKAGES` 中提供。构建、安装、终端或权限检查失败会阻止启动。任务成绩、工具效果和未完成的验证请另看交付报告。
+- 展示与执行统一由 `operationPermissions.isolatedUse`（`canRunIsolatedUse`）治理，打开工作台前以及多轮对话每轮向模型发包前（`beforeSend`）均实时校验权限与 `remoteModel` 外发策略：
+  - `block_publication`（阻止发布/导出）与 `trialOnly` 均**不会**阻止打开或使用本机隔离工作台。
+  - 直接撤销所需材料或同包必需交付补验失败时，阻止启动（状态返回 `unavailable` 且 `code: "blocked"`，或打开接口返回 HTTP 409）。
+  - 当前外发策略禁止访问远端答题模型时，阻止启动或发包并返回 `outbound_blocked`。
 - 首次打开时把交付组件安装到新的私有项目。再次打开复用同一工作台。重启时会核对已安装的组件，发现修改会保留现场并停止启动。请先备份用户文件，再检查组件。
 - 交付页会显示运行中的底座版本、交付包摘要和本次磁盘检查结果。选择「刷新状态」可重新核对。若正在运行的包与当前交付包摘要不同，请先停止旧工作台，再打开当前交付。不同包的项目文件和会话分别保存。
 - Codex 使用启动时从核验通过的交付包生成的只读副本，包括脚本、指令、项目配置和预供依赖。启动后改动磁盘内容不会替换正在使用的组件。Pi、OpenCode 和 DeepSeek Harness 在发起新一轮前重新核对安装和依赖。发现变化时请先保留工作文件，再核实原包、安装目录和预供依赖。
 - 底座在 Bubblewrap 中运行。交付组件以只读方式挂载，终端与模型服务隔离。包内 MCP 工具使用本机生成的运行配置离线启动，底座可直接调用，无需逐次确认。**请先检查交付脚本和工具内容。** ZIP 中原有的可移植配置保持不变。
 - 发送消息时，本机服务将对话和相关文件内容转交给当前答题模型，可能产生费用。模型凭据保留在宿主服务。工作台不导入个人登录、配置和会话，也不继承试答或验收的隐藏样本、模拟业务系统和浏览器状态。请自行判断是否适合提交敏感内容。
-- OpenCode 2.5.1 自带 `opencode` 和 `report` 技能。新组件请避免与它们同名，否则底座卸载检查可能仍能发现同名技能。
+- OpenCode 2.6.7 自带 `opencode` 和 `report` 技能。新组件请避免与它们同名，否则底座卸载检查可能仍能发现同名技能。
 
 ### 试用时的工具和业务系统
 
@@ -196,6 +200,6 @@ GET 工作台状态可返回 sidebars、suggested 和运行中的 sidebar、dire
 | 工作台 | 持久数据 |
 | --- | --- |
 | Codex | `project/` 保存组件和项目文件，`codex-home/` 保存本项目的原生会话，`codex-home/web-ui/` 保存会话附件。新项目还包含记录沙箱工作目录的 `codex-workdir` |
-| Pi、OpenCode、DeepSeek Harness | `project/` 保存交付组件，`history.sqlite` 保存会话、发送回执、已关闭的发送编号、文件历史与替换前备份，并指向 `files/` 下当前生效的文件版本 |
+| Pi、OpenCode、DeepSeek Harness | `project/` 保存交付组件，`history.sqlite`（严格按 `PRAGMA user_version` 校验，当前[格式版本 1](recovery.md#database-formats)）保存会话、发送回执、已关闭的发送编号、文件历史与替换前备份，并指向 `files/` 下当前生效的文件版本 |
 
 这些内容可能含有私有信息。[定制项目备份](backup.md)不包含工作台数据。请停止服务后单独备份整个 `workbenches/` 目录，恢复时一起还原。工作台操作不修改原始试答、验收记录或交付包。

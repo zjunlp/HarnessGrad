@@ -13,17 +13,18 @@ Start with the [installation and offline checks](getting-started.md), then choos
 
 ## Customize a harness
 
+- [Customization workflow](customization/README.md) — set up Console or the [CLI](customization/CLI.md), run trials with Codex or Pi and [install a project](customization/DELIVERY.md).
+- [Plugin catalog](customization/CATALOG.md) and [plugin discovery](customization/LIBRARY.md) — choose, import and update components.
+- [Trial diagnostics](customization/DIAGNOSIS.md), [component comparisons](customization/CONTRASTS.md) and [acceptance evidence](customization/EVIDENCE.md).
+- [Service operation rules and layout](customization/service-rules.md) — compound checks, interpretation revisions and preserved execution evidence.
 - [Harness authoring](writing_a_harness.md) and [bring your own harness](bring-your-own-harness.md).
-- [Customization proposals](customization.md) — generate a reviewable candidate from selected feedback.
-- [Harness plugin library](harness-plugins.md) — package and install reusable Skills, tools, hooks and workbenches.
-- [Domain customization workflow](domain-customization.md) — construct development data, improve and validate a Harness, and resume durable tasks.
-- [Interactive workbenches](harness-plugins.md#package-a-plugin) — expose a harness capability through a browser interface.
+- [Standalone text editing](harness-text-editing.md) — propose a patch from selected feedback.
 - [Test-time evolving](personal-evolution.md) — select session feedback, inspect the proposed change and review the [baseline and candidate checks](personal-evolution-review.md).
 
 ## Architecture and interfaces
 
 - [Architecture map](architecture.md) — current source ownership and compatibility imports.
-- [Domain customization design](domain-customization-design.md) — cross-domain roles, feedback loops, data boundaries, acceptance and recovery.
+- [Customization service](customization/README.md#where-decisions-live) — responsibilities, execution and [recovery](customization/RECOVERY.md).
 - [Shared foundation](shared-foundation.md) — common harness and method primitives, workflow boundaries and an offline composition example.
 - [Import direction](import-direction.md) — enforced and historical dependency edges.
 - [Import migration](import-migration.md) — removed import paths and their replacements.

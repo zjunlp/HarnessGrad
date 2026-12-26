@@ -153,3 +153,125 @@ test('only installed sidebars may be opened and an active deployment locks the s
   assert.match(render('missing'), /btn--primary[^>]*disabled/)
   assert.doesNotMatch(render('legacy'), /Domain sidebar/)
 })
+
+test('the workbench distinguishes material restrictions from network restrictions', () => {
+  assert.match(render('blocked'), /Launch is blocked by an active material revocation or failed required supplemental check/);
+  assert.match(render('outboundBlocked'), /Current outbound policy prohibits sending requests to the remote answer model/);
+});
+
+test('verified downloads require matching bytes and preserve scope and format', async () => {
+  const { module: { fetchVerifiedDownload } } = await runnerImport<typeof import('./DeliveryReport')>(
+    fileURLToPath(new URL('./DeliveryReport.tsx', import.meta.url)), {
+      plugins: [{
+        name: 'delivery-report-test',
+        resolveId(id) { if (id.endsWith('.css')) return '\0test-css'; },
+        load(id) {
+          if (id === '\0test-css') return 'export {};';
+          if (id.endsWith('/core/preferences.tsx')) return 'export const useI18n = () => ({ language: "en", t: en => en });';
+          if (id.endsWith('/core/navigation.ts')) return 'export const navigate = () => {};';
+        },
+      }],
+    },
+  );
+  const { sha256 } = await import('@noble/hashes/sha2.js');
+  const payload = new TextEncoder().encode('PK-fake-standalone-zip');
+  const digest = Array.from(sha256(payload)).map(b => b.toString(16).padStart(2, '0')).join('');
+  const scope = {
+    decision: 'adopt',
+    restricted: true,
+    operationPermissions: { isolatedUse: true, selfDownload: true, reportDownload: true },
+    opinions: [{ id: 'F-1', author: 'reviewer', purpose: 'reuse', action: 'use', condition: 'Short CSV files' }],
+    limitations: ['No remote access'],
+  };
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async () => new Response(payload, {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/zip',
+        'X-HarnessGrad-SHA256': digest,
+        'X-HarnessGrad-Scope': encodeURIComponent(JSON.stringify(scope)),
+        'X-HarnessGrad-Delivery-Format': 'standalone',
+        'Content-Disposition': 'attachment; filename="bundle-standalone.zip"',
+      },
+    })) as typeof fetch;
+    const verified = await fetchVerifiedDownload(
+      '/api/customization/runs/r1/download?format=standalone',
+      'standalone',
+      'fallback.zip',
+    );
+    assert.equal(verified.sha256, digest);
+    assert.deepEqual(verified.scope, scope);
+    assert.equal(verified.format, 'standalone');
+    assert.equal(verified.filename, 'bundle-standalone.zip');
+
+    // Mismatched SHA-256 must be rejected before download completes.
+    globalThis.fetch = (async () => new Response(payload, {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/zip',
+        'X-HarnessGrad-SHA256': 'f'.repeat(64),
+      },
+    })) as typeof fetch;
+    await assert.rejects(
+      fetchVerifiedDownload('/api/customization/runs/r1/download?format=environment', 'environment', 'fallback.zip'),
+      /SHA-256/,
+    );
+
+    // Missing X-HarnessGrad-SHA256 on ZIP format must be rejected.
+    globalThis.fetch = (async () => new Response(payload, {
+      status: 200,
+      headers: { 'Content-Type': 'application/zip' },
+    })) as typeof fetch;
+    await assert.rejects(
+      fetchVerifiedDownload('/api/customization/runs/r1/download?format=lightweight', 'lightweight', 'fallback.zip'),
+      /X-HarnessGrad-SHA256/,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('the workbench shows conditional advice when publication is blocked', () => {
+  const blockedPub = render('multiScoped', DeliveryWorkbench, {
+    downloadUrl: undefined,
+    publicationBlocked: { at: 10, reason: 'Blocked by user', by: 'user' },
+    operationPermissions: {
+      isolatedUse: { allowed: true },
+      selfDownload: { allowed: false, reason: 'Blocked by user', code: 'blocked' },
+      reportDownload: { allowed: true },
+      selectForProject: { allowed: true },
+      shareProject: { allowed: false, reason: 'Blocked by user', code: 'blocked' },
+      releasePublic: { allowed: false, reason: 'Blocked by user', code: 'blocked' },
+      regrade: { allowed: true },
+      useAsBaselineAuto: { allowed: true },
+      useAsBaselineExplicit: { allowed: true },
+    },
+  });
+  assert.match(blockedPub, /Open workbench/);
+  assert.match(blockedPub, /Multiple conditional recommendations · Multiple conditional replacement views/);
+  assert.match(blockedPub, /Candidate \(Short CSV files\) · Conditional use/);
+  assert.match(blockedPub, /Candidate \(Encrypted PDFs\) · Hold off on use/);
+  assert.match(blockedPub, /Starting version \(Legacy sheets\) · Conditional use/);
+  assert.match(blockedPub, /Replacement \(Short CSV files\) · Switch to candidate/);
+  assert.match(blockedPub, /Replacement \(Encrypted PDFs\) · Keep original/);
+  assert.doesNotMatch(blockedPub, /Mixed batches/);
+});
+
+test('revocation disables isolated use even if a download URL remains', () => {
+  const revoked = render('trial', DeliveryWorkbench, {
+    downloadUrl: '/api/customization/delivery',
+    operationPermissions: {
+      isolatedUse: { allowed: false, reason: 'Material revoked', code: 'blocked' },
+      selfDownload: { allowed: false, reason: 'Material revoked', code: 'blocked' },
+      reportDownload: { allowed: true },
+      selectForProject: { allowed: false, reason: 'Material revoked', code: 'blocked' },
+      shareProject: { allowed: false, reason: 'Material revoked', code: 'blocked' },
+      releasePublic: { allowed: false, reason: 'Material revoked', code: 'blocked' },
+      regrade: { allowed: false, reason: 'Material revoked', code: 'revoked' },
+      useAsBaselineAuto: { allowed: false, reason: 'Material revoked', code: 'blocked' },
+      useAsBaselineExplicit: { allowed: false, reason: 'Material revoked', code: 'blocked' },
+    },
+  });
+  assert.equal(revoked, '');
+});

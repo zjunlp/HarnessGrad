@@ -185,26 +185,6 @@ export function deliveryEvaluation(summary: {
   }
 }
 
-export function archiveEvaluation(metadata: Record<string, unknown>) {
-  const { fieldResults, checked, passed, decision } = metadata
-  if (typeof decision !== 'string' || typeof checked !== 'number' || typeof passed !== 'number' ||
-      !fieldResults || typeof fieldResults !== 'object') return
-  const source = fieldResults as FieldDeliveryResults & {
-    counted?: unknown; packaged?: unknown; recommended?: unknown
-  }
-  if (!source.choices || source.counted !== 'candidate' || source.packaged !== 'candidate' ||
-      !source.choices.reuse || typeof source.choices.reuse !== 'object' || Array.isArray(source.choices.reuse)) return
-  try {
-    const validated = manifestResults(source, decision, checked, passed)
-    if (JSON.stringify(validated.recommended) !== JSON.stringify(source.recommended)) return
-    return evaluation(validated)
-  } catch {
-    // A descriptive extension is optional. Never infer advice from malformed
-    // or incompatible metadata, and never affect the payload or its permissions.
-    return
-  }
-}
-
 // A result elsewhere in the batch need not fall within the recommended use.
 // Flag it for inspection without trying to infer the scope from review prose.
 export type DeliveryRiskInputs = Pick<DeliveryEvaluation,
