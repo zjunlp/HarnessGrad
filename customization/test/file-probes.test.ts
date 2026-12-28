@@ -1,4 +1,3 @@
-import { readCrossCase } from '../src/case-rules.ts'
 import { scopeFeedback } from '../src/probe-feedback.ts'
 import { comparisonSnapshot } from '../src/console-snapshot.ts'
 import assert from 'node:assert/strict'
@@ -11,6 +10,7 @@ import { evaluateAnswers, prepareGrading } from '../src/evaluation/engine.ts'
 import { checkFileContract, createFileProbe, fileExamples, reviewFileProbe } from '../src/file-probes.ts'
 import { numbered } from '../src/protocol.ts'
 import { SubmissionIssue, type DecisionInput } from '../src/planner.ts'
+import { startFakeOpenAIServer } from './trial-session-fixture.ts'
 
 const original = {
   inputs: { 'data/金额.csv': 'id,n\n01,3\n', 'rates.json': '[{"id":"01","rate":2}]' },
@@ -29,6 +29,7 @@ const inputs = {
   'rates.json': '[{"rate":3,"id":"02"},{"id":"03","rate":4}]',
 }
 const outputs = { 'report.json': '{"total":32}', '备注.txt': ' 新答案\n' }
+const proposal = { prompt: '按费率汇总。', inputs, deliverables: ['report.json', '备注.txt'] }
 const check: Check = { ...previous, purpose: '多行汇总', fileTask: { inputs, outputs } }
 const probe = {
   previous: [previous],
@@ -69,22 +70,25 @@ test('a file probe keeps the public prompt and separates input creation from ind
         purpose: probe.purpose,
         feedback: probe.feedback,
       })
-      return { inputs }
+      return proposal
     }
     assert.equal(request.tool.name, 'submit_file_outputs')
     assert.deepEqual(request.context, {
       goal: probe.goal,
       reference: probe.reference,
+      purpose: probe.purpose,
       prompt: previous.prompt,
       inputs,
       outputs: Object.keys(outputs),
+      outputMode: 'fixed',
+      reply: 'optional',
     })
     return { outputs }
   })
   assert.equal(usage, 2)
   assert.equal(generated.prompt, previous.prompt)
   assert.equal(generated.purpose, probe.purpose)
-  assert.deepEqual(generated.fileTask, { inputs, outputs })
+  assert.deepEqual(generated.fileTask, { inputs, outputs, deliverables: proposal.deliverables })
 })
 
 test('a fixed daily request survives new fixtures and derivation retries without inherited delivery hints', async () => {
@@ -96,29 +100,32 @@ test('a fixed daily request survives new fixtures and derivation retries without
   const generated = await createFileProbe({ ...probe, previous, protocol }, async request => {
     if (request.tool.name === 'submit_file_inputs') {
       assert.doesNotMatch(JSON.stringify(request.context), /附加说明|report.json|备注.txt|私有/)
-      assert.deepEqual(Object.keys(request.tool.parameters.properties as object), ['inputs', 'service'])
-      return { inputs, prompt: '附加说明' }
+      assert.ok(!Object.hasOwn(request.tool.parameters.properties as object, 'prompt'))
+      return { ...proposal, prompt: '附加说明' }
     }
     assert.equal(request.tool.name, 'submit_file_outputs')
     assert.match(JSON.stringify(request.context), /report.json/)
     return { outputs }
   })
   assert.equal(generated.prompt, dailyRequest)
-  assert.deepEqual(generated.fileTask, { inputs, outputs, actorView: 'daily' })
+  assert.deepEqual(generated.fileTask, { inputs, outputs, deliverables: proposal.deliverables, actorView: 'daily' })
   assert.equal(fileExamples([generated])[0].actorView, 'daily')
   const prompt = '这是用户提供的原话，请生成 report.json。'
-  const resumed = await createFileProbe({ ...probe, previous, protocol, resumeInput: { prompt, inputs } },
+  const resumed = await createFileProbe({ ...probe, previous, protocol, resumeInput: { ...proposal, prompt } },
     async () => ({ outputs }))
   assert.equal(resumed.prompt, prompt)
   assert.equal(resumed.fileTask?.actorView, undefined)
   const retained = await createFileProbe({ ...probe, protocol: { ...protocol, dailyRequest: undefined } },
-    async ({ tool }) => tool.name === 'submit_file_inputs' ? { inputs } : { outputs })
+    async ({ tool }) => tool.name === 'submit_file_inputs' ? proposal : { outputs })
   assert.equal(retained.prompt, probe.previous[0].prompt)
   assert.equal(retained.fileTask?.actorView, undefined)
   await assert.rejects(createFileProbe({ ...probe, previous: [generated] }, async () => ({ inputs })),
     /完整的日常文件任务题面/)
-  await assert.rejects(createFileProbe({ ...probe, previous, protocol }, async () => ({ inputs, deliverables: [] })),
-    /不能修改预先约定/)
+  const replyOnly = await createFileProbe({ ...probe, previous, protocol }, async ({ tool }) =>
+    tool.name === 'submit_file_inputs' ? { inputs: { 'other.csv': '42' }, deliverables: [] } : { expected: '42' })
+  assert.equal(replyOnly.prompt, dailyRequest)
+  assert.deepEqual(replyOnly.fileTask?.inputs, { 'other.csv': '42' })
+  assert.deepEqual(replyOnly.fileTask?.outputs, {})
 })
 
 test('a file criterion supplies the missing JSON reference only under an explicitly authorized key and tolerances', async () => {
@@ -132,9 +139,8 @@ test('a file criterion supplies the missing JSON reference only under an explici
   const goal = 'report.json 按 id 比较，绝对容差 0.1，相对容差 0.05。'
   const protocol: EvaluationProtocol = {
     scenario: 'given', basis: 'explicit', information: '交付 report.json。', requirements: [],
-    crossCase: readCrossCase([{ source: 'goal', quote: goal, check: { kind: 'file', path, evaluator: rule } }], goal),
   }
-  const unbound = await createFileProbe({ ...probe, previous: [prior], proposedInput: { inputs } }, async () => ({ outputs }))
+  const unbound = await createFileProbe({ ...probe, previous: [prior], proposedInput: proposal }, async () => ({ outputs }))
   assert.equal(unbound.fileTask?.evaluators, undefined)
   const suppliedReview = await reviewFileProbe({ ...probe, check: prior, previous: [], userProvided: true },
     async ({ context }) => {
@@ -143,8 +149,8 @@ test('a file criterion supplies the missing JSON reference only under an explici
     })
   assert.equal(suppliedReview.status, 'accept')
   const derive = (criteria: unknown[], given = { '备注.txt': outputs['备注.txt'] }) => createFileProbe({
-    ...probe, goal, protocol, previous: [prior], proposedInput: { inputs },
-  }, async () => ({ outputs: given, scoring: { criteria }, ruleApplications: [{ id: 'X1', status: 'applicable' }] }))
+    ...probe, goal, protocol, previous: [prior], proposedInput: proposal,
+  }, async () => ({ outputs: given, scoring: { criteria }, evaluators: { [path]: rule } }))
   const generated = await derive([item])
   assert.deepEqual(generated.fileTask!.outputs, { ...outputs, [path]: expected })
   assert.deepEqual(generated.scoring!.criteria, [{ ...item, ...rule }])
@@ -203,13 +209,80 @@ test('a second CSV criterion at grading cannot narrow a fixed tolerance or move 
   assert.equal((await grade({ expected: 'total\n0.91' })).status, 'invalid')
 })
 
-test('wrong input paths, invalid text and exact replays stop before any derivation', async () => {
+test('a delegated check preserves binary input bytes and rejects a replay in another encoding', async () => {
+  const prompt = 'Describe the attachment.'
+  const attachment = Buffer.from('AB').toString('base64')
+  const resumeInput = {
+    prompt, inputs: { 'blob.dat': attachment }, encodings: { 'blob.dat': 'base64' as const }, deliverables: [],
+  }
+  const variant = await createFileProbe({ ...probe, previous: [], resumeInput }, async () => ({ expected: 'two bytes' }))
+  assert.deepEqual(variant.fileTask?.inputs, resumeInput.inputs)
+  assert.deepEqual(variant.fileTask?.encodings, resumeInput.encodings)
+  await assert.rejects(createFileProbe({
+    ...probe, previous: [variant], resumeInput: { prompt, inputs: { 'blob.dat': 'AB' }, deliverables: [] },
+  }, async () => assert.fail('replay reached derivation')), /重复/)
+})
+
+test('a new service case keeps its own delivery scope independent of earlier files and order', async () => {
+  const locked = { ...previous, fileTask: { ...original, reply: 'forbidden' as const, actorView: 'daily' as const } }
+  const service = { routes: [{ method: 'GET' as const, path: '/stock', response: '42' }] }
+  const scope = { conditions: ['store A'], doubts: ['confirm the date'], provenance: { source: 'inventory' } }
+  for (const prior of [[locked, check], [check, locked], []]) {
+    const task = await createFileProbe({
+      ...probe, scope, previous: prior, resumeInput: { prompt: 'Stock?', service },
+    }, async ({ context, aids }) => {
+      assert.equal(aids, undefined)
+      assert.partialDeepStrictEqual(context, { ...scope, purpose: probe.purpose, prompt: 'Stock?', outputs: [] })
+      assert.doesNotMatch(JSON.stringify(context), /report.json|forbidden|私有旧答案/)
+      return { expected: '42' }
+    })
+    assert.equal(task.fileTask?.reply, undefined)
+    assert.equal(task.fileTask?.actorView, undefined)
+    assert.deepEqual(task.fileTask?.outputs, {})
+  }
+})
+
+test('delegated Pi can inspect just this binary input and derive two different answers offline', {
+  skip: !!process.env.HG_CUSTOMIZATION_PI_BIN && !!(process.env.HG_BWRAP_BIN || process.env.HG_CODEX_BIN)
+    ? false : 'Requires offline Pi SDK and Bubblewrap',
+}, async t => {
+  const reads: string[] = []
+  const contexts: string[] = []
+  const baseUrl = await startFakeOpenAIServer(t, ({ turn, lastToolResult, messages }) => {
+    if (turn % 2) {
+      contexts.push(JSON.stringify(messages))
+      return { tool: { name: 'analyze_python', args: {
+        code: 'print(sorted(workspace), len(workspace["input.bin"]), workspace["input.bin"][-1])',
+      } } }
+    }
+    const text = lastToolResult?.text ?? ''
+    reads.push(text)
+    return { tool: { name: 'submit_file_outputs', args: { expected: text.includes('120000 41') ? '41' : '42' } } }
+  })
+  const model = { ...probe.model, model: 'deepseek-flash', baseUrl }
+  const scope = { conditions: ['bytes in order'], doubts: ['empty file?'], provenance: { source: 'local data' } }
+  for (const byte of [41, 42]) {
+    const data = Buffer.alloc(120000)
+    data[data.length - 1] = byte
+    const result = await createFileProbe({
+      ...probe, model, scope, signal: AbortSignal.timeout(30000),
+      resumeInput: { prompt: 'Read last byte', inputs: { 'input.bin': data.toString('base64') }, encodings: { 'input.bin': 'base64' } },
+    })
+    const context = contexts.at(-1)!
+    assert.match(context, /bytes in order/)
+    assert.match(context, /empty file/)
+    assert.match(context, /local data/)
+    assert.doesNotMatch(context, /私有旧答案|report.json|rates.json|A{100}/)
+    assert.match(reads.at(-1)!, new RegExp("\\['input.bin'\\] 120000 " + byte))
+    assert.equal(result.expected, String(byte))
+  }
+})
+
+test('unsafe input paths, invalid text and exact replays stop before any derivation', async () => {
   for (const invalid of [
-    undefined,
     null,
     [],
-    {},
-    { ...inputs, extra: '' },
+    { ...inputs, '../escape': '' },
     { ...inputs, 'rates.json': 42 },
     { ...inputs, 'data/金额.csv': '\0' },
     { ...inputs, 'rates.json': '\ud800' },
@@ -219,7 +292,7 @@ test('wrong input paths, invalid text and exact replays stop before any derivati
     await assert.rejects(
       createFileProbe(probe, async () => {
         count++
-        return { inputs: invalid }
+        return { ...proposal, inputs: invalid }
       }),
       SubmissionIssue,
     )
@@ -230,7 +303,7 @@ test('wrong input paths, invalid text and exact replays stop before any derivati
     SubmissionIssue,
   )
   await assert.rejects(
-    createFileProbe({ ...probe, previous: [previous, check] }, async () => ({ inputs })),
+    createFileProbe({ ...probe, previous: [previous, check] }, async () => proposal),
     SubmissionIssue,
   )
 })
@@ -266,7 +339,7 @@ test('file protocol only reaches derivation and review, where independence is ch
   const file = await createFileProbe({ ...probe, protocol }, async ({ tool, context }) => {
     if (tool.name === 'submit_file_inputs') {
       assert.doesNotMatch(JSON.stringify(context), /protocol|随附费率表/)
-      return { inputs }
+      return proposal
     }
     assert.partialDeepStrictEqual(context, { protocol })
     return { outputs }
@@ -276,7 +349,7 @@ test('file protocol only reaches derivation and review, where independence is ch
     { ...probe, check: file, protocol, requirements },
     async ({ context, tool }) => {
       assert.partialDeepStrictEqual(context, { protocol })
-      assert.ok((tool.parameters.required as string[]).includes('origins'))
+      assert.ok(!(tool.parameters.required as string[]).includes('origins'))
       return {
         ...accepted,
         origins: [{ requirement: 1, method: 'original', records: [
@@ -306,13 +379,13 @@ test('station codes in a linked JSON dictionary can change in generation and rev
   }
   const request = { ...probe, previous: [original] }
   const derived = await createFileProbe(request, async ({ tool }) =>
-    tool.name === 'submit_file_inputs' ? { inputs: changed } : { outputs: { 'values.json': '[7,10]' } },
+    tool.name === 'submit_file_inputs' ? { prompt: original.prompt, deliverables: ['values.json'], inputs: changed } : { outputs: { 'values.json': '[7,10]' } },
   )
   assert.deepEqual(derived.fileTask?.inputs, changed)
   assert.equal((await reviewFileProbe({ ...request, check: derived }, async () => accepted)).status, 'accept')
   const broken = { ...changed, 'readings.csv': changed['readings.csv'].replace('b,07,', 'b,7,') }
   const missing = await createFileProbe(request, async ({ tool }) =>
-    tool.name === 'submit_file_inputs' ? { inputs: broken } : { outputs: { 'values.json': '[7,null]' } },
+    tool.name === 'submit_file_inputs' ? { prompt: original.prompt, deliverables: ['values.json'], inputs: broken } : { outputs: { 'values.json': '[7,null]' } },
   )
   for (const allow of [true, false]) {
     const review = await reviewFileProbe({ ...request, check: missing }, async ({ context }) => {
@@ -345,7 +418,7 @@ test('a sample does not impose a schema or transfer output equivalence to inputs
   ]) {
     const changed = { ...original.inputs, ...update }
     const entry = await createFileProbe(probe, async ({ tool }) =>
-      tool.name === 'submit_file_inputs' ? { inputs: changed } : { outputs },
+      tool.name === 'submit_file_inputs' ? { ...proposal, inputs: changed } : { outputs },
     )
     let reviewed = false
     const review = await reviewFileProbe({ ...probe, check: entry }, async ({ context }) => {
@@ -369,13 +442,14 @@ test('a sample does not impose a schema or transfer output equivalence to inputs
 
 test('a new prompt can carry task data alongside unchanged files and must survive retries verbatim', async () => {
   const prompt = '  按费率汇总第二列。\n'
-  const input = { prompt, inputs: original.inputs }
+  const input = { ...proposal, prompt, inputs: original.inputs }
   for (const resumeInput of [input, undefined]) {
     const calls: string[] = []
     const result = await createFileProbe({ ...probe, resumeInput }, async ({ tool, context }) => {
       calls.push(tool.name)
       if (tool.name === 'submit_file_inputs') {
-        assert.deepEqual(tool.parameters.required, ['inputs'])
+        assert.ok(Object.hasOwn(tool.parameters.properties as object, 'prompt'))
+        assert.ok(Object.hasOwn(tool.parameters.properties as object, 'question'))
         assert.ok(Object.hasOwn(tool.parameters.properties as object, 'prompt'))
         return input
       }
@@ -394,14 +468,16 @@ test('a new prompt can carry task data alongside unchanged files and must surviv
   assert.throws(() => checkFileContract(replay, fileExamples([previous])), /重复/)
 })
 
-test('a file task without attachments needs a prompt and never gains extra input paths', async () => {
+test('a file task without attachments needs a prompt and may add new inputs', async () => {
   const sample = { ...previous, fileTask: { inputs: {}, outputs } }
+  const variant = await createFileProbe({ ...probe, previous: [sample] }, async ({ tool }) =>
+    tool.name === 'submit_file_inputs' ? { ...proposal, prompt: 'test', inputs: { extra: 'x' } } : { outputs })
+  assert.deepEqual(variant.fileTask?.inputs, { extra: 'x' })
   for (const value of [
     {},
     { prompt: ' ' },
     { prompt: '\ud800' },
     { prompt: 'bad\0' },
-    { prompt: 'test', inputs: { extra: 'x' } },
     { prompt: sample.prompt },
   ]) {
     let calls = 0
@@ -422,14 +498,15 @@ test('a solver cannot change the output set, return malformed files or claim amb
     { outputs: null },
     {},
     { outputs: { ...outputs, extra: '' } },
-    { outputs: { 'report.json': '{}' } },
+    { outputs, reply: 'forbidden' },
+    { outputs, presenceOnly: ['备注.txt'] },
     { outputs: { ...outputs, 'report.json': '{"x":1,"x":2}' } },
     { outputs: { ...outputs, 'report.json': '私有内容' } },
     { outputs: { ...outputs, '备注.txt': '\udfff' } },
   ]) {
     await assert.rejects(
       createFileProbe(probe, async (request) =>
-        request.tool.name === 'submit_file_inputs' ? { inputs } : invalid,
+        request.tool.name === 'submit_file_inputs' ? proposal : invalid,
       ),
       (error) => {
         assert.ok(error instanceof SubmissionIssue)
@@ -446,6 +523,7 @@ test('reviewer sees only the new expectations and cannot return answer text thro
     assert.deepEqual(request.context, {
       scoringInputs: {
         deliveryPaths: ['report.json', '备注.txt'],
+        outputMode: 'fixed', replyMode: 'optional', promptedPaths: ['report.json', '备注.txt'], promptedReply: null,
         methods: [
           { id: 'Q1', reads: ['inventory', 'reply', 'artifact:report.json', 'artifact:备注.txt'] },
           { id: '@file:report.json', reads: ['artifact:report.json'] },
@@ -551,7 +629,7 @@ test('cancellation and infrastructure errors cannot become retryable content fai
   await assert.rejects(
     createFileProbe({ ...probe, signal }, async () => {
       controller.abort()
-      return { inputs }
+      return proposal
     }),
     { name: 'AbortError' },
   )
@@ -588,7 +666,7 @@ test(
       },
     ]
     const rounds = new Map<string, object>([
-      ['submit_file_inputs', { inputs }],
+      ['submit_file_inputs', proposal],
       ['submit_file_outputs', { outputs, scoring }],
       ['submit_file_review', { ...accepted, controls }],
     ])
@@ -635,7 +713,7 @@ test(
     }
     const args = { ...probe, model, signal: AbortSignal.timeout(30000) }
     const generated = await createFileProbe(args)
-    assert.deepEqual(generated.fileTask, { inputs, outputs })
+    assert.deepEqual(generated.fileTask, { inputs, outputs, deliverables: proposal.deliverables })
     assert.deepEqual(generated.scoring, scoring)
     const result = await reviewFileProbe({ ...args, check: generated })
     assert.equal(result.status, 'accept')
@@ -670,4 +748,71 @@ test('incomplete scope is visible on an approved public case without exporting r
   }))
   assert.equal(rejected.status, 'revise')
   assert.equal(rejected.revise, 'answer')
+})
+
+test('delegation keeps partial file coverage measurable and distinct from a limited inventory check', async () => {
+  const submit = (result: Record<string, unknown>) =>
+    createFileProbe({ ...probe, resumeInput: proposal }, async () => result)
+  const refs = { '备注.txt': '' }
+  const partial = await submit({ outputs: refs })
+  const limited = await submit({ outputs: refs, presenceOnly: ['report.json'] })
+  for (const [task, expected] of [[partial, 'uncertain'], [limited, 'pass']] as const) {
+    assert.deepEqual(task.fileTask?.outputs, refs)
+    assert.deepEqual(task.fileTask?.deliverables, Object.keys(outputs))
+    assert.equal(task.scoring, undefined)
+    const review = await reviewFileProbe({ ...probe, check: task }, async ({ context }) => {
+      assert.partialDeepStrictEqual(context, {
+        scoringInputs: expected === 'pass' ? { presenceOnly: ['report.json'] } : { uncheckedFiles: ['report.json'] },
+      })
+      return accepted
+    })
+    assert.equal(review.status, 'accept')
+    const row: Comparison = { kind: 'development', source: 'agent', check: task,
+      original: { output: '', durationMs: 1, skillRead: null, artifacts: { ...outputs, ...refs } } }
+    assert.equal((await prepareGrading(row, probe)).status, 'validated')
+    const [verdict] = await evaluateAnswers(row, ['original'], probe)
+    assert.equal(verdict.status, expected)
+    assert.equal(verdict.findings?.find(f => f.id === '@file:备注.txt')?.status, 'pass')
+  }
+  for (const empty of [{}, { outputs: {} }]) await assert.rejects(submit(empty), /report\.json.*备注\.txt.*presenceOnly/)
+  const manifest = await submit({ presenceOnly: Object.keys(outputs) })
+  assert.deepEqual(manifest.fileTask?.outputs, {})
+  assert.equal(manifest.expected, '')
+})
+
+test('a resumed file probe preserves a locked scope and a pathless script does not require a reply', async () => {
+  const paths = ['A.csv', 'B.csv']
+  const resumeInput = {
+    prompt: 'Deliver both tables with equal totals.', inputs: {}, deliverables: paths,
+    actorView: 'daily' as const, reply: 'forbidden' as const, presenceOnly: [paths[0]],
+  }
+  const scoring = {
+    criteria: [{ kind: 'python', id: 'relation', requirement: 'equal totals', script: 'totals', requiredFiles: paths }],
+    scripts: { totals: `def grade(task, answer, params):
+    totals = [sum(map(int, answer['artifacts'][p].splitlines())) for p in ('A.csv', 'B.csv')]
+    return {'relation': dict(status='pass' if totals[0] == totals[1] else 'fail', reason='compare totals', evidence=str(totals))}` },
+  }
+  const submit = (result: Record<string, unknown>) =>
+    createFileProbe({ ...probe, previous: [], resumeInput }, async ({ context, tool }) => {
+      assert.equal(tool.name, 'submit_file_outputs')
+      assert.partialDeepStrictEqual(context, { presenceOnly: [paths[0]], reply: 'forbidden' })
+      return result
+    })
+  await assert.rejects(submit({ scoring, presenceOnly: [paths[1]] }), /presenceOnly/)
+  await assert.rejects(submit({ scoring, reply: 'required' }), /改写/)
+  await assert.rejects(submit({ scoring, expected: 'totals' }), /expected.*scoring/)
+  const relation = await submit({ scoring, presenceOnly: paths })
+  assert.deepEqual(relation.scoring, scoring)
+  assert.deepEqual(relation.fileTask, {
+    outputs: {}, inputs: {}, deliverables: paths, reply: 'forbidden', presenceOnly: paths, actorView: 'daily',
+  })
+  const partial = await submit({ scoring })
+  assert.deepEqual(partial.fileTask?.presenceOnly, [paths[0]])
+  await reviewFileProbe({ ...probe, previous: [], check: partial }, async ({ context }) => {
+    assert.partialDeepStrictEqual(context, { scoringInputs: { presenceOnly: [paths[0]], uncheckedFiles: [paths[1]] } })
+    return { issues: [], controls: [
+      { name: 'same', artifacts: { 'A.csv': '1', 'B.csv': '1' }, expected: { relation: 'pass' } },
+      { name: 'different', artifacts: { 'A.csv': '1', 'B.csv': '2' }, expected: { relation: 'fail' } },
+    ] }
+  })
 })

@@ -1,3 +1,4 @@
+import { readSnapshot, RunFileUnavailable } from './run-files.ts'
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
@@ -24,7 +25,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
-import type { Comparison, Run, Source } from '../contract.ts'
+import type { Comparison, ResearchEvidence, Run, Source } from '../contract.ts'
 import { acceptanceSourceDirectory } from './acceptance-resources-contract.ts'
 import { CliError, home, privateDirectory } from './cli-client.ts'
 import type {
@@ -294,33 +295,12 @@ function validateReceipts(db: DatabaseSync, submissions: Map<string, SealReceipt
       brokenReceipt,
     )
   }
-  if (hasTable(db, 'user_verification_executions')) {
-    const uvRows = db.prepare(`SELECT u.run_id, u.execution_id, u.data, coalesce(r.data->>'projectId', r.id) AS project
-      FROM user_verification_executions u LEFT JOIN runs r ON r.id=u.run_id`)
-    for (const row of uvRows.iterate()) {
-      const ticket = JSON.parse(String(row.data)) as Execution
-      ensure(ticket.id === row.execution_id && typeof row.project === 'string', brokenReceipt)
-      if (ticket.receipt || ticket.status === 'completed' || ticket.status === 'reused') {
-        const receipt = ticket.receipt
-        ensure(receipt, brokenReceipt)
-        const seal = submissions.get('environments/' + sha256(row.project) + '/objects/' + receipt.evidenceDigest)
-        ensure(
-          seal &&
-            sameSeal(seal, receipt) &&
-            ticket.version === seal.version &&
-            seal.attemptId === seal.operationId &&
-            (ticket.reusedFrom || ticket.id === seal.operationId),
-          brokenReceipt,
-        )
-      }
-    }
-  }
 }
 
 function validateWholeRecordIntegrity(db: DatabaseSync) {
   const allRuns = new Map<string, Partial<Run>>()
   for (const row of db.prepare('SELECT id, data FROM runs').iterate()) {
-    allRuns.set(String(row.id), JSON.parse(String(row.data)) as Partial<Run>)
+    allRuns.set(String(row.id), readSnapshot(db, String(row.id), row.data, 'verify'))
   }
   const execIdsByRun = new Map<string, Set<string>>()
   if (hasTable(db, 'execution_receipts')) {
@@ -334,10 +314,6 @@ function validateWholeRecordIntegrity(db: DatabaseSync) {
       set.add(String(row.id))
     }
   }
-  const hasSharedOriginalsTable = hasTable(db, 'shared_user_originals')
-  const sharedOriginalLookup = hasSharedOriginalsTable
-    ? db.prepare('SELECT 1 FROM shared_user_originals WHERE share_id=?')
-    : undefined
   const hasRunComponentsTable = hasTable(db, 'run_components')
   const runComponentLookup = hasRunComponentsTable
     ? db.prepare('SELECT 1 FROM run_components WHERE run_id=? AND catalog_id=?')
@@ -379,18 +355,6 @@ function validateWholeRecordIntegrity(db: DatabaseSync) {
     checkRunRef(data.conversation?.nextRunId, 'conversation.nextRunId')
     checkRunRef(data.researchGoalRunId, 'researchGoalRunId')
     checkRunRef(data.priorDeliveryReview?.runId, 'priorDeliveryReview.runId')
-    for (const item of data.sharedUserMaterials ?? []) {
-      checkRunRef(item.sourceRunId, 'sharedUserMaterials.sourceRunId')
-      if (item.originalAvailable) {
-        ensure(
-          sharedOriginalLookup && sharedOriginalLookup.get(item.id),
-          `共享用户核验原件缺失（shareId: ${item.id}）。`,
-        )
-      }
-    }
-    for (const item of data.developmentCases ?? []) {
-      checkRunRef(item.sharedFromUserVerification?.sourceRunId, 'developmentCases.sharedFromUserVerification.sourceRunId')
-    }
     for (const disc of data.discoveries ?? []) {
       if (disc.catalogId) {
         ensure(
@@ -404,33 +368,12 @@ function validateWholeRecordIntegrity(db: DatabaseSync) {
     for (const attempt of data.attempts ?? []) {
       checkComparisonRefs(runId, attempt.comparisons)
     }
-    for (const round of data.rounds ?? []) {
-      checkComparisonRefs(runId, round.comparisons)
-    }
     if (data.delivery) {
       if (data.delivery.trial) checkComparisonRefs(runId, [data.delivery.trial])
       checkComparisonRefs(runId, data.delivery.trials)
       for (const attempt of data.delivery.history ?? []) {
         checkComparisonRefs(runId, attempt.trials)
       }
-    }
-  }
-
-  // Verify delivery_supplements match delivery_archives SHA-256.
-  if (hasTable(db, 'delivery_supplements')) {
-    ensure(hasTable(db, 'delivery_archives'), '交付补验记录缺少 delivery_archives 表。')
-    const supplements = db.prepare(`
-      SELECT s.run_id, s.sha256, s.data, a.sha256 AS archive_sha256
-      FROM delivery_supplements s LEFT JOIN delivery_archives a ON a.run_id = s.run_id
-    `)
-    for (const row of supplements.iterate()) {
-      ensure(typeof row.archive_sha256 === 'string' && row.sha256 === row.archive_sha256, '交付补验摘要与归档记录不一致。')
-      const entry = JSON.parse(String(row.data)) as { archiveSha256?: string; report?: { archiveSha256?: string } }
-      ensure(
-        entry.archiveSha256 === row.sha256 &&
-          (entry.report?.archiveSha256 === undefined || entry.report.archiveSha256 === row.sha256),
-        '交付补验内容摘要与归档记录不一致。',
-      )
     }
   }
 
@@ -520,19 +463,23 @@ function validateState(root: string, entries: Entry[]) {
           )
         }
       }
-      // Include both the active workspace and older revisions. A previous
-      // round may be the last owner of an independently verified source.
+      // Development and independent review store their research under separate owners.
       const references = db.prepare(`
-        SELECT id, NULL AS space, data->'sources' AS sources FROM runs
+        SELECT id, NULL AS space, data->'sources' AS sources, data->'evidence' AS evidence FROM runs
         UNION ALL
-        SELECT id, data->>'$.acceptance.id', data->'$.acceptance.resources.sources' FROM runs
-        UNION ALL
-        SELECT r.id, j.value->>'$.acceptance.id', j.value->'$.acceptance.resources.sources'
-        FROM runs r, json_each(r.data, '$.rounds') j
+        SELECT id, data->>'$.acceptance.id', data->'$.acceptance.resources.sources', data->'$.acceptance.resources.evidence' FROM runs
       `)
       for (const row of references.iterate()) {
         const owner =
           row.space === null ? row.id : acceptanceSourceDirectory(String(row.id), String(row.space))
+        const evidence = readSnapshot<ResearchEvidence[]>(db, String(row.id), row.evidence, 'verify') ?? []
+        for (const item of evidence) for (const output of item.outputs ?? []) {
+          const data = output.stdout
+            ? { bytes: Buffer.byteLength(item.excerpt), sha256: createHash('sha256').update(item.excerpt).digest('hex') }
+            : files.get('sources/' + owner + '/' + output.id + '/original')
+          ensure(data && data.bytes === output.bytes && data.sha256 === output.sha256,
+            '研究计算文件缺失或与实际输出摘要不一致。')
+        }
         const sources: Source[] = JSON.parse(String(row.sources)) ?? []
         for (const source of sources) {
           if (!source.id) continue
@@ -590,7 +537,7 @@ function scopeFor(entries: Entry[]): BackupScope {
   const included: string[] = []
   const has = (p: string) => entries.some((e) => e.path === p)
   const matches = (re: RegExp) => entries.some((e) => re.test(e.path))
-  if (has(runDatabase)) included.push('运行库（customization.sqlite，含决定、证据引用、收据、用户核验、交付包）')
+  if (has(runDatabase)) included.push('运行库（customization.sqlite，含决定、证据引用、收据、交付包）')
   if (has('knowledge.sqlite')) included.push('项目知识库（knowledge.sqlite）')
   if (has('library/library.sqlite')) included.push('私人组件库（library/library.sqlite）')
   if (has('project-library/library.sqlite')) included.push('内置项目组件库（project-library/library.sqlite）')
@@ -671,7 +618,6 @@ function recordRestoreContinuity(targetDir: string, meta: BackupManifest, mode: 
         backupCreatedAt,
         restoredAt,
         archived: true,
-        unverifiedIndependence: true,
         reason:
           '从历史时点快照恢复并归档为只读历史：排队和在途任务不恢复执行，已排除自动续跑、外发、知识召回与默认基线继承；如需复用请明确选择对象并按当前许可与外部状态核实。',
       }
@@ -709,7 +655,6 @@ function recordRestoreContinuity(targetDir: string, meta: BackupManifest, mode: 
         backupCreatedAt,
         restoredAt,
         archived: false,
-        unverifiedIndependence: false,
         reason: '从历史连续迁移恢复：沿用已核实记录，如存在外置项目库请另行核对。',
       }
       if (hasTable(db, 'restore_state')) {
@@ -858,7 +803,7 @@ async function main(args: string[]) {
 if (import.meta.main)
   main(process.argv.slice(2)).catch((error) => {
     console.error(
-      error instanceof CliError ? error.message : '无法处理备份，请检查目录、权限、磁盘和 SQLite 数据库。',
+      error instanceof CliError || error instanceof RunFileUnavailable ? error.message : '无法处理备份，请检查目录、权限、磁盘和 SQLite 数据库。',
     )
     process.exitCode = 1
   })

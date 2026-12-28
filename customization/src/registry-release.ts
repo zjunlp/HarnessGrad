@@ -4,9 +4,11 @@ import https from 'node:https'
 import type { IncomingMessage } from 'node:http'
 import { strToU8, zipSync } from 'fflate'
 import type { Skill } from '../contract.ts'
+import { componentLicenseIssue, type LicenseReader } from './component-license.ts'
+import { sourceSharingIssue } from './controls.ts'
 import { exportSkill } from './delivery.ts'
 import { sensitiveAttachment } from './import-files.ts'
-import { privateContent } from './planner-data.ts'
+import { privateContent as sensitive } from './planner-data.ts'
 import { publicAddress, publicUrl } from './research-client.ts'
 import type {
   RegistryDetail,
@@ -21,14 +23,6 @@ import { checkBytes, importSkills, type Imported } from './registry-source.ts'
 const format = 'harnessgrad-skill-index-v1'
 const digest = (file: Uint8Array) => createHash('sha256').update(file).digest('hex')
 export type ReleaseReader = (url: URL) => Promise<Uint8Array>
-
-function sensitive(value: unknown) {
-  return [
-    'HG_CUSTOMIZATION_API_KEY',
-    'HG_CUSTOMIZATION_ACTOR_API_KEY',
-    'HG_CUSTOMIZATION_SEARCH_API_KEY',
-  ].some((name) => privateContent(value, process.env[name]))
-}
 
 function link(source: string) {
   if (
@@ -156,7 +150,7 @@ function publicParent(skill: Skill) {
   return { id, version, author, license, source, ...(upstreamId && upstreamId !== id && { upstreamId }) }
 }
 
-export function release(input: ReleaseInput, get: (key: string) => RegistryDetail) {
+export function release(input: ReleaseInput, get: (key: string) => RegistryDetail, records?: LicenseReader) {
   if (input?.confirmedPublic !== true || !Array.isArray(input.selected) || !input.selected.length)
     throw new Error('请逐项选择并确认有权公开发布所选版本。')
   const archive: Record<string, Uint8Array> = {}
@@ -169,6 +163,17 @@ export function release(input: ReleaseInput, get: (key: string) => RegistryDetai
     if (entry.availability && entry.availability.status !== 'ready')
       throw new Error('请先处理运行依赖。' + entry.availability.reasons.join(' '))
     seen.add(entry.name)
+    const issue = componentLicenseIssue([skill], records, 'public')
+    if (issue) throw new Error(issue)
+    // A recorded grant applies to this exact release. Do not treat its label
+    // as an independent decision once the original terms have been reviewed.
+    const declaration = entry.licensePending && entry.license === license
+      ? undefined : { license, trialOnly: entry.trialOnly ?? skill.origin?.trialOnly }
+    for (const grant of [entry.upstream, skill.derivedFrom, declaration]) {
+      if (!grant || ('licensePending' in grant && grant.licensePending)) continue
+      const issue = sourceSharingIssue(grant, entry.name, 'public')
+      if (issue) throw new Error(issue)
+    }
     if (entry.license && entry.license !== license) throw new Error('公开许可与原始许可不符。')
     const { name, version, description } = entry
     const file = name + '-' + version + '.zip'

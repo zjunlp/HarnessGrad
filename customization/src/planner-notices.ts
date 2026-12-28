@@ -4,6 +4,7 @@ import { acceptanceSourceDirectory } from './acceptance-resources-contract.ts'
 import {
   messageAllowed,
   messageForAgent,
+  messageGuidance,
   recipientMessages,
   syncConversationMessages,
   undeliveredMessages,
@@ -22,7 +23,7 @@ function publicAdvisory(apiKey: string, { id, text }: Pick<ProjectMessage, 'id' 
 export function publicSupplements(run: Run, records: Records | undefined, input: Pick<SessionInput, 'model'>) {
   return recipientMessages(run, records, input)
     .delivered.filter((m) => uuid.test(m.id))
-    .map((m) => (m.inReplyTo ? m.inReplyTo + '\n' + m.text : m.text))
+    .map((m) => m.text)
 }
 
 // One subscription per live session. Delivers background job completions and
@@ -120,7 +121,7 @@ export function plannerNotices(
           inFlight.delete(msg.id)
           initialPromptIds.delete(msg.id)
           confirmed.add(msg.id)
-        } else if (msg.afterClosingCutoff) {
+        } else if (msg.afterClosingCutoff || msg.withdrawnAt !== undefined) {
           inFlight.delete(msg.id)
           initialPromptIds.delete(msg.id)
         }
@@ -161,7 +162,7 @@ export function plannerNotices(
           id: message.id,
           mode,
           text:
-            '用户直接发来消息（请按原意回应：补充背景、澄清或调整方向时调用 reply_to_user 并在本轮继续；若明确要求改变受测底座、正式基线、比较任务或用户指定判据，调用 request_revision 另开新版本）：' +
+            messageGuidance + '\n' +
             JSON.stringify(messageForAgent(message)),
         })
       }
@@ -176,7 +177,7 @@ export function plannerNotices(
     if (!author || !live() || !inFlight.delete(messageId)) return
     const now = Date.now()
     const message = run.conversation?.messages.find((m) => m.id === messageId && m.runId === id)
-    if (!message || message.afterClosingCutoff) return
+    if (!message || message.withdrawnAt !== undefined || message.afterClosingCutoff) return
     const cutoff = run.conversation?.closingCutoffSequence
     if (cutoff !== undefined && message.sequence !== undefined && message.sequence > cutoff) return
     const expectedEpoch = run.executionEpoch
@@ -186,7 +187,7 @@ export function plannerNotices(
         id,
         (latest) => {
           const stored = latest.conversation?.messages.find((m) => m.id === messageId && m.runId === id)
-          if (!stored || stored.afterClosingCutoff) return { result: false, persist: false }
+          if (!stored || stored.withdrawnAt !== undefined || stored.afterClosingCutoff) return { result: false, persist: false }
           const latestCutoff = latest.conversation?.closingCutoffSequence
           if (latestCutoff !== undefined && stored.sequence !== undefined && stored.sequence > latestCutoff) {
             return { result: false, persist: false }

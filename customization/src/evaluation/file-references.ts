@@ -1,4 +1,5 @@
 import type { FileTask } from '../../contract.ts'
+import { fileEntry } from '../file-contract.ts'
 import { FileValidationError } from '../file-validation.ts'
 import { compareFile, validateExpectedFile } from '../file-content.ts'
 import { SubmissionIssue } from '../planner.ts'
@@ -17,7 +18,7 @@ export class ScoringReferenceIssue extends SubmissionIssue {
 export function fixedFileCriteria(files: FileTask, plan: ScoringPlan) {
   return plan.criteria.map((item, index) => {
     const path = item.path
-    const rule = path && files.evaluators?.[path]
+    const rule = path && fileEntry(files.evaluators, path)
     if (!path || !rule || item.kind !== rule.kind) return item
     const field = 'scoring.criteria.' + index + '.'
     const exact = { ...rule }

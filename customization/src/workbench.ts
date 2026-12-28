@@ -10,15 +10,16 @@ import type { FastifyInstance } from 'fastify'
 import type { Run } from '../contract.ts'
 import type { Workflow } from './workflow.ts'
 import type { Runtime } from './config.ts'
-import type { inspectZip } from './deploy.ts'
-import { deliveryProblem, launchErrors as errors, LaunchError, preflight } from './delivery-launch.ts'
-import { canCallModelDestination, canRunIsolatedUse, effectiveOutboundPolicy } from './controls.ts'
+import { managedProject, type inspectZip } from './deploy.ts'
+import {
+  deliveryProblem, installationError, launchErrors as errors, LaunchError, preflight, prepareInstallation,
+} from './delivery-launch.ts'
+import { canCallModelDestination, canRunIsolatedUse, effectiveComponentOutbound } from './controls.ts'
 import type { Records } from './records.ts'
 import { customizationHome } from './state-paths.ts'
 import type { DeploymentComparison } from './delivery-contract.ts'
 import { deploymentComparison, installedEvaluation } from './deployment-comparison.ts'
 import { answerModel } from './execution.ts'
-import { applyFiles, receiptPath } from './deploy-files.ts'
 import { prepareWorkbenchSandbox } from './workbench-sandbox.ts'
 import { nativeWorkbench } from './native-workbench.ts'
 import { WorkbenchPolicyError } from './workbench-conversations.ts'
@@ -26,12 +27,16 @@ import { WorkbenchPolicyError } from './workbench-conversations.ts'
 const assets = fileURLToPath(new URL('../workbench/', import.meta.url))
 const main = join(assets, 'dist-server/index.js')
 function liveWorkbenchGate(run: Run, model: Runtime['actor'], records?: Records) {
+  const digest = run.delivery?.archiveSha256
   return () => {
-    const liveRun = records?.get(run.id) ?? run
+    const liveRun = records ? records.get(run.id) : run
+    if (liveRun?.stage !== 'ready' || liveRun.delivery?.archiveSha256 !== digest ||
+        liveRun.delivery?.report?.archiveSha256 !== digest)
+      throw new WorkbenchPolicyError(errors.changed, 'changed')
     const isolated = canRunIsolatedUse(liveRun, records)
     if (!isolated.allowed) throw new WorkbenchPolicyError(isolated.reason)
-    const dest = canCallModelDestination(model.baseUrl, effectiveOutboundPolicy(liveRun, records))
-    if (!dest.allowed) throw new WorkbenchPolicyError(dest.reason)
+    const dest = canCallModelDestination(model.baseUrl, effectiveComponentOutbound(liveRun, records))
+    if (!dest.allowed) throw new WorkbenchPolicyError(dest.reason, 'outbound_blocked')
   }
 }
 
@@ -64,16 +69,17 @@ function location(home: string, id: string, sha256: string) {
 
 // Publish a new project atomically. On subsequent opens, keep user files
 // and sessions. Never merge a package into a user-selected host directory.
-export function worktree(home: string, id: string, bundle: ReturnType<typeof inspectZip>) {
+export function worktree(home: string, id: string, bundle: ReturnType<typeof inspectZip>, authorize?: () => void) {
   const codex = bundle.harness === 'codex'
   const { parent, dir } = location(home, id, bundle.sha256)
   privateDir(parent, true)
+  let installed: ReturnType<typeof managedProject> | undefined
   if (!lstatSync(dir, { throwIfNoEntry: false })) {
     const staging = mkdtempSync(join(parent, '.install-'))
     try {
       const project = join(staging, 'project')
       privateDir(project, true)
-      applyFiles(project, bundle, 'install')
+      installed = managedProject(bundle, project, 'install', authorize)
       if (codex) {
         privateDir(join(staging, 'codex-home'), true)
         privateDir(join(project, '.codex'), true)
@@ -89,15 +95,22 @@ export function worktree(home: string, id: string, bundle: ReturnType<typeof ins
       throw error
     }
   }
-  return checkedTree(dir, bundle)
+  return checkedTree(dir, bundle, installed)
 }
 
-function checkedTree(dir: string, bundle: ReturnType<typeof inspectZip>) {
+function checkedTree(dir: string, bundle: ReturnType<typeof inspectZip>, installed?: ReturnType<typeof managedProject>) {
   const project = join(dir, 'project')
   const codexHome = join(dir, 'codex-home')
   for (const path of [dir, project]) privateDir(path)
-  applyFiles(project, bundle, 'verify')
-  exactNames(join(project, '.agents'), ['skills', receiptPath(bundle.sha256).split('/')[1]])
+  try {
+    installed ??= managedProject(bundle, project, 'check-installed')
+  } catch (error) {
+    throw installationError(error)
+  }
+  const { paths, runtime } = installed
+  // Unlike a user project, the workbench owns the entire .agents tree.
+  const managed = new Set(paths.filter(path => path.startsWith('.agents/')).map(path => path.split('/')[1]))
+  exactNames(join(project, '.agents'), [...managed])
   exactNames(join(project, '.agents/skills'), bundle.skills.map(s => s.name))
   if (bundle.harness === 'codex') {
     for (const path of [codexHome, join(project, '.codex')]) privateDir(path)
@@ -114,7 +127,7 @@ function checkedTree(dir: string, bundle: ReturnType<typeof inspectZip>) {
       if (file) exactNames(join(project, folder), [file])
     }
   }
-  return { project, codexHome, dir }
+  return { project, codexHome, dir, projectLauncher: runtime.launcher }
 }
 
 // A lightweight ZIP describes the trial environment but does not grant
@@ -136,17 +149,28 @@ function trialResources(run: Run, profiles: ReturnType<typeof inspectZip>['profi
   if (types.size) return 'external'
 }
 
-function install(home: string, run: Run, runtime: Runtime, archive?: Buffer, records?: Records) {
+function prepare(home: string, run: Run, runtime: Runtime, archive?: Buffer, records?: Records) {
   const { bundle, verifyRuntime, launcher, bin, harness, dependencySha256 } = preflight(run, runtime, archive, 'workbench')
-  const tree = worktree(home, run.id, bundle)
+  const { parent, dir } = location(home, run.id, bundle.sha256)
   const recheck = () => {
     if (verifyRuntime() !== launcher) throw new LaunchError('changed')
-    checkedTree(tree.dir, bundle)
+    privateDir(parent)
+    checkedTree(dir, bundle)
   }
-  return { ...tree, skills: bundle.skills, bin, launcher, dependencySha256, harness, recheck,
-    evaluation: installedEvaluation(run, runtime, undefined, records),
-    timeoutMs: runtime.timeoutMs, taskEnvironment: trialResources(run, bundle.profiles) }
+  const install = async (signal: AbortSignal, authorize: () => void) => {
+    if (lstatSync(parent, { throwIfNoEntry: false })) privateDir(parent)
+    if (!lstatSync(dir, { throwIfNoEntry: false })) await prepareInstallation(bundle, signal, authorize)
+    signal.throwIfAborted()
+    authorize()
+    if (verifyRuntime() !== launcher) throw new LaunchError('changed')
+    const tree = worktree(home, run.id, bundle, authorize)
+    return { ...tree, skills: bundle.skills, bin, launcher, dependencySha256, harness, recheck, timeoutMs: runtime.timeoutMs }
+  }
+  return { install, evaluation: installedEvaluation(run, runtime, records),
+    taskEnvironment: trialResources(run, bundle.profiles) }
 }
+
+type InstalledWorkbench = Awaited<ReturnType<ReturnType<typeof prepare>['install']>>
 
 type Session = {
   sidebar?: Sidebar
@@ -156,7 +180,7 @@ type Session = {
   evaluation?: ReturnType<typeof installedEvaluation>
   sha256: string
   harnessVersion: string
-  recheck(): void
+  recheck?: () => void
   model: string
   taskEnvironment?: ReturnType<typeof trialResources>
   abort: AbortController
@@ -167,6 +191,7 @@ type Session = {
 
 function activeVersion(session: Session) {
   const { sha256, harnessVersion } = session
+  if (!session.recheck) return
   try {
     session.recheck()
     return { sha256, harnessVersion, disk: 'verified' as const }
@@ -201,7 +226,9 @@ export class Workbenches {
     }
     const session = this.active.get(run.id)
     if (session) {
-      const liveEvaluation = installedEvaluation(liveRun, runtime, undefined, records) ?? session.evaluation
+      if (liveRun.delivery?.archiveSha256 !== session.sha256)
+        return { state: 'unavailable', code: 'changed' as const, message: errors.changed }
+      const liveEvaluation = installedEvaluation(liveRun, runtime, records)
       return {
         state: session.url ? 'running' : 'starting',
         model: session.model,
@@ -224,7 +251,7 @@ export class Workbenches {
           }
         }
         const taskEnvironment = trialResources(liveRun, bundle?.profiles)
-        const evaluation = installedEvaluation(liveRun, runtime, undefined, records)
+        const evaluation = installedEvaluation(liveRun, runtime, records)
         return { state: 'stopped', model: runtime.actor.model, ...(taskEnvironment && { taskEnvironment }),
           ...(evaluation && bundle && { evaluation: { ...evaluation, sha256: bundle.sha256 } }) }
       } catch (error) {
@@ -251,11 +278,11 @@ export class Workbenches {
       const problem = prerequisites(liveRun, runtime, records)
       if (problem) throw new LaunchError(problem)
       const initialModel = answerModel(liveRun, runtime)
-      if (!canCallModelDestination(initialModel.baseUrl, effectiveOutboundPolicy(liveRun, records)).allowed)
+      if (!canCallModelDestination(initialModel.baseUrl, effectiveComponentOutbound(liveRun, records)).allowed)
         throw new LaunchError('outbound_blocked')
       let setup
       try {
-        setup = install(this.home, liveRun, runtime, archive(), records)
+        setup = prepare(this.home, liveRun, runtime, archive(), records)
       } catch (err) {
         throw err instanceof LaunchError ? err : new LaunchError('changed')
       }
@@ -263,14 +290,17 @@ export class Workbenches {
       // Match Console history even when two projects have exactly the same ZIP.
       // Never send the project title, task text or full run ID into the workbench.
       const runRef = /^[a-f0-9]{8}-/i.test(run.id) ? run.id.slice(0, 7) : undefined
-      const current: Session = { sidebar, direct: !!sidebar && direct, comparison: deploymentComparison(liveRun, runtime), sha256, runRef, evaluation: setup.evaluation, harnessVersion: liveRun.harnessVersion, recheck: setup.recheck,
+      const current: Session = { sidebar, direct: !!sidebar && direct, comparison: deploymentComparison(liveRun, runtime),
+        sha256, runRef, evaluation: setup.evaluation, harnessVersion: liveRun.harnessVersion,
         model: runtime.actor.model, taskEnvironment: setup.taskEnvironment, abort: new AbortController(),
         ready: promise, closed: Promise.resolve() }
       session = current
       this.active.set(run.id, current)
-      const beforeSend = liveWorkbenchGate(liveRun, initialModel, records)
-      current.closed = this.launch(current, setup, initialModel, liveRun.harnessVersion, resolve, beforeSend)
-        .catch(() => reject(new LaunchError('startup_failed')))
+      const authorize = liveWorkbenchGate(liveRun, initialModel, records)
+      current.closed = setup.install(current.abort.signal, authorize)
+        .catch(error => { throw installationError(error) })
+        .then(installed => this.launch(current, installed, initialModel, liveRun.harnessVersion, resolve, authorize))
+        .catch(error => reject(error instanceof LaunchError ? error : new LaunchError('startup_failed')))
         .finally(() => {
           reject(new LaunchError('startup_failed'))
           this.active.delete(run.id)
@@ -282,12 +312,16 @@ export class Workbenches {
       ...(session.taskEnvironment && { taskEnvironment: session.taskEnvironment }) }
   }
 
-  private async launch(session: Session, setup: ReturnType<typeof install>, model: Runtime['actor'],
-      harnessVersion: string, ready: (url: string) => void, beforeSend?: () => void) {
+  private async launch(session: Session, setup: InstalledWorkbench, model: Runtime['actor'],
+      harnessVersion: string, ready: (url: string) => void, beforeSend: () => void) {
+    session.abort.signal.throwIfAborted()
+    beforeSend()
+    session.recheck = setup.recheck
     const base = '/' + randomBytes(32).toString('base64url') + '/'
     if (setup.harness !== 'codex') {
       return nativeWorkbench({
-        ...setup, harness: setup.harness, model, harnessVersion, runRef: session.runRef, sha256: session.sha256, beforeSend,
+        ...setup, evaluation: session.evaluation, harness: setup.harness, model, harnessVersion, runRef: session.runRef,
+        sha256: session.sha256, beforeSend,
       }, base, session.abort.signal, url => {
         session.url = url
         ready(url)
@@ -302,8 +336,12 @@ export class Workbenches {
     try {
       privateDir(home, true)
       const legacyPaths = !existsSync(join(setup.dir, 'codex-workdir'))
-      sandbox = await prepareWorkbenchSandbox({ ...setup, legacyPaths, root, signal, model, beforeSend })
+      sandbox = await prepareWorkbenchSandbox({ ...setup, legacyPaths, root, signal, model, beforeSend() {
+        beforeSend()
+        setup.recheck()
+      } })
       signal.throwIfAborted()
+      beforeSend()
       const child = fork(main, [], {
         cwd: assets, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], execArgv: [],
         env: {

@@ -157,13 +157,14 @@ test('Node shares output screening, byte limits, deadline and cancellation with 
   environment(t, { HG_CUSTOMIZATION_ANALYSIS_OUTPUT_BYTES: '32', HG_CUSTOMIZATION_TEST_API_KEY: 'private-canary-123', TMPDIR: scratch })
   const { tool } = fixture()
   const invoke = async (code: string) => await tool.execute({ execution, runtime: 'node', code }) as {
-    ok: boolean; stdout?: string; truncated?: boolean; error: string
+    ok: boolean; stdout?: string; truncated?: boolean; detailsWithheld?: boolean; error: string
   }
   const example = await invoke('console.log("<think>example</think>")')
   assert.equal(example.stdout?.trim(), '<think>example</think>')
   const blocked = await invoke('console.log("private-" + "canary-123")')
   assert.equal(blocked.ok, false)
-  assert.match(blocked.error, /敏感/)
+  assert.equal(blocked.detailsWithheld, true)
+  assert.equal(blocked.stdout, undefined)
   assert.doesNotMatch(JSON.stringify(blocked), /private-/)
   const over = await invoke('console.log("a".repeat(64))')
   assert.equal(over.ok, false)

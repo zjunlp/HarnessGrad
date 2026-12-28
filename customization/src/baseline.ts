@@ -75,7 +75,7 @@ export function defaultBaseline(
 }
 
 export function comparisonVersion(run: Run) {
-  const id = run.variant || run.omitSkill ? run.parentId : run.baselineId
+  const id = run.variant ? run.parentId : run.baselineId
   const selected = run.projectSelection
   const differs = !!selected && (selected.bare ? !!id : id !== selected.id)
   return { id, differs }

@@ -1,4 +1,4 @@
-import { ActorUnavailable } from './trial-failure.ts'
+import { ActorUnavailable, startupFailure } from './trial-failure.ts'
 import { withThinking } from './thinking.ts'
 import { actorWire } from './harness.ts'
 import { spawn } from 'node:child_process'
@@ -14,10 +14,11 @@ import type { Answer, Skill } from '../contract.ts'
 import { commandEvidence, commandId, directReadPath } from './command-label.ts'
 import { bubblewrap, installations } from './codex.ts'
 import { executionRecorder, type ExecutionRecorder } from './execution-trace.ts'
-import { codexMcpConfig, mcpServerId } from './mcp.ts'
+import { codexMcpConfig, installedCodexMcp, mcpServerId } from './mcp.ts'
 import type { Model } from './config.ts'
-import { validateComponents } from './components.ts'
+import { validateComponents, validateStoredComponents } from './components.ts'
 import { stageComponents } from './stage-components.ts'
+import { installedProject, type InstalledProject } from './deploy-files.ts'
 import { skillPackageMounts } from './dependency-runtime.ts'
 import { answerCommandMounts } from './answer-commands.ts'
 import {
@@ -39,6 +40,7 @@ export type ActorInput = {
   skill?: { name: string; markdown: string }
   skills?: Skill[]
   dependencySha256?: string
+  [installedProject]?: InstalledProject
   harnessBin?: string
   harnessVersion?: string
   launcher?: string
@@ -164,7 +166,6 @@ function entryRead(items: InputItem[], skill: Skill, installed: Skill[]) {
 }
 
 export function observedSkill(items: InputItem[], skill: Skill, prompt: string, installed = [skill]) {
-  if (skill.kind === 'mcp') return false // Only a successful native MCP event counts.
   if (skill.kind === 'instruction') {
     const marker = projectInstructions([skill])!.trim()
     return items.some(
@@ -319,7 +320,7 @@ function modelRelay({ model, signal, onActivity, prompt, beforeSend }: ActorInpu
   })
 }
 
-async function sandbox(root: string, codex: string, skills: Skill[], files?: ActorFiles, dependencySha256?: string) {
+async function sandbox(root: string, codex: string, skills: Skill[], files?: ActorFiles, dependencySha256?: string, installed?: InstalledProject) {
   const vendor = dirname(dirname(codex))
   const bridge = fileURLToPath(new URL('./actor-bridge.ts', import.meta.url))
   const instructions = projectInstructions(skills)
@@ -354,7 +355,7 @@ async function sandbox(root: string, codex: string, skills: Skill[], files?: Act
     '--ro-bind',
     '/usr/lib64',
     '/usr/lib64',
-    ...(await skillPackageMounts(root, skills, dependencySha256)),
+    ...(await (installed ? skillPackageMounts(root, []) : skillPackageMounts(root, skills, dependencySha256))),
     '--symlink',
     'usr/lib',
     '/lib',
@@ -379,6 +380,7 @@ async function sandbox(root: string, codex: string, skills: Skill[], files?: Act
     '--ro-bind',
     join(vendor, 'codex-resources/bwrap'),
     '/codex-resources/bwrap',
+    ...(installed && skills.some(skill => skill.kind === 'mcp') ? ['--symlink', '/codex-resources/bwrap', '/bin/bwrap'] : []),
     '--ro-bind',
     bridge,
     '/run/actor-bridge.ts',
@@ -398,9 +400,9 @@ async function sandbox(root: string, codex: string, skills: Skill[], files?: Act
     '--tmpfs',
     '/work',
     '--ro-bind',
-    join(root, 'agents'),
+    installed ? join(installed.project, '.agents') : join(root, 'agents'),
     '/work/.agents',
-    ...(instructions ? ['--ro-bind', join(root, 'AGENTS.md'), '/work/AGENTS.md'] : []),
+    ...(instructions ? ['--ro-bind', join(installed?.project ?? root, 'AGENTS.md'), '/work/AGENTS.md'] : []),
     ...(await stageInputFiles(root, files)),
     '--remount-ro',
     '/',
@@ -433,6 +435,7 @@ async function sandbox(root: string, codex: string, skills: Skill[], files?: Act
     '--',
     '/bin/prlimit',
     '--nproc=2048',
+    ...(installed?.launcher ? [installed.launcher] : []),
     ...fileCommand(['/bin/node', '--experimental-strip-types', '/run/actor-bridge.ts', '--scratch',
       ...(files?.mounts?.some(m => m.target === '/repo' && m.writable) ? ['--repo'] : [])], files),
   ]
@@ -442,12 +445,12 @@ async function invoke(
   root: string,
   codex: string,
   bwrap: string,
-  { prompt, signal, onActivity, files, model, dependencySha256 }: ActorInput,
+  { prompt, signal, onActivity, files, model, dependencySha256, [installedProject]: installed }: ActorInput,
   state: RelayState,
 ) {
   signal.throwIfAborted()
   const task = filePrompt(prompt, files)
-  const args = await sandbox(root, codex, state.skills, files, dependencySha256)
+  const args = await sandbox(root, codex, state.skills, files, dependencySha256, installed)
   signal.throwIfAborted()
   const child = spawn(bwrap, args, {
     env: {},
@@ -475,7 +478,7 @@ async function invoke(
     try {
       const event = JSON.parse(line)
       const { type, item } = event
-      if (files && type === 'file.artifacts') report = artifactReport(files, event)
+      if (files && type === 'file.artifacts') report = artifactReport(files, event, model.apiKey)
       if (files && type === 'file.invalid') invalid = true
       if (type === 'turn.completed') completed = true
       if (type === 'item.started') {
@@ -521,11 +524,7 @@ async function invoke(
     const error = incomplete(state.failure)
     throw state.unavailable ? new ActorUnavailable(error) : error
   }
-  if (!state.started) {
-    if (state.skills.some((s) => s.kind === 'mcp'))
-      throw new Error('Codex 隔离环境启动失败，请检查 MCP 服务脚本、Python、libseccomp 和 Bubblewrap。')
-    throw new ActorUnavailable(new Error('Codex 隔离环境启动失败，请检查 Codex、Bubblewrap 和系统权限。'))
-  }
+  if (!state.started) throw startupFailure('Codex', state.skills, child.pid !== undefined)
   if (!completed) throw incomplete('答题模型未返回完整答复，Responses 连接在确认完成前结束。请重新试用。')
   if (files && (invalid || !report))
     throw new Error('无法回收交付文件，请核对文件编码并仅提交普通文件，不要使用链接。')
@@ -550,7 +549,10 @@ export async function runActor(input: ActorInput): Promise<ActorResult> {
   }
   const { skill, model, onActivity } = input
   if (skill && input.skills) throw new Error('请只提供一组技能。')
-  if (input.skills?.length) validateComponents(input.skills, 'codex')
+  if (input.skills?.length) {
+    if (input[installedProject]) validateStoredComponents(input.skills, 'codex')
+    else validateComponents(input.skills, 'codex')
+  }
   if (
     skill &&
     (skill.name.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(skill.name) || !skill.markdown.trim())
@@ -567,9 +569,11 @@ export async function runActor(input: ActorInput): Promise<ActorResult> {
   const root = await mkdtemp('/tmp/hg-actor-')
   try {
     await mkdir(join(root, 'empty'))
-    // Preserve the bare Codex baseline without creating a skills directory.
-    if (state.skills.length) await stageComponents(root, state.skills, projectInstructions(state.skills))
-    else await mkdir(join(root, 'agents'))
+    if (!input[installedProject]) {
+      // Preserve the bare Codex baseline without creating a skills directory.
+      if (state.skills.length) await stageComponents(root, state.skills, projectInstructions(state.skills))
+      else await mkdir(join(root, 'agents'))
+    }
     await writeFile(
       join(root, 'config.toml'),
       `model = ${JSON.stringify(model.model)}
@@ -594,7 +598,7 @@ base_url = "http://127.0.0.1:7240/v1"
 wire_api = "responses"
 request_max_retries = 0
 stream_max_retries = 0
-${codexMcpConfig(skills, '/work')}
+${input[installedProject] ? installedCodexMcp(input[installedProject].project, skills) : codexMcpConfig(skills, '/work')}
 `,
     )
     relay.listen(join(root, 'model.sock'))

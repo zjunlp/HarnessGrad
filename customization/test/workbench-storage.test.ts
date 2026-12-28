@@ -26,6 +26,7 @@ test('streaming preserves real credential checks across chunks, Unicode, NUL pad
   for (const apiKey of ['k', '示例密钥', 'synthetic-value-long']) {
     for (const text of [
       'ok', 'token', 'think', 'task', 'think twice', 'token: 512', 'password: required', 'authorization: yes',
+      'token=keyword', 'api_key = k.strip()', 'password = read_value()',
       apiKey, 'a' + apiKey, 'x 密钥 ：\n"' + apiKey, 'Bearer \t' + apiKey, 'Bearer:irrelevant',
       'sk-live-secret1234567890', 'api_key="sk_live_abc123def456"',
     ]) {
@@ -37,12 +38,22 @@ test('streaming preserves real credential checks across chunks, Unicode, NUL pad
       }
     }
     const spaces = Buffer.alloc(64 * 1024, 32)
-    for (const [start, end] of [['Bearer', 'secret-token-123456'], ['Bearer', apiKey], ['密钥', ': ' + apiKey]]) {
+    for (const [start, end] of [['Authorization: Bearer', 'secret-token-123456'], ['Bearer', apiKey], ['密钥', ': ' + apiKey]]) {
       const check = contentCheck('data.bin', apiKey)
       for (const part of [Buffer.from(start), spaces, spaces, Buffer.from(end)]) check.push(part)
       assert.equal(check.private(), true)
     }
   }
+})
+
+test('streaming retains enough context for a different service key split over many chunks', t => {
+  const before = process.env
+  const value = 'synthetic-search-' + 'x'.repeat(100)
+  process.env = { ...before, HG_CUSTOMIZATION_SEARCH_API_KEY: value }
+  t.after(() => { process.env = before })
+  const check = contentCheck('data.bin', 'planner')
+  for (const character of 'item ' + value) check.push(Buffer.from(character))
+  assert.equal(check.private(), true)
 })
 
 test('optional deployment settings reject malformed values and never silently switch off', () => {

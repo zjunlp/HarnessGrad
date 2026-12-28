@@ -1,18 +1,16 @@
 import { spawn } from 'node:child_process'
-import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { deepseekArgs, deepseekEnv, deepseekPatch } from './deepseek-config.ts'
 import { deepseekMcpServers } from './deepseek-mcp.ts'
 import { deepseekCommand, deepseekInstallation, deepseekSandbox } from './deepseek-runtime.ts'
 import { nativeProject, type Install, type Reinstall } from './delivery.ts'
-import { nativeProjectFiles } from './fixed-runtime.ts'
 import { mcpMounts, mcpPaths } from './mcp.ts'
 import { nativeBubblewrap } from './sandbox-launcher.ts'
 
 async function inspect(input: Install, phase: 'installed' | 'removed') {
   const { project, harnessBin, version, signal } = input
-  const mcpConfig = input.mcpConfig && Buffer.from(input.mcpConfig)
-  const { names, instructions, skills } = await nativeProject({ ...input, mcpConfig }, phase, 'deepseek-harness')
+  const { mcpConfig } = input
+  const { names, instructions, skills } = await nativeProject(input, phase, 'deepseek-harness')
   const launcher = input.launcher ?? nativeBubblewrap()
   const { bin } = deepseekInstallation(harnessBin, version, launcher)
   const probe = fileURLToPath(new URL('./deepseek-verify-probe.ts', import.meta.url))
@@ -29,18 +27,14 @@ async function inspect(input: Install, phase: 'installed' | 'removed') {
     ...deepseekSandbox(bin), '--tmpfs', '/home', '--tmpfs', '/tmp', '--dir', '/home/actor',
     ...Object.entries(deepseekEnv).flatMap(([key, value]) => ['--setenv', key, value]),
     '--ro-bind', probe, '/run/verify.ts',
-    '--ro-bind', join(project, '.agents/skills'), '/work/.agents/skills',
-    ...nativeProjectFiles(project, instructions),
+    '--ro-bind', project, '/work',
     ...mcpMounts(skills, launcher),
-    ...(mcpConfig ? ['--ro-bind-data', '0', '/work/' + path] : []),
     '--remount-ro', '/', '--chdir', '/work',
     '--', deepseekCommand[0], '/run/verify.ts', JSON.stringify(expected),
-  ], { env: {}, cwd: project, signal, killSignal: 'SIGKILL', stdio: ['pipe', 'ignore', 'ignore'] })
+  ], { env: {}, cwd: project, signal, killSignal: 'SIGKILL', stdio: 'ignore' })
   const closed = new Promise<number | null>((resolve) => child.once('close', resolve))
   const stop = () => child.kill('SIGKILL')
   child.once('error', stop)
-  child.stdin.once('error', stop)
-  child.stdin.end(mcpConfig)
   const code = await closed
   signal.throwIfAborted()
   if (code !== 0) {
@@ -53,5 +47,5 @@ async function inspect(input: Install, phase: 'installed' | 'removed') {
 
 export const verifyDeepSeekInstall = Object.assign(
   (input: Install) => inspect(input, 'installed'),
-  { verifyRemoved: (input: Install) => inspect(input, 'removed') },
+  { verifyRemoved: (input: Install) => inspect(input, 'removed'), checksInstructionContext: true },
 ) satisfies Reinstall

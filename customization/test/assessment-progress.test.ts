@@ -146,20 +146,17 @@ test('an unrelated document cannot approve or reject an artifact or the executio
       .map((p) => p.usableFor),
     [['C3'], [execution.id]],
   )
-  const earlier = space.proofs.at(-2)!
-  delete earlier.comparedDelivery
-  earlier.detail = JSON.stringify({ delivery: { component: 'tool' } })
   assert.deepEqual(
     assessConditions(run, space, [pass('C3', compared), pass(execution.id, executed)], 'record').saved,
     ids,
   )
 })
 
-test('a guessed proof from this model turn, a different version, or an unrelated item cannot approve an edit', () => {
+test('explicit references must exist, belong to the selected version and match the condition', () => {
   const { run, space } = fixture()
   const edit = pass('C3', 'V1P4')
-  assert.match(assessConditions(run, space, [edit], 'record', 3).error!, /已看到/)
-  assert.deepEqual(assessConditions(run, space, [edit], 'record', 4).saved, ['C3'])
+  assert.match(assessConditions(run, space, [pass('C3', 'V1P5')], 'record').error!, /证据编号/)
+  assert.deepEqual(assessConditions(run, space, [edit], 'record').saved, ['C3'])
   assert.match(assessConditions(run, space, [edit, edit], 'record').error!, /只能提交一次/)
   assert.match(assessConditions(run, space, [pass('C1', 'V1P1', 'V1P4')], 'record').error!, /未关联/)
   assert.match(assessConditions(run, space, [pass('C9', 'V1P1')], 'complete').error!, /未知/)

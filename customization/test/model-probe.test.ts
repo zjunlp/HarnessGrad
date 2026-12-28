@@ -118,12 +118,14 @@ test('installed Pi constructs the planner and native search payloads for one ups
     for (const model of [openai, glm]) {
       const message = await probeModel({ ...model, maxTokens: 256 }, 'planner', signal)
       assert.match(message, /完整的流式工具调用/)
+      assert.match(message, /local_test_function.*未执行工具/)
       assert.doesNotMatch(message, /仅核验模型接口/)
     }
     assert.match(await probeModel(openai, 'native', signal), /搜索完成/)
     assert.deepEqual(paths, ['/v1/responses', '/api/paas/v4/chat/completions', '/v1/responses'])
     assert.equal((bodies[0] as Body & { max_output_tokens: number }).max_output_tokens, 256)
     assert.ok(bodies.every(body => body.tools?.[0]?.type === 'function'))
+    assert.deepEqual(bodies.slice(0, 2).map(body => body.tools?.length), [1, 1])
     assert.deepEqual(bodies[2].tool_choice, { type: 'web_search' })
     assert.doesNotMatch(JSON.stringify(bodies), /private-fixture/)
   })
@@ -133,6 +135,18 @@ test('failed SDK setup never retries with the simplified payload', async (t) => 
   process.env.HG_CUSTOMIZATION_PI_BIN = '/missing/private-installation'
   await assert.rejects(probeModel(openai, 'planner', signal), /请求构造失败/)
   assert.deepEqual(paths, [])
+})
+
+test('the Pi catalog can rule out an explicit effort on one route for the same model', {
+  skip: !pi && 'Set HG_CUSTOMIZATION_PI_BIN to the local Pi SDK executable',
+}, async t => {
+  process.env.HG_CUSTOMIZATION_PI_BIN = pi!
+  const { paths, signal } = await fixture(t, res => reply(res, sse(functionDone)))
+  const model = { ...openai, baseUrl: 'https://opencode.ai/inference/openai/v1' }
+  await assert.rejects(probeModel({ ...model, thinkingLevel: 'off' }, 'planner', signal), /思考强度/)
+  assert.deepEqual(paths, [])
+  assert.match(await probeModel({ ...model, thinkingLevel: 'default' }, 'planner', signal), /local_test_function/)
+  assert.equal(paths.length, 1)
 })
 
 test('planner follows its wire protocol and each actor uses its actual GLM route', async (t) => {

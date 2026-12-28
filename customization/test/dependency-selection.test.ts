@@ -125,6 +125,19 @@ test('ambiguity identifies the available IDs and historical copies never become 
   assert.throws(() => assemble([locked], [old, copy]), /catalogIds/)
 })
 
+test('a pinned lookup opens only the matching release from historical metadata', () => {
+  const legacy = source('old/provider@0.1.0', provider, true)
+  delete legacy.entry.componentSha256
+  const match = source('other/provider@0.2.0', provider, true)
+  const read: string[] = []
+  const resolve = dependencyResolver(new Map(), [legacy.entry, match.entry], id => {
+    read.push(id)
+    return match.skill
+  })
+  assert.equal(resolve(pin), match.skill)
+  assert.deepEqual(read, [match.entry.id])
+})
+
 test('incompatible harnesses are distinguished from missing providers and pins are never relaxed', () => {
   const codex = source('c/provider@1.0.0', { ...provider, runtime: { harness: 'codex' } })
   const mcp = source('m/provider@1.0.0', { ...provider, kind: 'mcp', runtime: { harness: 'codex' } })

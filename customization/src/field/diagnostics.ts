@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { currentActivity, observe, type Progress } from '../activity.ts'
 import type { FieldState } from './types.ts'
 
-const tools = ['probe_locked_script', 'probe_criterion', 'recompute_records', 'read_calculation'] as const
+const tools = ['probe_script', 'recompute_records', 'read_calculation'] as const
 type Tool = typeof tools[number]
 function tracked(name: unknown): name is Tool {
   return tools.some(t => t === name)
@@ -35,7 +35,7 @@ const hints = {
   empty: '请用 print 输出所需数据。',
   json: '请只输出一个非空 JSON 数组，字段名不能重复。',
   variants: '请核对各项的名称、字段、文件路径和参数要求。',
-  input: '请使用工具允许的独立输入。',
+  input: '请移除输入和参数中的凭据或受保护内容。',
   interrupted: '调用中断。请先核对已有记录，未取得结果的部分不能当作已完成。',
   failed: '操作未完成，请核对现有记录。',
 }
@@ -43,8 +43,7 @@ type Stage = keyof typeof stages
 type Reason = keyof typeof hints
 export type ToolDiagnostic = { at: number; operationId: string; tool: Tool; stage: Stage; kind: Reason }
 
-// Each call has its own progress. The nested generator in probe_criterion
-// updates its parent's progress. Never infer a cause from reply text.
+// Each call has its own progress. Never infer a cause from reply text.
 type ProgressMark = { stage: Stage; reason?: Reason }
 const progress = new AsyncLocalStorage<ProgressMark>()
 

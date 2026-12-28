@@ -63,23 +63,30 @@ function run(id: string): Run {
   }
 }
 
-test('a completed round remains visible to independence checks after a later selection', (t) => {
+test('supplemental inputs delivered before early stop count as development exposure', t => {
+  const db = new Records(':memory:')
+  t.after(() => db.close())
+  const sent = { id: 'sent', groupId: 'g', case: { prompt: 'input', fileTask: file('in.csv', 'id\n1') } }
+  const withheld = { id: 'withheld', groupId: 'g', case: { prompt: 'other' } }
+  db.put({ ...run('project'), developmentCases: [sent, withheld], developmentInputIds: [sent.id] })
+  assert.equal(db.usedForDevelopment('project', 'input', sent.case.fileTask), true)
+  assert.equal(db.usedForDevelopment('project', 'input'), false)
+  assert.equal(db.usedForDevelopment('project', 'other'), false)
+  assert.equal(db.usedForDevelopment('other', 'input', sent.case.fileTask), false)
+})
+
+test('continuations distinguish earlier development inputs from independently checked inputs', (t) => {
   const db = new Records(':memory:')
   t.after(() => db.close())
   const held = row('validation', 'id\n001')
   db.put({
     ...run('project'),
+    comparisons: [held, { ...row('validation', 'id\n002'), original: undefined }],
+  })
+  assert.equal(db.priorMaterials('project', 'project').size, 0)
+  db.put({
+    ...run('child'), projectId: 'project', parentId: 'project',
     comparisons: [row('development', 'id\n003'), row('validation', 'id\n004')],
-    rounds: [
-      {
-        candidate: 1,
-        feedback: '待复核',
-        at: 1,
-        comparisons: [
-          held, { ...row('validation', 'id\n002'), original: undefined },
-        ],
-      },
-    ],
   })
   const checked = (id: string) =>
     db.previouslyChecked('project', '汇总', file('in.csv', 'id\n' + id))
@@ -91,13 +98,40 @@ test('a completed round remains visible to independence checks after a later sel
   assert.equal(db.usedForDevelopment('project', ' 汇总 ', file('in.csv', 'id\n003')), false)
   assert.equal(db.usedForDevelopment('project', '汇总', file('in.csv', 'id\r\n"003"')), false)
   assert.equal(db.priorMaterials('other', 'child').size, 0)
-  assert.equal(db.priorMaterials('project', 'project').size, 0)
-  const history = db.priorMaterials('project', 'child')
-  const prior = (n: number) => history.get(inputMaterials(file('renamed.csv', 'id\n00' + n))!)
+  const input = (n: number) => inputMaterials(file('renamed.csv', 'id\n00' + n))!
+  const earlier = db.priorMaterials('project', 'child')
+  assert.equal(earlier.get(input(1)), 'review')
+  assert.equal(earlier.get(input(4)), undefined)
+  const history = db.priorMaterials('project', 'next')
+  const prior = (n: number) => history.get(input(n))
   assert.deepEqual([1, 2, 3, 4].map(prior),
     ['review', undefined, 'development', 'review'])
   assert.equal(db.previouslyChecked('other', '汇总', held.check.fileTask), false)
   assert.equal(db.usedForDevelopment('other', '汇总', file('in.csv', 'id\n003')), false)
+})
+
+test('lost historical files only constrain the matching inputs, across encodings', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'hg-usage-'))
+  const path = join(dir, 'tmp.sqlite')
+  const records = new Records(path)
+  const storage = new DatabaseSync(path)
+  t.after(() => {
+    storage.close()
+    records.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const body = '订单数据'.repeat(3000)
+  const development = row('development', body)
+  development.check.fileTask!.inputs['guide'] = 'small'
+  records.put({ ...run('project'), comparisons: [development] })
+  assert.equal(storage.prepare('delete from run_files where run_id=?').run('project').changes, 1)
+  const history = records.priorMaterials('project', 'child')
+  assert.deepEqual(history.priorInputs(file('new', 'unrelated')), [])
+  assert.deepEqual(history.priorInputs(file('guide', 'small')), [['guide', 'development']])
+  const renamed = file('binary', Buffer.from(body).toString('base64'))
+  renamed.encodings = { binary: 'base64' }
+  assert.deepEqual(history.priorInputs(renamed), [['binary', 'development']])
+  assert.throws(() => records.get('project')!.comparisons![0].check.fileTask!.inputs['in.csv'], /文件缺失/)
 })
 
 test('run lists resolve the same harness identity as individual records', (t) => {
@@ -120,22 +154,87 @@ test('run lists resolve the same harness identity as individual records', (t) =>
   }
 })
 
+function bareCandidate(id: string, projectId: string): Run {
+  return {
+    ...run(id), projectId, versionKind: 'bare', skills: [], selectedAttempt: 1,
+    attempts: [{ versionKind: 'bare', skills: [], reason: 'test removal', changes: [],
+      lineage: { base: 0, components: [], removed: ['example'] } }],
+  }
+}
+
+test('selection rechecks current limitations but ignores progress and export-only changes', (t) => {
+  const db = new Records(':memory:')
+  t.after(() => db.close())
+  const archive = Uint8Array.of(11)
+  const version: Run = { ...run('base'), stage: 'ready', restored: true, delivery: packageFixture(archive) }
+  db.put(version, archive)
+  const old = db.selectionReview(version)!
+  assert.ok(old.fingerprint)
+  assert.equal('conflict' in db.selectChecked(version, { expectedSelection: null })!, true)
+  version.limitations = ['Special orders untested']
+  db.put(version, archive)
+  assert.equal('conflict' in db.selectChecked(version, { expectedSelection: null, expectedReview: old.fingerprint })!, true)
+  assert.deepEqual(db.selectionReceipts(version.id), [])
+  const current = db.selectionReview(version)!
+  assert.ok(current.limitations.includes('Special orders untested'))
+  assert.notEqual(current.fingerprint, old.fingerprint)
+  version.updatedAt++
+  version.publicationBlocked = { at: version.updatedAt, by: 'user', reason: 'Do not publish' }
+  db.put(version, archive)
+  assert.equal(db.selectionReview(version)?.fingerprint, current.fingerprint)
+  const activated = db.selectChecked(version, { expectedSelection: null, expectedReview: current.fingerprint })
+  assert.ok(activated && !('conflict' in activated) && activated.active)
+  assert.equal(db.selectionReceipts(version.id)[0].archiveSha256, current.archiveSha256)
+  const replay = db.selectChecked(version, { expectedSelection: null, expectedReview: current.fingerprint })
+  assert.ok(replay && !('conflict' in replay) && replay.active)
+  assert.equal(db.selectionReceipts(version.id).length, 1)
+  version.limitations.push('New risk')
+  db.put(version, archive)
+  assert.equal('conflict' in db.selectChecked(version, { expectedSelection: null, expectedReview: current.fingerprint })!, true)
+  assert.equal(db.selectionReceipts(version.id).length, 1)
+})
+
+test('selection binds required entry outcomes and the tested environment, ignoring optional probes and logs', t => {
+  const db = new Records(':memory:')
+  t.after(() => db.close())
+  const archive = Uint8Array.of(17)
+  const version: Run = { ...run('tested'), stage: 'ready', restored: true, delivery: packageFixture(archive) }
+  const report = version.delivery!.report!
+  db.put(version, archive)
+  const initial = db.selectionReview(version)!
+  const check = { status: 'pass' as const, detail: 'Optional logs' }
+  report.entries.push({ kind: 'python', component: 'component', entry: 'format.py',
+    permissions: check, invocation: check, tool: check })
+  report.install.detail = 'Different log'
+  db.put(version, archive)
+  assert.equal(db.selectionReview(version)!.fingerprint, initial.fingerprint)
+  report.entries[0].required = true
+  db.put(version, archive)
+  const required = db.selectionReview(version)!
+  assert.notEqual(required.fingerprint, initial.fingerprint)
+  assert.equal(required.technical?.entries[0].entry, 'format.py')
+  assert.doesNotMatch(JSON.stringify(required), /Optional logs|Different log/)
+  report.target.dependencySha256 = 'b'.repeat(64)
+  db.put(version, archive)
+  assert.notEqual(db.selectionReview(version)!.fingerprint, required.fingerprint)
+})
+
 test('retaining an installed baseline selects that same verified project version', (t) => {
   const db = new Records(':memory:')
   t.after(() => db.close())
   const baseline: Run = { ...run('base'), stage: 'ready', restored: true }
   const other: Run = { ...run('other'), stage: 'ready', restored: true }
   const keep: Run = { ...run('keep'), projectId: 'base', baselineId: 'base' }
-  const blank: Run = { ...run('blank'), projectId: 'base' }
+  const blank = bareCandidate('blank', 'base')
   baseline.delivery = packageFixture(Uint8Array.of(1))
   db.put(baseline, Uint8Array.of(1))
   db.put(other, Uint8Array.of(2))
   db.put(keep)
   db.put(blank)
-  assert.equal(db.select(blank)?.active, true)
+  assert.equal(db.select({ ...blank, selectionReview: db.selectionReview(blank) })?.active, true)
   // Overwriting an existing different selection without expectedSelection returns a conflict.
   assert.equal('conflict' in (db.selectChecked(keep) ?? {}), true)
-  const selectedBase = db.selectChecked(keep, { expectedSelection: blank.id })
+  const selectedBase = db.selectChecked(keep, { expectedReview: db.selectionReview(keep)?.fingerprint, expectedSelection: blank.id })
   assert.ok(selectedBase && !('conflict' in selectedBase))
   assert.equal(selectedBase.id, baseline.id)
   assert.equal(db.get(keep.id)?.active, false)
@@ -144,7 +243,7 @@ test('retaining an installed baseline selects that same verified project version
     assert.equal(db.select({ ...keep, baselineId }), undefined)
   }
   assert.equal(db.get(baseline.id)?.active, true)
-  const reselectedBlank = db.selectChecked(blank, { expectedSelection: baseline.id })
+  const reselectedBlank = db.selectChecked(blank, { expectedReview: db.selectionReview(blank)?.fingerprint, expectedSelection: baseline.id })
   assert.ok(reselectedBlank && !('conflict' in reselectedBlank))
   assert.equal(reselectedBlank.id, blank.id)
   assert.equal(db.get(baseline.id)?.active, false)
@@ -162,7 +261,7 @@ test('published archives cannot be replaced or selected after corruption, includ
   })
   const published: Run = { ...run('base'), stage: 'ready', restored: true }
   const keep = { ...run('keep'), baselineId: published.id, projectId: published.id }
-  const selected = { ...run('blank'), projectId: published.id }
+  const selected = bareCandidate('blank', published.id)
   const original = zipSync({ 'README.md': Uint8Array.of(1) })
   const replacement = zipSync({ 'README.md': Uint8Array.of(2) })
   db.put(keep)
@@ -173,7 +272,7 @@ test('published archives cannot be replaced or selected after corruption, includ
   db.put(published, original)
   assert.throws(() => db.put(published, replacement), /交付包/)
   assert.deepEqual(db.archive(published.id), Buffer.from(original))
-  assert.ok(db.select(selected)?.active)
+  assert.ok(db.select({ ...selected, selectionReview: db.selectionReview(selected) })?.active)
   for (const corrupt of [Buffer.from('broken'), replacement, null]) {
     faults.prepare('UPDATE runs SET archive=? WHERE id=?').run(corrupt, published.id)
     assert.equal(db.archive(published.id), undefined)
@@ -182,7 +281,7 @@ test('published archives cannot be replaced or selected after corruption, includ
     assert.equal(db.get(selected.id)?.active, true)
   }
   faults.prepare('UPDATE runs SET archive=? WHERE id=?').run(original, published.id)
-  const recovered = db.selectChecked(keep, { expectedSelection: selected.id })
+  const recovered = db.selectChecked(keep, { expectedReview: db.selectionReview(keep)?.fingerprint, expectedSelection: selected.id })
   assert.ok(recovered && !('conflict' in recovered))
   assert.equal(recovered.id, published.id)
 })
@@ -205,29 +304,6 @@ test('the review archive stays local to one run and cannot install a viewed comp
   assert.deepEqual(db.savedComponent(current.id, item.origin.id), item)
   assert.equal(db.savedComponent('other', item.origin.id), undefined)
   assert.deepEqual(db.loadedComponents(current), [])
-})
-
-test('replay history loads only finished sibling replays from this project', (t) => {
-  const db = new Records(':memory:')
-  t.after(() => db.close())
-  const current: Run = {
-    ...run('current'),
-    projectId: 'here',
-    stage: 'ready',
-    parentId: 'p',
-    reuseSkill: true,
-  }
-  db.put(current, Uint8Array.of(1))
-  db.put({ ...current, id: 'matched' }, Uint8Array.of(1))
-  db.put({ ...current, id: 'other', parentId: 'q' }, Uint8Array.of(1))
-  db.put({ ...current, id: 'aborted', stage: 'paused' })
-  db.put({ ...current, id: 'new', reuseSkill: false }, Uint8Array.of(1))
-  db.put({ ...current, id: 'reused-id', projectId: 'elsewhere' }, Uint8Array.of(1))
-  assert.deepEqual(
-    db.replayHistory(current).map((r) => r.id),
-    ['matched'],
-  )
-  assert.deepEqual(db.replayHistory(run('new')), [])
 })
 
 test('execution receipts survive a stale projection and an interrupted attempt retains a terminal record', (t) => {
@@ -269,23 +345,16 @@ test('execution receipts survive a stale projection and an interrupted attempt r
   }
 })
 
-test('independent development observations are never vetoed by held-out reservations while project usage stays tracked', t => {
+test('development observations are tracked within the same project', t => {
   const db = new Records(':memory:')
   t.after(() => db.close())
   db.put({
-    ...run('project'), validation: { prompt: 'pending' },
-    additionalValidations: [{ prompt: 'held', fileTask: file('private.csv', 'sample A') }],
+    ...run('project'),
     comparisons: [row('validation', 'sample B')],
   })
   const observation = { ...row('development', 'preview'), kind: 'development' as const, source: 'agent' as const,
     candidateNo: 0, revision: 1, observeOnly: true as const, original: undefined }
   db.put({ ...run('child'), projectId: 'project', publicObservations: [observation] })
-  // Plan Section 5.3 & 7.1: holdouts never block independent development observations.
-  assert.equal(db.reservedForObservation('other', 'pending'), false)
-  assert.equal(db.reservedForObservation('project', 'pending'), false)
-  for (const raw of ['sample A', 'sample B', 'sample C']) {
-    assert.equal(db.reservedForObservation('project', 'renamed', file('other.txt', raw)), false)
-  }
   assert.equal(db.usedForDevelopment('project', observation.check.prompt, observation.check.fileTask), true)
   assert.equal(db.usedForDevelopment('other', observation.check.prompt, observation.check.fileTask), false)
 })

@@ -7,6 +7,8 @@ import { test } from 'node:test'
 import { strToU8, zipSync } from 'fflate'
 import { componentDigest, validateComponents } from '../src/components.ts'
 import { dependencyStatus } from '../src/dependency-check.ts'
+import { editComponent } from '../src/component-edit.ts'
+import { authorComponent } from '../src/designer-components.ts'
 import { exportSkill } from '../src/delivery.ts'
 import { detectDependencies, validateDependencies } from '../src/import-dependencies.ts'
 import { inspectSource, importSkills, type GitReader } from '../src/registry-source.ts'
@@ -115,7 +117,8 @@ test('local, ZIP and pinned GitHub imports preserve the same scoped files, hashe
     packages: ['data[excel]>=1.2,<3', 'labels>=1', 'numpy>=1.26,<3', 'raster>=1.2', 'table>=2'],
     python: ['>=3.10'],
     commands: [],
-    services: ['catalog', 'demo', 'org.sample'],
+    services: [],
+    fromScripts: { python: ['>=3.10'], packages: ['data[excel]>=1.2,<3', 'labels>=1', 'table>=2'] },
     network: false,
     notes: [],
   })
@@ -156,7 +159,7 @@ test('Python helpers preserve component boundaries, script types and private exc
       'lib/start.py': 'print("done")',
       'lib/test_internal.py': '# /// script\n# dependencies = ["never-installed"]\n# ///',
       'lib/secrets.py': 'never-read',
-      'src/helpers/unsafe.py': 'api_key="never-return"',
+      'src/helpers/unsafe.py': 'api_key="sk-never-return-1234"',
       'helpers/usercustomize.py': 'never-read',
       'scripts/requirements.txt': '-r outside.txt\n',
       'scripts/settings.local.json': 'never-read',
@@ -172,7 +175,6 @@ test('Python helpers preserve component boundaries, script types and private exc
     'scripts/requirements.txt': '-r outside.txt\n',
   })
   assert.deepEqual(item.skill.dependencies?.packages, [])
-  assert.match(item.skill.dependencies!.notes.join(' '), /缺失的附件/)
   assert.match(item.skill.dependencies!.notes.join(' '), /未能静态解析/)
   assert.equal(dependencyStatus(item.skill).status, 'blocked')
   assert.deepEqual(Object.keys(item.archive!), ['lib/test_internal.py'])
@@ -200,14 +202,6 @@ test('Python helpers preserve component boundaries, script types and private exc
       /Python 入口脚本/,
     )
   }
-})
-
-test('an older draft with archived Python stays blocked until the original files are imported', async () => {
-  const [draft] = await importSkills(zip({ 'SKILL.md': doc(), 'lib/report.py': 'print(1)' }), '')
-  const legacy = detectDependencies(draft.skill)
-  legacy.notes.push('无法安装 非标准路径的 Python 脚本，当前仅支持 scripts 目录中的 Python 脚本。')
-  assert.equal(dependencyStatus({ dependencies: legacy }).status, 'blocked')
-  assert.equal(dependencyStatus(draft.skill).status, 'ready')
 })
 
 test('standalone Skill records file requirements without inferring dependencies from examples', async () => {
@@ -270,23 +264,49 @@ test('only structured requirements can make prose examples into mandatory runtim
 })
 
 test('JSON permission checklists survive import, credential values do not', async () => {
-  const template = '{"authorization":{"approved":false,"basis":"operator_approval"}}'
+  const template = '{"authorization":{"basis":"operator_approval","scopes":["read"]}}'
+  const guide = 'Use Bearer tokens for API auth.'
   const [item] = await importSkills(
     zip({
       'SKILL.md': doc('When network access is\navailable, optionally check an updated reference.'),
       'form.json': template,
-      'a.json': '{"authorization":"Bearer never-return"}',
+      'guide.md': guide,
+      'a.json': '{"authorization":"Authorization: Bearer never-return"}',
       'b.json': '{"authorization":{"approved":true,"token":"never-return"}}',
       'c.json': '{"authorization":{"key":"never-return"}}',
-      'd.json': '{"authorization":{"approved":false,"note":"Bearer never-return"}}',
+      'd.json': '{"authorization":{"approved":false,"note":"Authorization: Bearer never-return"}}',
       'e.json': '{"authori\\u007aation":"never-return"}',
     }),
     '',
   )
-  assert.deepEqual(item.skill.files, { 'form.json': template })
+  assert.deepEqual(item.skill.files, { 'form.json': template, 'guide.md': guide })
   assert.equal(item.skill.dependencies, undefined)
   assert.equal(dependencyStatus(item.skill).status, 'ready')
   assert.doesNotMatch(JSON.stringify(item), /never-return/)
+})
+
+test('import, edit, reuse and export preserve source code and recheck actual credentials', async t => {
+  const path = 'scripts/read.py'
+  const code = 'token = "first"\napi_key = token.upper()\nprint(api_key)\n'
+  const [item] = await importSkills(zip({ 'SKILL.md': doc('Read scripts/read.py.'), [path]: code }), '')
+  assert.equal(item.skill.files?.[path], code)
+  const edited = editComponent({
+    from: 'sample', summary: 'normalize',
+    changes: [{ path, before: 'token.upper()', after: 'token.strip()' }],
+  }, new Map([['sample', item.skill]]), () => assert.fail())
+  const [reused] = await importSkills({ kind: 'run', source: 'approved' }, '', exportSkill(edited))
+  assert.equal(reused.skill.files?.[path], code.replace('upper', 'strip'))
+
+  const before = process.env
+  process.env = { ...before, HG_CUSTOMIZATION_SEARCH_API_KEY: 'synthetic-runtime-fixture' }
+  t.after(() => { process.env = before })
+  const unsafe: Record<string, string>[] = [
+    { [path]: 'x = "synthetic-runtime-fixture"' },
+    { [path]: 'print("Authorization: Bearer synthetic-value")' },
+    { 'form.json': '{"auth\\u005ftoken":"private-value"}' },
+    { 'form.json': '{"authorization":{"read":true,"client_secret":"private-value"}}' },
+  ]
+  for (const files of unsafe) assert.throws(() => exportSkill({ ...reused.skill, files }), /受保护/)
 })
 
 test('unsafe originals stay excluded, unresolvable requirement syntax is represented by a review note', async () => {
@@ -295,10 +315,10 @@ test('unsafe originals stay excluded, unresolvable requirement syntax is represe
       'SKILL.md': doc(),
       '.mcp.json': 'never-read',
       'secrets.dat': 'never-read',
-      'private.txt': 'password=never-return\0',
+      'private.txt': 'password=sk-never-return-1234\0',
       'requirements.txt': '-r ../../host.txt\n--index-url https://example.invalid/packages\nportable>=1\n',
       'scripts/read.py': '# /// script\n# dependencies = ["incomplete"]\n',
-      'tests/invalid.py': '\0api_key=never-return',
+      'tests/invalid.py': '\0api_key=sk-never-return-1234',
     }),
     '',
   )
@@ -315,7 +335,7 @@ test('unsafe originals stay excluded, unresolvable requirement syntax is represe
   )
 })
 
-test('sidecar dependencies survive portable exports without activating the sidecar or rewriting a legacy digest', async () => {
+test('sidecar dependencies survive portable exports and manifest hashes cannot hide script requirements', async () => {
   const deps = {
     python: ['>=3.0'],
     packages: [],
@@ -339,7 +359,7 @@ test('sidecar dependencies survive portable exports without activating the sidec
   assert.deepEqual(restored.skill.files, { 'model.vl.json': '{}' })
   assert.equal(restored.componentSha256, source.componentSha256)
 
-  const legacy = {
+  const unsigned = {
     name: 'sample',
     summary: 'Example',
     markdown: doc(),
@@ -351,21 +371,21 @@ test('sidecar dependencies survive portable exports without activating the sidec
         name: 'sample',
         files: ['SKILL.md', 'scripts/eval.py'],
         path: 'skills/sample',
-        sha256: componentDigest(legacy),
+        sha256: componentDigest(unsigned),
       },
     ],
   }
-  const [old] = await importSkills(
+  const [unrecorded] = await importSkills(
     zip({
-      'skills/sample/SKILL.md': legacy.markdown,
-      'skills/sample/scripts/eval.py': legacy.files['scripts/eval.py'],
+      'skills/sample/SKILL.md': unsigned.markdown,
+      'skills/sample/scripts/eval.py': unsigned.files['scripts/eval.py'],
       'manifest.json': JSON.stringify(manifest),
     }),
     '',
   )
-  assert.equal(old.skill.dependencies, undefined)
-  assert.equal(old.componentSha256, componentDigest(legacy))
-  assert.deepEqual(old.inventory?.dependencies.packages, ['newlib'])
+  assert.equal(unrecorded.skill.dependencies, undefined)
+  assert.equal(unrecorded.componentSha256, componentDigest(unsigned))
+  assert.deepEqual(unrecorded.inventory?.dependencies.packages, ['newlib'])
 })
 
 test('dependency declarations accept only inert portable metadata', () => {
@@ -385,14 +405,51 @@ test('dependency declarations accept only inert portable metadata', () => {
     assert.throws(() => validateDependencies({ ...blank, ...change }), /依赖声明/)
 })
 
-test('missing relative attachment links require review without probing the host or external URLs', async () => {
+test('example paths and external links in prose do not require installing an attachment', async () => {
   const links =
     'Read [spec](./assets/chart.json#x), then `scripts/draw.py`. Return `result.csv`. [Docs](https://example.invalid/manual.pdf)'
   const input = { 'SKILL.md': doc(links), 'scripts/draw.py': '# stub' }
   const choice = (await inspectSource(zip(input), '')).components[0]
-  assert.match(choice.inventory!.dependencies.notes.join(' '), /缺失的附件/)
+  assert.deepEqual(choice.inventory!.dependencies.notes, [])
   const [missing] = await importSkills(zip(input), '')
-  assert.deepEqual(missing.skill.dependencies?.notes, choice.inventory!.dependencies.notes)
+  assert.equal(missing.skill.dependencies, undefined)
+  validateComponents([missing.skill])
   const [complete] = await importSkills(zip({ ...input, 'assets/chart.json': '{}' }), '')
   assert.equal(complete.skill.dependencies, undefined)
+})
+
+test('authoring and editing recompute script requirements and retain overlapping manifest declarations', async () => {
+  const file = 'scripts/show.py'
+  const source = '# /// script\n# dependencies = ["summary", "maps"]\n# ///\nprint(1)'
+  const skill = { name: 'sample', markdown: doc(), summary: 'Example' }
+  const created = authorComponent(skill, '', 'Example', { files: { [file]: source } }, new Map(), assert.fail)
+  assert.deepEqual(created.dependencies?.packages, ['maps', 'summary'])
+  const [base] = await importSkills(zip({
+    'SKILL.md': doc(),
+    'component.json': JSON.stringify({ kind: 'skill', dependencies: {
+      python: [], packages: ['summary'], services: [], commands: [], notes: [], network: false,
+    } }),
+    [file]: source,
+  }), '')
+  const derived = editComponent({
+    from: 'sample', summary: 'Select a new library', changes: [
+      { path: file, before: '"summary", "maps"', after: '"shapes"' },
+    ],
+  }, new Map([['sample', { ...base.skill, dependencyPin: 'x'.repeat(64) }]]), assert.fail)
+  assert.deepEqual(derived.dependencies?.packages, ['shapes', 'summary'])
+  assert.equal(derived.dependencyPin, undefined)
+  assert.deepEqual(base.skill.dependencies?.packages, ['maps', 'summary'])
+})
+
+test('Python comments, quoted examples and empty permissions do not request a runtime capability', async () => {
+  const src = '# Never use requests.get(url)\nprint("urlopen(url)")'
+  const [item] = await importSkills(zip({
+    'SKILL.md': doc().replace('name:', 'allowed-tools: []\nname:'),
+    'scripts/main.py': src,
+  }), '')
+  validateComponents([item.skill])
+  assert.equal(item.skill.dependencies, undefined)
+  const needsNetwork = authorComponent({ name: 'sample', markdown: doc(), summary: 'Run' }, '', 'Run',
+    { files: { 'scripts/main.py': 'requests.get(url)' } }, new Map(), assert.fail)
+  assert.throws(() => validateComponents([needsNetwork]), /联网/)
 })

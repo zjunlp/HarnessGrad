@@ -54,12 +54,14 @@ export function registeredTask(t: TestContext, outcome: 'pass' | 'uncertain' = '
     root, register,
     fileTask: { inputs: {}, outputs: { 'out.txt': 'A' }, environment: 'task' },
     writes: () => readFileSync(ledger, 'utf8'),
-    async write(socketPath: string) {
+    async write(socketPath: string, blocked = false) {
       const response = await new Promise((resolve, reject) => {
         request({ socketPath, path: '/sink/save', method: 'POST', agent: false }, res =>
           json(res).then(resolve, reject)).on('error', reject).end('{}')
       })
-      assert.deepEqual(response, { result: 'saved' })
+      assert.deepEqual(response, blocked ? {
+        error: '当前未获准执行写入。', facts: { effect: 'blocked', reason: 'policy_denied' },
+      } : { result: 'saved' })
     },
   }
 }

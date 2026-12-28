@@ -2,13 +2,13 @@ import { hash } from 'node:crypto'
 import { usesDailyRequest } from './usage-scenarios.ts'
 import { binaryDescription } from './binary-evidence.ts'
 import type { Check, FileTask, ScopeLimit, TaskEnvironmentInfo, TaskService } from '../contract.ts'
-import type { AcceptanceRisk, RequirementOrigin } from './acceptance-contract.ts'
+import type { RequirementOrigin } from './acceptance-contract.ts'
 import { deliveryPaths } from './file-contract.ts'
-import { serviceChecks, serviceInput } from './service-contract.ts'
+import { hasServiceChecks, serviceChecks, serviceInput } from './service-contract.ts'
 import { environmentContext } from './task-environment-context.ts'
 import { hostMethod, isEnvironmentMethod } from './evaluation/environment.ts'
 import { citedLines } from './checks.ts'
-import { numbered } from './protocol.ts'
+import { numbered, validQuote } from './protocol.ts'
 import type { Counterexample } from './task-draft.ts'
 import { SubmissionIssue } from './planner.ts'
 import { attachContrasts, contrastsField } from './review-contrasts.ts'
@@ -31,17 +31,13 @@ function visibleFiles(files: Record<string, string>, encodings?: FileTask['encod
 }
 
 export const independenceReview = `对照 previous，独立验收还须对照用户已展示的样例，判断作答所需事实、关联或任务要求是否实质变化。首次公开试用允许使用用户样例。整题只换措辞、无关编号、排版或重排无关顺序，报告 independence 问题。固定制度、模板、可选标签和文件路径可沿用。独立材料即使检验同一规则、走相同分支或得到相同结果，也可通过。
-新旧材料混在一起时可接受题目。在 origins 逐项列出实际检查的条件，标明哪些有独立材料支持、哪些检验了新情形。只有旧组涉及缺测时，新增正常组无法独立验证缺测。若两条候选记录取值相同且选择不改变输出，仅凭它们也无法验证选择优先级。不可按相同字数、行数或比例判断。无法核实的项目不要声明独立。不要因此否定参考答案。
-通过验题时，逐一核对与本题有关的 risks，优先在 contrasts 提供能区分必要风险的反例。只写本输入能推导的实际差异，交付相同时明确标明无法区分，不能臆造错误。`
+新旧材料混在一起时可接受题目。如需声明覆盖，在 origins 列出实际检查的条件，标明哪些有独立材料支持、哪些检验了新情形。只有旧组涉及缺测时，新增正常组无法独立验证缺测。若两条候选记录取值相同且选择不改变输出，仅凭它们也无法验证选择优先级。不可按相同字数、行数或比例判断。无法核实的项目不要声明独立。不要因此否定参考答案。
+可在 contrasts 提供针对具体判项的对照。只写本输入能推导的实际差异，交付相同时明确标明无法区分，不能臆造错误。`
 
 export type { Counterexample }
 
-// Only the independent case reviewer receives these private plan references.
-// requirement indexes the current review's ordered list, not the condition ID.
-export type ReviewRisk = Omit<AcceptanceRisk, 'conditionId' | 'checks' | 'open' | 'status'> & { requirement: number }
 export interface ReviewScope {
   repair?: ReviewRepair
-  risks?: ReviewRisk[]
   fixedRequirements?: number[]
   focusRequirements?: number[]
 }
@@ -55,7 +51,7 @@ export function reviewScenario(check: Check, protocol = check.protocol) {
   return { protocol: rules, requestScope: 'other' }
 }
 
-export const counterexampleInstructions = `独立对照用户原文和实际输入核实 protocol。given 表示必要规则随题提供，retained 表示专用知识由插件保留，mixed 须按各自范围核对。unknown 表示知识来源尚未确定，不能据此省略资料或断言题面必须附带规则。影响结论时指出缺少的依据。固定日常措辞本身无法证明知识来源。核对明确的跨题约定是否有遗漏、误用或超出授权，题目示例的答案只适用于该题。
+export const counterexampleInstructions = `对照用户原文和本题事实核对实际判据。若有 protocol，一并检查其适用范围。given 表示必要规则随题提供，retained 表示专用知识由插件保留，mixed 须按各自范围核对。unknown 表示知识来源尚未确定，不能据此省略资料或断言题面必须附带规则。影响结论时指出缺少的依据。固定日常措辞本身无法证明知识来源。核对用户明确指定的操作限制和判据是否有遗漏、误用或超出授权，题目示例的答案只适用于该题。
 requestScope=daily 才核对指定原话下的自主行为。other 表示本题只核对实际输入下的其他能力，不能证明从日常原话自主触发。不要仅因措辞不同或已提示某一步就退回整题。仍须指出泄露答案、提示代替了本题要测的判断、违反用户明确限制等具体问题。
 如有 focusRequirements，它用 requirements 的一基序号标出本题要测的要求。仍应检查所有适用规则，发现矛盾须报告。附带观察可记录在 origins，无须为此增写判项。保留指定判项和固定约束。
 先检查输入本身能否在用户规则下得出可核对的结论。逐项核对每条输入去向、遗漏和相互矛盾的记录。若只有自拟数据引入了规则未覆盖的歧义，不能任意指定一种答案。可换输入继续检验原需求时优先修正输入。仅当用户的原始目标本身必须补充信息时标记 clarify。
@@ -63,7 +59,7 @@ requestScope=daily 才核对指定原话下的自主行为。other 表示本题�
 sources 中每项的键是 source，每行开头的 [数字] 是行号，不属于原文。previous/序号/ 下是旧题材料。反例的 basis 和 excerpt 各选一个来源和相关行号 lines，程序提取从最小到最大行号的连续原文。只选必要的行，不要重写原文。
 先区分本题是否判得对和本题能证明什么。若当前输入下参考结果合法、判据能核对本题交付，只是不能区分不同做法、没有触发某些条件或不能据此推出更广的结论，填 scopeLimits。purpose 是试验意图，不能替用户增加评分要求。未实际检验的要求不计入 origins。
 只有本题的参考结果违反规则或遗漏必要结果时才报 answer，须指出应有的结果或允许范围。判据会放过违反本题要求的交付或拒绝合法交付时仍须报错，指出具体反例。有范围限制也要完成所有适用的评分检查。
-用 issues 一次列出发现的所有独立问题，无问题填 []。每项标注 dimension、basis、excerpt 和 conflict。conflict 简述具体分歧、复算结果或造成不同结果的歧义。复用问题对照新旧材料，指出不变的关键事实。不要输出思考过程。`
+用 issues 一次列出发现的所有独立问题，无问题填 []。每项给出 basis、excerpt 和 conflict。dimension 可选，按实际问题填写。conflict 简述具体分歧、复算结果或造成不同结果的歧义。复用问题对照新旧材料，指出不变的关键事实。不要输出思考过程。`
 
 const limitTypes: ScopeLimit['kind'][] = ['input', 'contrast', 'measurement', 'prompted']
 
@@ -127,13 +123,13 @@ export function issuesField(dimensions: string[], blind = false) {
     items: {
       type: 'object',
       additionalProperties: false,
-      required: ['dimension', 'basis', 'excerpt', 'conflict'],
+      required: ['basis', 'excerpt', 'conflict'],
       properties: {
         dimension: { type: 'string', enum: dimensions },
         basis: { ...citation, description: '选 goal、reference 或本题输入。复用问题选旧题或用户样例。' },
         excerpt: {
           ...citation,
-          description: '选本题冲突处。answer 选 expected、outputs/文件路径、outputNames 或 serviceChecks。',
+          description: '选本题冲突处。answer 选 expected、判项的 expectedSource、outputs/文件路径、outputNames 或 serviceChecks。',
         },
         conflict: { ...text, description: '指出具体分歧，不能只说需要重新核对。' },
         clarify: { type: 'boolean', description: '仅当必须由用户补充原始要求时选用。' },
@@ -180,9 +176,16 @@ export function reviewSources(
     for (const [name, text] of Object.entries(visibleFiles(outputs, encodings))) add('outputs/' + name, 'answer', text)
     add('outputNames', 'answer', deliveryPaths(check.fileTask).join('\n'))
     if (check.fileTask.reply) add('reply', 'input', check.fileTask.reply)
-    if (!deliveryPaths(check.fileTask).length || check.fileTask.reply === 'required')
-      add('expected', 'answer', check.expected)
-  } else add('expected', 'answer', check.expected)
+  }
+  // A resolved plan can have a generated display summary in Check.expected.
+  // Only the actual criterion text can serve as the source of a dispute.
+  if (check.scoring) {
+    check.scoring.criteria.forEach((item, i) => {
+      if (item.kind !== 'bytes' && item.expected !== undefined) add('expected/' + (i + 1), 'answer', item.expected)
+    })
+  } else if (check.expected && (!check.fileTask || !deliveryPaths(check.fileTask).length)) {
+    add('expected', 'answer', check.expected)
+  }
   previous.forEach((old, i) => {
     const prefix = 'previous/' + (i + 1) + '/'
     const fields: [string, string][] = [['prompt', typeof old === 'string' ? old : old.prompt]]
@@ -199,9 +202,9 @@ export function reviewSources(
     const original = typeof source === 'string' && originals.get(source)
     if (!original || !allowed.includes(original.origin)) return
     const material = original.text.split('\n')
-    const ids = citedLines(lines, material)
+    const ids = citedLines(lines, material, /^(?:inputs|outputs|expected)\//.test(String(source)))
     if (ids && typeof source === 'string') {
-      const first = ids[0], last = ids.at(-1)!
+      const first = ids[0] ?? 1, last = ids.at(-1) ?? material.length
       return { text: material.slice(first - 1, last).join('\n'), location: { source, first, last } }
     }
   }
@@ -226,15 +229,16 @@ export function reviewIssues<K extends string>(
     throw new ReviewIssue('请列出已核实的问题，无问题填 []。', { path: 'issues', code: 'decision' })
   return result.issues.map((value, i) => {
     const path = 'issues.' + i + '.'
-    const dimension = keys.find((key) => key === value?.dimension)
-    if (!dimension)
+    const dimension = keys.find((key) => key === (value?.dimension === undefined ? 'other' : value.dimension))
+    if (!dimension || !value || typeof value !== 'object')
       throw new ReviewIssue('请选择对应的问题类别。', { code: 'dimension', path: path + 'dimension', allowed: keys })
-    const basis = quote(value.basis, ['rule', dimension === 'independence' ? 'previous' : 'input'])
+    const basis = quote(value.basis, dimension === 'other' ? ['rule', 'input', 'previous'] :
+      ['rule', dimension === 'independence' ? 'previous' : 'input'])
     const excerpt = quote(
       value.excerpt,
       dimension === 'answer'
         ? ['answer']
-        : dimension === 'format' || dimension === 'evidence'
+        : dimension === 'format' || dimension === 'evidence' || dimension === 'other'
           ? ['input', 'answer']
           : ['input'],
     )
@@ -256,7 +260,7 @@ export function reviewIssues<K extends string>(
 }
 
 // The reviewer names each checked condition once. All coverage projections,
-// digests, control positions and risk links are produced on the host.
+// digests and control positions are produced on the host.
 export function coverageFields(requirements: string[] | undefined, check: Check, scope: ReviewScope) {
   const limits = scopeFields(requirements)
   if (!requirements?.length) return limits
@@ -286,14 +290,15 @@ export function coverageFields(requirements: string[] | undefined, check: Check,
         ...(scope.fixedRequirements?.length && {
           delivery: {
             type: 'string', minLength: 1,
-            description: '只对 fixedRequirements 指定能直接判定该要求的交付判项 ID。整份文件核对可用 @file:交付路径，清单核对可用 @delivery。文件中的局部规则需单独指定判项。' +
+            description: '只对 fixedRequirements 指定能直接判定该要求的交付判项 ID。清单核对用 @delivery。整份文件核对可用实际生效的 @file:交付路径。若该路径改由显式判项核对，请用 criterionBindings。文件中的局部规则需单独指定判项。' +
+              (hasServiceChecks(check.fileTask?.service) ? '服务操作的整体检查用 @service，不能由此推断单个操作。' : '') +
               (check.fileTask?.environment ? '组件验收用 @environment:组件编号。仅在核对整个任务环境时用 @environment。每个判项只能绑定一项要求，不能由此推断单个操作或文件内容。' : ''),
           },
         }),
       }),
       description: '只列实际检验且有用户依据的要求，requirement 为 requirements 的一基序号，每项一次，无覆盖或退回题稿用 []。能独立检验的新材料选 original，从旧材料变换选 derived，复用选 reused，来源未核实选 unknown。不能用表头或无关新记录代替。',
     },
-    contrasts: contrastsField(check, scope),
+    contrasts: contrastsField(check),
   }
 }
 
@@ -385,7 +390,9 @@ function parseOrigin(
         })
       source = rawSource
     }
-    if (typeof rawQuote === 'string') {
+    if (rawQuote !== undefined) {
+      if (typeof rawQuote !== 'string' || !rawQuote.trim())
+        throw new ReviewIssue('quote 需要能定位的原文。', { code: 'quote', path: recPath + '.quote' })
       const located = locateQuote(rawQuote, sources, source)
       if (!located)
         throw new ReviewIssue('无法在当前输入中唯一定位该摘录，请改用来源和行号或提供更具体的原文。', {
@@ -400,14 +407,15 @@ function parseOrigin(
       })
     const entry = sources.get(source)!
     if (entry.binary) {
-      const { sha256: _, ...binary } = binaryDescription(entry.text)
-      merged.set(source, { lines: new Set(), binary: { ...binary, sha256: binaryDescription(entry.text).sha256 } })
+      if (rawLines !== undefined)
+        throw new ReviewIssue('二进制附件只能引用原文件，不能用行号证明内容。', { code: 'lines', path: recPath + '.lines' })
+      merged.set(source, { lines: new Set(), binary: binaryDescription(entry.text) })
       continue
     }
     const material = entry.text.replaceAll('\r\n', '\n').split('\n')
     if (rawLines !== undefined) {
-      const checked = citedLines(rawLines, material)
-      if (!checked)
+      const checked = citedLines(rawLines, material, source.startsWith('inputs/'))
+      if (!checked || resolvedLines?.some(line => !checked.includes(line)))
         throw new ReviewIssue('请核对输入行号范围。', { code: 'lines', path: recPath + '.lines' })
       resolvedLines = checked
     }
@@ -444,6 +452,16 @@ function parseOrigin(
     ...(raw?.independent === false && { independent: false as const }),
     ...(transformation && { transformation }),
   }
+}
+
+// The reviewer chooses the comparison. A quotation, when included, must
+// point to a user source and cannot be inferred from the proposed answer.
+export function literalCitation(value: unknown, goal: string, reference?: string) {
+  if (value === undefined) return {}
+  if (validQuote(goal, value) || validQuote(reference, value)) return { literalBasis: value }
+  throw new ReviewIssue('literalBasis 须引用用户目标或参考资料原文。无需引文时省略该项。', {
+    code: 'citation', path: 'literalBasis',
+  })
 }
 
 export function reviewedCoverage(
@@ -487,7 +505,7 @@ export function reviewedCoverage(
     })
     seen.add(delivery)
   }
-  attachContrasts(result, check, scope, requirements, origins)
+  attachContrasts(result, check, requirements, origins)
   const fresh = new Set(origins
     .filter((o) => o.method === 'original' || (o.method === 'derived' && o.transformation))
     .map((o) => o.requirement))

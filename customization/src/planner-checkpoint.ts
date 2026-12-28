@@ -1,22 +1,25 @@
 import {
   canCallModelDestination,
-  didSessionReadGroup,
-  effectiveOutboundPolicy,
-  isSharedMaterialRevoked,
+  hasRestrictedSessionMaterial,
+  hostedSearchPermitted,
+  sessionRevocations,
+  effectiveSessionOutbound,
   isSnapshotArchived,
 } from './controls.ts'
-import { messageAllowed, recipientMessages, syncConversationMessages } from './conversation.ts'
-import { PlannerAccessChanged } from './planner-tools.ts'
+import { currentMessages, messageAllowed, recipientMessages, syncConversationMessages } from './conversation.ts'
+import { MaterialRevoked, PlannerAccessChanged } from './planner-tools.ts'
+import { networkResearchTools } from './research-access.ts'
+import { OutboundBlockedError } from './research-client.ts'
 import { batchOwner } from './planner-batches.ts'
 import { authorizedReview } from './knowledge.ts'
 import { hash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import type { Run } from '../contract.ts'
 import { runSession, type SessionInput } from './planner.ts'
-import { registerCompactionMessages } from './planner-compaction.ts'
-import { privateContent } from './planner-data.ts'
 import { authorEvidence } from './planner-evidence.ts'
 import { plannerNotices } from './planner-notices.ts'
 import { isPublicRowAuthorized } from './public-execution-evidence.ts'
+import { diagnosticObservations } from './diagnostic-observations.ts'
 import type { Records } from './records.ts'
 import { plannerOperations } from './tool-operations.ts'
 
@@ -28,7 +31,6 @@ export type PlannerCheckpoint = {
   identity: string
   role: 'author' | 'acceptance'
   revision: number
-  round: number
   candidate: number
   confirmed: Record<string, number>
   last?: Operation
@@ -42,13 +44,7 @@ const recomputeTools = new Set(['recompute_records', 'analyze_python'])
 
 function liveRunMessages(run: Run, records: Records | undefined, apiKey: string) {
   if (records) syncConversationMessages(run, records.get(run.id))
-  const revision = run.conversation?.revision
-  return (run.conversation?.messages ?? []).filter(
-    (m) =>
-      m.runId === run.id &&
-      (revision === undefined || (m.revision ?? revision) === revision) &&
-      (m.afterClosingCutoff === true || messageAllowed(m.text, apiKey)),
-  )
+  return currentMessages(run).filter(m => messageAllowed(m.text, apiKey))
 }
 
 function collectAuthorCounterexamples(run: Run, records?: Records) {
@@ -100,8 +96,7 @@ export function resumeProjection(
   const evidence = author && records ? authorEvidence(run, records, input) : undefined
   const space = author ? undefined : run.acceptance
   const revision = run.conversation?.revision ?? 1
-  const round = (run.rounds?.length ?? 0) + 1
-  const candidate = space?.candidate ?? run.selectedAttempt ?? 0
+  const candidate = author ? run.editingAttempt ?? 0 : space?.candidate ?? run.selectedAttempt ?? 0
   const operations: Operation[] = []
   let last: Operation | undefined
   const confirmed: Record<string, number> = {}
@@ -117,26 +112,21 @@ export function resumeProjection(
     }
   }
   const liveRun = records?.get(run.id) ?? run
-  const revokedGroups = (liveRun.materialGroups ?? run.materialGroups ?? [])
-    .filter((g) => g.revokedAt !== undefined)
-    .map((g) => g.id)
-    .sort()
+  const revoked = sessionRevocations(liveRun, records)
 
   if (author) {
     const recipient = recipientMessages(run, records, input)
     const deliveredSupplements = recipient.delivered.map((m) => ({
       ...m,
-      ...(!m.reply && m.state !== 'answered' && m.state !== 'applied' && { needsReply: true as const }),
+      ...(!m.reply && m.state !== 'answered' && m.state !== 'applied' && { needsHandling: true as const }),
     }))
     const pendingConfirmationIds = recipient.pendingConfirmation
-    const pendingReplyIds = recipient.unrepliedIds
+    const pendingMessageIds = recipient.pendingMessageIds
 
-    const started = run.rounds?.at(-1)?.at ?? 0
     let lastEndedAt = 0
     const allowed = new Set(input.tools.map((t) => t.name))
     for (const step of run.steps ?? []) {
       if (
-        step.startedAt < started ||
         step.outcome !== 'done' ||
         !step.endedAt ||
         !step.id ||
@@ -182,8 +172,8 @@ export function resumeProjection(
     else delete context.userSupplements
     if (pendingConfirmationIds.length) context.pendingConfirmationIds = pendingConfirmationIds
     else delete context.pendingConfirmationIds
-    if (pendingReplyIds.length) context.pendingReplyIds = pendingReplyIds
-    else delete context.pendingReplyIds
+    if (pendingMessageIds.length) context.pendingMessageIds = pendingMessageIds
+    else delete context.pendingMessageIds
 
     const evidenceEntries: { sequence: number; tool: string; resultRef?: string; probeRef?: string }[] = []
     let recomputationCount = 0
@@ -201,22 +191,11 @@ export function resumeProjection(
       }
     }
     const counterexamples = collectAuthorCounterexamples(run, records)
-    const activeSharedIds = (liveRun.sharedUserMaterials ?? run.sharedUserMaterials ?? [])
-      .filter((entry) => !isSharedMaterialRevoked(liveRun, entry, records))
-      .map((entry) => entry.id)
+    const diagnostics = diagnosticObservations(run, records)
     const newChanges: Record<string, unknown> = {}
-    if (revokedGroups.length) newChanges.revokedMaterialGroups = revokedGroups
-    if (activeSharedIds.length) newChanges.sharedUserMaterialIds = activeSharedIds
+    if (revoked.groups.length) newChanges.revokedMaterialGroups = revoked.groups
     if (pendingConfirmationIds.length) newChanges.unconfirmedMessages = pendingConfirmationIds.length
-    if ((liveRun.interpretationRevisions?.length ?? 0) > 0)
-      newChanges.interpretationRevisions = liveRun.interpretationRevisions!.length
-    if (liveRun.regradeSuspension && !privateContent(liveRun.regradeSuspension, input.model.apiKey)) {
-      newChanges.regradeSuspension = {
-        affectedComparisons: liveRun.regradeSuspension.affectedComparisons,
-        reason: liveRun.regradeSuspension.reason,
-      }
-    }
-    if ((liveRun.revocationGeneration ?? 0) > 0) newChanges.revocationGeneration = liveRun.revocationGeneration
+    if (context.interpretation && liveRun.interpretation) newChanges.interpretationVersion = liveRun.interpretation.version
     const unansweredQuestion =
       run.stage === 'waiting' && run.question && messageAllowed(run.question, input.model.apiKey)
         ? run.question
@@ -227,9 +206,10 @@ export function resumeProjection(
       operations.length > 0 ||
       deliveredSupplements.length > 0 ||
       pendingConfirmationIds.length > 0 ||
-      pendingReplyIds.length > 0 ||
+      pendingMessageIds.length > 0 ||
       Boolean(evidence?.journal.last) ||
       counterexamples.length > 0 ||
+      diagnostics.length > 0 ||
       Object.keys(newChanges).length > 0 ||
       Boolean(unansweredQuestion)
 
@@ -257,29 +237,29 @@ export function resumeProjection(
     ])
     if (deliveredSupplements.length) counts.userSupplements = deliveredSupplements.length
     if (pendingConfirmationIds.length) counts.pendingConfirmation = pendingConfirmationIds.length
-    if (pendingReplyIds.length) counts.pendingReplies = pendingReplyIds.length
+    if (pendingMessageIds.length) counts.pendingMessages = pendingMessageIds.length
     if (counterexamples.length) counts.counterexamples = counterexamples.length
     if (evidenceEntries.length) counts.savedEvidence = evidenceEntries.length
     if (recomputationCount) counts.savedRecomputations = recomputationCount
 
     const entryPoints: string[] = ['read_tool_result', 'read_session_history']
     if (allowed.has('inspect_trial_execution')) entryPoints.push('inspect_trial_execution')
-    if (allowed.has('read_shared_material') && activeSharedIds.length) entryPoints.push('read_shared_material')
     if (run.collaboration) entryPoints.push('read_public_evidence')
 
     context.resume = {
       instruction: resume.instruction,
-      selected: candidate,
+      editingCandidate: candidate,
       counts,
       completedWork: {
         operations: operations.length,
         tools: confirmed,
         candidates: (run.attempts ?? []).length,
-        selected: candidate,
+        editingCandidate: candidate,
       },
       ...(unansweredQuestion && { unansweredQuestion }),
       ...(Object.keys(newChanges).length && { newChanges }),
       ...(counterexamples.length && { counterexamples }),
+      ...(diagnostics.length && { diagnosticObservations: diagnostics }),
       ...(evidenceEntries.length && {
         evidenceIndex: {
           total: evidenceEntries.length,
@@ -288,7 +268,7 @@ export function resumeProjection(
         },
       }),
       entryPoints,
-      read: '按需用 read_tool_result 读取 resumeDetails 的索引和详情。previous 保留当前组件原文。可用 read_session_history 查询本轮仍获准的工具结果。已确认操作无需重复提交。',
+      read: '按需用 read_tool_result 读取 resumeDetails 的索引和详情。previous 保留当前组件原文。可用 read_session_history 查询当前仍获准的工具结果。已确认操作无需重复提交。',
     }
   } else {
     if (!space || space.status !== 'running' || space.candidate !== (run.selectedAttempt ?? 0))
@@ -317,27 +297,6 @@ export function resumeProjection(
       read: '用 acceptance_state 刷新当前阶段的验收状态，或按需用 read_tool_result 读取 resumeDetails 中的项目。',
     }
   }
-  const revokedSharedMaterials = (liveRun.sharedUserMaterials ?? run.sharedUserMaterials ?? [])
-    .filter((entry) => isSharedMaterialRevoked(liveRun, entry, records))
-    .map((entry) => entry.id)
-    .sort()
-  const revokedSharedDevCases = (liveRun.developmentCases ?? run.developmentCases ?? [])
-    .filter(
-      (entry) =>
-        entry.sharedFromUserVerification &&
-        isSharedMaterialRevoked(
-          liveRun,
-          {
-            groupId: entry.groupId,
-            sourceRunId: entry.sharedFromUserVerification.sourceRunId,
-            sourceGroupId: entry.sharedFromUserVerification.sourceGroupId,
-          },
-          records,
-        ),
-    )
-    .map((entry) => entry.id)
-    .sort()
-  const revocationGeneration = Math.max(run.revocationGeneration ?? 0, liveRun.revocationGeneration ?? 0)
   const model = input.model
   const identity = hash(
     'sha256',
@@ -347,7 +306,6 @@ export function resumeProjection(
       run.parentId,
       role,
       revision,
-      round,
       candidate,
       space?.id,
       run.modelRoute,
@@ -362,10 +320,7 @@ export function resumeProjection(
       confirmed,
       last?.id,
       space?.updatedAt,
-      revocationGeneration,
-      ...(revokedGroups.length ? [revokedGroups] : []),
-      ...(revokedSharedMaterials.length ? [{ revokedSharedMaterials }] : []),
-      ...(revokedSharedDevCases.length ? [{ revokedSharedDevCases }] : []),
+      revoked,
     ]),
   )
   const checkpoint: PlannerCheckpoint = {
@@ -373,13 +328,9 @@ export function resumeProjection(
     identity,
     role,
     revision,
-    round,
     candidate,
     confirmed,
     ...(last && { last }),
-  }
-  if (author) {
-    registerCompactionMessages(checkpoint, () => liveRunMessages(run, records, input.model.apiKey))
   }
   return {
     context,
@@ -401,87 +352,53 @@ export function plannerSession(
 ): typeof runSession {
   return async (input) => {
     let notices: ReturnType<typeof plannerNotices> | undefined
-    const initialRevoked = new Set(
-      (run.materialGroups ?? []).filter((g) => g.revokedAt !== undefined).map((g) => g.id),
-    )
-    const initialSharedRevoked = new Set(
-      (run.sharedUserMaterials ?? [])
-        .filter((entry) => isSharedMaterialRevoked(run, entry, records))
-        .map((entry) => entry.id),
-    )
-    const initialSharedDevRevoked = new Set(
-      (run.developmentCases ?? [])
-        .filter(
-          (entry) =>
-            entry.sharedFromUserVerification &&
-            isSharedMaterialRevoked(
-              run,
-              {
-                groupId: entry.groupId,
-                sourceRunId: entry.sharedFromUserVerification.sourceRunId,
-                sourceGroupId: entry.sharedFromUserVerification.sourceGroupId,
-              },
-              records,
-            ),
-        )
-        .map((entry) => entry.id),
-    )
-    // Plan §4.2: ONLY stop sessions that actually read the revoked group;
-    // revoking an unshared user_only group never disrupts unaffected development/acceptance work.
-    const hasRelevantNewRevocation = (latest: Run) => {
-      for (const group of latest.materialGroups ?? []) {
-        if (group.revokedAt !== undefined && !initialRevoked.has(group.id)) {
-          if (didSessionReadGroup(run, group.id) || didSessionReadGroup(latest, group.id)) return true
-        }
-      }
-      if (latest !== run) {
-        for (const group of run.materialGroups ?? []) {
-          if (group.revokedAt !== undefined && !initialRevoked.has(group.id)) {
-            if (didSessionReadGroup(run, group.id)) return true
-          }
-        }
-      }
-      for (const entry of latest.sharedUserMaterials ?? []) {
-        if (
-          !entry.sharedAfterPackaging &&
-          !initialSharedRevoked.has(entry.id) &&
-          isSharedMaterialRevoked(latest, entry, records)
-        ) {
-          return true
-        }
-      }
-      for (const entry of latest.developmentCases ?? []) {
-        if (
-          entry.sharedFromUserVerification &&
-          !initialSharedDevRevoked.has(entry.id) &&
-          isSharedMaterialRevoked(
-            latest,
-            {
-              groupId: entry.groupId,
-              sourceRunId: entry.sharedFromUserVerification.sourceRunId,
-              sourceGroupId: entry.sharedFromUserVerification.sourceGroupId,
-            },
-            records,
-          )
-        ) {
-          return true
-        }
-      }
-      return false
+    const initialRevoked = sessionRevocations(run, records)
+    function accessChange(latest: Run) {
+      const revoked = sessionRevocations(latest, records)
+      if (!isDeepStrictEqual(initialRevoked.groups, revoked.groups) ||
+          !isDeepStrictEqual(initialRevoked.answers, revoked.answers)) return new MaterialRevoked()
+      if (isDeepStrictEqual(initialRevoked.messages, revoked.messages)) return
+      const delivered = latest.conversation?.messages.some(m => m.deliveredAt !== undefined &&
+        revoked.messages.includes(m.id) && !initialRevoked.messages.includes(m.id))
+      return delivered ? new MaterialRevoked() : new PlannerAccessChanged('已撤回待处理的消息，将重新核对当前来信。')
     }
-    const liveAuthorized = () => {
+    const direct = input.tools.some(t => networkResearchTools.has(t.name) || t.name === 'search_plugins')
+    const change = new AbortController()
+    const signal = AbortSignal.any([input.signal, change.signal])
+    // The provider may search during the current model turn. Independent
+    // tools have their own request signals and need no model interruption.
+    const checkModel = () => {
       const latest = records.get(run.id) ?? run
       if (isSnapshotArchived(latest)) {
         throw new Error('该记录来自历史快照归档，不自动发起模型外发调用。')
       }
-      const perm = canCallModelDestination(input.model.baseUrl, effectiveOutboundPolicy(latest, records))
-      if (!perm.allowed) throw new Error(perm.reason)
-      if (hasRelevantNewRevocation(latest)) {
-        run.revocationGeneration = Math.max(run.revocationGeneration ?? 0, latest.revocationGeneration ?? 0) + 1
-        throw new PlannerAccessChanged('已读材料授权被撤回，已立即停用旧会话上下文并从仍有效的输入重开。')
-      }
+      const perm = canCallModelDestination(input.model.baseUrl, effectiveSessionOutbound(latest, records))
+      if (!perm.allowed) throw new OutboundBlockedError(perm.reason)
+      const changed = accessChange(latest)
+      if (changed) throw changed
+      if (input.hostedSearch && !hostedSearchPermitted(latest, records))
+        throw new PlannerAccessChanged('托管搜索或材料授权已变化，使用当前可用的通道继续。')
+      return latest
+    }
+    const liveAuthorized = () => {
+      signal.throwIfAborted()
+      const latest = checkModel()
+      // Each independent network request enforces the current channel policy.
+      // A newly private input, however, needs a context without direct research.
+      if (direct && hasRestrictedSessionMaterial(latest, records))
+        throw new PlannerAccessChanged('直接研究权限已变化，将重新配置会话。')
       input.beforeSend?.()
     }
+    const unwatch = records.watchAuth?.((_, changedRun) => {
+      if (signal.aborted || input.isDone()) return
+      try {
+        checkModel()
+        // Withdrawals also affect material loaded through recall_project. A
+        // run-local channel change alone still permits a fresh continuation.
+        if (!changedRun && input.reviewGrants?.size && !authorizedReview(run, records, input.reviewGrants))
+          throw new MaterialRevoked()
+      } catch (error) { change.abort(error) }
+    })
     try {
       liveAuthorized()
       const projected = execute === runSession ? resumeProjection(run, role, input, records) : undefined
@@ -491,12 +408,14 @@ export function plannerSession(
         ...input,
         ...projected,
         ...notices.bindings,
+        signal,
+        ...(role === 'author' && { getMessages: () => liveRunMessages(run, records, input.model.apiKey) }),
         batchOwner: owner,
         beforeSend: liveAuthorized,
         operations: plannerOperations(run, role, input, projected || records.get(run.id) ? records : undefined),
         reviewAllowed: (grants: Set<string>) => {
           const latest = records.get(run.id) ?? run
-          if (hasRelevantNewRevocation(latest)) return false
+          if (accessChange(latest)) return false
           return authorizedReview(run, records, grants)
         },
       }
@@ -505,7 +424,9 @@ export function plannerSession(
         signal: session.signal,
         onUsage: session.onUsage,
         onMetrics: session.onMetrics,
-        beforeSend: session.beforeSend,
+        onWorkspaceActivity: session.onWorkspaceActivity,
+        // The delegated session rechecks its own original clues and recipients.
+        beforeSend: input.beforeSend,
       }
       if (run.collaboration && host && role === 'author' && execute === runSession) {
         const { collaborate } = await import('./cooperation.ts')
@@ -523,7 +444,12 @@ export function plannerSession(
       } else {
         await execute(session)
       }
+      if (signal.reason instanceof OutboundBlockedError || signal.reason instanceof PlannerAccessChanged) throw signal.reason
+    } catch (error) {
+      if (signal.reason instanceof OutboundBlockedError || signal.reason instanceof PlannerAccessChanged) throw signal.reason
+      throw error
     } finally {
+      unwatch?.()
       notices?.close()
     }
   }

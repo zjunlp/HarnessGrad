@@ -350,7 +350,6 @@ test('knowledge store enforces provenance compatibility, snapshot archive exclus
         id: 'development-inputs',
         label: '内部研发材料',
         purpose: 'development',
-        releaseTiming: 'immediate',
         mandatory: false,
         allowOutboundSearch: false,
         allowDistribution: true,
@@ -365,7 +364,6 @@ test('knowledge store enforces provenance compatibility, snapshot archive exclus
         id: 'development-inputs',
         label: '公开研发材料',
         purpose: 'development',
-        releaseTiming: 'immediate',
         mandatory: false,
         allowOutboundSearch: true,
         allowDistribution: true,
@@ -385,7 +383,6 @@ test('knowledge store enforces provenance compatibility, snapshot archive exclus
       backupCreatedAt: 1,
       restoredAt: 2,
       archived: true,
-      unverifiedIndependence: true,
     },
   })
   const otherProj = makeRun('proj-other')
@@ -433,7 +430,6 @@ test('knowledge store enforces provenance compatibility, snapshot archive exclus
       backupCreatedAt: 1,
       restoredAt: 2,
       archived: true,
-      unverifiedIndependence: true,
     }
     return { result: undefined }
   })
@@ -474,7 +470,6 @@ test('knowledge store enforces provenance compatibility, snapshot archive exclus
     },
     'agent',
   )
-  // Mark test pass directly so apply_method reaches the execution step
   const revokedTarget = makeRun('proj-k-revoked-target', {
     projectId: 'proj-k',
     trial: 'REVOKED-TRIAL-SECRET',
@@ -484,7 +479,6 @@ test('knowledge store enforces provenance compatibility, snapshot archive exclus
         id: 'development-inputs',
         label: '研发材料',
         purpose: 'development',
-        releaseTiming: 'immediate',
         mandatory: false,
         allowOutboundSearch: true,
         allowDistribution: true,
@@ -495,13 +489,6 @@ test('knowledge store enforces provenance compatibility, snapshot archive exclus
     ],
   })
   records.put(revokedTarget)
-  store.finish(
-    unrestrictedRun,
-    openMethod.id,
-    openMethod.version,
-    { operation: 'test', result: 'pass', fingerprint: 'fp' },
-    store.generation(unrestrictedRun, openMethod.id, openMethod.version),
-  )
   await assert.rejects(
     useMethod(store, revokedTarget, openMethod.id, openMethod.version, {
       signal: t.signal,
@@ -534,7 +521,6 @@ test('project-memory excludes snapshot-archived, revoked, outbound-restricted an
         id: 'development-inputs',
         label: '公开研发',
         purpose: 'development',
-        releaseTiming: 'immediate',
         mandatory: false,
         allowOutboundSearch: true,
         allowDistribution: true,
@@ -550,7 +536,6 @@ test('project-memory excludes snapshot-archived, revoked, outbound-restricted an
         id: 'development-inputs',
         label: '内部研发',
         purpose: 'development',
-        releaseTiming: 'immediate',
         mandatory: false,
         allowOutboundSearch: false,
         allowDistribution: true,
@@ -561,7 +546,7 @@ test('project-memory excludes snapshot-archived, revoked, outbound-restricted an
   const archivedPrior = makeRun('pm-archived', {
     projectId: 'proj-pm',
     goal: 'ARCHIVED-GOAL-TOKEN',
-    omitSkill: 'ARCHIVED-OMIT',
+    variant: { remove: ['ARCHIVED-OMIT'] },
     skills: [{ name: 'archived-skill', summary: 's', markdown: 'm' }],
     restoreContinuity: {
       mode: 'snapshot',
@@ -569,13 +554,12 @@ test('project-memory excludes snapshot-archived, revoked, outbound-restricted an
       backupCreatedAt: 1,
       restoredAt: 2,
       archived: true,
-      unverifiedIndependence: true,
     },
   })
   const revokedPrior = makeRun('pm-revoked', {
     projectId: 'proj-pm',
     goal: 'REVOKED-GOAL-TOKEN',
-    omitSkill: 'REVOKED-OMIT',
+    variant: { remove: ['REVOKED-OMIT'] },
     skills: [{ name: 'revoked-skill', summary: 's', markdown: 'm' }],
     attempts: [{ reason: 'r', changes: [], skills: [{ name: 'revoked-cand', summary: 's', markdown: 'm' }] }],
     materialGroups: [
@@ -583,7 +567,6 @@ test('project-memory excludes snapshot-archived, revoked, outbound-restricted an
         id: 'development-inputs',
         label: '已撤权',
         purpose: 'development',
-        releaseTiming: 'immediate',
         mandatory: false,
         allowOutboundSearch: true,
         allowDistribution: true,
@@ -597,14 +580,14 @@ test('project-memory excludes snapshot-archived, revoked, outbound-restricted an
     projectId: 'proj-pm',
     trialOnly: true,
     goal: 'TRIALONLY-GOAL-TOKEN',
-    omitSkill: 'TRIALONLY-OMIT',
+    variant: { remove: ['TRIALONLY-OMIT'] },
     skills: [{ name: 'trialonly-skill', summary: 's', markdown: 'm' }],
     attempts: [{ reason: 'r', changes: [], skills: [{ name: 'trialonly-cand', summary: 's', markdown: 'm' }] }],
   })
   const restrictedPrior = makeRun('pm-restricted', {
     projectId: 'proj-pm',
     goal: 'RESTRICTED-GOAL-TOKEN',
-    omitSkill: 'RESTRICTED-OMIT',
+    variant: { remove: ['RESTRICTED-OMIT'] },
     skills: [{ name: 'restricted-skill', summary: 's', markdown: 'm' }],
     attempts: [{ reason: 'r', changes: [], skills: [{ name: 'restricted-cand', summary: 's', markdown: 'm' }] }],
     materialGroups: [
@@ -612,7 +595,6 @@ test('project-memory excludes snapshot-archived, revoked, outbound-restricted an
         id: 'development-inputs',
         label: '内部研发',
         purpose: 'development',
-        releaseTiming: 'immediate',
         mandatory: false,
         allowOutboundSearch: false,
         allowDistribution: true,

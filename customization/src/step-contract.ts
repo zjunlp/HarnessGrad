@@ -4,7 +4,6 @@ import type { ScriptTiming } from './script-probe-contract.ts'
 // the dependency lock.
 export interface ProbeMeasurement {
   revision: number
-  round: number
   candidate: number
   probeRef: string
   componentSha256: string

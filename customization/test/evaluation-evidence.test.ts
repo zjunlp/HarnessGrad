@@ -9,10 +9,9 @@ import {
   rebindVerdict,
   type GradingContext,
 } from '../src/evaluation/engine.ts'
-import { bindScoring, scoringInputs } from '../src/evaluation/plan.ts'
-import { regradeSavedComparison } from '../src/evaluation/regrade.ts'
+import { bindScoring, needsJudge, scoringInputs, specifiedCheck } from '../src/evaluation/plan.ts'
 import type { Control, ScoringPlan } from '../src/evaluation/types.ts'
-import { digest } from '../src/execution.ts'
+import { digest, taskInput } from '../src/execution.ts'
 import type { Execution } from '../src/project-contract.ts'
 
 const ctx: GradingContext = {
@@ -32,6 +31,26 @@ const wrongEvents = { ...good, 'events.csv': 'time\n2\n1' }
 const wrongStations = { ...good, 'stations.csv': 'id\nB\nA' }
 const e = '@file:events.csv'
 const s = '@file:stations.csv'
+
+test('an input attachment preserves exact reply matching, including trailing whitespace', async () => {
+  const files = { inputs: { 'input.txt': 'context' }, outputs: {} }
+  const explicit = specifiedCheck('reply', 'after', true, undefined, files)
+  for (const check of [explicit, { ...explicit, scoring: undefined }]) {
+    const row = setup()
+    row.check = check
+    row.original!.output = 'after '
+    assert.equal(needsJudge(check), false)
+    const plan = await prepareGrading(row, ctx)
+    assert.equal(plan.methods.find(m => m.id === 'Q1')?.kind, 'text')
+    assert.equal(plan.judgeDigest, undefined)
+    const results = await evaluateAnswers(row, ['original', 'candidate'], ctx)
+    assert.deepEqual(results.map(v => v.status), ['fail', 'pass'])
+    assert.ok(currentGrading(row, { ...ctx, model: { ...ctx.model, model: 'changed' } }))
+  }
+  assert.ok(needsJudge(specifiedCheck('reply', 'expected', false, undefined, files)))
+  assert.equal(needsJudge(specifiedCheck('files', '', false, undefined, { inputs: {}, outputs: good })), false)
+})
+
 function tables(controls: Control[]) {
   const row = setup()
   row.check.fileTask = { inputs: {}, outputs: good }
@@ -98,7 +117,7 @@ test('a stored grade binds a particular completed attempt and the actual evidenc
     revision: 1,
     version: 'actor',
     components: 'demo',
-    input: 'prompt',
+    input: taskInput(row.check),
     environment: 'demo',
     scope: 'development',
     at: 10,
@@ -107,6 +126,9 @@ test('a stored grade binds a particular completed attempt and the actual evidenc
   }))
   const context = { ...ctx, receipts }
   await prepareGrading(row, context)
+  receipts[0].input = taskInput({ ...row.check, prompt: 'different request' })
+  await assert.rejects(evaluateAnswers(row, ['original'], context), /回执/)
+  receipts[0].input = taskInput(row.check)
   ;[row.originalVerdict] = await evaluateAnswers(row, ['original'], context)
   row.candidateVerdict = rebindVerdict(row, 'candidate', row.originalVerdict, context)
   const first = row.originalVerdict.binding!
@@ -124,11 +146,10 @@ test('a stored grade binds a particular completed attempt and the actual evidenc
   await assert.rejects(evaluateAnswers(row, ['candidate'], context), /回执/)
   receipts[1].status = 'completed'
   row.candidate!.output = 'tampered'
-  await assert.rejects(regradeSavedComparison(row, { reason: 'review' }, context), /回执/)
-  assert.equal(row.revisions, undefined)
+  assert.equal(currentGrading(row, context), false)
 })
 
-test('author tests cannot certify reviewer evidence and changing controls does not reroll the grade', async () => {
+test('author tests cannot certify reviewer evidence', async () => {
   const plan: ScoringPlan = {
     criteria: [{ kind: 'model', id: 'review', requirement: 'explain', expected: 'justify' }],
     tests: [{ name: 'yes', output: 'ok', expected: { review: 'pass' } }],
@@ -139,7 +160,7 @@ test('author tests cannot certify reviewer evidence and changing controls does n
     ...ctx,
     grade: async ({ outputs }) => {
       calls.push(outputs)
-      return outputs.map((text) => ({ status: text === 'no' ? 'fail' : 'pass', reason: 'checked' }))
+      return outputs.map(() => ({ status: 'pass', reason: 'checked' }))
     },
   }
   await prepareGrading(row, context)
@@ -150,21 +171,10 @@ test('author tests cannot certify reviewer evidence and changing controls does n
     ['original', 'candidate'],
     context,
   )
-  const revised = structuredClone(plan)
-  revised.tests!.push({ name: 'negative', output: 'no', expected: { review: 'fail' } })
-  await regradeSavedComparison(row, { reason: 'additional check', scoring: revised }, context)
-  assert.deepEqual(calls, [['ok'], ['before', 'after'], ['no']])
-  assert.deepEqual(row.revisions![0].affected, [])
-  assert.deepEqual(row.revisions![0].retained, ['review'])
-  assert.equal(row.revisions![0].authority, 'user')
+  assert.deepEqual(calls, [['ok'], ['before', 'after']])
   assert.equal(row.candidateVerdict.version, row.grading!.version)
-  const before = structuredClone(row)
-  revised.tests![1].expected.review = 'pass'
-  await assert.rejects(
-    regradeSavedComparison(row, { reason: 'wrong control', scoring: revised }, context),
-    /未通过验证/,
-  )
-  assert.deepEqual(structuredClone(row), before)
+  assert.equal(currentGrading(row, context), true)
+  assert.equal(currentGrading(row, { ...context, model: { ...context.model, model: 'changed' } }), false)
 })
 
 test('the repaired draft retains only controls that actually passed with the same dependencies', async () => {
@@ -193,38 +203,8 @@ test('the repaired draft retains only controls that actually passed with the sam
   assert.deepEqual(inputs, ['yes', 'no', 'no'])
 })
 
-test('revising one method in a combined control keeps the unrelated model control and both findings', async () => {
-  const plan: ScoringPlan = {
-    criteria: [
-      { kind: 'model', id: 'meaning', requirement: 'explain', expected: 'justification' },
-      { kind: 'text', id: 'word', requirement: 'wording', expected: 'before' },
-    ],
-    tests: [{ name: 'combined', output: 'either', expected: { meaning: 'pass', word: 'fail' } }],
-  }
-  const row = setup(plan)
-  row.check.originalRequirements = { meaning: 'Explain the decision', word: 'Copy exactly' }
-  const context: GradingContext = {
-    ...ctx,
-    grade: async ({ outputs }) => outputs.map(() => ({ status: 'pass', reason: 'accepted' })),
-  }
-  await prepareGrading(row, context)
-  ;[row.originalVerdict, row.candidateVerdict] = await evaluateAnswers(
-    row,
-    ['original', 'candidate'],
-    context,
-  )
-  const revised = structuredClone(plan)
-  revised.criteria[1].expected = 'after'
-  await regradeSavedComparison(row, { reason: 'wording', scoring: revised }, ctx)
-  assert.deepEqual(row.check.originalRequirements, { meaning: 'Explain the decision' })
-  assert.deepEqual(row.grading?.checks[0].retained, ['meaning'])
-  assert.deepEqual(row.revisions![0].affected, ['word'])
-  assert.equal(row.originalVerdict.status, 'fail')
-  assert.equal(row.candidateVerdict.status, 'pass')
-})
-
 test(
-  'trace-dependent regrading cannot treat missing historical observations as a negative observation',
+  'trace-dependent grading distinguishes missing evidence from an observed empty trace',
   { skip: process.env.HG_BWRAP_BIN || process.env.HG_CODEX_BIN ? false : 'Requires Bubblewrap' },
   async () => {
     const row = setup({
@@ -257,12 +237,12 @@ test(
 )
 
 test(
-  'changing shared logic regrades both siblings atomically and preserves an independent model assessment',
+  'a shared script reports each criterion independently of the model judgment',
   { skip: process.env.HG_BWRAP_BIN || process.env.HG_CODEX_BIN ? false : 'Requires Bubblewrap' },
   async () => {
-    const code = (fail: string) => `def grade(task, answer, params):
+    const code = `def grade(task, answer, params):
     text = answer["output"]
-    ok = text != "wrong" and text != "${fail}"
+    ok = text not in ("wrong", "before")
     return {k: {"status":"pass" if ok else "fail", "reason":"checked", "evidence":str(ok)} for k in task["criteria"]}`
     const plan: ScoringPlan = {
       criteria: [
@@ -270,7 +250,7 @@ test(
         { kind: 'python', script: 'shared', id: 'stations', requirement: 'stations' },
         { kind: 'model', id: 'reply', requirement: 'explain', expected: 'justify' },
       ],
-      scripts: { shared: code('before') },
+      scripts: { shared: code },
       tests: [
         { name: 'yes', output: 'ok', expected: { events: 'pass', stations: 'pass' } },
         { name: 'no', output: 'wrong', expected: { events: 'fail', stations: 'fail' } },
@@ -287,26 +267,8 @@ test(
       ['original', 'candidate'],
       context,
     )
-    assert.equal(row.originalVerdict.status, 'fail')
-    const revised = { ...plan, scripts: { shared: code('after') } }
-    await regradeSavedComparison(row, { reason: 'correct shared calculation', scoring: revised }, ctx)
-    assert.deepEqual(row.revisions![0].affected, ['events', 'stations'])
-    assert.deepEqual(row.revisions![0].retained, ['reply'])
-    assert.deepEqual(
-      row.originalVerdict.findings?.map((f) => f.status),
-      ['pass', 'pass', 'pass'],
-    )
-    assert.deepEqual(
-      row.candidateVerdict.findings?.map((f) => f.status),
-      ['fail', 'fail', 'pass'],
-    )
-    const before = structuredClone(row)
-    revised.scripts.shared = code('after').replace('ok =', 'if text == "after": raise ValueError()\n    ok =')
-    await assert.rejects(
-      regradeSavedComparison(row, { reason: 'one error', scoring: revised }, ctx),
-      /已保留原判/,
-    )
-    assert.deepEqual(structuredClone(row), before)
+    assert.deepEqual(row.originalVerdict.findings?.map(f => f.status), ['fail', 'fail', 'pass'])
+    assert.deepEqual(row.candidateVerdict.findings?.map(f => f.status), ['pass', 'pass', 'pass'])
   },
 )
 

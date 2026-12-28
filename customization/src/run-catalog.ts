@@ -1,11 +1,14 @@
 import { isDeepStrictEqual } from 'node:util'
-import type { CatalogEntry, Harness, Skill } from '../contract.ts'
-import { readSkill } from './catalog.ts'
+import type { CatalogEntry, Harness, Run, Skill } from '../contract.ts'
+import { readSkill, searchSkills } from './catalog.ts'
 import { requireHarness, supportsHarness } from './component-selection.ts'
-import { componentDigest, validateComponent } from './components.ts'
+import { currentOrigin, type DiscoveryScope } from './component-license.ts'
+import { componentDigest, validateStoredComponent } from './components.ts'
+import type { DiscoveryCandidate } from './discovery-contract.ts'
 import type { AuthorityRecords } from './controls.ts'
 import { portableOrigin } from './delivery.ts'
 import { deliveryGroup } from './plugins.ts'
+import type { Records } from './records.ts'
 import { componentInfo } from './registry-manifest.ts'
 import { registryCatalog, registryId } from './registry-store.ts'
 
@@ -17,7 +20,26 @@ type Snapshots = {
 // Keep the initial registry ID allowlist. A fetch may add a verified
 // snapshot to this run. Library refreshes can only restrict its choices.
 export class RunCatalog {
+  // Share one live directory across the run. Only explicit import receipts
+  // restore staged entries, never snapshots saved just for later inspection.
+  static forRun(run: Run, records: Records) {
+    const projectId = run.projectId ?? run.id
+    const snapshot = searchSkills('', projectId, { includeHistory: true, records })
+    const catalog = new RunCatalog(snapshot, projectId, run.harness ?? 'codex', {
+      get: id => records.savedComponent(run.id, id),
+      save: skill => records.storeComponents(run.id, [skill]),
+    }, records)
+    if (run.discoveries?.length) {
+      catalog.add(records.loadedComponents(run))
+      catalog.refreshRestrictions(run)
+    }
+    return catalog
+  }
+
   readonly harness: Harness
+  // Inspection tickets stay session-local. A colleague can learn additional
+  // terms for the same release before the original ticket is redeemed.
+  readonly inspected = new Map<string, DiscoveryCandidate>()
   readonly #projectId?: string
   readonly #entries = new Map<string, CatalogEntry>()
   readonly #staged = new Map<string, Skill>()
@@ -52,7 +74,7 @@ export class RunCatalog {
     for (const item of skills) {
       if (!item.origin) throw new Error('临时组件缺少可核对的来源。')
       const origin = portableOrigin(item.origin)
-      validateComponent(item)
+      validateStoredComponent(item)
       // Use the same representation as a resumed run, including omitted
       // optional fields. The caller never receives the catalog's own copy.
       const skill: Skill = JSON.parse(JSON.stringify({ ...item, origin }))
@@ -122,6 +144,21 @@ export class RunCatalog {
     return this.#staged.has(id)
   }
 
+  // Only update the local view of the grant. add() still compares every
+  // other field before accepting a repeated import of this catalog ID.
+  refreshRestrictions(scope: DiscoveryScope) {
+    for (const { catalogId } of scope.discoveries ?? []) {
+      const skill = this.#staged.get(catalogId)
+      if (!skill?.origin) continue
+      skill.origin = currentOrigin(skill.origin, scope)
+      const entry = this.#entries.get(catalogId)!
+      delete entry.license
+      delete entry.trialOnly
+      delete entry.licensePending
+      Object.assign(entry, skill.origin)
+    }
+  }
+
   // Also used as the loader callback for comparison trials.
   readonly read = (id: string): Skill => {
     const entry = this.#entries.get(id)
@@ -142,8 +179,10 @@ export class RunCatalog {
       skill.origin.author !== entry.author ||
       skill.origin.source !== entry.source ||
       skill.origin.license !== entry.license ||
+      skill.origin.licensePending !== entry.licensePending ||
       skill.origin.trialOnly !== entry.trialOnly ||
       skill.origin.upstreamId !== entry.upstreamId ||
+      skill.origin.upstreamVersion !== entry.upstreamVersion ||
       skill.name !== entry.name ||
       skill.summary !== entry.description ||
       !isDeepStrictEqual(componentInfo(skill), componentInfo(entry.component ?? {})) ||

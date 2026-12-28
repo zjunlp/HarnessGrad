@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import type { Comparison, Run } from '../contract.ts'
 import { conditionTitle, type AcceptanceCondition } from '../src/acceptance-contract.ts'
 import {
-  acceptanceCoverage, assessConditions, evidenceScope, proofIndex, recordResults, selectedPlanGaps, workspace,
+  acceptanceCoverage, assessConditions, proofIndex, recordResults, workspace,
 } from '../src/acceptance-evidence.ts'
 import { digest } from '../src/execution.ts'
 
@@ -20,7 +20,7 @@ function fixture() {
   const covers = space.conditions.map(conditionTitle)
   function measure(prompt: string) {
     const row: Comparison = {
-      source: 'user', kind: 'validation', planId: 'V1', planSample: 1,
+      source: 'user', kind: 'validation',
       check: { prompt, label: prompt, purpose: prompt, expected: '[]', match: 'exact' },
       review: { status: 'accept', reason: 'checked', covers, independentCoverage: covers },
       candidate: { output: '[]', durationMs: 1, skillRead: null },
@@ -37,44 +37,26 @@ function fixture() {
   return { run, space, measure, opinions }
 }
 
-test('an open grader experiment and an unfinished optional group do not erase a reviewed answer', () => {
+test('one reviewed answer can support both covered conditions', () => {
   const { run, space, measure, opinions } = fixture()
   measure('empty')
-  space.risks = [{
-    id: 'H19', conditionId: 'C2', purpose: 'required', scope: 'joint', coverage: 'witness',
-    hypothesis: 'Empty picks omitted', targetFiles: ['picks.json'],
-  }]
-  const item = {
-    id: 'V1', conditionIds: ['C2'], capability: 'empty output', purpose: 'try again', evidence: 'files',
-    method: 'selected' as const, count: 2, committed: false, planVersion: 1,
-  }
-  space.casePlan = { version: 1, rationale: 'additional examples', items: [item] }
-  const title = conditionTitle(space.conditions[1])
-  assert.ok(evidenceScope(run, space).open.has(title))
   assert.deepEqual(proofIndex(run, space)[0].passedFor, ['C1', 'C2'])
-  assert.equal(selectedPlanGaps(run, space)?.progress.remaining, 1)
   assert.deepEqual(assessConditions(run, space, opinions, 'complete').pending, [])
   assert.deepEqual(acceptanceCoverage(run, space).map(c => c.status), ['passed', 'passed'])
-  assert.ok(evidenceScope(run, space).open.has(title))
-  run.goal += ' Test two distinct inputs.'
-  Object.assign(item, { committed: true, commitmentQuote: 'Test two distinct inputs.' })
-  assert.deepEqual(acceptanceCoverage(run, space).map(c => c.status), ['passed', 'unverified'])
+
 })
 
-test('implicit proof references respect visibility, exact conditions and prior approval scope', () => {
+test('automatic references use the available measurements for each condition without changing earlier approvals', () => {
   const { run, space, measure, opinions } = fixture()
   const first = measure('initial')
   first.review!.independentCoverage = first.review!.covers!.slice(0, 1)
-  measure('second')
-  assert.deepEqual(assessConditions(run, space, opinions, 'complete', 1).pending, ['C2'])
+  assert.deepEqual(assessConditions(run, space, opinions, 'complete').pending, ['C2'])
   assert.deepEqual(space.conditions[0].proofIds, [space.proofs[0].id])
+  measure('second')
   assert.deepEqual(assessConditions(run, space, [opinions[1]], 'complete').pending, [])
+  assert.deepEqual(space.conditions[0].proofIds, [space.proofs[0].id])
   assert.deepEqual(space.conditions[1].proofIds, [space.proofs[1].id])
-  first.reassessment = { outcome: 'invalid', affected: [conditionTitle(space.conditions[0])], reason: 'retired' }
-  assert.deepEqual(assessConditions(run, space, [], 'complete').pending, ['C1'])
-  assert.deepEqual(assessConditions(run, space, [opinions[0]], 'complete').pending, [])
-  assert.deepEqual(space.conditions[0].proofIds, [space.proofs[1].id])
-  assert.ok(assessConditions(run, space, [{ ...opinions[0], proofIds: ['V1P1'] }], 'record').error)
+  assert.ok(assessConditions(run, space, [{ ...opinions[1], proofIds: ['V1P1'] }], 'record').error)
 })
 
 test('unknown and inapplicable findings carry no independent credit, even under a shared source clause', () => {

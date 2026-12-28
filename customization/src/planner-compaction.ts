@@ -1,20 +1,13 @@
 import type { Run } from '../contract.ts'
 import type { PlannerRequest } from './planner.ts'
-import type { PlannerCheckpoint } from './planner-checkpoint.ts'
 import type { ProjectMessage } from './project-contract.ts'
-import { mergeProjectMessage, messageAllowed } from './conversation.ts'
+import { currentMessages, messageAllowed, messageForAgent } from './conversation.ts'
 import { securityCleanText } from './knowledge-filter.ts'
 import { jobKind } from './planner-tools.ts'
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const maxTimelineEntries = 40
 const maxWindowEntries = 20
-
-const checkpointLiveMessages = new WeakMap<PlannerCheckpoint, () => ProjectMessage[]>()
-
-export function registerCompactionMessages(checkpoint: PlannerCheckpoint, read: () => ProjectMessage[]) {
-  checkpointLiveMessages.set(checkpoint, read)
-}
 
 export type PlannerCompactionRequest = Pick<PlannerRequest, 'tools' | 'prompt' | 'checkpoint' | 'finish'> & {
   liveRun?: Pick<Run, 'id' | 'conversation'>
@@ -30,37 +23,6 @@ function brief(value: unknown, limit = 200): string | undefined {
 
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
-}
-
-function normalizeLiveMessages(raw: ProjectMessage[], liveRun?: Pick<Run, 'id' | 'conversation'>) {
-  const runId = liveRun?.id
-  const revision = liveRun?.conversation?.revision
-  const cutoff = liveRun?.conversation?.closingCutoffSequence
-  const byId = new Map<string, ProjectMessage>()
-  for (const m of raw) {
-    if (!m || typeof m.id !== 'string') continue
-    if (runId !== undefined && m.runId !== runId) continue
-    if (revision !== undefined && (m.revision ?? revision) !== revision) continue
-    const existing = byId.get(m.id)
-    byId.set(m.id, existing ? mergeProjectMessage(existing, m) : m)
-  }
-  const all = [...byId.values()].sort(
-    (a, b) => (a.sequence ?? Number.MAX_SAFE_INTEGER) - (b.sequence ?? Number.MAX_SAFE_INTEGER),
-  )
-  const cutoffIds = new Set<string>()
-  const eligible: ProjectMessage[] = []
-  for (const m of all) {
-    if (m.afterClosingCutoff === true || (cutoff !== undefined && m.sequence !== undefined && m.sequence > cutoff)) {
-      cutoffIds.add(m.id)
-      continue
-    }
-    if (!messageAllowed(m.text)) {
-      cutoffIds.add(m.id)
-      continue
-    }
-    eligible.push(m)
-  }
-  return { eligible, cutoffIds }
 }
 
 // Pi chooses the cut point and retains recent turns. Preserve both validated
@@ -84,10 +46,7 @@ export function plannerCompaction(request: PlannerCompactionRequest) {
   const history = tools.has('read_session_history')
 
   const resolveLiveMessages = (): ProjectMessage[] | undefined => {
-    const reader =
-      request.getMessages ??
-      request.liveMessages ??
-      (request.checkpoint ? checkpointLiveMessages.get(request.checkpoint) : undefined)
+    const reader = request.getMessages ?? request.liveMessages
     if (reader) return reader()
     if (request.liveRun) return request.liveRun.conversation?.messages ?? []
     return undefined
@@ -102,7 +61,7 @@ export function plannerCompaction(request: PlannerCompactionRequest) {
       if (name === 'reply_to_user' && value.answered === true && typeof value.messageId === 'string') {
         answeredIds.add(value.messageId)
       }
-      if (name === 'request_revision' && value.revised === true && Array.isArray(value.messageIds)) {
+      if ((name === 'reply_to_user' || name === 'request_revision') && value.processed === true && Array.isArray(value.messageIds)) {
         for (const id of value.messageIds) if (typeof id === 'string') answeredIds.add(id)
       }
       const entry: Record<string, unknown> = { tool: name, callNo: completed.get(name) }
@@ -120,18 +79,16 @@ export function plannerCompaction(request: PlannerCompactionRequest) {
         }
       }
       if (Number.isSafeInteger(value.candidate)) entry.candidate = value.candidate
-      if (typeof value.planId === 'string' && /^[PV]\d+$/.test(value.planId)) entry.planId = value.planId
       if (typeof value.resultRef === 'string' && uuid.test(value.resultRef)) entry.resultRef = value.resultRef
       if (typeof value.reviewId === 'string') entry.reviewId = value.reviewId
       if (value.truncated === true) entry.truncated = true
       if (value.detailsWithheld === true) entry.detailsWithheld = true
       if (typeof value.capture === 'string') entry.traceCapture = value.capture
       if (value.scopeLimits && typeof value.scopeLimits === 'object') entry.hasScopeLimits = true
-      if (value.promoted === true && typeof value.id === 'string') entry.promotedCase = value.id
       const kind = tools.has(name) && jobKind(name)
       if (
         trials &&
-        (kind === 'trial' || name === 'inspect_trial_execution' || name === 'diagnose_trial' || name === 'read_delivery_evidence') &&
+        (kind === 'trial' || name === 'inspect_trial_execution' || name === 'diagnose_trial') &&
         typeof value.execution === 'string' &&
         uuid.test(value.execution)
       )
@@ -190,7 +147,7 @@ export function plannerCompaction(request: PlannerCompactionRequest) {
         const cause = brief(hyp.cause, 140)
         if (cause) entry.hypothesis = cause
       }
-      if (Array.isArray(value.remainingConditions)) entry.remainingConditions = value.remainingConditions.length
+      if (Array.isArray(value.remainingPlanConditions)) entry.remainingPlanConditions = value.remainingPlanConditions.length
       if (Object.keys(entry).length > 2) {
         timeline.push(entry)
         if (timeline.length > maxTimelineEntries) timeline.shift()
@@ -207,90 +164,80 @@ export function plannerCompaction(request: PlannerCompactionRequest) {
 
       if (object(task)) {
         const initialUserSupplements = Array.isArray(task.userSupplements) ? task.userSupplements : []
-        const initialPendingReplyIds = Array.isArray(task.pendingReplyIds) ? task.pendingReplyIds : []
+        const initialPendingMessageIds = Array.isArray(task.pendingMessageIds) ? task.pendingMessageIds : []
+        const pendingAtOpen = new Set(Array.isArray(task.pendingMessages)
+          ? task.pendingMessages.map(item => item?.messageId) : [])
         // Never replay stale initial-prompt pendingMessages across compactions.
         delete task.pendingMessages
         delete task.userSupplements
         delete task.pendingConfirmationIds
-        delete task.pendingReplyIds
+        delete task.pendingMessageIds
 
         if (liveMessages !== undefined) {
-          const { eligible, cutoffIds } = normalizeLiveMessages(liveMessages, request.liveRun)
+          const eligible = currentMessages(request.liveRun, liveMessages).filter(m => messageAllowed(m.text))
           const deliveredList: Record<string, unknown>[] = []
           const pendingConfirmationIds: Record<string, unknown>[] = []
-          const pendingReplyIds: string[] = []
-          const seenIds = new Set<string>(cutoffIds)
-          const seenBodies = new Set<string>()
+          const pendingMessages: ReturnType<typeof messageForAgent>[] = []
+          const pendingMessageIds: string[] = []
 
           for (const m of eligible) {
-            seenIds.add(m.id)
             const answered = m.state === 'answered' || m.state === 'applied' || Boolean(m.reply) || answeredIds.has(m.id)
             const confirmedDelivered = m.delivery === 'delivered' || answered || supplements.has(m.id)
 
             if (confirmedDelivered) {
               deliveredList.push({
                 id: m.id,
+                ...(m.originRunId && { originRunId: m.originRunId }),
                 ...(m.sequence !== undefined && { sequence: m.sequence }),
                 ...(m.inReplyTo !== undefined && { inReplyTo: m.inReplyTo }),
                 text: m.text,
                 state: answered ? (m.state === 'applied' ? 'applied' : 'answered') : m.state === 'received' ? 'read' : m.state,
                 delivery: 'delivered',
                 ...(m.reply !== undefined && { reply: m.reply }),
+                ...(m.influencedDecision && { influencedDecision: m.influencedDecision }),
                 ...(m.repliedAt !== undefined && { repliedAt: m.repliedAt }),
                 ...(m.allowOutboundSearch !== undefined && { allowOutboundSearch: m.allowOutboundSearch }),
-                ...(!answered && { needsReply: true }),
+                ...(!answered && { needsHandling: true }),
               })
-              seenBodies.add(m.text)
             } else if (m.delivery !== 'delivered' && m.state !== 'answered' && m.state !== 'applied') {
+              if (pendingAtOpen.has(m.id)) pendingMessages.push(messageForAgent(m))
               pendingConfirmationIds.push({
                 id: m.id,
+                ...(m.originRunId && { originRunId: m.originRunId }),
                 ...(m.sequence !== undefined && { sequence: m.sequence }),
                 ...(m.allowOutboundSearch !== undefined && { allowOutboundSearch: m.allowOutboundSearch }),
                 ...(m.resolvesClarification !== undefined && { resolvesClarification: m.resolvesClarification }),
               })
             }
 
-            if (!answered) pendingReplyIds.push(m.id)
+            if (!answered) pendingMessageIds.push(m.id)
           }
 
           if (deliveredList.length) task.userSupplements = deliveredList
           if (pendingConfirmationIds.length) task.pendingConfirmationIds = pendingConfirmationIds
-          if (pendingReplyIds.length) task.pendingReplyIds = pendingReplyIds
-
-          for (const [id, text] of supplements) {
-            if (seenIds.has(id) || seenBodies.has(text)) continue
-            seenIds.add(id)
-            seenBodies.add(text)
-            extraSupplements.push(text)
-          }
+          if (pendingMessages.length) task.pendingMessages = pendingMessages
+          if (pendingMessageIds.length) task.pendingMessageIds = pendingMessageIds
         } else {
           // Fallback without a live message reader: deduplicate initial userSupplements
-          // and steered supplements so each message ID/body appears at most once,
-          // and drop answered messages from pendingReplyIds.
+          // and steered supplements so each message ID appears at most once,
+          // and drop answered messages from pendingMessageIds.
           const dedupedSupplements: unknown[] = []
           const seenIds = new Set<string>()
-          const seenBodies = new Set<string>()
-          const pendingReplyIds = new Set<string>()
+          const pendingMessageIds = new Set<string>()
 
-          for (const id of initialPendingReplyIds) {
-            if (typeof id === 'string' && !answeredIds.has(id)) pendingReplyIds.add(id)
+          for (const id of initialPendingMessageIds) {
+            if (typeof id === 'string' && !answeredIds.has(id)) pendingMessageIds.add(id)
           }
 
           for (const item of initialUserSupplements) {
             if (typeof item === 'string') {
-              if (!seenBodies.has(item)) {
-                seenBodies.add(item)
-                dedupedSupplements.push(item)
-              }
+              dedupedSupplements.push(item)
               continue
             }
             if (!object(item)) continue
             const id = typeof item.id === 'string' ? item.id : typeof item.messageId === 'string' ? item.messageId : undefined
-            const body = typeof item.text === 'string' ? item.text : undefined
             if (id && seenIds.has(id)) continue
-            if (!id && body && seenBodies.has(body)) continue
             if (id) seenIds.add(id)
-            if (body) seenBodies.add(body)
             const answered =
               item.state === 'answered' ||
               item.state === 'applied' ||
@@ -299,21 +246,19 @@ export function plannerCompaction(request: PlannerCompactionRequest) {
             const nextItem = { ...item }
             if (answered) {
               nextItem.state = item.state === 'applied' ? 'applied' : 'answered'
-              delete nextItem.needsReply
-              if (id) pendingReplyIds.delete(id)
-            } else if (id && item.needsReply === true) {
-              pendingReplyIds.add(id)
+              delete nextItem.needsHandling
+              if (id) pendingMessageIds.delete(id)
+            } else if (id && item.needsHandling === true) {
+              pendingMessageIds.add(id)
             }
             dedupedSupplements.push(nextItem)
           }
 
           if (dedupedSupplements.length) task.userSupplements = dedupedSupplements
-          if (pendingReplyIds.size) task.pendingReplyIds = [...pendingReplyIds]
+          if (pendingMessageIds.size) task.pendingMessageIds = [...pendingMessageIds]
 
           for (const [id, text] of supplements) {
-            if (seenIds.has(id) || seenBodies.has(text)) continue
-            seenIds.add(id)
-            seenBodies.add(text)
+            if (seenIds.has(id)) continue
             extraSupplements.push(text)
           }
         }

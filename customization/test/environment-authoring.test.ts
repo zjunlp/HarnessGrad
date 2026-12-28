@@ -13,10 +13,10 @@ import { coordinate } from '../src/coordinator.ts'
 import { designTool } from '../src/designer.ts'
 import { diagnose } from '../src/diagnosis.ts'
 import { evaluateAnswers, prepareGrading } from '../src/evaluation/engine.ts'
-import { bindScoring } from '../src/evaluation/plan.ts'
+import { reviewedCheck } from '../src/protocol.ts'
 import { coverageFields, reviewedCoverage } from '../src/evidence.ts'
 import { independentRequirements } from '../src/evidence-overlap.ts'
-import { digest } from '../src/execution.ts'
+import { digest, taskInput } from '../src/execution.ts'
 import type { Engines } from '../src/experiment.ts'
 import { observedEnvironment } from '../src/field/observed-environment.ts'
 import { fieldSession } from '../src/field/session.ts'
@@ -45,7 +45,7 @@ const request = {
   model: { model: 'fixture', apiKey: 'offline-fixture-key', baseUrl: '' },
 }
 const files = fileExamples([first])
-const input = { ...request, previous: [first.prompt], files }
+const input = { ...request, previous: [first.prompt], files, taskEnvironment: { environment: profile.id } }
 const forbidden = /other-profile|provider-config|private-call|private-details|private-check/
 const unavailable = async () => assert.fail('unexpected actor or model call')
 
@@ -108,11 +108,11 @@ test('file and service contracts can accompany an inherited environment without 
     visible(context)
     if (tool.name === 'submit_file_inputs') {
       assert.doesNotMatch(JSON.stringify(context), /"expect"/)
-      return { prompt }
+      return { prompt, deliverables: ['out.txt'], service: { routes: [route] } }
     }
     return { outputs: { 'out.txt': '3' } }
   })
-  assert.deepEqual(check.fileTask, { ...fileTask, service: { routes: [route] }, outputs: { 'out.txt': '3' } })
+  assert.deepEqual(check.fileTask, { ...fileTask, deliverables: ['out.txt'], service: { routes: [route] }, outputs: { 'out.txt': '3' } })
   assert.equal(previous.fileTask.service.routes[0].expect, 'required')
 })
 
@@ -125,7 +125,7 @@ test('designers and saved drafts cannot grant, substitute or drop a task environ
   await assert.rejects(createTask({ ...input, resumeInput: { prompt, environment: 'other-profile' } }, unavailable), /任务环境/)
   await assert.rejects(createTask({ ...input, resumeInput: { prompt, environment: profile.id } },
     async () => ({ environment: 'other-profile' })), /任务环境/)
-  assert.throws(() => checkFileContract({ ...first, prompt, fileTask: { ...fileTask, environment: 'other-profile' } }, files), /任务环境/)
+  assert.throws(() => checkFileContract({ ...first, prompt, fileTask: { ...fileTask, environment: 'other-profile' } }, files, false, fileTask), /任务环境/)
   await assert.rejects(reviewTask({ ...input, userProvided: false, check: { ...first, prompt, fileTask: undefined } },
     unavailable), /任务环境/)
 })
@@ -134,7 +134,7 @@ const answer: Answer = {
   output: 'done', skillRead: null, durationMs: 1,
   environment: {
     id: profile.id, digest: 'deployment',
-    components: [{ id: 'store', type: 'web', status: 'pass', reason: 'confirmed',
+    components: [{ id: 'store', type: 'web', verifies: 'state', status: 'pass', reason: 'confirmed',
       calls: [{ tool: 'read', ok: true, digest: 'private-call' }], details: { data: 'private-details' } }],
   },
 }
@@ -191,16 +191,17 @@ test('public tools expose only development summaries and bind a probe to the exi
   }
   await assert.rejects(coordinate({
     run, records, request, engines, log, original: unavailable, candidate: unavailable,
-    tasks: { ...tasks, async probe(_purpose, _previous, draft) {
+    tasks: { ...tasks, async directProbe(spec) {
       probes++
-      assert.deepEqual(draft, { prompt, inputs: {}, environment: profile.id })
+      const row = await tasks.directProbe(spec)
+      assert.deepEqual(row.check.fileTask, fileTask)
       throw new CheckIssue('已收到')
     } },
   }), /主 Agent 未选择/)
   assert.equal(probes, 1)
 })
 
-test('independent cases inherit the profile for both delegated and complete submissions, and reject overrides', async t => {
+test('independent probes keep the locked environment across empty references and explicit observations', async t => {
   const { dir, run, tasks, reviewed, log } = setup(t)
   const space = workspace(run)
   addConditions(run, space, [{ scope: 'required', kind: 'behavior', requirement: goal, description: goal, method: '核对数量' }])
@@ -222,22 +223,26 @@ test('independent cases inherit the profile for both delegated and complete subm
           assert.doesNotMatch(JSON.stringify(s.context), /other-profile|provider-config|private-call|private-details/)
           const use = calls(s)
           const trial = await use('inspect_records', { comparison: 1, conditionIds: ['C1'] })
-          assert.equal(trial.output, 'done')
-          assert.equal(trial.proof.kind, 'inspect_records')
+          // The hand-written environment report has no matching execution receipt.
+          assert.match(trial.error, /可核实/)
+          assert.equal(trial.proof, undefined)
           assert.doesNotMatch(JSON.stringify(trial), forbidden)
-          const envView = observedEnvironment(answer.environment!, false)
+          const envView = observedEnvironment(answer.environment!)
           assert.equal(envView[0].status, 'pass')
           assert.doesNotMatch(JSON.stringify(envView), forbidden)
           const held = await use('inspect_records', { comparison: 2 })
-          assert.equal(held.output, 'done')
+          assert.match(held.error, /可核实/)
           assert.ok(!Object.hasOwn(held, 'environment'))
           assert.doesNotMatch(JSON.stringify(held), forbidden)
           const args = { prompt, purpose: request.purpose, conditionIds: ['C1'] }
           assert.ok((await use('run_probe', { ...args, environment: 'other-profile' })).error)
-          assert.ok((await use('run_probe', { ...args, observeOnly: true })).error)
-          const delegated = await use('run_probe', args)
-          assert.equal(delegated.comparison, 3, JSON.stringify(delegated))
-          assert.equal(delegated.original, 'pass')
+          const observed = await use('run_probe', { ...args, prompt: '保留五件。', observeOnly: true, outputs: {} })
+          assert.equal(observed.scope.mode, 'observe')
+          assert.equal(run.comparisons![2].check.fileTask?.environment, profile.id)
+          const implicit = await use('run_probe', args)
+          assert.equal(implicit.comparison, 4, JSON.stringify(implicit))
+          assert.equal(implicit.scope.mode, 'direct')
+          assert.deepEqual(await use('run_probe', { ...args, outputs: {} }), implicit)
           const direct = await use('run_probe', {
             prompt: '保留四件。',
             purpose: '另一数量二',
@@ -245,7 +250,7 @@ test('independent cases inherit the profile for both delegated and complete subm
             outputs: {},
             deliverables: [],
           })
-          assert.equal(direct.comparison, 4, JSON.stringify(direct))
+          assert.equal(direct.comparison, 5, JSON.stringify(direct))
           assert.equal(direct.original, 'pass')
         },
       },
@@ -255,13 +260,13 @@ test('independent cases inherit the profile for both delegated and complete subm
         async execute(row) {
           executed++
           row.original = answer
-          row.originalVerdict = { status: 'pass', reason: 'ok' }
+          if (!row.observeOnly) row.originalVerdict = { status: 'pass', reason: 'ok' }
         },
       },
     ),
     /尚未完成/,
   )
-  assert.equal(executed, 2)
+  assert.equal(executed, 3)
   assert.deepEqual(reviewed.map(c => c.fileTask?.environment), [profile.id, profile.id])
   assert.deepEqual(reviewed.map(c => c.expected), ['', ''])
 })
@@ -282,7 +287,7 @@ test('a different private profile cannot become the authoring template in a mixe
   const { tasks, reviewed } = setup(t)
   const held = { ...first, prompt: 'private-check', fileTask: { ...fileTask, environment: 'other-profile' } }
   await tasks.checkIndependent({
-    purpose: request.purpose, prior: [held, first], requirements: [], draft: {}, input: { prompt, inputs: {} },
+    reviewDraft: true, purpose: request.purpose, prior: [held, first], requirements: [], draft: {}, input: { prompt, inputs: {} },
   })
   assert.equal(reviewed[0].fileTask?.environment, profile.id)
 })
@@ -323,10 +328,10 @@ test('environment origin delivery binding validates environment presence, source
   assert.deepEqual((await review(prompt, [1])).independentCoverage, [title])
 })
 
-function receipt(answer: Answer): Execution {
+function receipt(answer: Answer, check: Check): Execution {
   return {
     id: 'attempt', side: 'original', task: 'test', version: 'v1', at: 1, status: 'completed', scope: 'validation',
-    revision: 1, input: 'task', environment: 'host', components: 'bundle', taskEnvironment: answer.environment!.digest,
+    revision: 1, input: taskInput(check), environment: 'host', components: 'bundle', taskEnvironment: answer.environment!.digest,
     answerDigest: digest(answer), receipt: { operationId: 'op', attemptId: 'attempt', sessionId: 's', version: 'v1',
       requestDigest: 'request', evidenceDigest: 'evidence', complete: true, cleanupPending: false },
   }
@@ -348,7 +353,7 @@ test('a fixed environment check needs the reviewed input, a matching execution a
   assert.deepEqual(eligible(row), [])
   row.original = { ...answer, output: '' }
   row.executionIds = { original: 'attempt' }
-  const ctx = { ...request, receipts: [receipt(row.original)] }
+  const ctx = { ...request, receipts: [receipt(row.original, check)] }
   ;[row.originalVerdict] = await evaluateAnswers(row, ['original'], ctx)
   assert.equal(effectiveStatus(row, 'original', title), 'pass')
   assert.deepEqual(eligible(row), [title])
@@ -382,8 +387,8 @@ test('a user scoring plan can bind the reply while the reviewed host method cove
     origins: [origin, { requirement: 2, method: 'original', records: origin.records }],
     criterionBindings: [{ id: 'text', requirement: 2 }],
   }))
-  check.scoring = bindScoring(check, review)
-  const row: Comparison = { kind: 'validation', source: 'user', check, review }
+  const row: Comparison = { kind: 'validation', source: 'user', check: reviewedCheck(check, review, true), review }
+  assert.deepEqual(row.check.originalRequirements, { text: '逐字提交结果' })
   await prepareGrading(row, request)
   assert.equal(row.grading?.status, 'validated')
   assert.deepEqual(row.review?.covers, [title, conditionTitle(reply)])
@@ -407,7 +412,7 @@ test('environment outcomes are separate from other failed checks and diagnostic 
     if (explicit) row.check.scoring = {
       criteria: [{ id: 'text', requirement: '核对正文', kind: 'text', expected: 'done' }],
     }
-    const ctx = { ...request, receipts: [receipt(original)] }
+    const ctx = { ...request, receipts: [receipt(original, row.check)] }
     if (explicit) {
       const unbound = structuredClone(row)
       delete unbound.review!.origins![0].delivery
@@ -463,7 +468,7 @@ test('two fixed requirements are graded from their own environment components on
     id: 'receipt', type: 'runtime', status: 'fail', reason: 'hidden', calls: [],
   })
   row.executionIds = { original: 'attempt' }
-  const ctx = { ...request, receipts: [receipt(row.original)] }
+  const ctx = { ...request, receipts: [receipt(row.original, check)] }
   ;[row.originalVerdict] = await evaluateAnswers(row, ['original'], ctx)
   assert.equal(row.originalVerdict.status, 'fail')
   assert.deepEqual(requirements.map(r => effectiveStatus(row, 'original', r)), ['pass', 'fail'])

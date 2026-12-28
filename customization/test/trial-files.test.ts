@@ -1,6 +1,11 @@
 import { bindTrial, publicRef } from './public-trial-fixture.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { join } from 'node:path'
+import { api } from '../src/api.ts'
+import { Records } from '../src/records.ts'
+import { Workflow } from '../src/workflow.ts'
+import { makeEngines, makeRuntime, tempDir } from './workflow-fixture.ts'
 import type { AgentStep, Answer, Attempt, Comparison, Run } from '../contract.ts'
 import { inspectTrialExecution } from '../src/diagnosis.ts'
 import { sha256 } from '../src/environments/store.ts'
@@ -12,6 +17,7 @@ import { publicTaskReport, publicTrialAnswer, taskOperations } from '../src/task
 import { attachTrialExecution, trialProgress } from '../src/trial-control.ts'
 import { trialJobs } from '../src/trial-jobs.ts'
 import { publicTrialSubmission, trialFiles } from '../src/trial-files.ts'
+import { trialOutcomes } from '../src/trial-outcomes.ts'
 
 const execution = 'public-candidate'
 const script = "console.log('hello')"
@@ -84,6 +90,79 @@ function fixture() {
     files: () => trialFiles(run, [base], [attempt], execution) }
 }
 
+function openFixture() {
+  const result = fixture()
+  const { run, item, row, base, candidate } = result
+  for (const trial of [base, row]) trial.check.fileTask!.actorView = 'daily'
+  candidate.artifacts = { '汇总/自选名字.txt': 'new bytes\r\n', 'image.dat': binary.toString('base64'), empty: '' }
+  candidate.artifactEncodings = { 'image.dat': 'base64' }
+  candidate.extraArtifactCount = 2
+  candidate.artifactOmissions = { type: 1, size: 1 }
+  item.input = taskInput(base.check)
+  item.answerDigest = digest(candidate)
+  bindTrial(run, row, item)
+  return result
+}
+
+test('open submissions expose collected paths and omissions, fetching contents only on demand', async () => {
+  const { row, view, files, candidate, item } = openFixture()
+  const answer = publicTrialAnswer(row, 'candidate')!
+  assert.equal(answer.collection?.open, true)
+  assert.deepEqual(answer.collection.present, ['empty', 'image.dat', '汇总/自选名字.txt'])
+  assert.equal(answer.extraArtifactCount, 2)
+  assert.doesNotMatch(JSON.stringify(answer), /new bytes|private-/)
+  const detail = await view({ view: 'files' })
+  assert.deepEqual(detail.collection.omissions, { type: 1, size: 1 })
+  assert.equal((await view({ file: 'artifacts/汇总/自选名字.txt' })).text, 'new bytes\r\n')
+  assert.match((await view({ file: 'artifacts/image.dat' })).next, /diagnose_trial/)
+  assert.deepEqual(files()['artifacts/image.dat'], binary)
+  assert.equal(files()['artifacts/empty'].length, 0)
+  delete candidate.artifacts
+  delete candidate.artifactEncodings
+  delete candidate.artifactOmissions
+  delete candidate.extraArtifactCount
+  item.answerDigest = digest(candidate)
+  const unavailable = await view({ view: 'files' })
+  assert.equal(unavailable.collection.unavailable, true)
+  assert.deepEqual(unavailable.missing, [])
+})
+
+test('public originals survive storage and require a current, authorized and unambiguous execution', async t => {
+  const { run, item, candidate } = openFixture()
+  const records = new Records(join(tempDir(t), 'records.db'))
+  records.claimNext = () => undefined
+  const flow = new Workflow(makeRuntime(), records, makeEngines())
+  const app = api(flow)
+  t.after(async () => { await flow.close(); await app.close(); records.close() })
+  run.stage = 'paused'
+  records.put(run)
+  const load = (path: string) => app.inject({ url: '/api/customization/runs/' + run.id +
+    '/executions/' + execution + '/file?' + new URLSearchParams({ path }) })
+  const data = await load('artifacts/image.dat')
+  assert.equal(data.statusCode, 200, data.body)
+  assert.deepEqual(data.rawPayload, binary)
+  assert.equal(data.headers['x-harnessgrad-sha256'], sha256(binary))
+  assert.equal(data.headers['x-harnessgrad-delivery-format'], 'artifact')
+  assert.equal(data.headers['cache-control'], 'no-store')
+  assert.equal((await load('artifacts/汇总/自选名字.txt')).body, 'new bytes\r\n')
+  assert.equal((await load('artifacts/empty')).statusCode, 200)
+  for (const path of ['artifacts/../image.dat', 'repo/app.js', 'inputs/info.txt', 'artifacts/plot.png', 'image.dat'])
+    assert.equal((await load(path)).statusCode, 404)
+  candidate.artifacts!['empty'] = 'changed'
+  records.put(run)
+  assert.equal((await load('artifacts/image.dat')).statusCode, 404)
+  candidate.artifacts!['empty'] = ''
+  const privateRow: Comparison = { ...run.comparisons![0], kind: 'validation', executionIds: { [item.side]: execution } }
+  records.put({ ...run, comparisons: [...run.comparisons!, privateRow] })
+  assert.equal((await load('artifacts/image.dat')).statusCode, 404)
+  run.materialGroups = [{
+    id: 'development-inputs', label: 'Public trial', purpose: 'development',
+    mandatory: false, allowOutboundSearch: false, allowDistribution: false, caseCount: 1, revokedAt: 3,
+  }]
+  records.put(run)
+  assert.equal((await load('artifacts/image.dat')).statusCode, 404)
+})
+
 test('answer returns only the verified public reply, including an empty reply', async () => {
   const { view, candidate, item } = fixture()
   const read = () => view({ view: 'answer' })
@@ -94,7 +173,7 @@ test('answer returns only the verified public reply, including an empty reply', 
   await assert.rejects(read(), /公开答卷/)
   item.answerDigest = digest(candidate)
   assert.deepEqual(await read(), { execution, submission: 'verified', output: '' })
-  candidate.output = 'Bearer secret-token-123456'
+  candidate.output = 'Authorization: Bearer secret-token-123456'
   item.answerDigest = digest(candidate)
   await assert.rejects(read(), /受保护/)
   item.status = 'interrupted'
@@ -192,6 +271,46 @@ test('unfinished trials show only observations from their own operation, never u
   assert.deepEqual(detail.operations, [{ ...operation, tool: 'site.submit' }])
   assert.equal((await view({ operation: 1 })).operation.facts.effect, 'unknown')
   assert.throws(files, /公开试用/)
+})
+
+test('public submissions follow the case environment lock, including an additional task with a different profile', async () => {
+  for (const main of [undefined, 'other']) {
+    const { view, run, files, base, row, item } = fixture()
+    run.fileTask = main ? { environment: main, inputs: {}, outputs: {} } : undefined
+    run.taskEnvironments = { profile: pin, other: sha256('other') }
+    assert.equal((await view({ view: 'files' })).submission, 'verified')
+    assert.deepEqual(files()['repo/app.js'], Buffer.from(script))
+    run.taskEnvironments.profile = sha256('new profile version')
+    assert.throws(files, /公开试用/)
+    delete run.taskEnvironments.profile
+    assert.throws(files, /公开试用/)
+    run.taskEnvironments.profile = pin
+    base.source = row.source = 'agent'
+    bindTrial(run, row, item)
+    assert.throws(files, /公开试用/)
+  }
+})
+
+test('a peer observation has a readable submission but no grade or fallback to another case', async () => {
+  const { run, base, view, row, item, attempt } = fixture()
+  for (const record of [base, row]) {
+    record.source = 'reviewer'
+    record.observeOnly = true
+    record.check.fileTask!.outputs = {}
+  }
+  item.input = taskInput(row.check)
+  bindTrial(run, row, item)
+  assert.equal((await view({ view: 'answer' })).output, 'done')
+  assert.equal(trialOutcomes(run)[0].grade, 'ungraded')
+  row.candidateVerdict = { status: 'pass', reason: 'No grading contract' }
+  assert.equal(publicTrialSubmission(run, item), undefined)
+  delete row.candidateVerdict
+  const other = { ...structuredClone(row), executionIds: {} }
+  other.check.purpose = 'Previous contract'
+  attempt.comparisons!.unshift(other)
+  assert.equal(publicTrialSubmission(run, item)?.submitted, row.candidate)
+  other.check = structuredClone(row.check)
+  assert.equal(publicTrialSubmission(run, item), undefined)
 })
 
 test('a private, stale or mismatched receipt cannot authorize the text reader or a diagnostic mount', async () => {

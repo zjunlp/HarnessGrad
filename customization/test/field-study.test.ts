@@ -35,7 +35,7 @@ test('unmeasured, denied and failed attempts cannot be merged into one verdict',
     trial('3', { observations: [observed('a', { ref: undefined }), observed('b')] })])
   const report = see({ ...request, scenarios: ['t', 'omitted'] })
   assert.deepEqual(report.missing, ['omitted'])
-  assert.deepEqual(report.summary, { attempts: 3, scenarios: 1, unseen: 1, pass: 0, fail: 1, unknown: 2, conflict: 0 })
+  assert.deepEqual(report.summary, { attempts: 3, scenarios: 1, priorExposure: 0, pass: 0, fail: 1, unknown: 2, conflict: 0 })
   assert.equal(report.evidence[0].findings[1].state, 'unknown')
   assert.equal(report.evidence[2].findings[0].used.length, 0)
 })
@@ -92,10 +92,10 @@ test('a repeated input is not a fresh task and a disclosed scenario stays useful
   const events: Entry[] = [trial('1'), trial('2'), trial('3', { scenario: 'u', source: 'regression' })]
   const before = study(events)(request)
   assert.equal(before.summary.scenarios, 2)
-  assert.equal(before.summary.unseen, 1)
+  assert.equal(before.summary.priorExposure, 0)
   events.push({ type: 'expose', scenarios: ['t'], reason: 'development has seen the failure' })
   const updated = study(events)(request)
-  assert.equal(updated.summary.unseen, 0)
+  assert.equal(updated.summary.priorExposure, 1)
   assert.equal(updated.summary.pass, 3)
   assert.notEqual(updated.revision, before.revision)
 })
@@ -135,7 +135,7 @@ test('a comparison must expose both the fix and the regression even when both ov
 test('prior exposure through another development version defeats a later held-out label', () => {
   const r = study([trial('known', { source: 'development', subject: 'A' }), trial('claimed-fresh')])(request)
   assert.equal(r.summary.pass, 1)
-  assert.equal(r.summary.unseen, 0)
+  assert.equal(r.summary.priorExposure, 1)
 })
 
 test('withdrawal does not leak a raw path into the reviewer view or count an ungrounded recommendation as cited', () => {

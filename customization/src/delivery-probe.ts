@@ -1,6 +1,7 @@
 import { analysisLimits } from './resource-limits.ts'
 import { execFile, type ExecFileException } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
+import { argumentDigest } from './tool-operations.ts'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
@@ -11,8 +12,8 @@ import type { ComponentFixture, DeliveryEntry, DeliveryReport } from './delivery
 import { gradeFiles, validateFileTask } from './file-task.ts'
 import { privateContent } from './planner-data.ts'
 import { researchSecret } from './research-privacy.ts'
-import { mcpServerId, portableMcpConfig } from './mcp.ts'
-import { check } from './delivery-report.ts'
+import { mcpServerId, readInstalledMcp } from './mcp.ts'
+import { check, needsTerminal, unresolvedCalls } from './delivery-report.ts'
 import { probeTerminal, terminalCommand } from './delivery-terminal.ts'
 
 type Script = Exclude<ComponentFixture, { tool: string }> & { component: string; entry: string; argv?: string[] }
@@ -21,15 +22,24 @@ export type Probe = Script | Mcp
 export type InstallProbe = (Probe | BoundScript) & {
   sha256?: string
   source?: DeliveryEntry['source']
-  executionId?: string
 }
 
 export function protectedVector(value: unknown, ...keys: (string | undefined)[]) {
   return researchSecret(value) || keys.some(key => key && privateContent(value, key))
 }
 
+// The terminal probe runs a fixed entry with arguments supplied as data.
+// A path may only refer to declared inputs or outputs in the isolated job.
+export function validProbeArgs(argv: unknown, inputs: Record<string, string>, outputs: string[]) {
+  const paths = new Set([...Object.keys(inputs), ...outputs])
+  return Array.isArray(argv) && argv.every(arg => {
+    if (typeof arg !== 'string' || !/^[\p{L}\p{M}\p{N}_.\/@%+=:, -]+$/u.test(arg)) return false
+    return arg.split('=').every(value => value !== '..' && (!value.includes('/') || paths.has(value)))
+  })
+}
+
 export function parseProbes(value: unknown, report: DeliveryReport, ...keys: (string | undefined)[]): Probe[] {
-  const invalid = new Error('请按部署文档提供每个已登记入口的独立探针和预期结果。')
+  const invalid = new Error('请核对入口、参数与样例。仅核实调用时脚本 outputs 填 {}，MCP 省略 expectedText。')
   if (!Array.isArray(value) || !value.length || value.length > report.entries.length) throw invalid
   const used = new Set<DeliveryEntry>()
   for (const row of value) {
@@ -41,14 +51,17 @@ export function parseProbes(value: unknown, report: DeliveryReport, ...keys: (st
     if (entry.kind === 'mcp') {
       if (Object.keys(row).some(key => !['component', 'tool', 'arguments', 'expectedText'].includes(key)) ||
           typeof row.tool !== 'string' || !/^[a-zA-Z0-9_.-]{1,128}$/.test(row.tool) ||
-          typeof row.expectedText !== 'string' || !row.arguments || typeof row.arguments !== 'object' ||
+          (row.expectedText !== undefined && typeof row.expectedText !== 'string') || !row.arguments || typeof row.arguments !== 'object' ||
           Array.isArray(row.arguments)) throw invalid
     } else {
-      if (Object.keys(row).some(key => !['component', 'entry', 'argv', 'inputs', 'outputs', 'evaluators', 'encodings'].includes(key)) ||
-          (row.argv !== undefined && (!Array.isArray(row.argv) ||
-            row.argv.some((arg: unknown) => typeof arg !== 'string' || !/^[\p{L}\p{M}\p{N}_.\/@%+=:-]+$/u.test(arg))))) throw invalid
-      validateFileTask({ inputs: row.inputs, outputs: row.outputs, evaluators: row.evaluators, encodings: row.encodings })
-      if (!Object.keys(row.outputs).length) throw invalid
+      if (Object.keys(row).some(key => !['component', 'entry', 'argv', 'inputs', 'outputs', 'evaluators', 'encodings'].includes(key))) throw invalid
+      // An empty output map requests a call without an output comparison.
+      const callOnly = row.outputs && !Object.keys(row.outputs).length
+      if (callOnly && row.evaluators) throw invalid
+      validateFileTask({ inputs: row.inputs, outputs: row.outputs, evaluators: row.evaluators, encodings: row.encodings,
+        ...(callOnly && { outputMode: 'open' }) })
+      const outputs = Object.keys(row.outputs)
+      if (row.argv !== undefined && !validProbeArgs(row.argv, row.inputs, outputs)) throw invalid
       for (const path of Object.keys(row.encodings ?? {})) {
         const data = Object.hasOwn(row.inputs, path) ? row.inputs[path] : row.outputs[path]
         if (protectedVector(Buffer.from(data, 'base64').toString('utf8').replaceAll('\0', ''), ...keys))
@@ -59,14 +72,18 @@ export function parseProbes(value: unknown, report: DeliveryReport, ...keys: (st
   return value
 }
 
-// Configuration bytes were already checked against the complete restored
-// collection. Derive the same portable argv without accepting user commands.
-function portableArgs(skill: Skill, harness: Harness): string[] {
-  const config = portableMcpConfig([skill], harness)
+// Execute only the checked, installed command. Multiple servers share one
+// project file, so a probe must select the entry belonging to this component.
+function portableArgs(input: Install, skill: Skill, harness: Harness): string[] {
+  const { config } = readInstalledMcp(input.project, input.skills!, harness)
   const name = mcpServerId(skill.name, harness)
-  if (harness === 'codex') return JSON.parse(config.match(/^args = (.+)$/m)![1])
+  if (harness === 'codex') {
+    const section = config.split('[mcp_servers.' + name + ']\n')[1].split('\n\n')[0]
+    return JSON.parse(section.match(/^args = (.+)$/m)![1])
+  }
   const json = JSON.parse(config)
-  if (harness === 'deepseek-harness') return json[0].insert[0].config.args
+  if (harness === 'deepseek-harness')
+    return json[0].insert.find((item: { config: { serverName: string } }) => item.config.serverName === name).config.args
   return harness === 'pi' ? json.mcpServers[name].args : json.mcp.servers[name].command.slice(1)
 }
 
@@ -147,7 +164,7 @@ async function probeMcpBoundary(input: Install, skill: Skill, args: string[]) {
   }
 }
 
-async function probeMcp(input: Install, args: string[], probe: Mcp) {
+async function probeMcp(input: Install, args: string[], probe: Mcp, entry: DeliveryEntry) {
   const calls = [
     { id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {},
       clientInfo: { name: 'delivery', version: '1' } } },
@@ -155,54 +172,89 @@ async function probeMcp(input: Install, args: string[], probe: Mcp) {
     { id: 3, method: 'tools/call', params: { name: probe.tool, arguments: probe.arguments } },
   ]
   const data = calls.map(call => JSON.stringify({ jsonrpc: '2.0', ...call })).join('\n') + '\n'
+  entry.invocation = check('uncertain', '已发起便携 MCP 检查，未能从响应中核实指定调用。')
   const output = await isolated(input, args, { request: data })
   const rows = output.trim().split('\n').map(line => JSON.parse(line)).filter(row => row.id !== undefined)
   const reply = (id: number) => rows.find(row => row.id === id)?.result
   const result = reply(3)
-  return rows.length === 3 && rows.every(row => row.jsonrpc === '2.0' && !row.error) &&
+  const called = rows.length === 3 && rows.every(row => row.jsonrpc === '2.0' && !row.error) &&
     reply(1)?.protocolVersion && reply(2)?.tools?.some((tool: {name: string}) => tool.name === probe.tool) &&
-    result && !result.isError && result.content?.length === 1 && result.content[0].type === 'text' &&
+    result && !result.isError && Array.isArray(result.content)
+  entry.invocation = called ? check('pass', '便携 MCP 入口已响应指定工具调用。')
+    : check('fail', '未能通过便携 MCP 入口成功调用指定工具。')
+  if (probe.expectedText === undefined) return !!called
+  return called && result.content.length === 1 && result.content[0].type === 'text' &&
     result.content[0].text === probe.expectedText
 }
 
-export async function probeEntries(input: Install, report: DeliveryReport, probes: InstallProbe[] = []) {
-  await probeTerminal(input, report)
+export async function probeEntries(input: Install, report: DeliveryReport, probes: InstallProbe[] = [], authorize?: () => void) {
+  input.signal.throwIfAborted()
+  authorize?.()
+  if (needsTerminal(input.skills ?? []) || report.terminal.status !== 'not-applicable')
+    await probeTerminal(input, report)
   for (const row of report.entries) {
     input.signal.throwIfAborted()
+    authorize?.()
     const probe = probes.find(p => p.component === row.component && ('tool' in p || p.entry === row.entry))
     if (probe) {
-      row.required = true
-      row.probeSha256 = probe.sha256 ?? createHash('sha256').update(JSON.stringify(probe)).digest('hex')
+      row.probeSha256 = probe.sha256 ?? argumentDigest(probe)
       row.source = probe.source ?? 'operator'
-      if (probe.executionId) row.executionId = probe.executionId
     }
     const skill = input.skills!.find(s => s.name === row.component)!
     if (row.kind === 'mcp') {
-      const args = portableArgs(skill, report.target.harness)
+      const args = portableArgs(input, skill, report.target.harness)
       row.permissions = await checkedMcp(() => probeMcpBoundary(input, skill, args),
         '便携 MCP 命令允许读取组件，禁止改写、读取其他项目文件和创建网络套接字。',
         '便携 MCP 隔离探针失败，已停止该服务的工具检查。')
       input.signal.throwIfAborted()
       if (row.permissions.status !== 'pass' || !probe || !('tool' in probe)) continue
-      row.tool = await checkedMcp(() => probeMcp(input, args, probe),
+      authorize?.()
+      row.tool = await checkedMcp(() => probeMcp(input, args, probe, row),
         '已通过便携 stdio 命令调用 MCP 工具 ' + probe.tool + ' 并核对返回文本。',
-        'MCP 工具调用失败。')
+        'MCP 独立检查未通过。')
+      if (row.tool.status === 'pass' && probe.expectedText === undefined)
+        row.tool = check('not-applicable', '本次仅核实 MCP 工具调用，未核对响应内容。')
     } else {
       row.permissions = { ...report.permissions, detail: '共享终端。' + report.permissions.detail }
       if (!probe || !('entry' in probe) || report.permissions.status !== 'pass') continue
-      const command = [row.kind === 'node' ? 'node' : 'python3',
-        '.agents/skills/' + row.component + '/' + row.entry, ...(probe.argv ?? [])].join(' ')
+      if ('authorized' in probe && !probe.authorized()) {
+        row.tool = check('uncertain', '公开样例使用权限已变化，未派发入口检查。')
+        continue
+      }
       // Only expose the public file contract to the terminal. Reuse the same
       // host-side comparators as normal grading for the expected artifacts.
       const files = 'files' in probe ? probe.files
         : { inputs: probe.inputs, outputs: Object.keys(probe.outputs), encodings: probe.encodings }
-      const answer = await terminalCommand(input, files, () => command, report.target).catch(() => undefined)
+      const argv = probe.argv ?? []
+      if (!validProbeArgs(argv, files.inputs, files.outputs)) throw new Error('请核对入口参数和文件路径。')
+      const command = [row.kind === 'node' ? 'node' : 'python3',
+        '.agents/skills/' + row.component + '/' + row.entry, ...argv.map(arg => arg.includes(' ') ? "'" + arg + "'" : arg)].join(' ')
+      const submitted = files.outputs.length || Object.keys(files.inputs).length ? files : undefined
+      const answer = await terminalCommand(input, submitted, () => command, report.target).catch(() => undefined)
       input.signal.throwIfAborted()
       const calls = answer?.executions?.filter(call => call.kind === row.kind &&
         call.component === row.component && call.entry === row.entry)
-      if (!answer || !calls?.length || calls.some(call => call.status !== 'succeeded')) {
-        row.tool = check('fail', '未确认底座成功调用指定脚本。')
+      if (!answer) {
+        row.invocation = check('uncertain', '本次终端检查未完成，无法确认入口是否启动。')
+      } else if (!calls?.length) {
+        row.invocation = check('uncertain', '没有观察到指定脚本的调用。')
+      } else if (unresolvedCalls(calls)) {
+        // Expose structured diagnostics only. The operator's inputs and
+        // command output must stay out of the exportable report.
+        const failure = answer.trace?.calls.findLast(c => c.status === 'failed' &&
+          c.component === row.component && c.kind === row.kind && c.entry === row.entry)
+        const exit = typeof failure?.exitCode === 'number' ? '，退出码 ' + failure.exitCode : ''
+        const cause = failure?.issue ? '，' + failure.issue : ''
+        const line = failure?.line ? '，第 ' + failure.line + ' 行' : ''
+        row.invocation = check('fail', '底座调用指定脚本失败' + exit + cause + line + '。')
+      } else if (!calls.some(call => call.status === 'succeeded')) {
+        row.invocation = check('uncertain', '已调用指定脚本，未取得明确退出结果。')
       } else {
+        row.invocation = check('pass', '底座已在安装项目中成功调用指定脚本。')
+        if (!files.outputs.length) {
+          row.tool = check('not-applicable', '本次仅核实入口调用，未核对输出。')
+          continue
+        }
         const status = 'verifyArtifacts' in probe ? await probe.verifyArtifacts(answer).catch(() => 'uncertain' as const)
           : gradeFiles({ fileTask: probe }, answer).status
         input.signal.throwIfAborted()
@@ -212,6 +264,8 @@ export async function probeEntries(input: Install, report: DeliveryReport, probe
           uncertain: '底座已调用脚本，未能确认全部文件的核对结果。',
         }[status])
       }
+      if (row.invocation.status !== 'pass')
+        row.tool = check(row.invocation.status, row.invocation.detail + '未能核对独立样例的输出。')
     }
     input.signal.throwIfAborted()
   }

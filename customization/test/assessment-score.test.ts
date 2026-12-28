@@ -4,11 +4,16 @@ import type { Comparison, TaskReport, Verdict } from '../contract.ts'
 import { effectiveStatus, findingStatus, pairedChecks, score } from '../src/assessment-score.ts'
 import { comparablePairs } from '../src/acceptance/assessment/comparison.ts'
 import { taskScope } from '../src/acceptance/assessment/fulfillment.ts'
+import { evidenceResult, statusWithDisputes } from '../src/field/disputes.ts'
+import type { FieldDispute } from '../src/field/types.ts'
 import { evaluateAnswers, prepareGrading } from '../src/evaluation/engine.ts'
-import { digest } from '../src/execution.ts'
+import { bindScoring } from '../src/evaluation/plan.ts'
+import { reviewFileProbe } from '../src/file-probes.ts'
+import { reviewedCheck } from '../src/protocol.ts'
+import { digest, taskInput } from '../src/execution.ts'
 import { compareEfficiency } from '../src/decision-efficiency.ts'
 import { comparisonOutcome, metricPairs } from '../src/contrast-contract.ts'
-import { independentRequirements, needsReplacement } from '../src/evidence-overlap.ts'
+import { independentRequirements } from '../src/evidence-overlap.ts'
 import { originalSummary, resultSummary } from '../src/decision.ts'
 import type { Criterion, Finding } from '../src/evaluation/types.ts'
 
@@ -19,7 +24,7 @@ const methods: Criterion[] = [
   { id: 'lookedUp', kind: 'python', requirement: 'process', script: 'lookup', trace: true },
 ]
 
-async function filePair(service: boolean) {
+async function filePair(service: boolean, mixed = false) {
   const outputs = { 'one.json': '[1]', 'two.json': '[2]' }
   const get = { method: 'GET', path: '/inventory' } as const
   const answer = (artifacts: typeof outputs) => ({
@@ -43,18 +48,47 @@ async function filePair(service: boolean) {
     signal: new AbortController().signal,
     receipts: sides.map(side => ({
       side, id: row.executionIds![side]!, status: 'completed' as const, scope: row.kind, revision: 1,
-      task: 'exports', at: 0, version: side, input: 'in', environment: 'fixture', components: 'fixtures',
+      task: 'exports', at: 0, version: side, input: taskInput(row.check), environment: 'fixture', components: 'fixtures',
       answerDigest: digest(row[side]),
       receipt: { complete: true, cleanupPending: false, version: side, sessionId: side, operationId: side,
         attemptId: side, requestDigest: 'a', evidenceDigest: 'b' },
     })),
   }
-  await prepareGrading(row, ctx)
+  if (mixed) {
+    row.check.match = 'rubric'
+    row.check.scoring = { criteria: [
+      { id: 'second', kind: 'json', path: 'two.json', expected: '[2]', requirement: 'second export' },
+    ] }
+    row.review = await reviewFileProbe({
+      ...ctx, check: row.check, goal: 'read and export', previous: [], userProvided: true,
+      requirements: ['files', 'read', 'first', 'second'], fixedRequirements: [1, 2, 3],
+    }, async () => ({
+      issues: [], criterionBindings: [{ id: 'second', requirement: 4 }],
+      origins: ['@delivery', '@service', '@file:one.json', undefined].map((delivery, i) => ({
+        requirement: i + 1, delivery, method: 'original', records: [{ source: 'prompt', lines: [1] }],
+      })),
+    }))
+    row.check = reviewedCheck(row.check, row.review, true)
+  }
+  const plan = await prepareGrading(row, ctx)
+  assert.equal(plan.status, 'validated', plan.reason)
   const [original, candidate] = await evaluateAnswers(row, [...sides], ctx)
   row.originalVerdict = original
   row.candidateVerdict = candidate
   return row
 }
+
+test('a reviewed host check and explicit criteria can measure different requirements on one answer', async () => {
+  const row = await filePair(true, true)
+  assert.deepEqual(row.review!.covers!.map(title => effectiveStatus(row, 'original', title)),
+    ['pass', 'pass', 'fail', 'fail'])
+  assert.deepEqual(row.review!.covers!.map(title => effectiveStatus(row, 'candidate', title)),
+    ['pass', 'pass', 'pass', 'pass'])
+  row.candidateVerdict!.binding!.integrity = 'unverified'
+  assert.equal(effectiveStatus(row, 'candidate', 'read'), 'uncertain')
+  row.review!.origins![2].delivery = '@file:two.json'
+  assert.throws(() => bindScoring(row.check, row.review), /@file:two\.json/)
+})
 
 test('a delivery failure cannot repair the manifest or service, or count single-version cases as unknown changes', async () => {
   for (const service of [true, false]) {
@@ -74,23 +108,21 @@ test('a delivery failure cannot repair the manifest or service, or count single-
     }
     const cases = [row, validation]
     assert.deepEqual(pairedChecks(validation), [])
-    assert.deepEqual([...comparablePairs(taskScope(cases, 'independent'))], [row])
+    assert.deepEqual([...comparablePairs(taskScope(cases))], [row])
     const { assessment } = resultSummary(cases)
     assert.deepEqual(assessment.checks, { fixed: 2, regressed: 0, unchanged: service ? 2 : 1, unknown: 0 })
     assert.equal(assessment.requirements, undefined)
     assert.equal(assessment.publicPairs, 1)
-    assert.equal(assessment.independentPairs, 0)
     assert.equal(assessment.paired, 1)
     assert.equal(assessment.unpaired, 1)
     assert.deepEqual(assessment.gapDetails?.selected, [])
     assert.ok(assessment.gapDetails?.baseline.length)
     assert.doesNotMatch(JSON.stringify(assessment), /one\.json|two\.json|ordering|stock/)
 
-    // In a reviewed delivery, failing the aggregate does not explain which
-    // rule was violated. A passing sample cannot support an unreviewed rule.
+    // A case-level coverage declaration cannot bind a content requirement.
     row.review = validation.review
     assert.equal(effectiveStatus(row, 'original', 'ordering'), 'uncertain')
-    assert.equal(effectiveStatus(row, 'candidate', 'ordering'), 'pass')
+    assert.equal(effectiveStatus(row, 'candidate', 'ordering'), 'uncertain')
     assert.equal(effectiveStatus(row, 'candidate', 'never reviewed'), 'uncertain')
     assert.deepEqual(resultSummary([row]).assessment.requirements,
       { fixed: 0, regressed: 0, unchanged: 0, unknown: 2 })
@@ -118,14 +150,33 @@ test('missing, disputed or incomparable measurements never grant a check-level i
   assert.equal(comparisonOutcome(unknownVersion), 'unresolved')
 })
 
-test('old aggregate receipts cannot locate failed conditions or attest to unreviewed ones', async () => {
+test('a text case association needs a corresponding criterion or a reviewed literal binding', () => {
+  const row: Comparison = {
+    kind: 'validation', source: 'user',
+    check: { label: 'code', prompt: 'encode', purpose: 'copy', match: 'exact', expected: '007' },
+    review: { status: 'accept', reason: 'approved', covers: ['format'] },
+    candidateVerdict: { status: 'pass', reason: 'literal match' },
+  }
+  assert.equal(effectiveStatus(row, 'candidate', 'format'), 'uncertain')
+  row.check.requirements = ['format']
+  assert.equal(effectiveStatus(row, 'candidate', 'format'), 'uncertain')
+  row.check.inputSource = 'user'
+  assert.equal(effectiveStatus(row, 'candidate', 'format'), 'pass')
+  row.check.inputSource = 'agent'
+  row.review!.literalBasis = 'Use this exact code.'
+  assert.equal(effectiveStatus(row, 'candidate', 'format'), 'pass')
+  row.check.requirements.push('order')
+  assert.equal(effectiveStatus(row, 'candidate', 'format'), 'uncertain')
+})
+
+test('aggregate receipts cannot establish individual conditions, even when a case names them', async () => {
   const row = await filePair(false)
   row.review = { status: 'accept', reason: 'approved', covers: ['format', 'order'] }
   delete row.originalVerdict!.findings
   delete row.candidateVerdict!.findings
   assert.equal(effectiveStatus(row, 'original'), 'fail')
   assert.equal(effectiveStatus(row, 'original', 'format'), 'uncertain')
-  assert.equal(effectiveStatus(row, 'candidate', 'format'), 'pass')
+  assert.equal(effectiveStatus(row, 'candidate', 'format'), 'uncertain')
   assert.equal(effectiveStatus(row, 'candidate', 'unreviewed'), 'uncertain')
   assert.deepEqual(pairedChecks(row), [])
 })
@@ -167,22 +218,22 @@ function sample(): Comparison {
   }
 }
 
-test('a conflict prevents adoption in every policy, without disclosing the input or the rule', () => {
+test('a conflict remains unresolved on each side, without disclosing the input or the rule', () => {
   const row = sample()
   row.candidate!.output = row.original!.output
   assert.equal(comparisonOutcome(row), 'conflict')
   assert.equal(effectiveStatus(row, 'candidate', 'address'), 'uncertain')
   assert.equal(effectiveStatus(row, 'candidate', 'process'), 'pass')
   assert.deepEqual(metricPairs(row), [])
+  const trial = { ...row, kind: 'development' as const, caseId: 'main', materialGroupId: 'development-inputs' }
+  const plans = { trialId: trial.caseId, trial: trial.check.prompt }
   for (const summarize of [originalSummary, resultSummary]) {
-    for (const policy of ['specified', 'independent', 'repair'] as const) {
-      const result = summarize([row], policy)
-      assert.equal(result.decision, 'no_selection')
-      assert.deepEqual(result.eligible, ['no_selection'])
-      assert.equal(result.passed, 0)
-      assert.match(result.conclusion, /冲突/)
-      assert.doesNotMatch(JSON.stringify(result), /private|address|input|offset/)
-    }
+    const result = summarize === resultSummary
+      ? resultSummary([trial], undefined, undefined, plans)
+      : originalSummary([trial], undefined, plans)
+    assert.equal(result.passed, 0)
+    assert.match(result.limitations.join(''), /冲突|争议/)
+    assert.doesNotMatch(JSON.stringify(result), /private|address|input|offset/)
   }
   // Two failures with different errors are also inconsistent.
   row.candidateVerdict!.findings![0].status = 'fail'
@@ -202,7 +253,7 @@ test('execution-dependent checks see only the declared kind and status, includin
   row.candidate!.executions = [{ component: 'B', kind: 'python', entry: 'Y', status: 'succeeded' }]
   for (const view of [row, { ...row, check: { ...row.check, scoring: undefined } }]) {
     assert.equal(comparisonOutcome(view), 'gain')
-    assert.equal(resultSummary([view]).eligible.includes('adopt'), true)
+    assert.equal(resultSummary([view]).assessment.gains > 0, true)
     assert.equal(metricPairs(view)[0].delta, 0)
     view.candidate!.executions![0].status = 'failed'
     assert.equal(comparisonOutcome(view), 'conflict')
@@ -231,7 +282,7 @@ test('multiple named tests jointly verify a requirement and a missing or duplica
   const row = sample()
   assert.equal(findingStatus(row.originalVerdict, 'address'), 'fail')
   assert.equal(effectiveStatus(row, 'candidate', 'address'), 'pass')
-  assert.equal(resultSummary([row]).eligible.includes('adopt'), true)
+  assert.equal(resultSummary([row]).assessment.gains > 0, true)
   const parts = row.candidateVerdict!.findings!
   const deleted = parts.shift()!
   assert.equal(effectiveStatus(row, 'candidate', 'address'), 'uncertain')
@@ -241,7 +292,6 @@ test('multiple named tests jointly verify a requirement and a missing or duplica
   assert.equal(score(row, row.candidateVerdict), 'pass')
   const omit = (f: Finding) => Object.assign(f, { outcome: 'not_applicable', status: 'uncertain' })
   omit(parts[0])
-  assert.equal(resultSummary([row]).decision, 'no_selection')
   assert.equal(comparisonOutcome(row), 'unresolved')
   omit(row.originalVerdict!.findings![1])
   assert.equal(comparisonOutcome(row), 'bothPass')
@@ -252,34 +302,18 @@ test('multiple named tests jointly verify a requirement and a missing or duplica
   assert.deepEqual(independentRequirements(row), ['process'])
 })
 
-test('failed controls, changed versions and pending reviews cannot authorize a decision or measurements', () => {
+test('failed controls and changed versions cannot authorize a decision or measurements', () => {
   const row = sample()
   for (const altered of [
     { ...row, grading: undefined },
     { ...row, grading: { ...row.grading!, status: 'error' } },
     { ...row, grading: { ...row.grading!, status: 'invalid' } },
     { ...row, grading: { ...row.grading!, version: 'different' } },
-    { ...row, revisions: [{ at: 1, reason: 'questioned', status: 'unresolved' }] },
-    { ...row, reassessment: { outcome: 'confirmed', reason: 'pending', pendingGrade: true } },
   ] satisfies Comparison[]) {
-    assert.equal(resultSummary([altered]).eligible.includes('adopt'), false)
+    assert.equal(resultSummary([altered]).assessment.gains > 0, false)
     assert.equal(comparisonOutcome(altered), 'unresolved')
     assert.deepEqual(metricPairs(altered), [])
   }
-  row.reassessment = { outcome: 'invalid', affected: ['address'], reason: 'wrong key', priorMeasurements: 2 }
-  assert.equal(effectiveStatus(row, 'candidate', 'address'), undefined)
-  assert.equal(effectiveStatus(row, 'candidate', 'process'), 'pass')
-  assert.deepEqual(metricPairs(row), [])
-  const other = sample()
-  other.check.prompt = 'prior'
-  const later = sample()
-  later.check.prompt = 'later'
-  assert.equal(needsReplacement([row, other], 'address', 'candidate'), false)
-  assert.equal(needsReplacement([other, row], 'address', 'candidate'), false)
-  assert.equal(needsReplacement([row, other, later], 'address', 'candidate'), false)
-  assert.equal(needsReplacement([row, other, later], 'address', 'original'), true)
-  later.original!.output = later.candidate!.output
-  assert.equal(needsReplacement([row, other, later], 'address', 'candidate'), false)
 })
 
 test('an implicit grader can still produce an overall verdict, including older exact matches', () => {
@@ -291,7 +325,7 @@ test('an implicit grader can still produce an overall verdict, including older e
   assert.equal(comparisonOutcome(row), 'gain')
   row.candidate!.output = row.original!.output
   assert.equal(comparisonOutcome(row), 'conflict')
-  assert.equal(resultSummary([row]).eligible.includes('adopt'), false)
+  assert.equal(resultSummary([row]).assessment.gains > 0, false)
 })
 
 test('a changed grade for a repeated answer cannot be masked by a passing second candidate', () => {
@@ -299,12 +333,11 @@ test('a changed grade for a repeated answer cannot be masked by a passing second
     b = sample()
   b.originalVerdict = structuredClone(a.candidateVerdict)
   b.candidate!.output = 'different'
-  const summary = resultSummary([a, b], 'specified')
-  assert.equal(summary.eligible.includes('adopt'), false)
+  const summary = resultSummary([a, b])
   assert.equal(summary.passed, 0)
   assert.match(summary.conclusion, /冲突/)
   b.grading!.version = b.originalVerdict!.version = b.candidateVerdict!.version = 'new'
-  assert.equal(resultSummary([a, b], 'specified').eligible.includes('adopt'), true)
+  assert.equal(resultSummary([a, b]).assessment.gains > 0, true)
 })
 
 test('a file manifest is graded independently of response text and the checks on delivered contents', () => {
@@ -323,7 +356,7 @@ test('a file manifest is graded independently of response text and the checks on
   row.candidate!.extraArtifactCount = 1
   row.candidateVerdict!.findings!.at(-1)!.status = 'fail'
   assert.equal(effectiveStatus(row, 'candidate'), 'fail')
-  assert.equal(resultSummary([row], 'specified').eligible.includes('adopt'), false)
+  assert.equal(resultSummary([row]).assessment.gains > 0, false)
 })
 
 function simulatorCase() {
@@ -377,7 +410,7 @@ test('paired reports require the same environment identity and all observed rese
     assert.equal(summary.assessment.requirements?.unknown, 2)
     assert.match(summary.limitations.join(''), /起始条件/)
     assert.doesNotMatch(JSON.stringify(summary), /launch-identity|new-physics|other-initial-state/)
-    assert.equal(compareEfficiency([row], new Set([row]), new Set())[0].pairs, 0)
+    assert.equal(compareEfficiency([row], new Set([row]))[0].pairs, 0)
   }
 })
 
@@ -394,4 +427,45 @@ test('missing simulation resets or reports cannot establish a pair, even for imp
   assert.equal(comparisonOutcome(row), 'unresolved')
   delete row.candidate!.environment
   assert.equal(comparisonOutcome(row), 'unresolved')
+})
+
+test('a matching replay contradicts only the affected measurement, including when a peer provided it', () => {
+  const first = sample()
+  const repeat = structuredClone(first)
+  first.executionIds = { candidate: 'first', original: 'peer' }
+  repeat.executionIds = { original: 'peer-repeat' }
+  delete repeat.candidate
+  delete repeat.candidateVerdict
+  repeat.original = structuredClone(first.candidate)
+  first.repetitions = [repeat]
+  const run = { comparisons: [first] }
+  const target = { comparison: 1, side: 'candidate' as const, executionId: 'first' }
+  assert.equal(evidenceResult(run, target), 'uncertain')
+  assert.equal(evidenceResult(run, { ...target, criterion: 'offset' }), undefined)
+  assert.equal(evidenceResult(run, { ...target, criterion: 'route' }), 'pass')
+  assert.equal(evidenceResult(run, { comparison: 1, side: 'original' }), 'fail')
+  assert.equal(evidenceResult(run, { comparison: 1, side: 'original', repeat: 1 }), 'uncertain')
+  repeat.original!.output = 'different'
+  assert.equal(evidenceResult(run, target), 'pass')
+  assert.equal(evidenceResult(run, { ...target, executionId: 'peer' }), undefined)
+})
+
+test('whole objections leave a single named criterion intact and local objections leave another failure intact', () => {
+  const first = sample()
+  first.executionIds = { candidate: 'first', original: 'peer' }
+  const target = { comparison: 1, side: 'candidate' as const, executionId: 'first' }
+  const dispute: FieldDispute = { cite: 'E1C', execution: 'first', link: { ...target, observation: 'grade' },
+    reason: 'Review the whole answer' }
+  first.grading!.methods = first.grading!.methods.slice(1, 2)
+  first.candidateVerdict!.findings = first.candidateVerdict!.findings!.slice(1, 2)
+  const run = { comparisons: [first] }
+  assert.equal(evidenceResult(run, target, [dispute]), 'uncertain')
+  assert.equal(evidenceResult(run, { ...target, criterion: 'offset' }, [dispute]), 'pass')
+  assert.equal(statusWithDisputes([dispute])(first, 'candidate', 'address'), 'pass')
+  const other = sample()
+  other.executionIds = { original: 'first' }
+  const objection = { ...dispute, criterion: 'route', link: { ...dispute.link, side: 'original' as const } }
+  const read = statusWithDisputes([objection])
+  assert.equal(read(other, 'original'), 'fail')
+  assert.equal(read(other, 'original', 'address'), 'fail')
 })

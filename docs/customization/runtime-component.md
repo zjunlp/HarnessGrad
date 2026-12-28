@@ -70,7 +70,7 @@ export HG_CUSTOMIZATION_ENVIRONMENTS="$demo/profiles.json"
 
 验收和受管调用在隔离进程中进行，清空环境变量，禁用外网，程序及依赖只读。临时目录大小、单路输出上限和进程超时分别使用 `HG_CUSTOMIZATION_ANALYSIS_SCRATCH_MIB`、`HG_CUSTOMIZATION_ANALYSIS_OUTPUT_BYTES`、`HG_CUSTOMIZATION_ANALYSIS_TIMEOUT_MS`。临时目录默认为 64 MiB，单路输出默认采用 Node 的二进制流缓冲区大小。未设置超时时仅受上层取消或截止时间控制。单独运行 CLI 时可用正整数毫秒数指定超时。
 
-未配置 `probe` 时只检查运行时完整性，记录中的 `probe` 为 `not-configured`。离线 `verify` 只验证声明的工具和探针。环境目录的 `capabilities` 说明组件提供只读数据、终端命令或受管 `run` 工具。查询目录不会运行探针，也不会公开本机来源和私有验收参数。
+未配置 `probe` 时只检查运行时完整性，记录中的 `probe` 为 `not-configured`。离线 `verify` 只验证声明的工具和探针。环境目录的 `capabilities` 说明组件提供只读数据、终端命令或受管 `run` 工具。查询目录不会运行探针，也不会公开本机来源和探针参数。
 
 未配置 `produce` 时，组件的 `verifies` 为 `integrity`，启动探针通过也只证明运行时就绪。例如，要求读取挂载文件中的数字时，请另外提供正文期望或评分判项。仅有非空答复和环境就绪记录时，任务结果保留为未核实。若用户只需核对环境完整性，可在 API 的 `fileTask` 中指定 `"environmentRequirement": "integrity"`，不需要正文时再指定 `"reply": "optional"`。
 
@@ -136,7 +136,7 @@ JS
 node "$cli" verify supply "$demo/restored.json"
 ```
 
-安装只复制已核对的程序、依赖、锁及许可说明。新建的 `restored.json` 可用作目标机器注册表中的 `config`。本机绝对路径、私有探针参数与结果由收件人自行配置。新注册表的环境摘要可能因路径或私有验收不同而变化，应以公开运行时锁核对分发内容。卸载前先停用该环境并等待使用中的任务结束，再移除专用安装目录。
+安装只复制已核对的程序、依赖、锁及许可说明。新建的 `restored.json` 可用作目标机器注册表中的 `config`。本机绝对路径、私有探针参数与结果由收件人自行配置。新注册表的环境摘要可能因路径或探针配置不同而变化，应以公开运行时锁核对分发内容。卸载前先停用该环境并等待使用中的任务结束，再移除专用安装目录。
 
 **公开范围**包含程序、数据及依赖的全部字节，以及命令入口和依赖名。轻量包只提供公开锁。工具会拦截部分敏感标记，管理员仍须逐项检查来源、文件内容和许可说明，尤其是二进制内嵌的构建路径和凭据。不要将私有测试、服务配置或密钥放入挂载树。程序可读取传给自身的探针输入，探针也应使用合成数据。
 
@@ -150,4 +150,4 @@ node "$cli" verify supply "$demo/restored.json"
 
 用 `sh start.sh --check` 检查展开文件的校验和及适用的 Python 摘要。正常启动后，底座可以通过 `HG_TASK_TOOLS_ROOT` 定位工具目录。实际命令见包内 `README.md`。展开目录没有服务端的只读挂载和受管调用记录。若程序使用固定的 `/tools` 路径或依赖受管验收，请在目标服务重新登记。
 
-用 `node customization/src/deploy.ts verify environment.zip --format environment --json` 独立复验。验证独立包时使用 `--format standalone`。复验使用受信任的本机底座，按内嵌的轻量清单在内存中重建工具摘要，校验完整 ZIP、文件布局、执行位和适用的解释器，不需要服务器注册表或再分发许可。它不会运行归档内的工具、启动器或私有探针。若只复验轻量包，需要本机已登记同名环境和匹配的工具锁。
+用 `node customization/src/deploy.ts verify environment.zip --format environment --json` 独立复验。验证独立包时使用 `--format standalone`。复验使用受信任的本机底座，按内嵌的轻量清单在内存中重建工具摘要，校验完整 ZIP、文件布局、执行位和适用的解释器，不需要服务器注册表或再分发许可。它不会运行归档内的工具、启动器或私有探针。只复验轻量包时，程序核对其中的公开清单并检查插件安装。复现原业务试验时才需要匹配的任务环境。

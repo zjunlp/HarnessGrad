@@ -156,7 +156,9 @@ test('unsafe sources and recognizable protected content are refused even in bina
   chmodSync(dependency, 0o600)
   const secret = 'secret-synthetic-value-452'
   set(t, 'HG_CUSTOMIZATION_API_KEY', secret)
-  for (const data of [root + '/private', 'password=synthetic', '\0'.repeat(131065) + secret]) {
+  writeFileSync(dependency, 'password = fields[0].strip()')
+  assert.doesNotThrow(() => runtimeTree(dependency))
+  for (const data of [root + '/private', 'password=' + secret, '\0'.repeat(131065) + secret]) {
     writeFileSync(dependency, data)
     assert.throws(() => runtimeTree(dependency), /受保护内容/)
   }

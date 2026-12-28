@@ -5,9 +5,11 @@ import { join } from 'node:path'
 import { after, test } from 'node:test'
 import type { Skill } from '../contract.ts'
 import { readSkill } from '../src/catalog.ts'
+import { componentLicenseIssue, licenseKey } from '../src/component-license.ts'
 import {
   assembleComponents,
   componentDigest,
+  sourceComponentDigest,
   validateComponent,
   validateComponents,
   withoutComponent,
@@ -34,6 +36,21 @@ after(async () => {
 })
 
 const script = 'scripts/sum.py'
+test('assembly checks the original license and each installed provider independently', () => {
+  const origin = { id: 'p/main', version: '1', licensePending: true as const }
+  const original = component('main', { origin, requires: [{ name: 'helper' }] })
+  const provider = component('helper')
+  const [assembled] = assembleComponents([original, provider])
+  assert.notEqual(componentDigest(assembled), componentDigest(original))
+  assert.equal(sourceComponentDigest(assembled), componentDigest(original))
+  const review = { uses: ['trial' as const, 'self' as const], basis: 'Personal use', at: 1 }
+  const records = { componentLicense: (key: string) => key === licenseKey(origin, componentDigest(original)) ? review : undefined }
+  assert.equal(componentLicenseIssue([assembled, provider], records, 'self'), undefined)
+  assert.match(componentLicenseIssue([assembled, { ...provider, origin }], records, 'self')!, /helper/)
+  assert.match(componentLicenseIssue([{ ...assembled, markdown: 'changed' }], records, 'self')!, /main/)
+  const [publisherPinned] = assembleComponents([{ ...original, requires: assembled.requires }, provider])
+  assert.match(componentLicenseIssue([publisherPinned], records, 'self')!, /main/)
+})
 function component(name: string, fields: Partial<Skill> = {}): Skill {
   return {
     name,
@@ -278,7 +295,9 @@ test('proposals resolve only required previous and catalog components, rejecting
   await assert.rejects(submit({ requires: [{ name: 'unavailable' }] }), /缺少必需组件/)
   await assert.rejects(submit({ requires: [{ name: previous.name, sha256: '0'.repeat(64) }] }), /冲突/)
   await assert.rejects(submit({ runtime: { harness: 'pi' } }), /需要 pi/)
-  await assert.rejects(submit({ runtime: { packages: ['unavailable'] } }), /标准库/)
+  const deferred = await submit({ runtime: { packages: ['unavailable'] } })
+  assert.deepEqual(deferred.skills[0].runtime?.packages, ['unavailable'])
+  assert.throws(() => validateComponent(deferred.skills[0]), /unavailable/)
 })
 
 test(

@@ -42,7 +42,7 @@ test('OpenCode loads all services from the portable ZIP config and verifies remo
   const skills = [service('rates'), service('rates-us')]
   const checks: string[] = []
   const archive = unzipSync(await deliver(skills, t.signal, checks))
-  assert.deepEqual(checks, ['install:pass', 'smoke:uncertain', 'remove:pass'])
+  assert.deepEqual(checks, ['install:pass', 'remove:pass'])
   assert.equal(Buffer.from(archive['opencode-mcp.json']).toString(), portableMcpConfig(skills, 'opencode'))
 })
 

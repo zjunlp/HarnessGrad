@@ -1,6 +1,6 @@
 # Repository tasks
 
-The built-in [repository provider](../../customization/src/environments/repository-component.ts) gives each attempt a separate writable `/repo` directory. The operator selects a local Git commit, allowed changes and optional private checks. The actor sees the tracked files and allowed relative paths. The source directory, Git metadata, uncommitted changes and private checks stay outside the mount.
+The built-in [repository provider](../../customization/src/environments/repository-component.ts) gives each attempt a separate writable `/repo` directory. The operator selects a local Git commit, allowed changes and optional post-submission checks. The actor sees the tracked files and allowed relative paths. The source directory, Git metadata, uncommitted changes and post-submission checks stay outside the mount.
 
 ## Register a task environment
 
@@ -44,14 +44,14 @@ Both check arrays are optional. Without either, the component only certifies cap
 
 ## Optional checks initiated by the actor
 
-On Linux an operator can enable `publicChecks: true` in the repository component configuration. This adds a `verify` operation. No test command or private test list is needed. An actor can still use the ordinary terminal. To run an existing published test with the component named `code`, the actor can use either call below.
+On Linux an operator can enable `publicChecks: true` in the repository component configuration. This adds a `verify` operation. No test command or post-submission test list is needed. An actor can still use the ordinary terminal. To run an existing published test with the component named `code`, the actor can use either call below.
 
 ```bash
 /bin/node /run/task-client.mjs env code verify '{"entry":"test_pack.py"}'
 /bin/node /run/task-client.mjs env code verify '{"entry":"test_pack.py","runner":"unittest"}'
 ```
 
-The entry must exist in the original approved commit and in the current working copy. Direct execution supports `.py`, `.js`, `.mjs` and `.cjs`. The optional `unittest` runner uses Python's standard library. The operation takes no shell command, extra arguments, custom stdin or expected output. Project-specific installers, external packages and test runners may need the ordinary terminal. The provider never looks up private checks to decide what the actor can run.
+The entry must exist in the original approved commit and in the current working copy. Direct execution supports `.py`, `.js`, `.mjs` and `.cjs`. The optional `unittest` runner uses Python's standard library. The operation takes no shell command, extra arguments, custom stdin or expected output. Project-specific installers, external packages and test runners may need the ordinary terminal. The provider never looks up post-submission checks to decide what the actor can run.
 
 The public runner does not mount dependencies specified by `verifyWith`. These are reserved for the restored checks after submission. Identical trees can produce different exits when they require those dependencies.
 
@@ -64,7 +64,7 @@ The sealed `details.actorChecks` list and the field review's `actions.observedEn
 - `originalEntry` compares the executed entry's bytes and Git mode with the pinned commit. Its imports and dependencies may have changed.
 - `sameSubmission` compares the entire tested file tree with the captured submission. It is determined only at collection.
 
-The process observations contain no commands, arguments, paths, output or intermediate file content. The existing private operation journal binds requests and results by digest. A zero exit cannot establish that a meaningful test ran or verified every required behavior. Ordinary shell commands receive no process attribution through this mechanism. Absent observations give no evidence about commands executed outside the tool. Private checks run separately after submission and retain the original grading rules.
+The process observations contain no commands, arguments, paths, output or intermediate file content. The existing private operation journal binds requests and results by digest. A zero exit cannot establish that a meaningful test ran or verified every required behavior. Ordinary shell commands receive no process attribution through this mechanism. Absent observations give no evidence about commands executed outside the tool. After submission the service applies the operator’s checks under the original grading rules.
 
 ## Test a modified site
 

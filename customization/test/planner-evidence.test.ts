@@ -9,11 +9,13 @@ import { test, type TestContext } from 'node:test'
 import type { AgentStep, Comparison, Run } from '../contract.ts'
 import { probeScriptTool } from '../src/dependency-probe.ts'
 import { publicEvidenceTool } from '../src/cooperation-review.ts'
+import { publicExample } from '../src/designer.ts'
 import { inspectTrialExecution } from '../src/diagnosis.ts'
 import type { Runtime } from '../src/config.ts'
 import { runWorkspace } from '../src/environments/workspace.ts'
 import { digest, execution as startExecution, taskInput } from '../src/execution.ts'
 import { publicFiles } from '../src/file-task.ts'
+import { methods, version } from '../src/evaluation/bindings.ts'
 import { plannerCompaction } from '../src/planner-compaction.ts'
 import { resumeProjection } from '../src/planner-checkpoint.ts'
 import { modelJSON } from '../src/planner-data.ts'
@@ -25,8 +27,10 @@ import { publicTrialAnswer } from '../src/task-environment-context.ts'
 import { publicObservationResult } from '../src/public-execution-evidence.ts'
 import { recordStep } from '../src/step-observation.ts'
 import { trialJobs } from '../src/trial-jobs.ts'
+import { diagnoseTrial } from '../src/trial-diagnostics.ts'
 import { trialOutcomes } from '../src/trial-outcomes.ts'
 import { dispatchTool, type SessionInput } from '../src/session-tools.ts'
+import { plannerOperations } from '../src/tool-operations.ts'
 
 const model = { model: 'offline', apiKey: 'fixture-credential', baseUrl: 'https://fixture.invalid' }
 const tail = '诊断结尾🧭'
@@ -59,7 +63,7 @@ function fixture(t: TestContext) {
     stage: 'planning', createdAt: 1, updatedAt: 1, activities: [], resumable: true,
     planner: model.model, actor: 'offline', harnessVersion: '1', conversation: { revision: 1, messages: [] },
     executionHistory: [receipt, { ...receipt, id: randomUUID(), scope: 'validation' }],
-    validation: { prompt: hidden }, comparisons: [row],
+    comparisons: [row],
   }
   bindTrial(run, row, receipt)
   records.put(run)
@@ -72,16 +76,18 @@ function fixture(t: TestContext) {
     propose_candidate: null, finish: null,
   }
   let calls = 0
-  function start(owner = run, overrides: Partial<SessionInput> = {}) {
+  function start(owner = run, overrides: Partial<SessionInput> = {}, durable = false) {
     const input: SessionInput = {
       signal: new AbortController().signal, model, instructions: 'offline', context: {}, finish: 'finish',
       isDone: () => false,
       tools: Object.keys(values).map(name => ({
         name, description: name, parameters: { type: 'object' },
+        ...(name === 'diagnose_trial' && { repeatable: diagnoseTrial(owner, [], [], t.signal).repeatable }),
         async execute() { calls++; return values[name] },
       })),
       ...overrides,
     }
+    if (durable) input.operations = plannerOperations(owner, 'author', input, records)
     return withPlannerResults({ ...input, ...resumeProjection(owner, 'author', input, records) })
   }
   return {
@@ -98,7 +104,31 @@ async function call(session: SessionInput, name: string, args: Record<string, un
   return JSON.parse((await dispatchTool(session, { kind: 'tool', name, args })).output)
 }
 
-test('the same measured scope reaches job recovery, the reader, the public peer and the next author round', async t => {
+test('transport recovery rechecks the original result after restart and protects a revoked receipt', async t => {
+  const f = fixture(t)
+  const check = f.run.comparisons![0].check
+  f.values.prepare_trial = { example: 1, check }
+  const send = (input: SessionInput, id = 'same', args = {}) =>
+    dispatchTool(input, { kind: 'tool', id, args, name: 'prepare_trial' })
+  const first = f.start(f.run, {}, true)
+  const original = await send(first)
+  assert.deepEqual(JSON.parse(original.output), f.values.prepare_trial)
+  assert.equal((await send(first)).output, original.output)
+  const restored = f.restart()
+  const session = f.start(restored, {}, true)
+  assert.equal((await send(session)).output, original.output)
+  restored.comparisons![0].kind = 'validation'
+  const withheld = await send(session)
+  assert.equal(JSON.parse(withheld.output).withheld, true)
+  assert.doesNotMatch(withheld.output, /"check"/)
+  assert.equal((await send(session, 'same', { note: 'edited' })).blocked, true)
+  assert.equal(f.calls(), 1)
+  f.values.prepare_trial = { status: 'new request' }
+  assert.deepEqual(JSON.parse((await send(session, 'replacement', { note: 'edited' })).output), f.values.prepare_trial)
+  assert.equal(f.calls(), 2)
+})
+
+test('job recovery, the author and the public peer see the same measured scope after restart', async t => {
   const f = fixture(t)
   const { run } = f
   const row = run.comparisons![0]
@@ -123,7 +153,6 @@ test('the same measured scope reaches job recovery, the reader, the public peer 
   const job = { id: randomUUID(), stepId: randomUUID(), startedAt: 1, status: 'completed' as const,
     tool: 'prepare_trial', executions: [execution] }
   run.trialJobs = [job]
-  run.rounds = [{ at: 2, candidate: 0, feedback: '', comparisons: [structuredClone(row)] }]
   f.persist(run)
   const owner = f.restart()
   const jobs = trialJobs(owner, t.signal, () => {})
@@ -178,6 +207,8 @@ test('a rejected background probe retains the public correction after restart wi
 
 test('reopening SQLite preserves the original public handle and call order, without repeating a trial', async t => {
   const f = fixture(t)
+  const code = 'token = line.strip()'
+  Object.assign(f.values.diagnose_trial as object, { code })
   const first = f.start()
   const ref = await call(first, 'diagnose_trial', { raw: 'never-save-argument' })
   assert.ok(ref.resultRef && ref.diagnosticOnly && ref.truncated && !ref.ok)
@@ -198,6 +229,7 @@ test('reopening SQLite preserves the original public handle and call order, with
   assert.ok((await call(second, 'read_session_history', { find: tail, sequence: 1 })).error)
   const page = await call(second, 'read_tool_result', { resultRef: ref.resultRef, find: tail })
   assert.ok(page.content.startsWith(tail))
+  assert.ok(page.content.includes(code))
   assert.equal(page.sha256, ref.sha256)
   assert.doesNotMatch(page.content, /ZmFrZQ/)
   assert.match(page.content, /"contentOmitted":true/)
@@ -226,14 +258,14 @@ test('lookup requires the same author scope, current tool and a public execution
   assert.ok((await read(resumed)).content)
   for (const patch of [
     { id: randomUUID() }, { projectId: randomUUID() }, { parentId: randomUUID() },
-    { conversation: { revision: 2, messages: [] } }, { rounds: [{ comparisons: [] } as never] },
+    { conversation: { revision: 2, messages: [] } },
     { executionHistory: [] },
   ]) await denied(f.start({ ...owner, ...patch }))
   await denied(f.start(owner, { model: { ...model, baseUrl: 'https://other.invalid' } }))
   await denied(f.start(owner, { model: { ...model, apiKey: '公开内容公开内容' } }))
   const review = withPlannerResults({
     ...resumed, finish: 'submit_assessment',
-    tools: ['submit_assessment', 'add_conditions', 'plan_cases', 'diagnose_trial'].map(name => ({
+    tools: ['submit_assessment', 'inspect_records', 'diagnose_trial'].map(name => ({
       name, description: name, parameters: {}, execute: async () => null,
     })),
   })
@@ -251,11 +283,6 @@ test('lookup requires the same author scope, current tool and a public execution
   await denied(resumed)
   owner.executionHistory![0].scope = 'development'
   assert.ok((await read(resumed)).content)
-  // a later validation wording match does not revoke an authorized public journal entry;
-  // advancing the conversation to a successor run does.
-  owner.validation = { prompt: tail }
-  assert.ok((await read(resumed)).content)
-  owner.validation = undefined
   owner.conversation!.nextRunId = randomUUID()
   await denied(resumed)
 })
@@ -268,16 +295,19 @@ test('no arguments, knowledge, secrets, binary bodies or private receipts in dur
     inspect_trial_job: { job: { executions: [privateId] }, result: { answer: large } },
     wait_trial_job: { result: { executions: [{ id: privateId }] } },
     check_candidate: { execution: privateId, text: large },
-    analyze_python: { stdout: 'password=RealP@ssw0rd2026! ' + large },
+    analyze_python: { stdout: 'password=sk-synthetic-value-9876 ' + large },
     add_probe: { text: model.apiKey + large },
-    compare_without: { text: '-----BEGIN PRIVATE KEY-----\nMIIE...' },
+    compare_variant: { text: '-----BEGIN PRIVATE KEY-----\nMIIE...' },
   })
   const session = f.start()
   const { resultRef } = await call(session, 'diagnose_trial', { raw: 'never-save-argument' })
   for (const name of ['read_knowledge', 'inspect_trial_job', 'wait_trial_job', 'check_candidate', 'analyze_python'])
     await call(session, name)
-  await assert.rejects(call(session, 'add_probe'), /不适合/)
-  assert.ok((await call(session, 'compare_without')).withheld)
+  const blocked = await call(session, 'add_probe')
+  assert.partialDeepStrictEqual(blocked, { withheld: true, saved: false, failedStep: 'add_probe' })
+  assert.match(blocked.error, /疑似凭据/)
+  assert.doesNotMatch(JSON.stringify(blocked), /fixture-credential|公开内容|resultRef/)
+  assert.ok((await call(session, 'compare_variant')).withheld)
   const db = new DatabaseSync(f.path)
   try {
     const stored = db.prepare('SELECT * FROM planner_results').all()
@@ -296,13 +326,69 @@ test('no arguments, knowledge, secrets, binary bodies or private receipts in dur
 test('the journal never invents observations from private run snapshots', async t => {
   const f = fixture(t)
   const owner = f.restart()
-  assert.deepEqual(owner.validation, f.run.validation)
   assert.deepEqual(owner.executionHistory, f.run.executionHistory)
   const session = f.start(owner)
   assert.deepEqual((await call(session, 'read_session_history')).items, [])
   const { resultRef } = await call(session, 'diagnose_trial')
   const next = f.start(f.restart())
   assert.ok((await call(next, 'read_tool_result', { resultRef, find: tail })).content)
+})
+
+test('execution lists preserve the original authorized set across a restart and recheck every member', async t => {
+  const f = fixture(t)
+  const { run } = f
+  const [completed, hidden] = run.executionHistory!
+  const failed = { ...completed, id: randomUUID(), task: large, status: 'failed' as const, retryOf: hidden.id }
+  run.executionHistory!.push(failed, { ...failed, id: randomUUID(), scope: 'installation' })
+  const row = run.comparisons![0]
+  row.originalVerdict = { status: 'pass', reason: 'original result' }
+  row.materialGroupId = 'public-case'
+  run.materialGroups = [{ id: row.materialGroupId, label: 'group', purpose: 'development',
+    mandatory: false, allowOutboundSearch: false, allowDistribution: false, caseCount: 1 }]
+  f.persist(run)
+  const inspect = inspectTrialExecution(run, run.comparisons!, [])
+  const list = await inspect.execute({}) as { executions: { id: string }[]; outcomes: { execution: string }[] }
+  assert.deepEqual(list.executions.map(item => item.id), [completed.id, failed.id])
+  assert.deepEqual(list.outcomes.map(item => item.execution), [completed.id])
+  assert.ok(!modelJSON(list).includes(hidden.id))
+  const tool = 'inspect_trial_execution'
+  f.values[tool] = { ...list, remainingSeconds: 42 }
+  const session = f.start()
+  const { resultRef } = await call(session, tool)
+  assert.ok(resultRef)
+  f.values[tool] = await inspect.execute({ execution: failed.id, view: 'files' })
+  assert.partialDeepStrictEqual(await call(session, tool), { execution: failed.id, submission: 'not_submitted' })
+  for (const invalid of [
+    { ...list, executions: [...list.executions, { id: hidden.id }] },
+    { ...list, executions: [...list.executions, list.executions[0]] },
+    { ...list, executions: [{ ...list.executions[0], status: 'failed' }, list.executions[1]] },
+    { ...list, outcomes: [{ ...list.outcomes[0], grade: 'fail' }] },
+    { ...list, error: 'not an error receipt', extra: 'unbound text' },
+    { ...f.values[tool] as object, execution: hidden.id },
+  ]) {
+    f.values[tool] = invalid
+    const blocked = await call(session, tool)
+    assert.equal(blocked.withheld, true)
+    assert.ok(!JSON.stringify(blocked).includes(hidden.id))
+  }
+  run.executionHistory!.push({ ...failed, id: randomUUID(), task: 'later task', retryOf: failed.id })
+  f.persist(run)
+  const restored = f.start(f.restart())
+  const read = () => call(restored, 'read_tool_result', { resultRef, find: tail })
+  assert.ok((await read()).content)
+  assert.equal((await call(restored, 'read_session_history')).items.length, 2)
+  run.materialGroups[0].revokedAt = 10
+  f.persist(run)
+  assert.ok((await read()).error)
+  assert.deepEqual((await call(restored, 'read_session_history')).items, [{ sequence: 2, tool }])
+})
+
+test('a public execution lookup with no authorized attempts is an empty list', async t => {
+  const f = fixture(t)
+  f.run.executionHistory!.shift()
+  f.persist(f.run)
+  f.values.inspect_trial_execution = await inspectTrialExecution(f.run, f.run.comparisons!, []).execute({})
+  assert.deepEqual(await call(f.start(), 'inspect_trial_execution'), { executions: [], outcomes: [] })
 })
 
 test('compaction keeps only validated job IDs and statuses for the correct tools and role', () => {
@@ -330,7 +416,7 @@ test('compaction keeps only validated job IDs and statuses for the correct tools
   assert.deepEqual(review.latestResults, { analyze_python: { job: privateJob } })
 })
 
-function dailyTrials(t: TestContext, output = '') {
+function dailyTrials(t: TestContext, output = '', submitted = 'result.txt', baselineId?: string) {
   const f = fixture(t)
   const { run } = f
   const row = run.comparisons![0]
@@ -339,9 +425,10 @@ function dailyTrials(t: TestContext, output = '') {
     prompt,
     fileTask: { actorView: 'daily' as const, inputs: { 'source.txt': body }, outputs: { 'result.txt': 'report-' + body } },
   })
+  if (baselineId) run.parentId = run.baselineId = baselineId
   Object.assign(row.check, check('public-source'))
   row.check.fileTask!.service = { routes: [{ method: 'GET', path: '/lookup', response: large }] }
-  row.original = { output, durationMs: 5, skillRead: null, artifacts: { 'result.txt': large },
+  row.original = { output, durationMs: 5, skillRead: null, artifacts: { [submitted]: large },
     service: { calls: [{ method: 'GET', path: '/lookup', status: 200 }] } }
   const receipt = { ...run.executionHistory![0], id: randomUUID(), input: taskInput(row.check),
     answerDigest: digest(row.original) }
@@ -353,19 +440,90 @@ function dailyTrials(t: TestContext, output = '') {
   run.comparisons!.push(other)
   run.trial = run.dailyRequest = prompt
   run.fileTask = row.check.fileTask
-  run.validation = check('held-out-body')
   f.persist(run)
   return { ...f, row, execution: receipt.id, check }
 }
 
-test('distinct public and reserved inputs can use one daily request and filenames across paging and restart', async t => {
+test('a public trial reply and its replay use the effective file terms without changing the original', async t => {
   const f = dailyTrials(t)
+  const { run, row } = f
+  const check = publicExample(row.check)
+  assert.equal(check.fileTask?.outputMode, 'open')
+  assert.equal(check.fileTask?.reply, 'optional')
+  const trial = { example: 1, check, original: publicTrialAnswer(row, 'original'), outcomes: trialOutcomes(run) }
+  f.values.add_probe = trial
+  const { resultRef } = await call(f.start(), 'add_probe')
+  assert.ok(resultRef)
+  const owner = f.restart()
+  const resumed = f.start(owner)
+  const read = () => call(resumed, 'read_tool_result', { resultRef, find: tail })
+  assert.ok((await read()).content)
+  const source = owner.comparisons![0].check.fileTask!
+  assert.equal(source.outputMode, undefined)
+  assert.equal(source.reply, undefined)
+  for (const change of [{ outputMode: 'fixed' }, { reply: 'required' }, { inputs: { 'source.txt': 'another source' } }]) {
+    f.values.add_probe = { ...trial, check: { ...check, fileTask: { ...check.fileTask, ...change } } }
+    assert.equal((await call(f.start(owner), 'add_probe')).withheld, true)
+  }
+  assert.ok((await read()).content)
+  source.reply = 'required'
+  assert.ok((await read()).error)
+})
+
+test('public check reads verify the frozen plan and withhold script details on every replay', async t => {
+  const f = dailyTrials(t)
+  const { row, run } = f
+  const execution = randomUUID()
+  const ctx = { model, signal: t.signal }
+  row.check.scoring = {
+    criteria: [{
+      id: 'structure', kind: 'python', requirement: '结构', script: 'grade',
+      modules: { helper: 'hidden-module' }, params: { name: 'hidden-param' },
+    }],
+    scripts: { grade: 'hidden-script' },
+  }
+  row.check.fileTask!.outputs['result.txt'] = large
+  row.grading = { status: 'validated', version: version(row, ctx), methods: methods(row.check, ctx), checks: [] }
+  const ticket = { ...run.executionHistory!.find(e => e.id === f.execution)!, id: execution }
+  row.executionIds = { original: execution }
+  bindTrial(run, row, ticket)
+  run.executionHistory!.push(ticket)
+  f.persist(run)
+  const inspect = inspectTrialExecution(run, run.comparisons!, [])
+  const read = async () => inspect.execute({ execution, view: 'check' })
+  const check = await read()
+  assert.partialDeepStrictEqual(check, {
+    scope: { deliverables: ['result.txt'], unchecked: [] },
+    criteria: [{ id: 'structure' }, { path: 'result.txt', kind: 'text', expected: large }],
+  })
+  assert.doesNotMatch(JSON.stringify(check), /hidden-/)
+  assert.equal(JSON.parse(publicReviewData(run, 0)).cases[0].expectedRole, 'summary')
+  f.values.inspect_trial_execution = check
+  const { resultRef } = await call(f.start(), 'inspect_trial_execution')
+  assert.ok(resultRef)
+  const owner = f.restart()
+  const session = f.start(owner)
+  const restored = await inspectTrialExecution(owner, owner.comparisons!, []).execute({ execution, view: 'check' })
+  assert.deepEqual(restored, check)
+  const page = () => call(session, 'read_tool_result', { resultRef, find: tail })
+  const recovered = await page()
+  assert.ok(recovered.content, JSON.stringify(recovered))
+  owner.comparisons![0].check.fileTask!.outputs['result.txt'] = 'changed'
+  assert.ok((await page()).error)
+  row.kind = 'validation'
+  await assert.rejects(read())
+})
+
+test('a freely named file on a daily request survives paging and restart', async t => {
+  const f = dailyTrials(t, '', 'reports/actual.txt')
   const { run, execution, row } = f
   const inspect = inspectTrialExecution(run, run.comparisons!, [])
   const context = await inspect.execute({ execution, view: 'context' })
-  const file = await inspect.execute({ execution, file: 'artifacts/result.txt' })
+  const file = await inspect.execute({ execution, file: 'artifacts/reports/actual.txt' })
+  assert.partialDeepStrictEqual(file, { text: large })
   const details = await inspect.execute({ execution })
   const probe = { check: row.check, original: publicTrialAnswer(row, 'original'), example: 1 }
+  assert.equal(probe.original?.artifacts, undefined)
   f.values.inspect_trial_execution = context
   f.values.add_probe = probe
   const session = f.start()
@@ -374,6 +532,7 @@ test('distinct public and reserved inputs can use one daily request and filename
   assert.ok((await call(session, 'read_tool_result', { resultRef: one.resultRef, find: tail })).content)
   f.values.inspect_trial_execution = file
   const two = await call(session, 'inspect_trial_execution')
+  assert.ok(two.resultRef)
   f.values.inspect_trial_execution = details
   await call(session, 'inspect_trial_execution')
   const four = await call(session, 'add_probe')
@@ -400,26 +559,22 @@ test('distinct public and reserved inputs can use one daily request and filename
   const sealed = f.start(f.restart())
   assert.deepEqual((await call(sealed, 'read_session_history')).items, [])
   assert.ok((await call(sealed, 'read_tool_result', { resultRef: one.resultRef })).error)
+  assert.ok((await call(sealed, 'read_tool_result', { resultRef: two.resultRef })).error)
   assert.ok((await call(sealed, 'read_session_history', { sequence: 4 })).error)
 })
 
-test('public trial metadata enforces structural binding, revocation and secret boundaries without holdout-wording censorship', async t => {
+test('public trial metadata enforces structural binding, revocation and secret boundaries', async t => {
   const f = dailyTrials(t)
   const { run, execution, row } = f
   const context = await inspectTrialExecution(run, run.comparisons!, []).execute({ execution, view: 'context' })
   f.values.inspect_trial_execution = context
-  f.values.read_candidate = { text: 'Bearer secret-token ' + large }
+  f.values.read_candidate = { text: 'Authorization: Bearer secret-token ' + large }
   f.values.add_probe = { check: row.check, diagnosis: { text: large, answer: 'api_key=sk-1234567890abcdef' } }
   f.values.check_candidate = { check: f.check('unmatched-public-input'), value: large }
   const session = f.start()
   const first = await call(session, 'inspect_trial_execution')
   const page = (s = session) => call(s, 'read_tool_result', { resultRef: first.resultRef, find: tail })
   assert.ok((await page()).content)
-  const held = run.validation!
-  // reserving an input later never revokes an already-authorized public trial read.
-  run.additionalValidations = [{ ...held, fileTask: row.check.fileTask }]
-  assert.ok((await page()).content)
-  delete run.additionalValidations
   for (const name of ['read_candidate', 'add_probe', 'check_candidate']) {
     const blocked = await call(session, name)
     assert.ok(!blocked.resultRef && blocked.error, name)
@@ -430,10 +585,37 @@ test('public trial metadata enforces structural binding, revocation and secret b
   assert.deepEqual((await call(session, 'read_session_history')).items, [])
 })
 
+test('unmeasured preparation history checks extra cases again after restart and on every read', async t => {
+  const f = fixture(t)
+  const { run } = f
+  const row = run.comparisons![0]
+  const group = { id: 'extra', label: 'more', purpose: 'development' as const,
+    mandatory: false, allowOutboundSearch: false, allowDistribution: false, caseCount: 1 }
+  run.materialGroups = [group]
+  const check = { ...row.check, prompt: 'extra trial', expected: large }
+  run.comparisons!.push({ source: 'user', kind: 'development', materialGroupId: group.id, publicCase: publicRef(2), check })
+  f.values.prepare_trial = { check: row.check, example: 1, extraCases: [{ example: 2, check }] }
+  f.persist(run)
+  const saved = await call(f.start(), 'prepare_trial')
+  assert.ok(saved.resultRef)
+  const owner = f.restart()
+  const resumed = f.start(owner)
+  const read = () => call(resumed, 'read_tool_result', { resultRef: saved.resultRef, find: tail })
+  assert.ok((await read()).content)
+  run.materialGroups[0].revokedAt = 12
+  f.persist(run)
+  assert.ok((await read()).error)
+  assert.deepEqual((await call(resumed, 'read_session_history', { find: tail })).items, [])
+})
+
 test('candidate and background trial returns need a matching public source, including after a restart', async t => {
-  const f = dailyTrials(t)
+  // Exercise paging with the actual reply. An open collection's files are
+  // retrieved on demand and are no longer copied into the model's result.
+  const f = dailyTrials(t, large)
   const { run, row, execution } = f
   const candidate = { ...row, candidate: row.original }
+  run.primaryCaseId = row.caseId ?? row.publicCase!.id
+  run.comparisons!.reverse()
   run.attempts = [{ skills: [], reason: 'trial', changes: [], comparisons: [candidate] }]
   run.trialJobs = [{ id: randomUUID(), stepId: randomUUID(), startedAt: 1, status: 'completed',
     tool: 'add_probe', executions: [execution] }]
@@ -463,7 +645,7 @@ test('tool errors with credentials are redacted while public diagnosis results r
   const failed = await call(session, 'diagnose_trial')
   assert.match(failed.error, /原工具报告错误/)
   assert.doesNotMatch(JSON.stringify(failed), /secret-error-token/)
-  f.values.diagnose_trial = { execution, stdout: large + 'password=RealP@ssw0rd2026!' }
+  f.values.diagnose_trial = { execution, stdout: large + 'password=sk-synthetic-value-9876' }
   const denied = await call(session, 'diagnose_trial')
   assert.ok(denied.error && !denied.resultRef)
   assert.deepEqual((await call(session, 'read_session_history')).items, [])
@@ -472,15 +654,16 @@ test('tool errors with credentials are redacted while public diagnosis results r
 })
 
 test('parent review vocabulary cannot invalidate a public job, its pages or its verified outcome', async t => {
-  const f = dailyTrials(t)
+  const f = dailyTrials(t, '', 'result.txt', randomUUID())
   const { run, execution, row } = f
   const parent = structuredClone(run)
-  run.parentId = run.baselineId = parent.id = randomUUID()
+  parent.id = run.parentId!
+  delete parent.parentId
+  delete parent.baselineId
   const reason = 'Only the submitted inventory was checked.'
   row.originalVerdict = { status: 'uncertain', reason }
-  parent.validation = f.check('different-held-out-input')
   parent.comparisons!.push({
-    kind: 'validation', source: 'user', check: { ...row.check, ...parent.validation, expected: '', label: 'private case' },
+    kind: 'validation', source: 'user', check: { ...row.check, ...f.check('independent-input'), expected: '', label: 'independent check' },
     originalVerdict: { status: 'uncertain', reason },
   })
   parent.acceptance = {
@@ -511,7 +694,7 @@ test('parent review vocabulary cannot invalidate a public job, its pages or its 
   const paged = await call(session, 'wait_trial_job')
   assert.ok(paged.resultRef)
   assert.equal(paged.outcomes[0].grade, 'uncertain')
-  for (const secret of ['Authorization: Bearer token-1', 'password=RealP@ssw0rd2026!', '-----BEGIN PRIVATE KEY-----']) {
+  for (const secret of ['Authorization: Bearer token-1', 'password=sk-synthetic-value-9876', '-----BEGIN PRIVATE KEY-----']) {
     f.values.diagnose_trial = { execution, stdout: secret }
     const withheld = await call(session, 'diagnose_trial')
     assert.ok(withheld.withheld)
@@ -535,13 +718,13 @@ test('restricted prose never buries an independently verified public receipt or 
   run.trialJobs = [job]
   f.persist(run)
   const reply = { check: row.check, original: publicTrialAnswer(row, 'original'), outcomes: facts }
-  f.values.prepare_trial = { ...reply, text: secret }
+  f.values.prepare_trial = { ...reply, text: model.apiKey }
   f.values.add_probe = { ...reply, text: secret }
   f.values.wait_trial_job = { job: { ...job, outcomes: facts }, result: f.values.add_probe }
   const initial = f.start()
   for (const tool of ['prepare_trial', 'add_probe', 'wait_trial_job']) {
     const partial = await call(initial, tool)
-    assert.deepEqual(partial, { detailsWithheld: true, outcomes: JSON.parse(modelJSON(facts)),
+    assert.deepEqual(partial, { detailsWithheld: true, missing: '部分明细含疑似凭据，已隐藏。', outcomes: JSON.parse(modelJSON(facts)),
       ...(tool === 'wait_trial_job' && { job: { id, tool: job.tool, status: job.status } }) })
   }
   f.values.add_probe = { ...reply, text: secret, outcomes: [{ ...facts[0], grade: 'fail' }] }
@@ -553,22 +736,37 @@ test('restricted prose never buries an independently verified public receipt or 
   assert.deepEqual((await call(resumed, 'read_session_history', { find: 'different row' })).items, [])
   const saved = (await call(resumed, 'read_session_history', { sequence: 2 })).result
   assert.equal(saved.outcomes[0].grade, 'pass')
+  assert.match(saved.missing, /疑似凭据/)
   owner.comparisons![0].original!.output = 'replaced after publication'
   assert.deepEqual((await call(resumed, 'read_session_history')).items, [])
 })
 
-test('public trial results are not censored by overlapping holdout prose, while credentials remain withheld', async t => {
+test('a protected draft keeps only the saved candidate receipt and loses access if the draft disappears', async t => {
+  const f = fixture(t)
+  f.run.attempts = [{ skills: [], reason: 'draft', changes: [], comparisons: [] }]
+  f.persist(f.run)
+  f.values.propose_candidate = { candidate: 1, draft: true, reason: 'sensitive ' + model.apiKey }
+  const receipt = await call(f.start(), 'propose_candidate')
+  assert.partialDeepStrictEqual(receipt, { candidate: 1, draft: true, detailsWithheld: true })
+  assert.match(receipt.missing, /疑似凭据/)
+  assert.doesNotMatch(JSON.stringify(receipt), /sensitive|fixture-credential/)
+  const owner = f.restart()
+  const session = f.start(owner)
+  assert.deepEqual((await call(session, 'read_session_history', { sequence: 1 })).result, receipt)
+  owner.attempts = []
+  assert.deepEqual((await call(session, 'read_session_history')).items, [])
+})
+
+test('public trial results preserve JSON inputs while withholding credentials', async t => {
   const f = dailyTrials(t)
   const { run, row } = f
-  const shared = '"time":"08:30",'
-  row.check.fileTask!.inputs['source.txt'] = '{' + shared + '"item":"first"}'
-  run.validation = f.check('{\n' + shared + '\n"item":"protected"\n}')
+  row.check.fileTask!.inputs['source.txt'] = '{"time":"08:30","item":"first"}'
   f.persist(run)
   const input = { check: row.check, example: 1 }
   f.values.add_probe = input
   const session = f.start()
   assert.ok((await call(session, 'add_probe')).resultRef)
-  for (const [index, text] of ['password=protected-cred', 'api_key=leaked-token'].entries()) {
+  for (const [index, text] of ['password=sk-protected-cred-1234', 'api_key=sk-leaked-token-123456'].entries()) {
     f.values.add_probe = { ...input, text }
     assert.ok((await call(session, 'add_probe', { prompt: 'fixture ' + index })).withheld)
   }
@@ -664,7 +862,7 @@ test('public collaboration rechecks the submission digest and excludes sealed ro
   assert.equal(data().cases[0].original.output, 'public answer')
   f.row.original!.output = 'modified answer'
   assert.deepEqual(data().cases[0].original, { unavailable: true })
-  assert.doesNotMatch(publicReviewData(f.run, 0), /modified answer|held-out-body/)
+  assert.doesNotMatch(publicReviewData(f.run, 0), /modified answer/)
   f.row.kind = 'validation'
   assert.equal(data().cases.some((c: { example: number }) => c.example === 1), false)
 })
@@ -672,16 +870,16 @@ test('public collaboration rechecks the submission digest and excludes sealed ro
 test('a script probe withholds credentials and sealed rows', async t => {
   const f = dailyTrials(t)
   const probe = { ok: true, exitCode: 0, stdout: 'source.txt -> result.txt' }
-  f.values.probe_candidate_script = probe
+  f.values.probe_script = probe
   const session = f.start()
-  assert.deepEqual(await call(session, 'probe_candidate_script'), probe)
-  for (const [index, text] of ['Authorization: Bearer secret-token', 'password=RealP@ssw0rd2026!'].entries()) {
-    f.values.probe_candidate_script = { ...probe, stdout: text }
-    assert.ok((await call(session, 'probe_candidate_script', { argv: [String(index)] })).withheld)
+  assert.deepEqual(await call(session, 'probe_script'), probe)
+  for (const [index, text] of ['Authorization: Bearer secret-token', 'password=sk-synthetic-value-9876'].entries()) {
+    f.values.probe_script = { ...probe, stdout: text }
+    assert.ok((await call(session, 'probe_script', { argv: [String(index)] })).withheld)
   }
   f.run.comparisons!.forEach(row => { row.kind = 'validation' })
-  f.values.probe_candidate_script = { ...probe, execution: f.execution }
-  assert.ok((await call(session, 'probe_candidate_script')).withheld)
+  f.values.probe_script = { ...probe, execution: f.execution }
+  assert.ok((await call(session, 'probe_script')).withheld)
 })
 
 test('a restricted result links only to the matching public answer and rechecks it on replay', async t => {
@@ -716,11 +914,11 @@ test('public probe diagnostics page through the same observation and recheck per
     })
     const result = await probe.execute({ candidate: 0, component: 'demo', path: 'scripts/results.py',
       inputs: {}, outputs: ['missing.txt'] })
-    const step: AgentStep = { tool: 'probe_candidate_script', startedAt: 1, summary: 'probe' }
+    const step: AgentStep = { tool: 'probe_script', startedAt: 1, summary: 'probe' }
     recordStep(step, f.run, model.apiKey, { candidate: 0 }, result)
     f.run.steps = [step]
-    f.values.probe_candidate_script = result
-    await call(f.start(), 'probe_candidate_script')
+    f.values.probe_script = result
+    await call(f.start(), 'probe_script')
     const probeRef = step.scriptProbe!.probeRef
     f.persist(f.run)
     const run = f.restart()
@@ -761,16 +959,16 @@ test('the reviewer sees truncation and cannot read an attachment if the recorded
       }],
     })
     const overflow = await probe.execute({ candidate: 1, example: 1, component: 'demo', path: 'scripts/overflow.py' })
-    const overflowStep: AgentStep = { tool: 'probe_candidate_script', startedAt: 9, summary: 'truncated probe' }
+    const overflowStep: AgentStep = { tool: 'probe_script', startedAt: 9, summary: 'truncated probe' }
     recordStep(overflowStep, f.run, model.apiKey, { candidate: 1 }, overflow)
     f.run.steps = [overflowStep]
     const summary = JSON.parse(publicReviewData(f.run, 1)).scriptProbes[0]
     assert.equal(summary.truncated, true)
     assert.equal(summary.ok, false)
     assert.doesNotMatch(JSON.stringify(summary), /line line/)
-    f.values.probe_candidate_script = overflow
+    f.values.probe_script = overflow
     const testing = f.start()
-    await call(testing, 'probe_candidate_script')
+    await call(testing, 'probe_script')
     const inspect = () => publicProbeFiles(f.run, 1, summary.probeRef, testing.authorEvidence)
     assert.partialDeepStrictEqual(JSON.parse(inspect()!), { complete: false, probe: { truncated: true } })
     overflowStep.scriptProbe!.truncated = false
@@ -782,8 +980,6 @@ function isolatedObservation(t: TestContext) {
   const row = f.run.comparisons![0]
   const header = 'reusable-heading'
   row.check.fileTask = { inputs: { 'in.txt': 'public sample' }, outputs: {}, deliverables: ['out.txt'] }
-  f.run.validation = { prompt: 'independent check',
-    fileTask: { inputs: {}, outputs: { 'out.txt': header + '\nreserved cell' } } }
   f.persist(f.run)
   const probe = probeScriptTool({
     signal: t.signal,
@@ -794,7 +990,7 @@ function isolatedObservation(t: TestContext) {
       files: {
         'scripts/run.py': 'import sys\nprint("public-stat-1739")\nprint("public-warning", file=sys.stderr)\nfrom pathlib import Path\nPath("out.txt").write_text("reusable-heading\\nparsed in.txt created out.txt public cell")',
         'scripts/alternative.py': 'from pathlib import Path\nPath("out.txt").write_text("reusable-heading\\nparsed in.txt created out.txt public cell")',
-        'scripts/leaked.py': 'print("password=leaked-secret")',
+        'scripts/leaked.py': 'print("Authorization: " + "Bearer " + "leaked-secret")',
       },
     }],
   })
@@ -807,8 +1003,8 @@ test('a probe reports withheld output and keeps timing without leaking credentia
   const { f, probe } = isolatedObservation(t)
   const args = { candidate: 1, example: 1, component: 'demo', path: 'scripts/leaked.py' }
   const leaked = await probe.execute(args) as { timing: unknown }
-  f.values.probe_candidate_script = leaked
-  const partial = await call(f.start(), 'probe_candidate_script', args)
+  f.values.probe_script = leaked
+  const partial = await call(f.start(), 'probe_script', args)
   assert.ok(leaked.timing)
   assert.equal(partial.ok, false)
   assert.equal(partial.artifacts, undefined)
@@ -818,10 +1014,10 @@ test('a probe reports withheld output and keeps timing without leaking credentia
   assert.equal(partial.detailsWithheld, true)
 })
 
-test('a probe preserves common file lines and verifies artifact origin after restart', isolated, async t => {
+test('a probe preserves file lines and verifies artifact origin after restart', isolated, async t => {
   const { f, row, header, probe } = isolatedObservation(t)
   const reply = await probe.execute({ candidate: 1, example: 1, component: 'demo', path: 'scripts/run.py' }) as object
-  const step: AgentStep = { tool: 'probe_candidate_script', startedAt: 10, summary: 'public probe' }
+  const step: AgentStep = { tool: 'probe_script', startedAt: 10, summary: 'public probe' }
   recordStep(step, f.run, model.apiKey, {candidate: 1}, reply)
   f.run.steps = [step]
   const measurements = () => JSON.parse(publicReviewData(f.run,1)).scriptProbes
@@ -843,9 +1039,9 @@ test('a probe preserves common file lines and verifies artifact origin after res
   row.kind = 'validation'
   assert.deepEqual(measurements(),[])
   row.kind = 'development'
-  f.values.probe_candidate_script = { ...reply, remainingSeconds: 30 }
+  f.values.probe_script = { ...reply, remainingSeconds: 30 }
   const session = f.start()
-  const original = await call(session, 'probe_candidate_script')
+  const original = await call(session, 'probe_script')
   assert.equal(original.artifacts?.['out.txt'], header + '\nparsed in.txt created out.txt public cell', JSON.stringify(original))
   assert.ok(original.timing.sandboxReady)
   assert.equal(original.probeOrigin, undefined)
@@ -856,7 +1052,7 @@ test('a probe preserves common file lines and verifies artifact origin after res
   // A reviewer uses the original public material in its own private workspace.
   // That does not retract the publisher's receipt or grant new reads.
   f.run.fileTask = row.check.fileTask
-  f.run.acceptance = { proofs: [], materials: { items: [{ files: ['in.txt'], paths: ['out.txt'] }] }, resources: { files: [
+  f.run.acceptance = { proofs: [], resources: { files: [
     { name: 'in.txt', content: 'public sample' },
   ] }, field: { scriptProbes: [{ publicInput: { cite: 'E1C' }, results: [
     { artifacts: { 'out.txt': original.artifacts['out.txt'] }, stdout: 'private diagnostics' },
@@ -868,11 +1064,11 @@ test('a probe preserves common file lines and verifies artifact origin after res
   assert.partialDeepStrictEqual(JSON.parse(open(reopened)!), {
     stdout: 'public-stat-1739\n', stderr: 'public-warning\n', probe: { truncated: false },
   })
-  const reserved: Comparison = { kind: 'validation', source: 'user', check: {
-    ...row.check, label: 'reserved', prompt: 'other', purpose: 'private task',
-    expected: 'hidden cell', fileTask: { inputs: { 'in.txt': 'unseen' }, outputs: {}, deliverables: ['out.txt'] },
+  const reviewCase: Comparison = { kind: 'validation', source: 'user', check: {
+    ...row.check, label: 'review', prompt: 'other', purpose: 'independent check',
+    expected: 'hidden cell', fileTask: { inputs: { 'in.txt': 'review input' }, outputs: {}, deliverables: ['out.txt'] },
   } }
-  f.run.comparisons!.push(reserved)
+  f.run.comparisons!.push(reviewCase)
   assert.ok(open(reopened))
   f.run.comparisons![0].kind = 'validation'
   assert.equal(open(reopened), undefined)

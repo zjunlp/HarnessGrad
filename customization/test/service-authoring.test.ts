@@ -1,4 +1,3 @@
-import { readCrossCase, type RuleApplication } from '../src/case-rules.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Check, TaskService } from '../contract.ts'
@@ -36,9 +35,7 @@ const next = offered('现价')
 const reviewed = { issues: [] }
 const protocol = {
   scenario: 'given' as const, basis: 'explicit' as const, information: '仅查报价。', requirements: [],
-  crossCase: readCrossCase([{ source: 'goal', quote: request.goal, check: { kind: 'operation', expect: 'forbidden' } }], request.goal),
 }
-const ruleApplications: RuleApplication[] = [{ id: 'X1', status: 'applicable', targets: [order] }]
 
 test('a user prompt does not make a generated service rule a user requirement', () => {
   const [example] = fileExamples([{ ...original, serviceSource: 'agent' }])
@@ -86,7 +83,7 @@ test('a text task can acquire a service, checkpoint its input and derive operati
   })
   assert.equal(check.expected, '')
   assert.deepEqual(serviceChecks(check.fileTask!.service!), [required, forbidden])
-  assert.deepEqual(saved, { prompt, inputs: {}, deliverables: [], service: next })
+  assert.deepEqual(saved, { prompt, inputs: {}, service: next })
   assert.deepEqual(publicFiles(check), { inputs: {}, outputs: [], service: [query, order] })
   const retry = await createTask({ ...input, resumeInput: saved }, async ({ tool, context }) => {
     assert.equal(tool.name, 'submit_file_outputs')
@@ -114,14 +111,14 @@ test('the solver maps an explicit user prohibition and does not inherit checks f
     }
     assert.partialDeepStrictEqual(context, { service, protocol })
     assert.doesNotMatch(JSON.stringify(context), /原价/)
-    return { outputs: { 'offer.txt': '第二次' }, serviceChecks: [required], ruleApplications }
+    return { outputs: { 'offer.txt': '第二次' }, serviceChecks: [required, forbidden] }
   })
   assert.deepEqual(generated.fileTask?.service?.routes.map(route => route.expect), ['required', 'required', 'forbidden'])
   assert.deepEqual(generated.fileTask?.outputs, { 'offer.txt': '第二次' })
   assert.deepEqual(serviceInput(generated.fileTask!.service!), service)
-  const reused = await createFileProbe({ ...request, previous: examples }, async ({ tool }) =>
+  const textOnly = await createFileProbe({ ...request, previous: examples }, async ({ tool }) =>
     tool.name === 'submit_file_inputs' ? { prompt: '本周的报价是多少？' } : { expected: '按单价作答。' })
-  assert.deepEqual(reused.fileTask?.service, serviceInput(original.fileTask!.service!))
+  assert.equal(textOnly.fileTask?.service, undefined)
   const delegated = await createFileProbe({
     ...request, previous: [{ ...original, inputSource: 'agent' }], resumeInput: { prompt, service: next },
   }, async ({ context }) => {
@@ -143,15 +140,15 @@ test('input authors cannot add checks and solvers cannot rewrite service behavio
   for (const result of [
     { service: offered('合同外数据') }, { serviceChecks: [required, required] },
     { serviceChecks: [{ ...required, response: '改写' }] }, { serviceChecks: [{ ...required, path: '/unknown' }] },
-    { serviceChecks: [{ ...order, expect: 'required' }] },
+    { serviceChecks: [forbidden, { ...order, expect: 'required' }] },
   ]) {
     await assert.rejects(createFileProbe({ ...request, protocol, previous: examples, resumeInput: { prompt, service: next } },
-      async () => ({ ...result, ruleApplications, expected: '正文' })), SubmissionIssue)
+      async () => ({ ...result, expected: '正文' })), SubmissionIssue)
   }
   const changed = { ...original, fileTask: { ...original.fileTask!, service: next } }
   assert.deepEqual(serviceChecks(checkFileContract(changed, examples).service!), [])
   assert.deepEqual(changed.fileTask.service, next)
-  assert.throws(() => checkFileContract({ ...changed, fileTask: { inputs: { 'a.txt': 'a' }, outputs: {} } }, examples), /保留/)
+  assert.equal(checkFileContract({ ...changed, fileTask: { inputs: { 'a.txt': 'a' }, outputs: {} } }, examples).service, undefined)
   assert.throws(() => checkFileContract({ ...changed, fileTask: { ...changed.fileTask, service: offered('原价') } },
     examples), /重复/)
 })
@@ -169,7 +166,6 @@ test('reviewers can cite new service facts independently of answers and cannot c
     assert.doesNotMatch(JSON.stringify(sources), /旧答案|previous\/1\/serviceChecks/)
     return {
       ...reviewed,
-      ruleApplications,
       origins: [
         { method: 'original', requirement: 1, records: [record('service', 1)] },
         { method: 'reused', requirement: 2, records: [record('service', 2)] },
@@ -187,7 +183,7 @@ test('reviewers can cite new service facts independently of answers and cannot c
   assert.equal(rejected.revise, 'answer')
   assert.match(rejected.issues?.[0]?.excerpt ?? '', /forbidden/)
   await assert.rejects(reviewFileProbe(input, async () => ({
-    ...reviewed, ruleApplications, origins: [{ method: 'original', requirement: 1, records: [record('serviceChecks', 1)] }],
+    ...reviewed, origins: [{ method: 'original', requirement: 1, records: [record('serviceChecks', 1)] }],
   })), SubmissionIssue)
 })
 
@@ -223,15 +219,17 @@ test('offline authoring hides browser controls and rejects unsolicited browser t
   }), /网页/)
 })
 
-test('browser tasks cannot be replaced by API checks, including mixed histories and saved drafts', async () => {
+test('a saved browser fixture stays fixed while distinct API and text cases can use their own inputs', async () => {
   const previous = [original, browserCase('45')]
   const direct = { ...original, fileTask: { ...original.fileTask!, service: next } }
-  assert.throws(() => checkFileContract(direct, fileExamples(previous)), /service\.browser/)
-  for (const draft of [{ proposedInput: { prompt, service: next } }, { resumeInput: { prompt, service: next } }]) {
-    await assert.rejects(createFileProbe({ ...request, previous, ...draft },
-      async () => assert.fail('downgraded service reached the solver')), /service\.browser/)
-  }
+  assert.deepEqual(checkFileContract(direct, fileExamples(previous)).service, next)
+  const api = await createFileProbe({ ...request, previous, proposedInput: { prompt, service: next } },
+    async () => ({ expected: '现价' }))
+  assert.deepEqual(api.fileTask?.service, next)
   const saved = browserCase('78').fileTask!.service!
+  await assert.rejects(createFileProbe({
+    ...request, previous, resumeInput: { prompt, service: serviceInput(saved) },
+  }, async () => ({ service: next, expected: '现价' })), /改写/)
   const result = await createFileProbe({
     ...request, previous, resumeInput: { prompt, service: serviceInput(saved) },
   }, async ({ context, instructions }) => {
@@ -241,9 +239,9 @@ test('browser tasks cannot be replaced by API checks, including mixed histories 
     return { expected: '78' }
   })
   assert.deepEqual(result.fileTask?.service, serviceInput(saved))
-  const inherited = await createFileProbe({ ...request, previous }, async ({ tool }) =>
+  const separate = await createFileProbe({ ...request, previous }, async ({ tool }) =>
     tool.name === 'submit_file_inputs' ? { prompt: '查看今天的报价。' } : { expected: '45' })
-  assert.deepEqual(inherited.fileTask?.service, serviceInput(previous[1].fileTask!.service!))
+  assert.equal(separate.fileTask?.service, undefined)
 })
 
 test('browser review can cite the page, controls and previous service without exposing previous checks', async () => {
@@ -276,6 +274,6 @@ test('an installed browser enables authoring through the same service contract w
     return { development, validation: browserCase('28'), criteria }
   })
   assert.deepEqual(result.development.fileTask, development.fileTask)
-  await assert.rejects(designChecks(request, async () =>
-    ({ development, validation: original, criteria })), /service\.browser/)
+  const other = await designChecks(request, async () => ({ development, validation: original, criteria }))
+  assert.deepEqual(other.validation?.fileTask?.service, original.fileTask?.service)
 })

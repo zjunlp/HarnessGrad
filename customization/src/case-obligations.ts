@@ -1,189 +1,438 @@
-import { isDeepStrictEqual } from 'node:util'
-import type { Comparison } from '../contract.ts'
-import { conditionTitle, type AcceptanceCondition } from './acceptance-contract.ts'
-import type { CasePlan, CasePlanItem, MeasurementObligation, RepeatReading } from './case-plan-contract.ts'
-import { effectiveStatus, invalidFor } from './assessment-score.ts'
-import { independentMeasurements } from './evidence-overlap.ts'
-import { caseKey } from './records.ts'
-import { authoritySchema, extractPassage, requirementLink } from './protocol.ts'
-import { isUserRequirementGrounded } from './acceptance/requirements/register.ts'
+import type { Comparison, Run, TrialMode, TrialSide } from '../contract.ts'
+import { comparisonGroupId, isGroupRevoked, isRootDevelopmentRevoked } from './controls.ts'
+import { requirementMessage } from './conversation.ts'
+import { authoritySchema, extractPassage, requirementLink, validQuote } from './protocol.ts'
+import { differentStart, isUngradedTrial, reusedExecution } from './assessment-score.ts'
+import { developmentAssignments, developmentObligations, matchesDevelopment, requestedSides, type DevelopmentAssignment } from './public-cases.ts'
+import { sameCheck } from './evidence-overlap.ts'
+import { matchesPublicTrial, publicResult } from './trial-files.ts'
+import { verifiedTrialReuse } from './trial-outcomes.ts'
+import { statusForReview } from './field/disputes.ts'
+import { deliveryInventory, openCollection, replyMode } from './file-contract.ts'
+import { comparisonCaseId } from './opinions.ts'
+import { caseKey, type Records } from './records.ts'
+import { digest, taskInput } from './execution.ts'
 import { CheckIssue } from './trials.ts'
+import type { Execution } from './project-contract.ts'
 
-export function obligationsSchema(blind: boolean) {
-  return {
-    type: 'array', minItems: 1, uniqueItems: true,
-    description: '只登记用户明确指定的测试数量或必检场景。用 quote 说明用户约定（可选附 goal 行号 lines），与自拟的分组、数量和方法无关。没有明确约定请省略。',
-    items: {
-      type: 'object', required: ['count'], additionalProperties: false,
-      properties: {
-        quote: { type: 'string', minLength: 1, description: '用户规定测试范围的条款说明或原文。' },
-        lines: { ...authoritySchema, description: '可选，goal 内规定测试范围的行号范围。' },
-        count: { type: 'integer', minimum: 1, description: '用户要求的不同输入数，单个必检场景为 1。' },
-        repeats: { type: 'integer', minimum: 0, description: '仅用户明确规定每个输入的额外复答次数时填写。' },
-        planIds: {
-          type: 'array', minItems: 1, uniqueItems: true, items: { type: 'string', minLength: 1 },
-          description: '按组限定用户指定的输入范围。多条互斥配额分别绑定不同的初始组号，如' +
-            (blind ? ' V1、V2。' : ' P1、P2。') + '仅规定总量时可省略。',
-        },
-        shareInputs: {
-          type: 'boolean',
-          description: '仅当此项允许和其他配额共享输入时填 true，如总量包含各分类。默认各项使用不同输入。',
-        },
-        ...(blind && { conditionIds: {
-          type: 'array', minItems: 1, uniqueItems: true, items: { type: 'string', minLength: 1 },
-          description: '仅限特定场景时，填写这个输入须同时实测的行为条件。用户只规定总数时省略。',
-        } }),
-      },
+const text = { type: 'string', minLength: 1 }
+const scopes = ['all', 'specified', 'development', 'review', 'cases', 'unknown'] as const
+const sides = ['selected', 'original', 'candidate', 'both'] as const
+
+export interface SampleScope {
+  scope: typeof scopes[number]
+  caseIds?: string[]
+  fresh?: boolean
+  unit: 'inputs' | 'files'
+}
+
+export interface Measurement extends SampleScope {
+  requirementId: string
+  requirementVersion: string
+  quote: string
+  messageId?: string
+  count: number
+  repeats: number
+  side: TrialSide
+  mode?: TrialMode
+  rationale?: string
+}
+
+export const sampleFields = {
+  quote: { ...text, description: '委托原文或补充消息的原文。' },
+  messageId: { ...text, description: '引用已送达的用户补充时填写，原文从这条消息核对。' },
+  scope: { type: 'string', enum: scopes, description:
+    'all 所有实际试验，specified 仅指定题，development 研发，review 独立复核新测，cases 限定具体任务，unknown 范围未明确。业务分类请说明依据，按已有任务编号引用，可在出题后补充。' },
+  caseIds: { type: 'array', items: text, minItems: 1, uniqueItems: true, description: '仅 scope=cases。按任务编号引用，不按题面匹配。' },
+  fresh: { type: 'boolean', description: '明确要求本次新测时填 true，沿用旧答卷不算新测。' },
+  unit: { type: 'string', enum: ['inputs', 'files'], description: 'inputs 按不同任务输入，files 按每次提交的单个输入文件内容。多文件合批的逐文件结果无法由整答推断。' },
+}
+export const measurementSchema = {
+  type: 'array',
+  description: '仅解释用户原话中的数量、范围和次数。指定任务按委托直接核对，无需重录。不同要求可引用同一结果，复答不增加输入数。',
+  items: {
+    type: 'object', additionalProperties: false, required: ['count', 'side', 'scope', 'unit'],
+    properties: {
+      ...sampleFields, lines: authoritySchema,
+      count: { type: 'integer', minimum: 1 },
+      repeats: { type: 'integer', minimum: 0, description: '每个输入每侧首答以外的额外复答次数。' },
+      side: { type: 'string', enum: sides, description: '原版 original，候选 candidate，两版各答 both，选定版 selected。' },
+      mode: { type: 'string', enum: ['observe', 'grade'] },
+      rationale: { ...text, description: '分类、适用条件、单位换算与仍有疑问的地方。' },
     },
-  }
+  },
 }
 
-// The reviewer interprets the request. Retain the requirement link and
-// document revision without rejecting on line-number formatting (Plan §3.1).
-export function requirementsForTests(
-  raw: unknown, goal?: string, conditions?: AcceptanceCondition[], groups: CasePlanItem[] = [],
-): MeasurementObligation[] {
-  if (raw === undefined) return []
-  if (!Array.isArray(raw) || !raw.length || !goal) throw new CheckIssue('请在 obligations 说明用户指定的检查范围。')
-  const result: MeasurementObligation[] = []
-  for (const entry of raw) {
-    const scope = entry?.lines !== undefined ? extractPassage(goal, entry.lines) : undefined
-    const quote = typeof entry?.quote === 'string' && entry.quote.trim() ? entry.quote.trim() : scope?.quote
-    if (!quote) throw new CheckIssue('请在 obligations 提供 quote 或有效的 lines 指定用户的测试范围约定。')
-    if (!scope && !isUserRequirementGrounded(goal, quote))
-      throw new CheckIssue('obligations 只能登记用户目标中明确约定的测试数量或必检场景，不能将自拟计划转为硬性约束。')
-    const first = scope?.first
-    const last = scope?.last
-    const { count, repeats = 0, conditionIds, planIds, shareInputs } = entry
-    if (!Number.isSafeInteger(count) || count < 1 || !Number.isSafeInteger(repeats) || repeats < 0 ||
-        !Number.isSafeInteger(count * (1 + repeats)))
-      throw new CheckIssue('用户约定的 count 须为正整数，repeats 为非负整数，执行总量应可精确计数。')
-    if (conditionIds !== undefined &&
-        (!conditions || !Array.isArray(conditionIds) || !conditionIds.length ||
-          new Set(conditionIds).size !== conditionIds.length ||
-          conditionIds.some(id => !conditions.some(c => c.kind === 'behavior' && c.id === id))))
-      throw new CheckIssue('obligations.conditionIds 只能选已登记的独立验收行为条件。')
-    const ids: string[] | undefined = conditionIds && [...conditionIds].sort()
-    if (shareInputs !== undefined && typeof shareInputs !== 'boolean')
-      throw new CheckIssue('obligations.shareInputs 必须是布尔值。')
-    if (planIds !== undefined && (!Array.isArray(planIds) || !planIds.length ||
-        new Set(planIds).size !== planIds.length || planIds.some(id => {
-          const group = groups.find(g => g.id === id)
-          return !group || ids?.some(c => !group.conditionIds?.includes(c) && !group.observeIds?.includes(c))
-        })))
-      throw new CheckIssue('obligations.planIds 只能引用覆盖相应条件的初始组号，不能重复。')
-    const scopeIds: string[] | undefined = planIds && [...planIds].sort()
-    if (scopeIds && groups.reduce((n, group) => n + (scopeIds.includes(group.id) ? group.count : 0), 0) < count)
-      throw new CheckIssue('obligations.planIds 绑定的初始组没有足够位置，请按用户指定的 count 预留输入。')
-    if (!shareInputs && result.some(test => !test.shareInputs &&
-        (!scopeIds || !test.planIds || test.planIds.some(id => scopeIds.includes(id)))))
-      throw new CheckIssue('不同输入配额须用 planIds 绑定互不重叠的组。只有允许复用输入的约定可填 shareInputs=true。')
-    const link = requirementLink({ goal }, 'goal', quote)
-    if (result.some(test => test.requirementId === link.requirementId &&
-        isDeepStrictEqual(test.conditionIds, ids) && isDeepStrictEqual(test.planIds, scopeIds)))
-      throw new CheckIssue('同一约定和检查范围只需登记一次。')
-    result.push({
-      ...link, quote,
-      ...(first !== undefined && last !== undefined && { first, last }),
-      count, repeats,
-      ...(ids && { conditionIds: ids }),
-      ...(scopeIds && { planIds: scopeIds }), ...(shareInputs && { shareInputs: true }),
-    })
-  }
-  if (!Number.isSafeInteger(result.reduce((n, t) => t.shareInputs ? n : n + t.count * (1 + t.repeats), 0)))
-    throw new CheckIssue('不同输入配额的执行总量应可精确计数。')
-  return result
+export function sampleScope(run: Run, raw: Record<string, unknown>): SampleScope {
+  const { scope, unit, caseIds, fresh } = raw
+  if (!scopes.some(s => s === scope) || (unit !== 'inputs' && unit !== 'files') ||
+      (fresh !== undefined && typeof fresh !== 'boolean'))
+    throw new CheckIssue('请明确样本范围、计数单位和是否需要新测。')
+  if (scope === 'cases') {
+    const known = new Set([run.trialId, ...run.developmentCases?.map(item => item.id) ?? [],
+      ...(run.comparisons ?? []).map(comparisonCaseId), ...(run.publicObservations ?? []).map(comparisonCaseId)])
+    if (!Array.isArray(caseIds) || !caseIds.length || new Set(caseIds).size !== caseIds.length ||
+        caseIds.some(id => !id || !known.has(id))) throw new CheckIssue('请引用已存在且不重复的任务编号。')
+  } else if (caseIds !== undefined) throw new CheckIssue('只在 scope=cases 时指定 caseIds。')
+  return { scope: scope as SampleScope['scope'], unit, ...(fresh && { fresh }),
+    ...(Array.isArray(caseIds) && { caseIds: [...caseIds] }) }
 }
 
-// Only an explicitly exploratory experiment outside the user's requirements
-// is advisory. An unrelated user quota must not turn it into a required test.
-export function advisoryExperiment(row: Comparison, plan?: CasePlan, conditions?: AcceptanceCondition[]) {
-  if (row.source !== 'agent' || row.reservedIndex || row.check.inputSource === 'user') return false
-  const item = plan?.items.find(i => i.id === row.planId)
-  if (!item) return false
-  const optionalExploratory =
-    item.category === 'exploratory' &&
-    (item.committed === false ||
-      (Boolean(plan?.obligations) && !plan!.obligations!.tests.some(t => t.planIds?.includes(item.id))))
-  if (!optionalExploratory || item.conditionIds?.length || row.check.protocol?.requirements.length) return false
+export function quotedRequirement(run: Run, raw: Record<string, unknown>) {
+  const message = requirementMessage(run, raw.messageId)
+  if (raw.messageId !== undefined && !message) throw new CheckIssue('请引用本版本截止前已送达的用户消息。')
+  const source = message?.text ?? run.goal
+  const passage = raw.lines === undefined ? undefined : extractPassage(source, raw.lines)
+  const quote = raw.quote === undefined ? passage?.quote : raw.quote
+  if ((raw.lines !== undefined && !passage) || !validQuote(passage?.quote ?? source, quote))
+    throw new CheckIssue('请引用本次用户委托的原话。自拟探索无需登记为要求。')
+  return { quote, ...requirementLink(run, 'goal', quote, undefined, message) }
+}
+
+export function readMeasurements(run: Run, raw: unknown): Measurement[] | undefined {
+  if (raw === undefined) return
+  if (!Array.isArray(raw)) throw new CheckIssue('请用数组列出用户要求的数量和范围。')
+  const result: Measurement[] = []
+  for (const item of raw) {
+    const { count, repeats = 0, mode, side, rationale } = item ?? {}
+    if (!sides.includes(side) || (mode !== undefined && mode !== 'observe' && mode !== 'grade') ||
+        !Number.isSafeInteger(count) || count < 1 || !Number.isSafeInteger(repeats) || repeats < 0 ||
+        !Number.isSafeInteger(count * (repeats + 1) * (side === 'both' ? 2 : 1)) ||
+        (rationale !== undefined && (typeof rationale !== 'string' || !rationale.trim())))
+      throw new CheckIssue('请明确版本、测试方式、正整数输入数和非负整数额外复答次数。')
+    const measurement = { ...quotedRequirement(run, item), ...sampleScope(run, item), count, repeats, side,
+      ...(mode && { mode }), ...(rationale && { rationale }) }
+    if (!result.some(other => digest(other) === digest(measurement))) result.push(measurement)
+  }
+  return result.length ? result : undefined
+}
+
+export function checkScope(row: Comparison, mandatory?: boolean): 'specified' | 'registered' | 'exploration' {
+  if (mandatory ?? row.source === 'user') return 'specified'
   const covered = new Set([...(row.review?.covers ?? []), ...(row.check.requirements ?? []),
     ...(row.check.scoring?.criteria.map(c => c.requirement) ?? [])])
-  return !conditions?.some(c => covered.has(conditionTitle(c)) || covered.has(c.requirement))
+  return row.check.protocol?.requirements.some(r => covered.has(r.id) || covered.has(r.quote) ||
+    covered.has(r.quote + '（' + r.comparison + '）')) ? 'registered' : 'exploration'
 }
 
 type Side = 'original' | 'candidate'
+type Moment = { row: Comparison; ordinal: number }
+type Sample = { key: string; caseId: string; moments: Moment[] }
+type Context = Partial<Run>
 
-// An unrestricted total can use any relevant experiment. A user stratum
-// only admits distinct inputs from the groups bound before measurement.
-export function evaluateObligations(
-  plan: CasePlan, rows: Comparison[], side: Side, conditions: AcceptanceCondition[] | undefined,
-  fresh: Set<Comparison> | undefined, readings: Map<Comparison, RepeatReading[]>,
-) {
-  const required = plan.obligations
-  const ids = new Set<string>()
-  const claims = (conditions ?? []).filter(c =>
-    c.kind === 'behavior' && (c.sameInputAs?.length || c.verification === 'stability'))
-  const tests = [
-    ...(required?.tests ?? []),
-    ...claims.map(c => ({
-      claim: c.id, conditionIds: [c.id, ...(c.sameInputAs ?? [])], count: 1,
-      repeats: c.verification === 'stability' ? 1 : 0,
-    })),
-  ]
-  const reserved = new Set(required?.reservedInputs)
-  if (!tests.length && !reserved.size) return { results: [], missingReserved: [], ids }
-  const eligible = new Map<string, { index: number; row: Comparison; ids: Set<string> }>()
-  const kind = conditions ? 'validation' : 'development'
-  for (const [i, row] of rows.entries()) {
-    if (row.kind !== kind || row.error || !row[side] || invalidFor(row)) continue
-    const status = effectiveStatus(row, side)
-    const measured = status === 'pass' || status === 'fail'
-    // A known user input still needs a real answer when used as a regression.
-    // Regression evidence cannot support any independent or stability claim.
-    if (measured && row.reservedIndex && row.source !== 'agent' &&
-        (!row.review || ['accept', 'overlap'].includes(row.review.status))) reserved.delete(row.reservedIndex)
-    if (!tests.length || row.source === 'history' || (row.review && row.review.status !== 'accept') ||
-        (fresh && !fresh.has(row)) || advisoryExperiment(row, plan, conditions)) continue
-    const key = caseKey(row.check.prompt, row.check.fileTask)
-    if (eligible.has(key)) continue
-    const coverage = conditions && independentMeasurements(row, conditions, side)
-    const measuredIds = new Set(conditions?.filter(c => c.kind === 'behavior' &&
-      coverage?.includes(conditionTitle(c))).map(c => c.id))
-    // Counting independent inputs requires at least one independently measured
-    // behavior. An accepted task can still have no usable condition evidence.
-    if (conditions ? measuredIds.size > 0 : measured) eligible.set(key, { index: i + 1, row, ids: measuredIds })
-  }
-  const assigned = new Set<Comparison>()
-  const results = tests.map((test, i) => {
-    const witnesses = []
-    for (const { row, ids, index } of eligible.values()) {
-      if (!('claim' in test)) {
-        if (!test.shareInputs && assigned.has(row)) continue
-        if (test.planIds && (!row.planId || !test.planIds.includes(row.planId))) continue
-      }
-      if (test.conditionIds
-        ? !test.conditionIds.every(id => ids.has(id))
-        : !['pass', 'fail'].includes(effectiveStatus(row, side) ?? '')) continue
-      const repeats = readings.get(row)?.filter(r =>
-        (r.status === 'pass' || r.status === 'fail') &&
-        (!test.conditionIds || test.conditionIds.every(id => r.measuredFor.includes(id)))) ?? []
-      witnesses.push({ comparison: index, repeats: repeats.map(r => r.repeat) })
-      if (!('claim' in test) && !test.shareInputs) assigned.add(row)
+// Task identity defines the roster. A separate input key is used only when
+// counting distinct samples, never for importing the answer of another task.
+export function matchesAssignment(row: Comparison, ref: DevelopmentAssignment, run: Context) {
+  if (run.variant && row.kind === 'ablation' && row.source === 'history')
+    return !!ref.id && comparisonCaseId(row) === ref.id && row.materialGroupId === ref.groupId &&
+      (ref.prompt === undefined || caseKey(row.check.prompt, row.check.fileTask) === caseKey(ref.prompt, ref.fileTask))
+  return matchesDevelopment(row, ref)
+}
+
+function inputKey(row: Comparison, unit: SampleScope['unit']) {
+  const { prompt, fileTask } = row.check
+  if (unit === 'inputs') return caseKey(prompt, fileTask)
+  if (!fileTask || Object.keys(fileTask.inputs).length !== 1) return
+  const [path] = Object.keys(fileTask.inputs)
+  return caseKey('', { inputs: { file: fileTask.inputs[path] }, outputs: {},
+    ...(fileTask.encodings?.[path] && { encodings: { file: fileTask.encodings[path] } }) })
+}
+
+// A new measurement excludes cross-run answers for the requested side.
+// A retry of an interrupted operation still resumes its existing receipt.
+export function requiresFreshAnswer(run: Run, row: Comparison, side: Side) {
+  if (!run.interpretation) return false
+  const targets = [...run.interpretation.measurements ?? [], ...run.interpretation.efficiency ?? []]
+  return targets.some(target => {
+    if (!target.fresh || target.scope === 'review' || target.scope === 'unknown') return false
+    if (target.side === 'candidate' || target.side === 'original') {
+      if (side !== target.side) return false
     }
-    const remaining = Math.max(0, test.count - witnesses.length)
-    // Any qualifying input can supply the repeated witness. Never average
-    // extra repetitions on one input into another input's shortfall.
-    const credited = witnesses.map(w => Math.min(test.repeats, w.repeats.length))
-      .sort((a, b) => b - a).slice(0, test.count).reduce((a, b) => a + b, 0)
-    const missingRepeats = test.count * test.repeats - credited
-    const claim = 'claim' in test ? test.claim : undefined
-    if (remaining || missingRepeats) {
-      if (claim) ids.add(claim)
-      else for (const id of test.conditionIds ?? []) ids.add(id)
-    }
-    return {
-      ...(claim ? { claim } : { obligation: i + 1 }), witnesses, remaining, missingRepeats,
-    }
+    if (target.scope === 'specified') return developmentObligations(run).some(ref => matchesAssignment(row, ref, run))
+    if (target.scope === 'cases') return target.caseIds?.some(id => id === comparisonCaseId(row))
+    return true
   })
-  return { results, missingReserved: [...reserved], ids }
+}
+
+export function samplesFor(run: Context, rows: Comparison[], selection: SampleScope, candidate?: number, ref?: DevelopmentAssignment) {
+  const samples: Sample[] = []
+  if (selection.scope === 'unknown' || isRootDevelopmentRevoked(run)) return samples
+  const assignments = developmentObligations(run)
+  const observations = (run.publicObservations ?? []).filter(item =>
+    (!item.candidateNo || item.candidateNo === candidate) && item.revision === (run.conversation?.revision ?? 1))
+  const first = [...rows, ...observations.filter(item => !item.repeatOf)]
+  const requested = ref && first.filter(row => matchesAssignment(row, ref, run))
+  if (requested && requested.length !== 1) return samples
+  for (const row of requested ?? first) {
+    if (isGroupRevoked(run, comparisonGroupId(row)) || row.historyOf || (row.source === 'history' && !run.variant)) continue
+    const caseId = comparisonCaseId(row)
+    if (!caseId || (selection.scope === 'cases' && !selection.caseIds?.includes(caseId)) ||
+        (selection.scope === 'specified' && !ref && !assignments.some(item => matchesAssignment(row, item, run))) ||
+        (selection.scope === 'development' && row.kind !== 'development')) continue
+    const key = inputKey(row, selection.unit)
+    if (!key) continue
+    const moments: Moment[] = []
+    const append = (item: Comparison) => {
+      if (isGroupRevoked(run, comparisonGroupId(item))) return
+      if (selection.scope !== 'review' || item.kind === 'validation') moments.push({ row: item, ordinal: 0 })
+      for (const [i, repeat] of (item.repetitions ?? []).entries()) {
+        if (repeat.kind === item.kind && sameCheck(item, repeat) &&
+            (!comparisonCaseId(repeat) || comparisonCaseId(repeat) === comparisonCaseId(item)) &&
+            (selection.scope !== 'review' || item.kind === 'validation'))
+          moments.push({ row: repeat, ordinal: i + 1 })
+      }
+    }
+    append(row)
+    if (row.kind === 'development' && selection.scope !== 'development') {
+      for (const extra of rows) if (extra.kind === 'validation' && extra.historyOf === caseId && sameCheck(row, extra))
+        append(extra)
+    }
+    for (const repeat of observations) {
+      if (!repeat.repeatOf || isGroupRevoked(run, comparisonGroupId(repeat)) || !sameCheck(row, repeat)) continue
+      const side = repeat.candidateNo ? 'candidate' : 'original'
+      if (selection.scope !== 'review' && repeat.repeatOf.execution === row.executionIds?.[side])
+        moments.push({ row: repeat, ordinal: repeat.repeatOf.ordinal })
+    }
+    if (moments.length) samples.push({ key, caseId, moments })
+  }
+  return samples
+}
+
+export function ticketIndex(run: Context) {
+  const all = new Map<string, Execution | undefined>()
+  for (const ticket of run.executionHistory ?? []) all.set(ticket.id, all.has(ticket.id) ? undefined : ticket)
+  return all
+}
+
+// A dispatched or failed operation, an answer with missing files and an
+// answer with an unresolved grade are three separate observations.
+export function submission(run: Context, tickets: ReturnType<typeof ticketIndex>, row: Comparison, side: Side, candidate?: number,
+  records?: Pick<Records, 'get'>) {
+  const answer = row[side], id = row.executionIds?.[side]
+  if (!answer || !id) return
+  const reused = row.reusedExecutions?.[side]
+  if (reused && reused.executionId !== id) return
+  const crossRun = reused && reused.sourceRunId !== run.id
+  const version = side === 'original' ? 0 : candidate
+  if (crossRun && (!run.id || version === undefined || !verifiedTrialReuse(run as Run, row, version, records))) return
+  const ticket = crossRun ? undefined : tickets.get(id)
+  if (!ticket && !crossRun) return
+  if (ticket) {
+    const recovered = reused && ticket.status === 'interrupted' && ticket.receipt?.complete
+    if ((ticket.status !== 'completed' && ticket.status !== 'reused' && !recovered) ||
+        ticket.side !== side || ticket.scope !== row.kind || !ticket.version ||
+        ticket.input !== taskInput(row.check) || ticket.answerDigest !== digest(answer) ||
+        (ticket.receipt && (!ticket.receipt.complete || ticket.receipt.version !== ticket.version)) ||
+        (ticket.publicTrial && (version === undefined || ticket.publicTrial.candidate !== version ||
+          !matchesPublicTrial(run as Run, ticket, row, version))) ||
+        (run.executionEnvironment && ticket.environment !== run.executionEnvironment)) return
+  }
+  const files = row.check.fileTask
+  if (files) {
+    const inventory = deliveryInventory(files, answer)
+    const open = openCollection(files), reply = replyMode(files)
+    if (inventory.unavailable || (!open && inventory.missing.length) ||
+        (open && (inventory.missing.length || reply === 'forbidden') && !inventory.present.length) ||
+        (reply === 'required' && !inventory.replyPresent) ||
+        Object.values(answer.artifactOmissions ?? {}).some(n => n > 0)) return
+  }
+  const sourceRunId = reused?.sourceRunId ?? ticket?.reusedFrom?.runId ?? run.id
+  const executionId = ticket?.reusedFrom?.id ?? id
+  return { ticket, sourceRunId, executionId, key: JSON.stringify([sourceRunId, executionId]),
+    reused: reusedExecution(row, side, ticket) }
+}
+
+export interface RequirementProgress {
+  caseId?: string
+  requirementId?: string
+  quote: string
+  side: TrialSide
+  candidate?: number
+  count: number
+  repeats: number
+  unit: SampleScope['unit']
+  scope: SampleScope['scope']
+  fresh?: boolean
+  mode?: TrialMode
+  inputs: number
+  answered: number
+  required: number
+  passed: number
+  failed: number
+  observed: number
+  unverified: number
+  missing: number
+  unresolved: number
+  reused: number
+  incomparable: number
+  pendingSelection?: true
+  executions: { sourceRunId?: string; executionId: string; caseId: string; side: Side; repeat: number; reused: boolean; status: TaskStatus }[]
+}
+export interface CommissionProgress {
+  requirements: RequirementProgress[]
+  gaps: string[]
+  candidates?: { candidate: number; requirements: RequirementProgress[] }[]
+}
+
+type Target = SampleScope & Pick<Measurement, 'count' | 'repeats' | 'side' | 'mode' | 'quote'> & {
+  requirementId?: string
+  assignment?: DevelopmentAssignment
+}
+function measure(run: Run, rows: Comparison[], candidate: number | undefined, targets: Target[],
+  records?: Pick<Records, 'get'>) {
+  const tickets = ticketIndex(run)
+  const read = statusForReview(rows, run.acceptance?.field)
+  return targets.map(target => {
+    const { count, repeats, side, mode, unit, scope, quote, assignment, requirementId } = target
+    const pending = candidate === undefined && side === 'selected'
+    const sides = requestedSides(side, candidate ?? 0)
+    const required = count * (1 + repeats) * sides.length
+    const progress: RequirementProgress = {
+      quote, requirementId, caseId: assignment?.id, side, mode, count, repeats, unit, scope, required,
+      ...(target.fresh && { fresh: true }), ...(pending && { pendingSelection: true }),
+      ...(candidate && sides.includes('candidate') && { candidate }),
+      inputs: 0, answered: 0, passed: 0, failed: 0, observed: 0, unverified: 0, missing: required,
+      unresolved: 0, reused: 0, incomparable: 0, executions: [],
+    }
+    if (pending) return progress
+    const seen = new Set<string>(), inputs = new Map<string, number>()
+    for (const { key, caseId, moments } of samplesFor(run, rows, target, candidate, assignment)) {
+      const credits = new Map<Side, Set<number>>(sides.map(s => [s, new Set()]))
+      for (const { row, ordinal } of moments) {
+        if (ordinal > repeats) continue
+        if (sides.length === 2 && differentStart(row)) progress.incomparable++
+        for (const s of sides) {
+          if (s === 'candidate' && !candidate) continue
+          const item = submission(run, tickets, row, s, candidate, records)
+          if (!item || seen.has(item.key)) continue
+          seen.add(item.key)
+          if (item.reused) progress.reused++
+          if (item.reused && (target.fresh || scope === 'review' || ordinal)) continue
+          const slots = credits.get(s)!
+          if (slots.has(ordinal)) continue
+          slots.add(ordinal)
+          const grade = isUngradedTrial(row) || mode === 'observe' ? 'observed' : read(row, s)
+          const status = !grade || grade === 'uncertain' ? 'unverified' : grade
+          progress.executions.push({ sourceRunId: item.sourceRunId, executionId: item.executionId,
+            caseId, side: s, repeat: ordinal, reused: item.reused, status })
+          progress.answered++
+          if (status === 'observed') {
+            progress.observed++
+            if (mode === 'grade') progress.unresolved++
+          } else {
+            if (status === 'pass') progress.passed++
+            else if (status === 'fail') progress.failed++
+            else { progress.unverified++; progress.unresolved++ }
+          }
+        }
+      }
+      // Keep partial work on either side. Multiple rows with identical input
+      // cannot replace an omitted input or fuse unrelated tasks into a pair.
+      const completed = [...credits.values()].reduce((sum, slots) => sum + slots.size, 0)
+      if (completed) inputs.set(key, Math.max(inputs.get(key) ?? 0, completed))
+    }
+    progress.inputs = inputs.size
+    progress.missing = required - [...inputs.values()].sort((a, b) => b - a).slice(0, count).reduce((s, n) => s + n, 0)
+    return progress
+  })
+}
+
+function assignedTask(run: Run, assignment: DevelopmentAssignment): Target {
+  return {
+    assignment, quote: assignment.id ?? assignment.groupId, count: 1, repeats: assignment.repeats,
+    scope: 'specified', unit: 'inputs', mode: assignment.mode, side: run.variant ? 'both' : assignment.side,
+  }
+}
+
+// Explicit assignments are available even with no agent or interpretation.
+// Do not mix receipts from competing versions when reporting a quantity.
+export function commissionProgress(run: Run, rows = run.comparisons ?? [],
+  candidate = run.versionKind ? run.selectedAttempt ?? 0 : undefined, records?: Pick<Records, 'get'>): CommissionProgress {
+  const targets: Target[] = [
+    ...developmentObligations(run).map(assignment => assignedTask(run, assignment)),
+    ...(run.interpretation?.measurements ?? []),
+  ]
+  if (!targets.length) return { requirements: [], gaps: [] }
+  const requirements = measure(run, rows, candidate, targets, records)
+  const candidates: NonNullable<CommissionProgress['candidates']> = []
+  if (candidate === undefined || (!candidate && targets.some(t => t.side === 'both' || t.side === 'candidate'))) {
+    for (const [i, version] of (run.attempts ?? []).entries()) {
+      const actual = rows.map(row => publicResult(version, row) ?? row)
+      candidates.push({ candidate: i + 1, requirements: measure(run, actual, i + 1, targets, records) })
+    }
+    if (candidate === 0 && candidates.length) {
+      const explicit = (item: RequirementProgress) => item.side === 'candidate' || item.side === 'both'
+      const missing = (items: RequirementProgress[]) => items.reduce((sum, item) =>
+        sum + (explicit(item) ? item.missing : 0), 0)
+      const best = candidates.reduce((a, b) => missing(b.requirements) < missing(a.requirements) ? b : a)
+      if (missing(best.requirements) < missing(requirements))
+        for (const [i, item] of best.requirements.entries()) if (explicit(item)) requirements[i] = item
+    }
+  }
+  return { requirements, gaps: requirementGaps(requirements), ...(candidates.length && { candidates }) }
+}
+
+// A gap in the commission can describe an actual failure on either side.
+// Each version's grade is derived separately from its own answers.
+export function requirementGaps(requirements: RequirementProgress[], includeGrades = true) {
+  return requirements.flatMap((item, i) => {
+    const label = item.caseId ? '指定案例 ' + item.caseId : '要求 ' + (i + 1)
+    if (item.pendingSelection) return [label + ' 等待定版，各版进度分别列出。']
+    return [
+      ...(item.scope === 'unknown' ? [label + ' 的适用范围未明确。'] : []),
+      ...(item.missing ? [label + ' 尚缺 ' + item.missing + ' 次完整作答。'] : []),
+      ...(includeGrades && item.failed ? [label + ' 有 ' + item.failed + ' 次未通过判据。'] : []),
+      ...(includeGrades && item.unresolved ? [label + ' 有 ' + item.unresolved + ' 次判定未核实。'] : []),
+      ...(item.incomparable ? [label + ' 两版的执行初态不一致。'] : []),
+    ]
+  })
+}
+
+type TaskStatus = 'pass' | 'fail' | 'observed' | 'unverified' | 'missing' | 'error'
+export interface DevelopmentCoverage extends Omit<DevelopmentAssignment, 'id' | 'prompt' | 'fileTask' | 'primary'> {
+  caseId?: string
+  candidate?: number
+  comparison?: number
+  incomparable?: boolean
+  versions: {
+    side: 'original' | 'candidate'
+    first: TaskStatus
+    repeats: number
+    missingRepeats: number
+  }[]
+}
+
+// The per-task report displays the same receipts as the quantity check.
+// An optional task can show a different attempted version, but never counts
+// towards the choice of a common witness for the required measurements.
+export function developmentCoverage(run: Run, rows = run.comparisons ?? [], records?: Pick<Records, 'get'>): DevelopmentCoverage[] {
+  const assignments = developmentAssignments(run)
+  if (!assignments.length) return []
+  const candidate = run.versionKind ? run.selectedAttempt ?? 0 : undefined
+  const { requirements } = commissionProgress(run, rows, candidate, records)
+  const required = new Map(requirements.filter(item => item.caseId).map(item => [item.caseId, item]))
+  return assignments.map(ref => {
+    const target = assignedTask(run, ref)
+    const { groupId, mode, mandatory, id: caseId, repeats } = ref
+    const side = target.side
+    let result = required.get(caseId) ?? measure(run, rows, candidate, [target], records)[0]
+    if (!mandatory && !candidate && (side === 'both' || side === 'candidate')) {
+      for (const [index, version] of (run.attempts ?? []).entries()) {
+        const actual = rows.map(row => publicResult(version, row) ?? row)
+        const [other] = measure(run, actual, index + 1, [target], records)
+        if (other.missing < result.missing) result = other
+      }
+    }
+    const index = rows.findIndex(row => matchesAssignment(row, ref, run))
+    const versions = result.pendingSelection ? [] : requestedSides(side, candidate ?? 0).map(side => {
+      const answers = result.executions.filter(e => e.side === side)
+      const first = answers.find(e => !e.repeat)?.status ?? (rows[index]?.error ? 'error' : 'missing')
+      const measured = answers.filter(e => e.repeat).length
+      return { side, first, repeats: measured, missingRepeats: Math.max(0, repeats - measured) }
+    })
+    return { caseId, groupId, mode, side, repeats, mandatory, versions,
+      ...(index >= 0 && { comparison: index + 1 }),
+      ...(result.executions.some(e => e.side === 'candidate') && { candidate: result.candidate }),
+      ...(result.incomparable && { incomparable: true }) }
+  })
 }

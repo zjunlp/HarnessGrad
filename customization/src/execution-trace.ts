@@ -1,7 +1,7 @@
 import type { Answer, Skill } from '../contract.ts'
 import type { ActorInput } from './actor.ts'
 import { usageMeter } from './actor-stream.ts'
-import { scriptExecution } from './command-label.ts'
+import { commandStatus, scriptExecution } from './command-label.ts'
 import { traceGaps, type ExecutionTrace, type TraceGap, type TrialCall } from './diagnosis-contract.ts'
 import { mcpUsage } from './mcp-usage.ts'
 import { securityCleanText } from './knowledge-filter.ts'
@@ -76,10 +76,11 @@ export function localTool(value: unknown): value is LocalTool {
 export function executionRecorder(source: ExecutionTrace['source'], input: ActorInput, skills: Skill[]) {
   const meter = usageMeter(source, input.model.wireApi)
   const reads = new Set<string>()
-  const mcp = mcpUsage(skills, reads, input)
+  const mcp = mcpUsage(skills, input)
   const projectCommands = new Map<string, boolean>()
   const calls: TrialCall[] = []
   const open = new Map<string, TrialCall>()
+  const finished = new Set<string>()
   const gaps = new Set<string>()
   const completed: (Execution | { call: TrialCall; relative?: string })[] = []
   let stderrBuffer = ''
@@ -101,12 +102,17 @@ export function executionRecorder(source: ExecutionTrace['source'], input: Actor
   }
   function start(key: string, kind: TrialCall['kind'], label?: string) {
     if (!key || open.has(key)) return gap()
+    finished.delete(key)
     const call = create(kind)
     call.startedAt = Date.now()
     if (label) call.command = label
     open.set(key, call)
   }
   function finish(key: string, kind: TrialCall['kind'], status: TrialCall['status']) {
+    // A repeated terminal event is not another call. A new start can reuse
+    // the same native ID later in this attempt.
+    if (key && finished.has(key)) return gap('unmatched_result')
+    if (key) finished.add(key)
     const pending = open.get(key)
     if (pending && pending.kind !== kind) gap()
     const call = pending?.kind === kind ? pending : create(kind)
@@ -117,8 +123,8 @@ export function executionRecorder(source: ExecutionTrace['source'], input: Actor
   }
   function shell(key: string, event: ShellEvent, output?: unknown) {
     const { command, exitCode, failed = false, relative, cwd } = event
-    const status = failed ? 'failed' : exitCode === null ? 'unknown' : exitCode === 0 ? 'succeeded' : 'failed'
-    const call = finish(key, 'shell', status)
+    const call = finish(key, 'shell', commandStatus(exitCode, failed))
+    if (!call) return
     Object.assign(call, { command, exitCode, cwd }, scriptExecution(command, exitCode, failed))
     failureEvidence(call, output, skills, input.model.apiKey, input.captureOutputExcerpt)
     completed.push({ call, relative })
@@ -129,15 +135,17 @@ export function executionRecorder(source: ExecutionTrace['source'], input: Actor
       input.onActivity('已执行 ' + command + (exitCode === null ? '' : '，退出码 ' + exitCode))
   }
   function service(key: string, tool: string, status: TrialCall['status'], entry?: string, output?: unknown) {
+    const call = finish(key, 'mcp', 'unknown')
+    if (!call) return
     const execution = mcp.complete(tool, status, entry)
-    const call = finish(key, 'mcp', execution?.status ?? 'unknown')
     if (!execution) return gap()
     Object.assign(call, execution)
     failureEvidence(call, output, skills, input.model.apiKey, input.captureOutputExcerpt)
     completed.push(execution)
   }
   function local(key: string, tool: LocalTool, status: TrialCall['status'], output?: unknown) {
-    failureEvidence(finish(key, tool, status), output, skills, input.model.apiKey, input.captureOutputExcerpt)
+    const call = finish(key, tool, status)
+    if (call) failureEvidence(call, output, skills, input.model.apiKey, input.captureOutputExcerpt)
   }
   // Codex reports working directories later, in relay requests. Never credit
   // a relative operand until the complete history confirms the project root.
@@ -186,8 +194,9 @@ export function executionRecorder(source: ExecutionTrace['source'], input: Actor
     const stderrExcerpt = input.captureOutputExcerpt ? sanitizeExcerpt(stderrBuffer, input.model.apiKey) : undefined
     const trace: ExecutionTrace = {
       source, capture, gaps: [...gaps], calls, ...(usage && { usage }),
+      ...(!usage && meter.requests && { requests: meter.requests }),
       ...(stderrExcerpt && { stderrExcerpt }),
-      reads: skills.filter(s => s.kind !== 'mcp').map(({ name: component }) => ({
+      reads: skills.map(({ name: component }) => ({
         component,
         status: reads.has(component) ? 'confirmed' : capture === 'complete' ? 'notObserved' : 'unobservable',
       })),
@@ -201,7 +210,10 @@ export function executionRecorder(source: ExecutionTrace['source'], input: Actor
         if (call.outputExcerpt && privateContent(call.outputExcerpt, input.model.apiKey)) delete call.outputExcerpt
       }
       if (privateContent(trace, input.model.apiKey)) {
-        input.onTrace({ source, capture: 'unavailable', gaps: [traceGaps.withheld], reads: [], calls: [] })
+        input.onTrace({
+          source, capture: 'unavailable', gaps: [traceGaps.withheld], reads: [], calls: [],
+          ...(usage ? { usage } : meter.requests ? { requests: meter.requests } : {}),
+        })
         return
       }
       if (!trace.gaps.includes(traceGaps.withheld)) trace.gaps.push(traceGaps.withheld)

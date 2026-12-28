@@ -1,5 +1,7 @@
 // This wrapper is mounted inside Bubblewrap. It runs only for file tasks, after
 // the public inputs and any skills have been mounted read-only.
+import { isUtf8 } from 'node:buffer'
+import { collectablePath } from './project-file-path.ts'
 import { spawn } from 'node:child_process'
 import { Socket } from 'node:net'
 import { json } from 'node:stream/consumers'
@@ -10,12 +12,18 @@ import {
 async function collectArtifacts() {
   const channel = new Socket({ fd: 3, readable: true, writable: true })
   channel.write(Buffer.of(1))
-  const manifest = await json(channel) as { inputs: string[]; outputs: string[]; binary: string[] }
+  const manifest = await json(channel) as { inputs: string[]; outputs: string[]; binary: string[]; open: boolean }
   const inputs = new Set<string>(manifest.inputs)
   const outputs = new Set<string>(manifest.outputs)
   const binary = new Set<string>(manifest.binary)
+  const encoded: string[] = []
   const artifacts: Record<string, string> = Object.create(null)
   let extraArtifactCount = 0
+  const omissions: Record<string, number> = {}
+  function omit(reason: string) {
+    omissions[reason] = (omissions[reason] ?? 0) + 1
+    extraArtifactCount++
+  }
   const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   const fs = statfsSync('/work')
   // Reject sparse output that would exceed the workspace capacity when read.
@@ -31,42 +39,70 @@ async function collectArtifacts() {
       try {
         for (let entry; (entry = dir.readSync());) {
           const name = entry.name
-          if (name.includes('\uFFFD')) throw new Error()
+          if (!manifest.open && name.includes('\uFFFD')) throw new Error()
           const relative = prefix + name
           if (relative === '.agents' || inputs.has(relative)) continue
-          const child = parent + '/' + name
-          if (entry.isDirectory()) {
-            visit(child, relative + '/')
+          if (manifest.open && !collectablePath(relative)) {
+            omit('path')
             continue
           }
-          if (!entry.isFile()) throw new Error()
-          // Unrequested scratch files may contain sensitive intermediates.
-          // Count them for grading without opening them or exporting names.
-          if (!outputs.has(relative)) {
+          const child = parent + '/' + name
+          if (entry.isDirectory()) {
+            try { visit(child, relative + '/') } catch (error) {
+              if (!manifest.open) throw error
+              omit('read')
+            }
+            continue
+          }
+          if (!entry.isFile()) {
+            if (!manifest.open) throw new Error()
+            omit('type')
+            continue
+          }
+          // A fixed contract never opens unlisted files.
+          if (!manifest.open && !outputs.has(relative)) {
             extraArtifactCount++
             continue
           }
-          const fd = openSync(child, flags)
+          let fd: number | undefined
           try {
+            fd = openSync(child, flags)
             const info = fstatSync(fd)
-            remaining -= info.size + Buffer.byteLength(relative)
-            if (!info.isFile() || info.nlink !== 1 || remaining < 0) throw new Error()
+            const charge = info.size + Buffer.byteLength(relative)
+            if (!info.isFile() || info.nlink !== 1) {
+              if (!manifest.open) throw new Error()
+              omit('type')
+              continue
+            }
+            if (charge > remaining) {
+              if (!manifest.open) throw new Error()
+              omit('size')
+              continue
+            }
             const bytes = Buffer.alloc(info.size)
             for (let offset = 0; offset < bytes.length;) {
               const length = readSync(fd, bytes, offset, bytes.length - offset, null)
               if (!length) throw new Error()
               offset += length
             }
-            const value = binary.has(relative) ? bytes.toString('base64') : utf8.decode(bytes)
+            const asBytes = binary.has(relative) || (manifest.open && (!isUtf8(bytes) || bytes.includes(0)))
+            const value = asBytes ? bytes.toString('base64') : utf8.decode(bytes)
             if (value.includes('\0')) throw new Error()
+            remaining -= charge
             artifacts[relative] = value
-          } finally { closeSync(fd) }
+            if (manifest.open && asBytes) encoded.push(relative)
+          } catch (error) {
+            if (!manifest.open) throw error
+            // One unreadable or oversized file must not erase the other evidence.
+            omit('read')
+          } finally { if (fd !== undefined) closeSync(fd) }
         }
       } finally { dir.closeSync() }
     } finally { closeSync(directory) }
   }
   visit('/work', '')
-  return { artifacts, extraArtifactCount }
+  return { artifacts, extraArtifactCount, ...(encoded.length && { encoded }),
+    ...(manifest.open && extraArtifactCount && { omissions }) }
 }
 
 const [command, ...args] = process.argv.slice(2)

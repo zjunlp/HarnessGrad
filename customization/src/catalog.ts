@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { join, resolve } from 'node:path'
 import type { CatalogEntry, Skill } from '../contract.ts'
 import { validateSkillPath } from './bundle-files.ts'
-import { componentDigest, validateComponent } from './components.ts'
+import { componentDigest, validateStoredComponent } from './components.ts'
 import { bindRemoteGroup } from './plugins.ts'
 import { declaration } from './registry-manifest.ts'
 import { checkMit, readRegular as read } from './catalog-files.ts'
@@ -26,7 +26,7 @@ function index() {
     const rows = JSON.parse(decode(read(join(root, 'index.json'))))
     if (!Array.isArray(rows)) throw new Error()
     const seen = new Set<string>()
-    return rows.map(({ id, description, author, tags, files, licenseFile, component: raw }) => {
+    return rows.map(({ id, description, author, tags, files, licenseFile, allowPackageLookup, component: raw }) => {
       const parts =
         label(id) && /^[a-z0-9]+(?:-[a-z0-9]+)*\/([a-z0-9]+(?:-[a-z0-9]+)*)@(\d+\.\d+\.\d+)$/.exec(id)
       if (
@@ -38,6 +38,7 @@ function index() {
         !Array.isArray(tags) ||
         !tags.every(label) ||
         (licenseFile !== undefined && !['LICENSE', 'LICENSE.md', 'LICENSE.txt'].includes(licenseFile)) ||
+        (allowPackageLookup !== undefined && typeof allowPackageLookup !== 'boolean') ||
         !Array.isArray(files) ||
         new Set(files).size !== files.length
       )
@@ -66,7 +67,7 @@ function index() {
         source: root === examples ? 'customization/examples/catalog/' + name : undefined,
         ...(component && { component }),
       }
-      return { entry, root, licenseFile: licenseFile as string | undefined, files: files as string[] }
+      return { entry, root, allowPackageLookup: allowPackageLookup === true, licenseFile: licenseFile as string | undefined, files: files as string[] }
     })
   } catch {
     throw new Error('无法读取技能目录，请检查 index.json 及目录配置。')
@@ -125,9 +126,20 @@ export function readSkill(id: string, projectId?: string, records?: AuthorityRec
   const row = index().find((item) => item.entry.id === id)
   if (!row) {
     const installed = readPublished(id, projectId, records)
-    if (!installed) throw new Error('技能不在可用目录中。')
+    if (!installed) throw new Error('技能不在可用目录中。请检查所选版本是否已撤回，以及来源是否仍获授权。')
     return installed
   }
+  return readCatalogSkill(row)
+}
+
+// Deployment metadata outside the component may grant disclosure of its
+// original package requests. A component manifest cannot grant this itself.
+export function approvedPackageDeclaration(id: string) {
+  const row = index().find(item => item.entry.id === id && item.allowPackageLookup)
+  return row && readCatalogSkill(row)
+}
+
+function readCatalogSkill(row: ReturnType<typeof index>[number]): Skill {
   const { entry, root, licenseFile } = row
   const { name, description, tags, component, ...origin } = entry
   try {
@@ -142,7 +154,7 @@ export function readSkill(id: string, projectId?: string, records?: AuthorityRec
       ...Object.fromEntries(row.files.map((path) => [path, decode(read(join(dir, path)))])),
     }
     const skill = { name, markdown, files, summary: description, origin, ...component }
-    validateComponent(skill)
+    validateStoredComponent(skill)
     return skill
   } catch {
     throw new Error('无法加载目录技能，请核对版本、文件和许可。')
@@ -151,14 +163,14 @@ export function readSkill(id: string, projectId?: string, records?: AuthorityRec
 
 // Only a new selection crosses this boundary. Reading an old
 // execution, restoring its ZIP or resuming a locked job needs no live library.
-export function checkSelection(skills: Skill[], projectId?: string): Skill[] {
+export function checkSelection(skills: Skill[], projectId?: string, load: typeof readPublished = readPublished): Skill[] {
   const checked = new Map<string, Skill>()
   return skills.map(skill => {
     // A republished derivative has its own review and grant. Only a local
     // derivative without its own publication still uses the original grant.
     const source = skill.origin ?? skill.derivedFrom
     if (!source || !registryId(source.id)) return bindRemoteGroup(skill)
-    const approved = checked.get(source.id) ?? readPublished(source.id, projectId)
+    const approved = checked.get(source.id) ?? load(source.id, projectId)
     if (!approved || !isDeepStrictEqual(source, approved.origin))
       throw new Error(skill.name + ' 的目录版本已撤回或来源已变化，请重新选择可用版本。')
     checked.set(source.id, approved)

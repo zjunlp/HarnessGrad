@@ -23,8 +23,9 @@ function reviewed(before: 'fail' | 'pass', preference = false) {
   ])
   const row: Comparison = {
     kind: 'validation', source: 'agent',
-    check: { label: 'independent', prompt: 'private task', purpose: 'private', expected: '007', match: 'exact' },
-    review: { status: 'accept', reason: 'private argument', covers: [conditionTitle(condition)] },
+    check: { label: 'independent', prompt: 'private task', purpose: 'private', expected: '007', match: 'exact',
+      requirements: [conditionTitle(condition)] },
+    review: { status: 'accept', reason: 'private argument', literalBasis: '保留编号', covers: [conditionTitle(condition)] },
     original: { output: before === 'pass' ? '007' : '7', durationMs: 200, skillRead: false, usage: { input: 1, output: 1, reportedRequests: 1, requests: 1 } },
     originalVerdict: { status: before, reason: 'check' },
     candidate: { output: '007', durationMs: 150, skillRead: true, usage: { input: 1, output: 1, reportedRequests: 1, requests: 2 } },
@@ -32,12 +33,11 @@ function reviewed(before: 'fail' | 'pass', preference = false) {
   }
   run.comparisons = [row]
   space.cases.push({ id: 'task', purpose: 'private', conditionIds: ['C1'], draft: {}, comparison: 1 })
-  space.basis = { purpose: 'final', at: 1, conditions: ['C1'], objectives: [], tradeoffs: [] }
   recordResults(run, space)
   assert.equal(assessConditions(run, space, [
     { id: 'C1', reason: 'private', status: 'passed', proofIds: ['V1P1'] },
   ], 'complete').error, undefined)
-  const publish = () => resultSummary([row], 'independent', acceptanceCoverage(run, space), { baseline: [], candidate }, run)
+  const publish = () => resultSummary([row], acceptanceCoverage(run, space), { baseline: [], candidate }, run)
   return { run, space, row, publish }
 }
 
@@ -67,20 +67,17 @@ test('unbound recommendations and inaccessible citations cannot select a version
   assert.deepEqual(space.conditions[0].proofIds, [space.proofs[0].id])
   assert.equal(row.candidateVerdict?.status, 'pass')
   const summary = summarizeField(run, '', [])
-  assert.equal(summary.decision, 'no_selection')
-  assert.equal(summary.assessment.recommendation, 'abstained')
   assert.doesNotMatch(JSON.stringify(summary), /private/)
 })
 
-test('different request costs and a preference cannot authorize a recommendation', () => {
+test('costs alone do not create a recommendation and a review preserves the explicit lead choice', () => {
   for (const preference of [true, false]) {
     const { run, space, publish } = reviewed('pass', preference)
     space.status = 'completed'
-    run.recommendation = 'adopt'
     const summary = publish()
+    run.selectionRationale = { revision: 1, candidate: 1, decision: 'adopt', reason: 'A preference' }
+    assert.deepEqual(publish(), summary)
     assert.equal(summary.assessment.comparison, 'tie')
-    assert.equal(summary.decision, 'no_selection')
-    assert.ok(!summary.eligible.includes('alternatives'))
     assert.doesNotMatch(JSON.stringify(summary), /private/)
   }
 })
@@ -90,11 +87,11 @@ test('restart during delivery identifies the interrupted work without invalidati
   space.status = 'completed'
   const { assessment } = publish()
   Object.assign(run, { phase: 'packaging', stage: 'packaging', resumable: true, delivery: { status: 'running' },
-    decision: 'adopt', assessment })
+    selectionRationale: { revision: 1, candidate: 1, decision: 'adopt', reason: 'Fewer errors' }, assessment })
   recoverInterrupted(run)
   assert.equal(run.delivery?.status, 'interrupted')
-  assert.equal(run.assessment?.next?.action, 'repair_execution')
-  assert.equal(run.decision, 'adopt')
+  assert.equal(run.nextAction?.action, 'repair_execution')
+  assert.equal(run.selectionRationale?.decision, 'adopt')
   const restored = structuredClone(run)
   recoverInterrupted(run)
   assert.deepEqual(run, restored)

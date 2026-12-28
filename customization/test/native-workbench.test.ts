@@ -15,7 +15,7 @@ import { runtimeTree } from '../src/environments/runtime-files.ts'
 import { answerModel } from '../src/execution.ts'
 import { privateWorkbenchFile, resumeWorkbench } from '../src/workbench-turn.ts'
 import { nativeFixture } from './native-fixture.ts'
-import { chatReply, nativeWorkbench } from './workbench-live.ts'
+import { chatReply, nativeWorkbench, tryInstalledMcp, workbenchMcp, workbenchPackage } from './workbench-live.ts'
 
 test('conversation replay leaves current commands and tool pairs intact on both model protocols', () => {
   const history = [{ prompt: 'first', output: 'visible answer' }]
@@ -89,6 +89,39 @@ function trialEnvironment(kind: 'tools' | 'external' | 'both') {
 }
 
 for (const harness of ['pi', 'opencode', 'deepseek-harness'] as const) {
+  test(harness + ' invokes installed MCP in a daily tryout and the delivered workbench',
+    { ...nativeFixture(harness), timeout: 90_000 }, async t => {
+      const tool = { name: harness === 'opencode' ? 'hg_case-tool_run' : 'mcp__hg_case_tool__run',
+        args: { input: 'checked-entry' } }
+      const bench = await nativeWorkbench(t, harness, (res, index) =>
+        chatReply(res, index, index % 2 ? tool : undefined), 'openai-completions', undefined, [workbenchMcp])
+      await tryInstalledMcp(t, bench)
+      const api = client(await bench.open(), t.signal)
+      await api.send('使用本地工具。')
+      const turn = (await api.done()).thread.turns[0]
+      assert.equal(turn.state, 'completed', turn.error)
+      assert.equal(bench.requests.length, 4)
+      assert(bench.requests[3].payload.includes('CHECKED-ENTRY'))
+    })
+
+  test(harness + ' invokes the installed Python package after its original source is gone',
+    { ...nativeFixture(harness), timeout: 90_000 }, async t => {
+      const { packages, command, component } = workbenchPackage(t)
+      const tool = { name: harness === 'opencode' ? 'shell' : 'bash',
+        args: { description: '计算总额', command: 'python3 ' + command } }
+      const bench = await nativeWorkbench(t, harness, (res, index) =>
+        chatReply(res, index, index === 1 ? tool : undefined), 'openai-completions', undefined, [component])
+      await bench.open()
+      await bench.stop()
+      rmSync(packages, { recursive: true })
+      const api = client(await bench.open(), t.signal)
+      await api.send('计算总额。')
+      const result = await api.done()
+      const turn = result.thread.turns[0]
+      assert.equal(turn.state, 'completed', turn.error)
+      assert.equal(await (await api.get('download?path=total.txt')).text(), '21')
+    })
+
   test(harness + ' uses the same relative input and output paths in a trial and its delivered workbench',
     { ...nativeFixture(harness), timeout: 90_000 }, async t => {
       const orders = JSON.stringify([{ order: '0007', ready: false }, { order: '0012', ready: true }])
@@ -119,19 +152,21 @@ for (const harness of ['pi', 'opencode', 'deepseek-harness'] as const) {
       assert.equal(await (await api.get('download?path=picks.json')).text(), expected)
       assert.equal(bench.requests.length, 4)
 
-      // A restored project may have lost execute bits. Remove the old output
-      // first so a stale file cannot stand in for another successful run.
+      // Remove the old output so reopening must actually rerun the script.
       assert.equal((await api.post('delete', { path: 'picks.json', revision: result.revision })).status, 200)
       await bench.stop()
       const root = join(bench.home, 'workbenches')
       const script = join(root, readdirSync(root)[0], 'project', command)
       chmodSync(script, 0o600)
+      await assert.rejects(bench.open(), { code: 'changed' })
+      assert.equal(statSync(script).mode & 0o777, 0o600)
+      chmodSync(script, 0o500)
       const restored = client(await bench.open(), t.signal)
       await restored.send(prompt, result.thread.id)
       const next = await restored.done()
       assert.equal(next.thread.turns[1].state, 'completed', next.thread.turns[1].error)
       assert.equal(await (await restored.get('download?path=picks.json')).text(), expected)
-      assert.equal(statSync(script).mode & 0o777, 0o600)
+      assert.equal(statSync(script).mode & 0o777, 0o500)
       assert.equal(bench.requests.length, 6)
     })
 
@@ -234,11 +269,12 @@ test('a successful Pi response can include a failed tool without retaining its c
     } finally { db.close() }
   })
 
-test('artifact privacy checks preserve binary bytes and reject credentials or internal reasoning', () => {
+test('artifact privacy checks preserve binary bytes and ordinary JSON and reject credentials', () => {
   const key = 'synthetic-test-credential'
   const data = Buffer.of(0, 127, 1, 0, 255, 13)
   assert.equal(privateWorkbenchFile('chart.bin', data, key), false)
   assert.deepEqual(data, Buffer.of(0, 127, 1, 0, 255, 13))
+  assert.equal(privateWorkbenchFile('schema.json', Buffer.from('{"api_key":"<string>"}'), key), false)
   assert.equal(privateWorkbenchFile(key + '.json', data, key), true)
   assert.equal(privateWorkbenchFile('chart.bin', Buffer.from(key, 'utf16le'), key), true)
   assert.equal(privateWorkbenchFile('notes.txt', Buffer.from('Bearer sk-live-secret1234567890'), key), true)
@@ -247,7 +283,7 @@ test('artifact privacy checks preserve binary bytes and reject credentials or in
 test('generated sensitive data rolls back the entire turn and never enters the next file snapshot',
   { ...nativeFixture('pi'), timeout: 60_000 }, async t => {
     const bench = await nativeWorkbench(t, 'pi', (res, index) => {
-      const command = 'echo changed > order.txt && echo \'{"api_key":"synthetic-secret"}\' > report.txt'
+      const command = `echo changed > order.txt && printf '{"api_key":"sk-%s"}' synthetic-secret-12345 > report.txt`
       chatReply(res, index, index === 1 ? { name: 'bash', args: { command } } : undefined)
     })
     const api = client(await bench.open(), t.signal)

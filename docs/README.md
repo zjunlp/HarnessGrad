@@ -13,9 +13,9 @@ Start with the [installation and offline checks](getting-started.md), then choos
 
 ## Customize a harness
 
-- [Customization workflow](customization/README.md) — set up Console or the [CLI](customization/CLI.md), run trials with Codex or Pi and [install a project](customization/DELIVERY.md).
-- [Plugin catalog](customization/CATALOG.md) and [plugin discovery](customization/LIBRARY.md) — choose, import and update components.
-- [Trial diagnostics](customization/DIAGNOSIS.md), [component comparisons](customization/CONTRASTS.md) and [acceptance evidence](customization/EVIDENCE.md).
+- [Customization workflow](customization/README.md) — set up Console or the [CLI](customization/cli.md), run trials with Codex or Pi and [install a project](customization/delivery.md).
+- [Plugin catalog](customization/catalog.md) and [plugin discovery](customization/library.md) — choose, import and update components.
+- [Trial diagnostics](customization/diagnosis.md), [component comparisons](customization/contrasts.md) and [acceptance evidence](customization/evidence.md).
 - [Service operation rules and layout](customization/service-rules.md) — compound checks, interpretation revisions and preserved execution evidence.
 - [Harness authoring](writing_a_harness.md) and [bring your own harness](bring-your-own-harness.md).
 - [Standalone text editing](harness-text-editing.md) — propose a patch from selected feedback.
@@ -24,7 +24,7 @@ Start with the [installation and offline checks](getting-started.md), then choos
 ## Architecture and interfaces
 
 - [Architecture map](architecture.md) — current source ownership and compatibility imports.
-- [Customization service](customization/README.md#where-decisions-live) — responsibilities, execution and [recovery](customization/RECOVERY.md).
+- [Customization service](customization/README.md#where-decisions-live) — responsibilities, execution and [recovery](customization/recovery.md).
 - [Shared foundation](shared-foundation.md) — common harness and method primitives, workflow boundaries and an offline composition example.
 - [Import direction](import-direction.md) — enforced and historical dependency edges.
 - [Import migration](import-migration.md) — removed import paths and their replacements.

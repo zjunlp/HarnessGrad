@@ -9,16 +9,20 @@ import { test, type TestContext } from 'node:test'
 import type { Check, Comparison, Run } from '../contract.ts'
 import type { AcceptanceProof, AcceptanceSpace } from '../src/acceptance-contract.ts'
 import { conditionTitle } from '../src/acceptance-contract.ts'
-import { registerRisks, riskState } from '../src/acceptance-risks.ts'
 import { probes } from '../src/field/probes.ts'
 import { reviewedScoring } from '../src/evaluation/authoring.ts'
 import { evaluateAnswers, prepareGrading } from '../src/evaluation/engine.ts'
 import { diagnostics } from '../src/evaluation/diagnostics.ts'
-import { digest } from '../src/execution.ts'
+import { digest, taskInput } from '../src/execution.ts'
 import { CheckIssue } from '../src/trials.ts'
 import { acceptanceResources, evaluationFile } from '../src/acceptance-resources.ts'
 import type { EvaluationFile, EvaluationMethod } from '../src/acceptance-resources-contract.ts'
+import { reviewerSession } from '../src/reviewer-session.ts'
+import { Records } from '../src/records.ts'
 import { researchReference } from '../src/research-review.ts'
+import { researchInputs, researchWorkspace } from '../src/research-workspace.ts'
+import { developmentFilesRevoked, resolveComparisonSource } from '../src/controls.ts'
+import { bindTrialMaterials } from '../src/trial-materials.ts'
 import { consoleSnapshot } from '../src/console-snapshot.ts'
 import type { Runtime } from '../src/config.ts'
 
@@ -33,7 +37,7 @@ type Reply = {
   diagnosticOnly?: boolean
   outcomes?: { id: string; outcome: string }[]
   file: EvaluationFile
-  method: EvaluationMethod
+  method: EvaluationMethod & { tested?: number }
   result: string | Reply
   status: string
   evidenceId: string
@@ -73,7 +77,6 @@ function fixture(t: TestContext) {
     harnessVersion: '1',
     createdAt: 0,
     updatedAt: 0,
-    validation: { prompt: 'Case ID 4096', expected: 'hidden-answer' },
     sources: [
       { id: 'author-source', title: 'private author', url: 'https://example.org', excerpt: 'private notes' },
     ],
@@ -130,8 +133,7 @@ function fixture(t: TestContext) {
   return { run, log, open }
 }
 
-test('acceptance research honors live outbound restrictions and isolates reusable downloads', async (t) => {
-  const { run, log, open } = fixture(t)
+async function temporaryDirectory(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'acceptance-research-'))
   const before = process.env.HG_CUSTOMIZATION_DIR
   process.env.HG_CUSTOMIZATION_DIR = directory
@@ -140,6 +142,94 @@ test('acceptance research honors live outbound restrictions and isolates reusabl
     else process.env.HG_CUSTOMIZATION_DIR = before
     await rm(directory, { force: true, recursive: true })
   })
+  return directory
+}
+
+test('the evaluator can ask new native queries only with a compatible route and authorized material', t => {
+  const { run } = fixture(t)
+  process.env.HG_CUSTOMIZATION_SEARCH_PROVIDER = 'native'
+  delete process.env.HG_CUSTOMIZATION_RESEARCH
+  delete process.env.HG_CUSTOMIZATION_SEARCH_API_KEY
+  function capabilities(name = 'gpt-6-luna') {
+    const session = acceptanceResources({
+      run, space: run.acceptance!, log() {},
+      request: { signal: t.signal, model: { ...model, model: name, wireApi: 'openai-responses' } },
+    })
+    t.after(() => session.close())
+    return [session.request.hostedSearch, session.tools.some(tool => tool.name === 'download_source')]
+  }
+  assert.deepEqual(capabilities(), [true, true])
+  assert.deepEqual(capabilities('unadapted-fixture'), [false, true])
+  run.outboundPolicy = { remoteModel: true, toolNetwork: true, hostedSearch: false }
+  assert.deepEqual(capabilities(), [false, true])
+  run.outboundPolicy = { remoteModel: true, toolNetwork: false, hostedSearch: true }
+  assert.deepEqual(capabilities(), [false, false])
+  delete run.outboundPolicy
+  run.sessionOutboundTainted = true
+  assert.deepEqual(capabilities(), [false, false])
+})
+
+test('restricted review sessions delegate public research only to a clean runner', t => {
+  const { run } = fixture(t)
+  delete process.env.HG_CUSTOMIZATION_RESEARCH
+  run.sessionOutboundTainted = true
+  const records = new Records(':memory:')
+  t.after(() => records.close())
+  for (const rawSession of [undefined, async () => assert.fail('capability check only')]) {
+    const host = { run, records, request: { model, signal: t.signal }, rawSession, log() {},
+      session: async () => assert.fail('wrapped role must not handle public research') }
+    const peer = reviewerSession(host, { kind: 'consultation', hostedSearch: true })
+    const locked = acceptanceResources({ ...host, space: run.acceptance! })
+    for (const current of [peer, locked]) {
+      t.after(() => current.close())
+      const names = current.tools.map(tool => tool.name)
+      assert.equal(names.includes('run_public_research'), !!rawSession)
+      assert.equal(current.request.hostedSearch, false)
+      assert.equal(names.includes('search_plugins'), false)
+      assert.equal(names.includes('download_source'), false)
+      assert.ok(names.includes('analyze_python'))
+    }
+  }
+})
+
+test('consultation and locked review restore only their own research jobs and grants', native, async t => {
+  const { run, open } = fixture(t)
+  const consult = (run: Run) => {
+    const peer = reviewerSession({ run, request: { model, signal: t.signal }, log() {} },
+      { kind: 'consultation', hostedSearch: false }, new Set(['consultation-only']))
+    t.after(() => peer.close())
+    const call = async (name: string, args: Record<string, unknown>) =>
+      await peer.tools.find(tool => tool.name === name)!.execute(args) as Reply
+    return { ...peer, call }
+  }
+  const peer = consult(run)
+  const first = await peer.call('analyze_python', { code: 'print("consultation")', background: true })
+  const verify = async (session: Pick<typeof peer, 'call'>, id: string, expected: string) => {
+    const { result } = await session.call('wait_research_job', { id })
+    assert.ok(typeof result === 'object')
+    assert.equal(result.stdout, expected + '\n')
+  }
+  await verify(peer, first.job.id, 'consultation')
+  await peer.close()
+  const review = open()
+  assert.equal(review.request.reviewGrants.size, 0)
+  assert.ok((await review.call('wait_research_job', { id: first.job.id })).error)
+  const second = await review.call('analyze_python', { code: 'print("locked")', background: true })
+  await verify(review, second.job.id, 'locked')
+  await review.close()
+  const saved = structuredClone(run)
+  const resumedPeer = consult(saved)
+  const resumedReview = open(saved)
+  await verify(resumedPeer, first.job.id, 'consultation')
+  await verify(resumedReview, second.job.id, 'locked')
+  assert.ok((await resumedPeer.call('wait_research_job', { id: second.job.id })).error)
+  assert.ok((await resumedReview.call('wait_research_job', { id: first.job.id })).error)
+  assert.notEqual(saved.researchCache!.owner, saved.acceptance!.resources!.researchCache!.owner)
+})
+
+test('acceptance research honors live outbound restrictions and isolates reusable downloads', async (t) => {
+  const { run, log, open } = fixture(t)
+  const directory = await temporaryDirectory(t)
   process.env.HG_CUSTOMIZATION_RESEARCH = ''
   const calls: RequestOptions[] = []
   const url = 'https://papers.example.org/reading.txt'
@@ -193,7 +283,7 @@ test('acceptance research honors live outbound restrictions and isolates reusabl
   await assert.rejects(researchReference(another, t.signal, true, selected))
   const reference = await researchReference(run, t.signal, true, selected)
   assert.match(reference!, /public observation/)
-  assert.doesNotMatch(reference!, /hidden-answer|redacted record|red-team-note|author-source/)
+  assert.doesNotMatch(reference!, /redacted record|red-team-note|author-source/)
   run.researchCache = { owner: run.id, results: [{
     job: { id: 'done', tool: 'analyze_python', status: 'done', startedAt: 0 },
     result: { stdout: 'fixture-stdout-marker' },
@@ -244,7 +334,7 @@ test('acceptance research honors live outbound restrictions and isolates reusabl
   assert.equal(calls.length, 2)
 })
 
-test('files and method versions remain private to one project and round across a JSON resume', async (t) => {
+test('files and method versions remain private to one project and review workspace across a JSON resume', async (t) => {
   const { run, open, log } = fixture(t)
   const session = open()
   assert.doesNotMatch(JSON.stringify(session.context), /Line one|AQID|hidden|red-team|QF76543/)
@@ -305,10 +395,10 @@ test(
     assert.ok((await attempt({ fileIds: [fileIds[0], fileIds[0]] })).error)
     assert.ok((await attempt({ sourceIds: ['author-source'] })).error)
     assert.equal(session.state.evidence.length, 0)
-    const result = await attempt({ fileIds })
+    const result = await attempt({ fileIds, materials: ['trial', 'reference'] })
     assert.equal(result.stdout, '2\n')
     assert.equal(result.file.evidenceId, result.evidenceId)
-    assert.equal(evaluationFile(run.acceptance!, result.file.id)?.content, '2\n')
+    assert.equal((await session.call('read_evaluation_file', { id: result.file.id })).content, '2\n')
     assert.equal(session.state.evidence[0].excerpt, '2\n')
     const unsupported = await session.call('check_evidence', {
       evidenceId: result.evidenceId,
@@ -324,17 +414,71 @@ test(
     })
     assert.equal(check.stdout, '2\n')
     const constant = (ids: string[]) => session.call('analyze_python', { code: 'print(1)', fileIds: ids })
-    assert.notEqual((await constant([])).evidenceId, (await constant(fileIds)).evidenceId)
+    const independent = (await constant([])).evidenceId
+    assert.notEqual(independent, (await constant(fileIds)).evidenceId)
     await session.close()
     const saved = structuredClone(run)
     const resumed = open(saved)
     const inspect = () => resumed.call('check_evidence', { evidenceId: check.evidenceId })
     assert.equal((await inspect()).status, 'available')
-    resumed.state.files.find((f) => f.id === result.file.id)!.content = '3\n'
-    assert.equal(evaluationFile(saved.acceptance!, result.file.id), undefined)
+    const withdrawn = structuredClone(saved)
+    withdrawn.materialGroups = [{
+      id: 'development-inputs', purpose: 'development', label: 'files',
+      mandatory: false, allowOutboundSearch: false, allowDistribution: false, caseCount: 0, revokedAt: Date.now(),
+    }]
+    const restricted = open(withdrawn)
+    assert.deepEqual((await restricted.call('list_evaluation_files')).files, [])
+    assert.ok((await restricted.call('read_evaluation_file', { id: result.file.id })).error)
+    assert.equal((await restricted.call('check_evidence', { evidenceId: check.evidenceId })).status, 'unavailable')
+    assert.equal((await restricted.call('check_evidence', { evidenceId: independent })).status, 'available')
+    resumed.state.evidence.find(e => e.id === result.evidenceId)!.excerpt = '3\n'
+    assert.ok((await resumed.call('read_evaluation_file', { id: result.file.id })).error)
     assert.equal((await inspect()).status, 'unavailable')
   },
 )
+
+test('supplemental input permissions follow mixed analysis files into trials independently of matching daily bytes', native, async t => {
+  await temporaryDirectory(t)
+  const { run, open } = fixture(t)
+  const group: NonNullable<Run['materialGroups']>[number] = {
+    id: 'extra', purpose: 'development', label: 'Supplemental',
+    mandatory: false, allowOutboundSearch: false, allowDistribution: false, caseCount: 1,
+  }
+  run.materialGroups = [group, { ...group, id: 'withdrawn', revokedAt: Date.now() }]
+  run.developmentCases = ['extra', 'withdrawn'].map(groupId => ({
+    groupId, id: groupId + '-case', case: {
+      prompt: 'Inspect', fileTask: { inputs: { 'supplement.bin': 'AQID' }, encodings: { 'supplement.bin': 'base64' },
+        outputs: { 'answer.txt': 'hidden' } },
+    },
+  }))
+  const author = researchWorkspace({ runId: run.id, ...researchInputs(run) })
+  const source = author.list().find(file => file.name === 'supplement.bin')!
+  assert.equal(author.select([source.id])?.[0].content, 'AQID')
+  const { call } = open()
+  const files = (await call('list_evaluation_files')).files
+  assert.deepEqual(files.map(f => f.name), ['sample.txt', 'sample.bin', 'supplement.bin'])
+  const result = await call('analyze_python', {
+    code: 'open("joined.bin","wb").write(workspace["sample.bin"]+workspace["supplement.bin"]+b"\\x00")',
+    fileIds: [files[1].id, files[2].id], outputFiles: ['joined.bin'],
+  })
+  assert.ifError(result.error)
+  const id = result.files[0].id
+  const trial = bindTrialMaterials({ inputFileIds: [id] }, key => evaluationFile(run.acceptance!, key,
+    file => !developmentFilesRevoked(run, file.developmentFiles)))
+  assert.deepEqual(trial.raw.inputs, { 'joined.bin': 'AQIDAQIDAA==' })
+  const row = { kind: 'development' as const, source: 'agent' as const, check: {
+    label: 'example', purpose: 'inspect', prompt: 'Inspect', expected: 'yes', match: 'exact' as const,
+    ...trial.metadata,
+  } }
+  assert.equal(resolveComparisonSource(run, row).usable, true)
+  assert.equal(resolveComparisonSource(run, row).allowDistribution, false)
+  group.revokedAt = Date.now()
+  assert.equal(resolveComparisonSource(run, row).usable, false)
+  assert.equal(author.select([source.id]), undefined)
+  assert.ok((await call('read_evaluation_file', { id })).error)
+  assert.equal((await call('check_evidence', { evidenceId: result.evidenceId })).status, 'unavailable')
+  assert.deepEqual((await call('list_evaluation_files')).files.map(f => f.name), ['sample.txt', 'sample.bin'])
+})
 
 test('invalid UTF-8, failed or cancelled analyses never publish a usable output', native, async (t) => {
   const { open } = fixture(t)
@@ -398,7 +542,7 @@ test(
     run.comparisons = []
     const session = open()
     const save = (args: object) => session.call('save_evaluation_method', { ...reference, ...args })
-    assert.ok((await save({ tests: [reference.tests[0], reference.tests[0]] })).error)
+    assert.ok((await save({ tests: [{ ...reference.tests[0], expected: {} }] })).error)
     assert.ok((await save({ script: 'def solve(task): return {"count.txt":"1","double.txt":"2"}' })).error)
     assert.ok((await save({ script: 'def solve(task): return {"../escape": "no"}' })).error)
     assert.equal(session.state.methods.length, 0)
@@ -493,6 +637,29 @@ const grader = {
   ],
 }
 
+test('an untested method records its source without claiming a successful self-test', async t => {
+  const { open } = fixture(t)
+  const { call, state } = open()
+  for (const source of [grader, reference]) {
+    const { tests, ...untried } = source
+    const { method } = await call('save_evaluation_method', untried)
+    assert.equal(method.tested, 0)
+    const { id, version } = method
+    assert.equal((await call('read_evaluation_method', { id, version })).method.script, source.script)
+    assert.equal(state.applications.length, 0)
+  }
+})
+
+test('one supplied grader control is executed and can falsify the script', native, async t => {
+  const { open } = fixture(t)
+  const { call } = open()
+  const positive = grader.tests[0]
+  const saved = await call('save_evaluation_method', { ...grader, tests: [positive] })
+  assert.equal(saved.method.tested, 1)
+  const mismatch = { ...positive, expected: { echo: 'fail' } }
+  assert.ok((await call('save_evaluation_method', { ...grader, tests: [mismatch] })).error)
+})
+
 test(
   'a grader reference resolves to an exact, immutable script without inheriting self-tests',
   native,
@@ -504,7 +671,7 @@ test(
     run.comparisons = []
     const { call, state } = open()
     const save = (args: object) => call('save_evaluation_method', { ...grader, ...args })
-    assert.ok((await save({ tests: [grader.tests[0]] })).error)
+    assert.ok((await save({ tests: [{ ...grader.tests[0], expected: {} }] })).error)
     assert.ok((await save({ script: grader.script.replace('if ok', 'if True') })).error)
     assert.equal(state.methods.length, 0)
     const { id, version } = (await save({})).method
@@ -540,8 +707,9 @@ test(
     assert.equal((await use({ id, version })).error, 'inspected')
     assert.ok(captured)
     assert.equal(captured.scoring?.scripts?.match, grader.script)
+    assert.deepEqual(captured.scoring?.scriptRefs?.match, { spaceId: run.acceptance!.id, id, version })
     assert.equal(captured.scoring?.tests, undefined)
-    assert.throws(() => reviewedScoring({}, captured!), /缺少预期/)
+    assert.equal(reviewedScoring({}, captured!).controls, undefined)
     assert.doesNotThrow(() => reviewedScoring({ controls: grader.tests.map(({ prompt, ...c }) => c) }, captured!))
     assert.match((await use({ id, version: 3 })).error ?? '', /grader/)
     assert.match((await use({ id, version, override: true })).error ?? '', /grader/)
@@ -587,7 +755,7 @@ async function sealed(t: TestContext, run: Run) {
       revision: 1,
       environment: 'fixture',
       components: 'test',
-      input: 'test',
+      input: taskInput(row.check),
       version: 'actor',
       task: 'echo',
       answerDigest: digest(row.candidate),
@@ -602,15 +770,6 @@ async function sealed(t: TestContext, run: Run) {
 test('supplemental controls check the locked evaluator and never overwrite a sealed failure', async (t) => {
   const { run, open } = fixture(t)
   const { row, version } = await sealed(t, run)
-  run.acceptance!.risks = [
-    {
-      id: 'H1',
-      scope: 'isolated',
-      purpose: 'required',
-      hypothesis: 'wrong literal',
-      conditionId: 'C2',
-    },
-  ]
   const { call, state } = open()
   const before = structuredClone(row)
   const tests = [
@@ -622,7 +781,6 @@ test('supplemental controls check the locked evaluator and never overwrite a sea
       comparison: 1,
       version,
       tests,
-      riskId: 'H1',
       positive: 1,
       negative: 2,
       criterion: 'literal',
@@ -631,7 +789,6 @@ test('supplemental controls check the locked evaluator and never overwrite a sea
     })
   for (const opts of [
     { version: 'moved' },
-    { riskId: 'other' },
     { criterion: 'other' },
     { tests: [] },
     { positive: 2 },
@@ -649,9 +806,6 @@ test('supplemental controls check the locked evaluator and never overwrite a sea
   assert.deepEqual(structuredClone(row), before)
   assert.equal(row.candidateVerdict?.status, 'fail')
   assert.equal(run.acceptance!.proofs.length, 0)
-  row.reassessment = { outcome: 'unresolved', reason: 'appeal' }
-  assert.ok((await check()).error)
-  delete row.reassessment
   row.candidate!.output = 'tampered'
   assert.ok((await check()).error)
 })
@@ -665,31 +819,26 @@ test('post-answer file edits use the locked reference and record only grader obs
   delete row.candidateVerdict
   delete row.check.scoring
   row.check.fileTask = { inputs: {}, outputs: files }
+  run.executionHistory![0].input = taskInput(row.check)
   row.candidate = { output: '', artifacts: { ...files, 'orders.csv': 'code\nB\n' }, durationMs: 1, skillRead: null }
   run.executionHistory![0].answerDigest = digest(row.candidate)
   const ctx = { model, signal: t.signal, receipts: run.executionHistory }
   const { version } = await prepareGrading(row, ctx)
   ;[row.candidateVerdict] = await evaluateAnswers(row, ['candidate'], ctx)
   assert.equal(row.candidateVerdict.status, 'fail')
-  const base = { conditionId: 'C2', scope: 'isolated', purpose: 'required',
-    targetFiles: ['picks.json', 'exceptions.json'] }
-  space.risks = registerRisks(space, [
-    { ...base, hypothesis: 'omit the empty list', criterion: '@delivery', change: 'missing' },
-    { ...base, hypothesis: 'write zero bytes', change: 'empty' },
-  ])
   const { call, state } = open()
   const prior = structuredClone(row)
   const path = 'picks.json'
   const remove = { path, remove: true }
   const empty = { path, replace: '' }
   const check = (args = {}) => call('check_evaluation_controls', {
-    comparison: 1, version, changes: [remove], riskId: 'H1', derivation: 'omit picks', supportsHypothesis: true, ...args,
+    comparison: 1, version, changes: [remove], derivation: 'omit picks', ...args,
   })
   for (const invalid of [
-    { tests: [] }, { positive: 1 }, { negative: 2 }, { changes: [empty] }, { changes: [] },
-    { changes: [{ path: 'orders.csv', remove: true }] }, { changes: [{ ...remove, replace: '' }] },
-    { changes: [remove, remove] }, { supportsHypothesis: 'true' }, { criterion: '@file:' + path },
-    { riskId: 'unknown' }, { version: 'different' },
+    { tests: [] }, { positive: 1 }, { negative: 2 }, { changes: [] },
+    { changes: [{ path: 'unknown.csv', remove: true }] }, { changes: [{ ...remove, replace: '' }] },
+    { changes: [remove, remove] }, { derivation: 2 }, { criterion: '@file:' + path },
+    { version: 'different' },
   ]) assert.ok((await check(invalid)).error, JSON.stringify(invalid))
   assert.equal(state.diagnostics, undefined)
   const observation = await check()
@@ -701,10 +850,10 @@ test('post-answer file edits use the locked reference and record only grader obs
   assert.equal(omitted.criterion, '@delivery')
   assert.equal(omitted.checks[1].actual['@delivery'], 'fail')
   assert.deepEqual(omitted.changes, [{ path, kind: 'missing' }])
-  assert.equal(omitted.supportsHypothesis, true)
+  assert.equal(omitted.derivation, 'omit picks')
   assert.deepEqual(omitted.tests[0].artifacts, files)
   assert.deepEqual(omitted.tests[1].artifacts, { 'exceptions.json': '[]', 'orders.csv': 'code\nA\n' })
-  assert.equal((await check({ riskId: 'H2', changes: [empty], derivation: 'empty file' })).status, 'validated')
+  assert.equal((await check({ changes: [empty], derivation: 'empty file' })).status, 'validated')
   assert.equal(state.diagnostics!.length, 2)
   const zero = state.diagnostics![1]
   assert.deepEqual(zero.changes, [{ path, kind: 'empty' }])
@@ -715,11 +864,20 @@ test('post-answer file edits use the locked reference and record only grader obs
   })).status, 'validated')
   assert.deepEqual(row, prior)
   assert.equal(space.proofs.length, 0)
-  for (const risk of riskState([row], 'candidate', space)) {
-    assert.equal(risk.checks.at(-1)?.source, 'diagnostic')
-    assert.equal(risk.checks.at(-1)?.status, 'verified')
-    assert.equal(risk.hypothesisStatus, 'unassessed')
-  }
+})
+
+test('a grader without synthetic tests uses explicit criterion IDs when checking a real answer', native, async t => {
+  const { run, open } = fixture(t)
+  const { row, version: gradingVersion } = await sealed(t, run)
+  const { call } = open()
+  const { tests, ...untried } = grader
+  const { id, version } = (await call('save_evaluation_method', untried)).method
+  const args = { comparison: 1, gradingVersion, id, version }
+  assert.ok((await call('apply_evaluation_method', args)).error)
+  const result = await call('apply_evaluation_method', { ...args, criteria: ['echo'] })
+  assert.deepEqual(result.outcomes, [{ id: 'echo', outcome: 'fail' }])
+  assert.equal(result.diagnosticOnly, true)
+  assert.equal(row.candidateVerdict?.status, 'fail')
 })
 
 test(

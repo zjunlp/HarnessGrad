@@ -1,7 +1,7 @@
 import type { Skill } from '../contract.ts'
 import { skillBody, skillHeader, validText } from './bundle-files.ts'
-import { componentDigest } from './components.ts'
-import { componentSchema } from './designer-components.ts'
+import { sourceComponentDigest } from './components.ts'
+import { componentSchema, updateRequirements } from './designer-components.ts'
 import { isEditableScript } from './designer-scripts.ts'
 
 const text = { type: 'string', minLength: 1 }
@@ -82,7 +82,6 @@ function replace(source: string, changes: Change[]) {
 export function editComponent(
   value: unknown,
   available: Map<string, Skill>,
-  reserved: Set<string>,
   load: (id: string) => Skill,
 ): Skill {
   const edit = value as Edit
@@ -98,7 +97,7 @@ export function editComponent(
   const name = edit.name === undefined ? base.name : edit.name
   if (!phrase(name) || name.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name))
     throw new Error('请检查派生组件名称。')
-  if (base.origin ? name === base.name || available.has(name) || reserved.has(name) : name !== base.name)
+  if (base.origin ? name === base.name || available.has(name) : name !== base.name)
     throw new Error('目录组件请用未占用的新名称派生；当前项目组件请沿用原名。')
   const changes = new Map<string, Change[]>()
   for (const change of edit.changes) {
@@ -146,6 +145,7 @@ export function editComponent(
       header.replace(/^name:.*$/m, 'name: ' + name) +
       body.replaceAll('.agents/skills/' + base.name + '/', '.agents/skills/' + name + '/')
     delete skill.origin
+    delete skill.resolvedRequirements
     delete skill.plugin
     delete skill.pluginGroup
     skill.derivedFrom = { ...base.origin }
@@ -156,10 +156,11 @@ export function editComponent(
       ...(base.history ?? []),
       {
         name: base.name,
-        sha256: componentDigest(base),
+        sha256: sourceComponentDigest(base),
         summary: skill.summary,
       },
     ]
   }
+  updateRequirements(skill, base)
   return skill
 }

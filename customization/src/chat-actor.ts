@@ -10,7 +10,9 @@ import { requestProgress } from './actor-stream.ts'
 import { incompleteResponse, readTarget, responsesUrl, type ActorInput, type ReadCheck } from './actor.ts'
 import { stageComponents } from './stage-components.ts'
 import { chatEndpoint } from './chat-endpoint.ts'
-import { validateComponents } from './components.ts'
+import { validateComponents, validateStoredComponents } from './components.ts'
+import { installedProject } from './deploy-files.ts'
+import { readInstalledMcp } from './mcp.ts'
 import { skillPackageMounts } from './dependency-runtime.ts'
 import { answerCommandMounts } from './answer-commands.ts'
 import { artifactReport, fileCommand, filePrompt, privateArtifacts, serveCollector, stageInputFiles } from './file-task.ts'
@@ -20,13 +22,12 @@ import { executionRecorder, type ExecutionRecorder } from './execution-trace.ts'
 import { privateContent } from './planner-data.ts'
 import { projectInstructions } from './project-instructions.ts'
 import { nativeBubblewrap } from './sandbox-launcher.ts'
-import { workbenchExecutables } from './workbench-executables.ts'
 import { rejectedWorkbenchRequest, WorkbenchLimitError, workbenchLimit } from './workbench-context.ts'
 import {
   collectWorkbench, mountWorkbench, resumeWorkbench, SnapshotError, workbenchTurn, type WorkbenchTurn,
 } from './workbench-turn.ts'
 import { withThinking } from './thinking.ts'
-import { ActorUnavailable } from './trial-failure.ts'
+import { ActorUnavailable, startupFailure } from './trial-failure.ts'
 
 // Read helpers once, so a live process never mixes a sandbox layout and a script from different releases.
 const shell = readFileSync(new URL('./native-shell.sh', import.meta.url))
@@ -58,7 +59,7 @@ type ChatTarget<Event> = {
   tools: Set<string>
   bridge: Buffer
   sandbox(bin: string): string[]
-  configure(root: string, input: ActorInput, instructions: string | undefined, skills: Skill[]): Promise<Launch> | Launch
+  configure(root: string, input: ActorInput, instructions: string | undefined, skills: Skill[], mcp?: string): Promise<Launch> | Launch
   observed(messages: Message[], skill: Skill, state: State): boolean
   mcpTool(name: string, skills: Skill[]): { component: string; entry: string } | undefined
   decoder(skills: Skill[], recorder: ExecutionRecorder): {
@@ -154,8 +155,7 @@ function modelRelay<E>(input: ChatInput, state: State, target: ChatTarget<E>, en
       if (!state.started) onActivity(name + (workbench ? ' 正在作答。' : ' 正在处理试用任务。'))
       state.started = true
       for (const skill of state.skills) {
-        if (skill.kind === 'mcp' || state.recorder.reads.has(skill.name) ||
-            !target.observed(messages, skill, state)) continue
+        if (state.recorder.reads.has(skill.name) || !target.observed(messages, skill, state)) continue
         state.recorder.reads.add(skill.name)
         onActivity(skill.kind === 'instruction'
           ? name + ' 已从 AGENTS.md 加载项目指令 ' + skill.name + '。'
@@ -224,16 +224,19 @@ async function stage<E>(
   const { skills, instructions } = state
   const workbench = input[workbenchTurn]
   await mkdir(join(root, 'empty'))
-  if (!workbench) await stageComponents(root, skills, instructions)
-  const project = workbench?.project ?? root
-  const agents = workbench ? join(project, '.agents') : join(root, 'agents')
+  const installed = input[installedProject]
+  if (!installed) await stageComponents(root, skills, instructions)
+  const project = installed?.project ?? root
+  const agents = installed ? join(project, '.agents') : join(root, 'agents')
   await writeFile(join(root, 'shell'), shell, { flag: 'wx', mode: 0o500 })
   await writeFile(join(root, 'bridge.ts'), target.bridge, { flag: 'wx', mode: 0o400 })
   const options = execFileSync(bwrap, ['--help'], { env: {}, encoding: 'utf8' })
   const size = options.includes('--size') ? ['--size', '67108864'] : []
-  if (skills.some((skill) => skill.kind === 'mcp') && !options.includes('--disable-userns'))
+  const mcp = skills.some(skill => skill.kind === 'mcp')
+  if (mcp && !options.includes('--disable-userns'))
     throw new ActorUnavailable(new Error('本地 MCP 服务需要支持 --disable-userns 的 Bubblewrap，请检查 HG_BWRAP_BIN。'))
-  const { argv, settings } = await target.configure(root, input, instructions, skills)
+  const config = installed && mcp ? readInstalledMcp(project, skills, target.id).path : undefined
+  const { argv, settings } = await target.configure(root, input, instructions, skills, config)
   const command = [
     '/bin/prlimit', '--nproc=2048', '/bin/node', '--experimental-strip-types',
     ...(workbench ? ['/run/workbench-runner.ts', '/bin/node', '--experimental-strip-types'] : []),
@@ -249,18 +252,19 @@ async function stage<E>(
     '--setenv', 'SHELL', '/run/terminal/bash',
     ...settings,
     ...(options.includes('--disable-userns') ? ['--setenv', 'HG_DISABLE_USERNS', '1'] : []),
-    ...(await skillPackageMounts(root, skills, input.dependencySha256)),
+    ...(await (installed ? skillPackageMounts(root, []) : skillPackageMounts(root, skills, input.dependencySha256))),
     ...answerCommandMounts(process.execPath),
     '--ro-bind', bwrap, '/run/bwrap',
+    ...(config ? ['--symlink', '/run/bwrap', '/bin/bwrap'] : []),
     '--ro-bind', join(root, 'shell'), '/run/terminal/bash',
     '--ro-bind', join(root, 'bridge.ts'), '/run/bridge.ts',
     '--ro-bind', join(root, 'model.sock'), '/run/model.sock',
     ...(workbench ? await mountWorkbench(root, workbench) : [...size, '--tmpfs', '/work']),
     '--ro-bind', agents, '/work/.agents',
-    ...(workbench ? await workbenchExecutables(root, project, skills) : []),
     ...nativeProjectFiles(project, instructions),
     ...(workbench ? [] : await stageInputFiles(root, input.files)),
     '--remount-ro', '/', '--chdir', '/work', '--',
+    ...(installed?.launcher ? [installed.launcher] : []),
     ...fileCommand(command, input.files),
   ]
 }
@@ -272,8 +276,10 @@ async function invoke<E>(root: string, input: ChatInput, state: State, bin: stri
   const args = await stage(root, input, state, bin, bwrap, target)
   signal.throwIfAborted()
   const child = spawn(bwrap, args, {
-    cwd: root, env: {}, signal, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'ignore', files || workbench ? 'pipe' : 'ignore'],
+    cwd: root, env: {}, signal, killSignal: 'SIGKILL',
+    stdio: ['pipe', 'pipe', input.captureOutputExcerpt ? 'pipe' : 'ignore', files || workbench ? 'pipe' : 'ignore'],
   })
+  child.stderr?.on('data', chunk => state.recorder.stderr(chunk))
   const snapshot = workbench && collectWorkbench(child, workbench.staging, input.model.apiKey, workbench.limits)
   serveCollector(child, files, !!state.instructions)
   const closed = new Promise<number | null>((resolve) => child.once('close', resolve))
@@ -302,7 +308,7 @@ async function invoke<E>(root: string, input: ChatInput, state: State, bin: stri
         }
         if (files && event.type === 'file.artifacts') {
           if (report) invalid = true
-          report = artifactReport(files, event)
+          report = artifactReport(files, event, input.model.apiKey)
           if (!report) invalid = true
           continue
         }
@@ -328,8 +334,7 @@ async function invoke<E>(root: string, input: ChatInput, state: State, bin: stri
     const error = incomplete(state.failure)
     throw state.unavailable ? new ActorUnavailable(error) : error
   }
-  if (!state.started)
-    throw new ActorUnavailable(new Error(name + ' 隔离环境或终端启动检查失败，请检查底座、Bubblewrap 和系统权限。'))
+  if (!state.started) throw startupFailure(name, state.skills, child.pid !== undefined)
   if (collected instanceof Error) throw collected
   if (invalid) throw new Error('交付文件不安全或格式无效，请核对文件编码并仅提交普通文件。')
   // A normal stop may legitimately have no text, especially after a file write.
@@ -348,9 +353,13 @@ export async function runChatActor<E>(input: ChatInput, target: ChatTarget<E>): 
   const name = harnessName(target.id)
   input.signal.throwIfAborted()
   if (input[workbenchTurn] && input.files) throw new Error('工作台不能挂载试答文件或任务环境。')
+  if (input[workbenchTurn] && !input[installedProject]) throw new Error('工作台缺少已核实的安装项目。')
   if (input.skill && input.skills) throw new Error('请只提供一组技能。')
   const skills = input.skills ?? (input.skill ? [{ ...input.skill, summary: '' }] : [])
-  if (skills.length) validateComponents(skills, target.id)
+  if (skills.length) {
+    if (input[installedProject]) validateStoredComponents(skills, target.id)
+    else validateComponents(skills, target.id)
+  }
   const endpoint = actorWire(target.id, input.model.wireApi) === 'openai-responses'
     ? responsesUrl(input.model.baseUrl) : chatEndpoint(input.model.baseUrl)
   let bin: string

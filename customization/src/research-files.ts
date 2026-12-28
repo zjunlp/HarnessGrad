@@ -1,10 +1,10 @@
 import { randomUUID, createHash } from 'node:crypto'
-import { constants, createWriteStream } from 'node:fs'
-import { chmod, lstat, mkdir, open, realpath, rm, type FileHandle } from 'node:fs/promises'
+import { closeSync, constants, createWriteStream, fstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
+import { chmod, lstat, mkdir, open, realpath, rm, writeFile, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 import { getDefaultHighWaterMark } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import type { ResearchAccess, Source } from '../contract.ts'
+import type { AnalysisOutput, ResearchAccess, Source } from '../contract.ts'
 import { firstSentence } from './research-evidence.ts'
 import { researchSecret } from './research-privacy.ts'
 import { documentResponse, type OutboundGate } from './research-client.ts'
@@ -12,7 +12,8 @@ import { extractSource } from './research-extract.ts'
 import { customizationHome } from './state-paths.ts'
 
 type Part = 'original' | 'text.txt'
-class SensitiveSource extends Error {}
+export class SensitiveSource extends Error {}
+export class IncompleteCleanup extends Error {}
 
 export class SourceRangeError extends Error {
   totalBytes: number
@@ -78,6 +79,47 @@ async function digest(file: FileHandle, signal?: AbortSignal) {
   return hash.digest('hex')
 }
 
+// Trial assembly is synchronous. Pin the same immutable original used for
+// research and validate its bytes before making an in-memory FileTask.
+export function readSelectedOriginal(runId: string, item: Pick<AnalysisOutput, 'id' | 'bytes' | 'sha256'>) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(runId) || !/^[a-f0-9-]+$/.test(item.id)) throw new Error()
+  const path = join(realpathSync(customizationHome()), 'sources', runId, item.id, 'original')
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size !== item.bytes ||
+      realpathSync('/proc/self/fd/' + fd) !== path) throw new Error()
+    const data = readFileSync(fd)
+    if (data.length !== item.bytes || createHash('sha256').update(data).digest('hex') !== item.sha256) throw new Error()
+    return data
+  } finally {
+    closeSync(fd)
+  }
+}
+
+// Publish only when every explicitly selected file has been written. The
+// untrusted name is metadata, never a host path.
+export async function retainAnalysisFiles(
+  runId: string, files: { output: AnalysisOutput; data: Buffer }[], signal: AbortSignal, permitted: () => boolean,
+) {
+  const dirs: string[] = []
+  try {
+    for (const { output, data } of files) {
+      signal.throwIfAborted()
+      if (!permitted()) throw new Error()
+      const dir = await directory(runId, output.id, true)
+      dirs.push(dir)
+      await writeFile(join(dir, 'original'), data, { flag: 'wx', mode: 0o400, signal })
+    }
+    signal.throwIfAborted()
+    if (!permitted()) throw new Error()
+  } catch (error) {
+    const cleaned = await Promise.allSettled(dirs.map(dir => rm(dir, { recursive: true, force: true })))
+    if (cleaned.some(result => result.status === 'rejected')) throw new IncompleteCleanup()
+    throw error
+  }
+}
+
 // Recheck changed files from their open descriptors. A paged read of the same
 // immutable file should not have to hash the whole document on every call.
 const checked = new WeakMap<Source, Partial<Record<Part, string>>>()
@@ -126,7 +168,7 @@ export async function checkResearchFile(runId: string, source: Source, signal: A
   }
 }
 
-export async function sourceMounts(runId: string, sources: Source[], signal?: AbortSignal) {
+export async function sourceMounts(runId: string, sources: Source[], signal?: AbortSignal, firstFd = 3) {
   const args: string[] = []
   const handles: FileHandle[] = []
   const items = []
@@ -137,8 +179,8 @@ export async function sourceMounts(runId: string, sources: Source[], signal?: Ab
       const root = '/sources/' + source.id
       for (const part of parts(source)) {
         const { file } = await openPart(runId, source, part, signal)
-        // Child stdio slots 0–2 are reserved for the analysis worker.
-        args.push('--ro-bind-fd', String(3 + handles.length), root + '/' + part)
+        // Named outputs reserve a separate pipe before source descriptors.
+        args.push('--ro-bind-fd', String(firstFd + handles.length), root + '/' + part)
         handles.push(file)
       }
       const { id, title, url, filename, mediaType, bytes } = source
@@ -286,7 +328,7 @@ export async function projectText(
     if (charset) source.charset = charset
     source.extraction = first.totalBytes ? 'ready' : 'empty'
   } catch (error) {
-    if (created) await rm(text, { force: true })
+    if (created) await rm(text, { force: true }).catch(() => { throw new IncompleteCleanup() })
     signal.throwIfAborted()
     if (error instanceof SensitiveSource) throw error
     source.extraction = 'failed'
@@ -348,7 +390,7 @@ export async function download(
   try {
     access.stage = 'format'
     const { filename, mime, charset } = format(url, response.headers['content-type'])
-    if (researchSecret([filename, mime, charset])) throw new Error()
+    if (researchSecret([filename, mime, charset])) throw new SensitiveSource()
     const declared = Number(response.headers['content-length'])
     if (Number.isSafeInteger(declared) && declared >= 0) access.totalBytes = declared
     access.stage = 'quota'
@@ -404,7 +446,11 @@ export async function download(
     access.stage = 'complete'
     return source
   } catch (error) {
-    if (dir) await rm(dir, { force: true, recursive: true })
+    if (dir) await rm(dir, { force: true, recursive: true }).catch(() => {
+      access.stage = 'storage'
+      throw new IncompleteCleanup()
+    })
+    if (error instanceof SensitiveSource) access.stage = 'sensitive'
     throw error
   } finally {
     response.destroy()

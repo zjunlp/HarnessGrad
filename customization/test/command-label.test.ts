@@ -66,9 +66,21 @@ test('portable Python paths require a direct invocation of an installed source f
     const label = commandLabel(prefix + entry + ' private-arg', installed)
     assert.deepEqual(scriptExecution(label, 0, false), { kind: 'python', component, entry, status: 'succeeded' })
     assert.equal(commandLabel(prefix + entry, []), 'python3')
-    assert.equal(commandLabel(prefix + entry + ' && true', installed), 'python3')
+    assert.equal(commandLabel(prefix + entry + ' && true', installed), 'shell')
     assert.equal(commandLabel(prefix + list, installed), 'python3')
     assert.equal(scriptExecution('python3 ' + component + '/' + list, 0, false), undefined)
+  }
+})
+
+test('Python interpreter switches keep only the direct script operand as evidence', () => {
+  const label = 'python3 ' + component + '/' + entry
+  const withFlags = 'python3 -uO -W error -X utf8 -- "' + path + '" private-input'
+  assert.deepEqual(commandEvidence(withFlags, skills), { command: label, relative: commandId(withFlags) })
+  assert.equal(commandLabel('/usr/bin/python3 -Wignore -B /work/' + path, skills), label)
+  for (const value of ['-u -c pass', '-u -m pkg', '-- -m pkg', '-u -', '-X', '-W',
+    '-u other.py', '-V', '-W "warning text"', '-u echo && python3']) {
+    const raw = 'python3 ' + value + ' ' + path
+    assert.equal(scriptExecution(commandLabel(raw, skills), 0, false), undefined, raw)
   }
 })
 
@@ -114,4 +126,13 @@ test('reading, quoting or chaining shell commands cannot establish Python execut
     assert.equal(scriptExecution(label, 0, false), undefined)
     assert.doesNotMatch(label, /private-|\.py/)
   }
+})
+
+test('an overall shell exit cannot be credited to the first program', () => {
+  for (const raw of [
+    'ls . | head', 'cat file || true', 'node index.mjs; pwd', 'rg term file\nwc file',
+    command + ' && true', '/bin/sh -c "cat file && ls"', 'python3 -c "$(echo word)"',
+  ]) assert.equal(commandLabel(raw, skills), 'shell', raw)
+  assert.equal(commandLabel("python3 -c 'a = 0; print(a)'", skills), 'python3')
+  assert.equal(commandLabel('cat .agents/skills/' + component + '/SKILL.md other', skills), 'cat')
 })

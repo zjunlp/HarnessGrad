@@ -80,7 +80,6 @@ function checkFor(call: ToolCall, skill: Skill, installed: Skill[]): ReadCheck |
 // Observe what the CLI actually returned to the model, not its skill index,
 // a model-authored claim, or a tool event without a corresponding result.
 export function observedOpenCodeSkill(messages: Message[], skill: Skill, installed: Skill[], instructions?: string) {
-  if (skill.kind === 'mcp') return false // Only the CLI's completed MCP invocation counts.
   if (skill.kind === 'instruction') {
     if (!instructions) return false
     const block = 'Instructions from: /work/AGENTS.md\n' + instructions.replaceAll('\r\n', '\n')
@@ -183,12 +182,12 @@ export function runOpenCodeActor(input: ActorInput) {
     id: 'opencode', installation: opencodeInstallation, sandbox: opencodeSandbox,
     localModel: 'answer', bridge, tools, decoder: openCodeDecoder, mcpTool: openCodeMcpTool,
     observed: (messages, skill, state) => observedOpenCodeSkill(messages, skill, state.skills, state.instructions),
-    async configure(root, _input, instructions, skills) {
+    async configure(root, _input, instructions, skills, mcp) {
       const config = configuration(skills, instructions)
       return {
         settings: [
           '--setenv', 'OPENCODE_DISABLE_PROJECT_CONFIG', '1',
-          ...await openCodeMcpSettings(root, skills),
+          ...await openCodeMcpSettings(root, skills, mcp),
           '--setenv', 'OPENCODE_CONFIG_CONTENT', JSON.stringify(config),
         ],
         argv: [

@@ -15,14 +15,6 @@ function workspace(): AcceptanceSpace {
   return {
     id: 'PRIVATE', candidate: 1, startedAt: 1, updatedAt: 2, status: 'completed',
     cases: [], notes: [], conditions: [{ ...condition }], proofs: [],
-    basis: { purpose: 'final', at: 1, objectives: [], tradeoffs: [], conditions: ['C1'] },
-    casePlan: {
-      rationale: 'PRIVATE',
-      items: [{
-        id: 'V1', purpose: 'PRIVATE', capability: 'PRIVATE', evidence: 'PRIVATE',
-        method: 'paired', category: 'routine', count: 1, conditionIds: ['C1'],
-      }],
-    },
   }
 }
 
@@ -30,8 +22,9 @@ function task(
   id = 'first', before: Verdict['status'] = 'pass', after: Verdict['status'] = 'pass',
 ): Comparison {
   return {
-    kind: 'validation', source: 'user', planId: 'V1', planSample: 1,
-    check: { label: 'PRIVATE', prompt: 'PRIVATE ' + id, expected: 'PRIVATE', match: 'exact', purpose: 'PRIVATE' },
+    kind: 'validation', source: 'user',
+    check: { label: 'PRIVATE', inputSource: 'user', prompt: 'PRIVATE ' + id, expected: 'PRIVATE', match: 'exact', purpose: 'PRIVATE',
+      requirements: [conditionTitle(condition)] },
     review: { status: 'accept', reason: 'PRIVATE', covers: [conditionTitle(condition)] },
     original: { output: 'PRIVATE original', durationMs: 1, skillRead: null },
     candidate: { output: 'PRIVATE candidate', durationMs: 2, skillRead: true },
@@ -43,21 +36,16 @@ function task(
 test('a verified candidate is not a measurement of a skipped or missing baseline', () => {
   for (const method of ['selected', 'paired'] as const) {
     const acceptance = workspace()
-    acceptance.casePlan!.items[0].method = method
     const row = task()
     if (method === 'selected') row.candidateOnly = true
     delete row.original
     delete row.originalVerdict
     const before = structuredClone(acceptance)
-    const result = resultSummary([row], 'independent', undefined, setup, { acceptance })
+    const result = resultSummary([row], undefined, setup, { acceptance })
     assert.equal(result.assessment.fulfillment, 'met')
     assert.equal(result.assessment.baseline, 'unverified')
     assert.equal(result.assessment.comparison, 'inconclusive')
-    assert.ok(result.eligible.includes('adopt'))
-    assert.ok(!result.eligible.includes('keep'))
-    assert.equal(result.decision, 'no_selection')
-    assert.equal(result.assessment.recommendation, 'pending')
-    assert.equal(result.assessment.observations?.baseline?.first.unmeasured, 1)
+    assert.equal(result.assessment.observations?.baseline?.first.unmeasured, method === 'paired' ? 1 : 0)
     assert.equal(result.assessment.observations?.selected.first.passed, 1)
     assert.doesNotMatch(JSON.stringify(result), /PRIVATE|建议保留/)
     assert.deepEqual(acceptance, before)
@@ -66,56 +54,50 @@ test('a verified candidate is not a measurement of a skipped or missing baseline
 
 test('a paired gain survives a separate single-side check with an unmeasured comparator', () => {
   const acceptance = workspace()
-  const groups = acceptance.casePlan!.items
-  groups.push({ ...groups[0], id: 'V2', method: 'selected' })
   const first = task('first', 'fail')
-  const second = { ...task('second'), planId: 'V2', candidateOnly: true, original: undefined, originalVerdict: undefined }
-  const result = () => resultSummary([first, second], 'independent', undefined, setup, { acceptance })
-  assert.equal(result().assessment.independentGains, 1)
-  assert.ok(result().eligible.includes('adopt'))
-  groups[1].method = 'paired'
+  const second = { ...task('second'), candidateOnly: true, original: undefined, originalVerdict: undefined }
+  const result = () => resultSummary([first, second], undefined, setup, { acceptance })
+  assert.equal(result().assessment.gains, 1)
+  assert.deepEqual(result().assessment.gapDetails!.comparison, [])
+  second.candidateOnly = false
   assert.equal(result().assessment.fulfillment, 'met')
   assert.equal(result().assessment.baseline, 'unmet')
-  assert.ok(result().eligible.includes('adopt'))
+  assert.equal(result().assessment.gains, 1)
   assert.equal(result().assessment.unverifiedPairs, 1)
-})
-
-test('an unfinished discretionary group cannot veto independent evidence, while a commitment must be measured', () => {
-  const acceptance = workspace()
-  const plan = acceptance.casePlan!
-  plan.version = 1
-  const group = plan.items[0]
-  Object.assign(group, { count: 2, planVersion: 1, committed: false })
-  const result = () => resultSummary([task()], 'independent', undefined, setup, { acceptance })
-  assert.equal(result().assessment.fulfillment, 'met')
-  assert.match(result().limitations.join(''), /自拟实验/)
-  group.committed = true
-  group.commitmentQuote = '至少核对两个不同输入'
-  assert.equal(result().assessment.fulfillment, 'unverified')
-  assert.match(result().assessment.gaps!.join(''), /1 个不同输入/)
+  assert.ok(result().assessment.gaps!.length)
 })
 
 test('an optional exploration reports a regression and cannot conceal a hard counterexample', () => {
   const acceptance = workspace()
-  const trialPlan = { rationale: 'PRIVATE', version: 1, items: [{
-    ...acceptance.casePlan!.items[0], id: 'P1', category: 'exploratory' as const,
-    conditionIds: undefined, committed: false, planVersion: 1,
-  }] }
   const extra: Comparison = {
-    ...task('extra', 'pass', 'fail'), kind: 'development', source: 'agent', planId: 'P1',
+    ...task('extra', 'pass', 'fail'), kind: 'development', source: 'agent',
     review: { status: 'accept', reason: 'PRIVATE' },
   }
-  const result = () => resultSummary([task(), extra], 'independent', undefined, setup, { acceptance, trialPlan })
+  extra.check.inputSource = 'agent'
+  delete extra.check.requirements
+  const result = () => resultSummary([task(), extra], undefined, setup, { acceptance })
   assert.equal(result().assessment.fulfillment, 'met')
   assert.equal(result().assessment.losses, 1)
-  assert.ok(result().eligible.includes('adopt'))
+  assert.deepEqual(result().assessment.gapDetails!.comparison, [])
   assert.match(result().limitations.join(''), /探索性检查.*未通过 1 项/)
   extra.review!.covers = [conditionTitle(condition)]
+  extra.check.requirements = extra.review!.covers
   assert.equal(result().assessment.fulfillment, 'unmet')
-  assert.ok(!result().eligible.includes('adopt'))
+  assert.ok(result().assessment.gaps!.length)
   delete extra.review!.covers
+  delete extra.check.requirements
   extra.source = 'user'
-  assert.equal(result().assessment.fulfillment, 'unmet')
+  extra.check.inputSource = 'user'
+  assert.equal(result().assessment.fulfillment, 'met')
+  extra.materialGroupId = 'development-inputs'
+  extra.caseId = 'extra'
+  const supplied = (trialMandatory: boolean) => resultSummary([task(), extra], undefined, setup, {
+    acceptance, trial: extra.check.prompt, trialId: extra.caseId, trialMandatory,
+  })
+  assert.equal(supplied(true).assessment.fulfillment, 'unmet')
+  assert.equal(supplied(false).assessment.fulfillment, 'met')
+  extra.review!.covers = [conditionTitle(condition)]
+  assert.equal(supplied(false).assessment.fulfillment, 'unmet')
 })
 
 test('checked failures outrank uncertain findings and missing evidence while preserving each gap', () => {
@@ -123,7 +105,7 @@ test('checked failures outrank uncertain findings and missing evidence while pre
     requirement: 'PRIVATE', source: 'goal', checks: [], independent: [], kinds: ['research'], status: 'missing',
   }
   const result = resultSummary([task('broken', 'pass', 'fail'), task('open', 'pass', 'uncertain')],
-    'independent', [missing], setup)
+    [missing], setup)
   assert.equal(result.assessment.fulfillment, 'unmet')
   assert.equal(result.assessment.baseline, 'unverified')
   assert.equal(result.assessment.losses, 1)
@@ -134,20 +116,17 @@ test('checked failures outrank uncertain findings and missing evidence while pre
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE/)
 })
 
-test('baseline only earns keep from its own complete evidence', () => {
+test('the baseline has its own record of incomplete and verified evidence', () => {
   const row = task('loss', 'pass', 'fail')
-  const loss = resultSummary([row], 'independent', undefined, setup)
+  const loss = resultSummary([row], undefined, setup)
   assert.equal(loss.assessment.baseline, 'met')
-  assert.ok(loss.eligible.includes('keep'))
   const inspected: RequirementCoverage = {
     requirement: 'PRIVATE', source: 'goal', checks: [], independent: [], kinds: ['artifact'], status: 'passed',
   }
-  const mixed = resultSummary([row], 'independent', [inspected], setup)
+  const mixed = resultSummary([row], [inspected], setup)
   assert.equal(mixed.assessment.baseline, 'unverified')
-  assert.ok(!mixed.eligible.includes('keep'))
-  const original = originalSummary([], 'independent', [inspected])
+  const original = originalSummary([], [inspected])
   assert.equal(original.assessment.baseline, 'met')
-  assert.ok(original.eligible.includes('keep'))
   const stale = task()
   delete stale.original
   assert.equal(originalSummary([stale]).assessment.baseline, 'unverified')
@@ -157,13 +136,12 @@ test('baseline only earns keep from its own complete evidence', () => {
 test('an observed missing mandatory artifact refutes completion despite an unfinished opinion', () => {
   const acceptance = workspace()
   acceptance.candidate = 0
-  delete acceptance.casePlan
   acceptance.conditions = [{ ...condition, kind: 'artifact', status: 'missing', artifactScope: 'required' }]
   acceptance.proofs.push({
     id: 'P1', kind: 'inspect_component', at: 2, status: 'uncertain', summary: 'PRIVATE',
     artifact: { subject: 'inventory', count: 0, changed: false }, conditionIds: ['C1'],
   })
-  const result = () => originalSummary([], 'independent', undefined, { acceptance })
+  const result = () => originalSummary([], undefined, { acceptance })
   assert.equal(result().assessment.fulfillment, 'unmet')
   assert.doesNotMatch(JSON.stringify(result()), /PRIVATE/)
   delete acceptance.proofs[0].artifact!.count
@@ -173,14 +151,13 @@ test('an observed missing mandatory artifact refutes completion despite an unfin
 test('a stability receipt belongs to one version and a pending extra repeat is visible', () => {
   const acceptance = workspace()
   acceptance.conditions[0].verification = 'stability'
-  acceptance.casePlan!.items[0].repeats = 1
   const row = task()
   const repeat = { ...row, original: undefined, originalVerdict: undefined, executionIds: { candidate: 'repeat' } }
   row.repetitions = [repeat]
-  const result = () => resultSummary([row], 'independent', undefined, setup, { acceptance })
+  const result = () => resultSummary([row], undefined, setup, { acceptance })
   assert.equal(result().assessment.fulfillment, 'met')
   assert.equal(result().assessment.baseline, 'unverified')
-  assert.ok(result().eligible.includes('adopt'))
+  assert.deepEqual(result().assessment.gapDetails!.comparison, [])
   row.repeatRequests = [{ total: 2, reason: 'PRIVATE' }]
   assert.equal(result().assessment.fulfillment, 'met')
   assert.match(result().limitations.join(''), /追加/)
@@ -192,47 +169,31 @@ test('a stability receipt belongs to one version and a pending extra repeat is v
   assert.doesNotMatch(JSON.stringify(result()), /PRIVATE/)
 })
 
-test('the selected scope excludes extra agent repeats and permits specified checks without a comparator', () => {
+test('optional repeats stay visible without changing the specified result', () => {
   const row = task()
   delete row.original
   delete row.originalVerdict
   const extra = { ...task('extra'), kind: 'development' as const, source: 'agent' as const }
   const bad = { ...extra, candidate: { ...extra.candidate!, output: 'PRIVATE bad' },
     candidateVerdict: { status: 'fail' as const, reason: 'PRIVATE' }, executionIds: { candidate: 'second' } }
-  const result = resultSummary([row, { ...extra, repetitions: [bad] }], 'specified', undefined, setup)
+  const trial = { ...row, kind: 'development' as const, caseId: 'trial', materialGroupId: 'development-inputs' }
+  const result = resultSummary([trial, { ...extra, repetitions: [bad] }], undefined, setup,
+    { trialId: trial.caseId, trial: trial.check.prompt })
   assert.equal(result.assessment.fulfillment, 'met')
   assert.equal(result.assessment.baseline, 'unverified')
-  assert.equal(result.checked, 1)
-  assert.ok(result.eligible.includes('adopt'))
-  assert.equal(result.assessment.independentGains, 0)
-})
-
-test('unverified selection goals cannot authorize a tie or an unrelated quality gain', () => {
-  const acceptance = workspace()
-  acceptance.basis!.objectives = ['PRIVATE other objective']
-  const row = task()
-  const result = () => resultSummary([row], 'independent', undefined, setup, { acceptance })
-  assert.equal(result().assessment.baseline, 'met')
-  assert.equal(result().assessment.fulfillment, 'met')
-  assert.ok(!result().eligible.includes('adopt'))
-  row.originalVerdict!.status = 'fail'
-  assert.equal(result().assessment.independentGains, 1)
-  assert.ok(!result().eligible.includes('adopt'))
-  acceptance.basis!.objectives = [condition.requirement]
-  assert.ok(result().eligible.includes('adopt'))
-  acceptance.basis!.tradeoffs = ['PRIVATE unknown tradeoff']
-  assert.ok(!result().eligible.includes('adopt'))
-  assert.doesNotMatch(JSON.stringify(result()), /PRIVATE/)
+  assert.equal(result.checked, 2)
+  assert.equal(result.assessment.observations?.selected.repeats.failed, 1)
+  assert.equal(result.assessment.gains, 0)
 })
 
 test('only a completed review of the selected version can verify its registered conditions', () => {
   const acceptance = workspace()
   const candidate = task('new', 'fail')
-  const result = () => resultSummary([candidate], 'independent', undefined, setup, { acceptance, selectedAttempt: 1 })
-  assert.ok(result().eligible.includes('adopt'))
+  const result = () => resultSummary([candidate], undefined, setup, { acceptance, selectedAttempt: 1 })
+  assert.deepEqual(result().assessment.gapDetails!.comparison, [])
   acceptance.status = 'running'
   assert.equal(result().assessment.fulfillment, 'unverified')
-  assert.ok(!result().eligible.includes('adopt'))
+  assert.ok(result().assessment.gaps!.length)
   acceptance.status = 'completed'
   acceptance.candidate = 2
   assert.equal(result().assessment.fulfillment, 'unverified')
@@ -243,89 +204,41 @@ test('only a completed review of the selected version can verify its registered 
 })
 
 test('repair uses the actual paired result even when the task originated as a single-version trial', () => {
-  const target = { ...task('target', 'fail'), kind: 'development' as const, candidateOnly: true }
+  const target = { ...task('target', 'fail'), kind: 'development' as const, candidateOnly: true,
+    source: 'user' as const, caseId: 'fault', materialGroupId: 'development-inputs' }
   const control = { ...task('control'), kind: 'regression' as const }
-  const result = resultSummary([target, control], 'repair', undefined, setup, { repairTarget: 1 })
+  const result = resultSummary([target, control], undefined, setup, { trial: target.check.prompt, trialId: 'fault', repairTargetCaseId: 'fault', trialSide: 'both' })
   assert.equal(result.assessment.baseline, 'unmet')
   assert.equal(result.assessment.fulfillment, 'met')
-  assert.ok(result.eligible.includes('adopt'))
 })
 
-test('public wording cannot pay for a locked improvement on a fresh pair', () => {
-  const acceptance = workspace()
-  acceptance.basis!.improvementIds = ['C1']
-  acceptance.basis!.objectives = [condition.requirement]
-  const first = { ...task('public', 'fail'), kind: 'development' as const, planId: 'P1' }
-  const second = task('private')
-  const result = () => resultSummary([first, second], 'independent', undefined, setup, { acceptance })
-  for (const label of [conditionTitle(condition), 'Check ' + conditionTitle(condition)]) {
-    first.review!.covers = [label]
-    assert.equal(result().assessment.publicGains, 1)
-    assert.equal(result().assessment.independentGains, 0)
-    assert.ok(!result().eligible.includes('adopt'))
-    assert.match(result().assessment.gaps!.join(''), /改善目标/)
-  }
-  second.originalVerdict!.status = 'fail'
-  acceptance.proofs.push({ id: 'proof', at: 1, kind: 'comparison', summary: 'paired',
-    conditionIds: ['C1'], comparison: 2, status: 'pass' })
-  assert.ok(result().eligible.includes('adopt'))
-  acceptance.proofs[0].conditionIds = []
-  assert.ok(!result().eligible.includes('adopt'))
-})
-
-test('explicit daily use needs independent unassisted evidence even if the review omitted the trigger', () => {
+test('explicit daily wording is reported separately from the reviewer’s assessment', () => {
   const acceptance = workspace()
   const row = task('detailed')
   const dailyRequest = '按惯例标引'
-  const result = () => resultSummary([row], 'independent', undefined, setup, { acceptance, dailyRequest })
-  assert.deepEqual(result().eligible, ['no_selection'])
-  assert.match(result().assessment.gaps!.join(''), /日常请求/)
+  const result = () => resultSummary([row], undefined, setup, { acceptance, dailyRequest })
+  assert.match(result().limitations.join(''), /日常请求尚未按原话实测/)
   row.check.prompt = dailyRequest
-  assert.deepEqual(result().eligible, ['no_selection'])
+  assert.doesNotMatch(result().limitations.join(''), /日常请求尚未按原话实测/)
   acceptance.conditions[0].dailyRequest = dailyRequest
-  assert.ok(result().eligible.includes('adopt'))
-})
-
-test('each promised change requires its own paired gain even when two conditions quote one sentence', () => {
-  const acceptance = workspace()
-  const other = { ...condition, id: 'C2', description: 'second distinct condition' }
-  acceptance.conditions.push(other)
-  const basis = acceptance.basis!
-  basis.conditions.push('C2')
-  basis.objectives = [condition.requirement]
-  acceptance.casePlan!.items.push({
-    ...acceptance.casePlan!.items[0], id: 'V2', conditionIds: ['C2'],
-  })
-  const first = task('first', 'fail')
-  const second = task('second')
-  second.planId = 'V2'
-  second.review!.covers = [conditionTitle(other)]
-  const result = () => resultSummary([first, second], 'independent', undefined, setup, { acceptance })
-  assert.equal(result().assessment.fulfillment, 'met')
-  assert.ok(!result().eligible.includes('adopt'))
-  basis.improvementIds = ['C1']
-  assert.ok(result().eligible.includes('adopt'))
-  basis.improvementIds.push('C2')
-  assert.ok(!result().eligible.includes('adopt'))
-  second.originalVerdict!.status = 'fail'
-  assert.ok(result().eligible.includes('adopt'))
+  assert.deepEqual(result().assessment.gapDetails!.comparison, [])
 })
 
 test('single-side intent avoids forcing an unrequested comparator yet counts actual paired facts when both sides run', () => {
-  const paired = { ...task('main', 'fail', 'pass'), kind: 'development' as const, planId: undefined }
+  const paired = { ...task('main', 'fail', 'pass'), kind: 'development' as const, caseId: 'main', materialGroupId: 'development-inputs' }
+  const commission = { trial: paired.check.prompt, trialId: paired.caseId, deliveryReview: false }
   const baselineProbe: Comparison = {
     ...task('probe', 'pass', 'pass'),
     kind: 'development',
     source: 'reviewer',
-    planId: undefined,
     originalOnly: true,
     candidate: undefined,
     candidateVerdict: undefined,
   }
-  const single = resultSummary([paired, baselineProbe], 'independent', undefined, setup, { deliveryReview: false })
+  const single = resultSummary([paired, baselineProbe], undefined, setup, commission)
   assert.equal(single.assessment.fulfillment, 'met')
   assert.equal(single.assessment.observations?.selected.first.passed, 1)
-  assert.equal(single.assessment.observations?.selected.first.unmeasured, 1)
+  assert.equal(single.assessment.observations?.selected.first.unmeasured, 0)
   assert.equal(single.assessment.unpaired, 1)
   assert.equal(single.assessment.unverifiedPairs, 0)
   assert.match(single.limitations.join(''), /仅测起始版/)
@@ -336,24 +249,26 @@ test('single-side intent avoids forcing an unrequested comparator yet counts act
     candidate: { output: 'PRIVATE bad', durationMs: 2, skillRead: true },
     candidateVerdict: { status: 'fail', reason: 'PRIVATE' },
   }
-  const both = resultSummary([paired, measuredLater], 'independent', undefined, setup, { deliveryReview: false })
-  assert.equal(both.assessment.fulfillment, 'unmet')
+  const both = resultSummary([paired, measuredLater], undefined, setup, commission)
+  assert.equal(both.assessment.fulfillment, 'met')
+  assert.equal(both.assessment.observations?.selected.first.failed, 1)
   assert.equal(both.assessment.losses, 1)
   assert.equal(both.assessment.paired, 2)
   assert.equal(both.assessment.unpaired, 0)
-  assert.ok(!both.eligible.includes('adopt'))
+  assert.match(both.limitations.join(''), /探索性检查.*未通过 1 项/)
 
-  // Same for candidateOnly when baseline is later measured and fails: baseline cannot stay unverified/met.
+  // A measured reviewer experiment can establish a paired gain on the
+  // attempted case even when it was never a commissioned requirement.
   const candOriginated: Comparison = {
     ...task('cand-first', 'fail', 'pass'),
     kind: 'development',
     source: 'reviewer',
-    planId: undefined,
     candidateOnly: true,
   }
-  const candBoth = resultSummary([candOriginated], 'independent', undefined, setup, { deliveryReview: false })
-  assert.equal(candBoth.assessment.baseline, 'unmet')
-  assert.equal(candBoth.assessment.fulfillment, 'met')
+  const candBoth = resultSummary([candOriginated], undefined, setup, { deliveryReview: false })
+  assert.equal(candBoth.assessment.baseline, 'notAssessed')
+  assert.equal(candBoth.assessment.fulfillment, 'notAssessed')
+  assert.equal(candBoth.assessment.observations?.baseline?.first.failed, 1)
   assert.equal(candBoth.assessment.gains, 1)
   assert.equal(candBoth.assessment.paired, 1)
 })

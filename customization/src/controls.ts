@@ -1,5 +1,11 @@
-import { failedInstallationChecks, packageRestriction } from './delivery-report.ts'
-import type { Comparison, Run } from '../contract.ts'
+import { ifFilesAvailable } from './run-files.ts'
+import { hash } from 'node:crypto'
+import { declaredEntryKind, needsTerminal, packageRestriction, type PackageUse } from './delivery-report.ts'
+import { componentLicenseIssue } from './component-license.ts'
+import { componentDigest, deployedComponentDigest } from './components.ts'
+import { rootInputs, searchInventory, sameInput, selectedText } from './search-inputs.ts'
+import { researchSecret } from './research-privacy.ts'
+import type { Comparison, DevelopmentFileSource, Run, Skill } from '../contract.ts'
 import {
   defaultOutboundPolicy,
   type MaterialGroupPolicy,
@@ -17,7 +23,7 @@ export type AuthorityRestriction = {
 export type AuthorityRecords = Partial<
   Pick<
     Records,
-    'get' | 'serviceOutboundPolicy' | 'deliverySupplements' | 'archive' | 'userVerificationCases' | 'userVerificationReport'
+    'get' | 'componentLicense' | 'serviceOutboundPolicy' | 'archive'
   >
 >
 
@@ -25,7 +31,12 @@ type AuthorityRun = Partial<
   Pick<
     Run,
     | 'id'
+    | 'projectId'
+    | 'researchGoalRunId'
+    | 'skill'
     | 'stage'
+    | 'selectedAttempt'
+    | 'deliveryProbes'
     | 'goal'
     | 'dailyRequest'
     | 'goalAllowOutboundSearch'
@@ -37,14 +48,13 @@ type AuthorityRun = Partial<
     | 'discoveries'
     | 'materialGroups'
     | 'developmentCases'
-    | 'sharedUserMaterials'
     | 'comparisons'
     | 'conversation'
     | 'outboundPolicy'
     | 'publicationBlocked'
     | 'restoreContinuity'
-    | 'packagedAt'
     | 'trialOnly'
+    | 'reusedComponentSources'
     | 'sessionReadMaterials'
     | 'sessionOutboundTainted'
     | 'delivery'
@@ -84,13 +94,55 @@ export function effectiveOutboundPolicy(
   return {
     remoteModel: combine(base.remoteModel, service?.remoteModel, commission?.remoteModel),
     toolNetwork: combine(base.toolNetwork, service?.toolNetwork, commission?.toolNetwork),
+    research: combine(base.research !== false, service?.research, commission?.research),
     hostedSearch: combine(base.hostedSearch, service?.hostedSearch, commission?.hostedSearch),
-    updatedAt: Math.max(service?.updatedAt ?? 0, commission?.updatedAt ?? 0, base.updatedAt ?? 0) || Date.now(),
+    // Reading a snapshot does not change the authorization generation.
+    updatedAt: Math.max(service?.updatedAt ?? 0, commission?.updatedAt ?? 0) || undefined,
     updatedBy:
       service?.updatedAt && service.updatedAt >= (commission?.updatedAt ?? 0)
         ? service.updatedBy ?? 'user_control'
         : commission?.updatedBy ?? 'commission',
   }
+}
+
+// Materials and answers retain their own producers. Parentage alone grants no read rights.
+function supplier(run: AuthorityRun, id: string, records?: AuthorityRecords): AuthorityRun | undefined {
+  if (run.id === id) return run
+  const source = records?.get?.(id, run.projectId)
+  return source?.id === id && (!run.projectId || (source.projectId ?? source.id) === run.projectId)
+    ? source : undefined
+}
+
+function groupOrigin(run: AuthorityRun, group: MaterialGroupPolicy, records?: AuthorityRecords) {
+  const source = group.sourceRunId ? supplier(run, group.sourceRunId, records) : run
+  const original = source?.materialGroups?.find(g => g.id === group.id)
+  if (!source || !original || (original.sourceRunId && original.sourceRunId !== source.id)) return
+  return { source, original }
+}
+
+function restrict(policy: OutboundPolicy, source?: OutboundPolicy) {
+  policy.remoteModel &&= !!source?.remoteModel
+  policy.toolNetwork &&= !!source?.toolNetwork
+  policy.research = policy.research !== false && !!source && source.research !== false
+  policy.hostedSearch &&= !!source?.hostedSearch
+}
+
+export function effectiveMaterialOutbound(
+  run: AuthorityRun, groupId: string | undefined, records: AuthorityRecords, sourceRunId?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): OutboundPolicy {
+  const live = (run.id && records.get?.(run.id)) || run
+  const policy = effectiveOutboundPolicy(live, records, env)
+  const producer = sourceRunId && sourceRunId !== live.id ? supplier(live, sourceRunId, records) : live
+  for (const source of new Set([live, producer])) {
+    if (source !== live) restrict(policy, source && effectiveOutboundPolicy(source, records, env))
+    const group = source?.materialGroups?.find(g => g.id === groupId)
+    if (!source || !group) continue
+    const origin = groupOrigin(source, group, records)
+    if (!origin || origin.original.revokedAt !== undefined || group.revokedAt !== undefined) restrict(policy)
+    else if (origin.source !== source) restrict(policy, effectiveOutboundPolicy(origin.source, records, env))
+  }
+  return policy
 }
 
 export function canCallModelDestination(
@@ -116,38 +168,15 @@ export function recordSessionRead(
   if (restrictedOutbound) run.sessionOutboundTainted = true
 }
 
-// Active shared materials that actually entered THIS run's development/packaging
-// (excluding post-packaging shares meant for subsequent runs per Plan §5.3).
-function activeIngestedSharedGroupIds(
-  run?: Pick<Run, 'materialGroups' | 'developmentCases' | 'sharedUserMaterials' | 'packagedAt'>,
-): Set<string> {
-  const ids = new Set<string>()
-  if (!run) return ids
-  const packagedAt = run.packagedAt
-  const isPostPackagingShare = (sharedAt?: number, flag?: boolean) =>
-    Boolean(flag || (packagedAt !== undefined && sharedAt !== undefined && sharedAt > packagedAt))
-  for (const item of run.sharedUserMaterials ?? []) {
-    if (!isPostPackagingShare(item.sharedAt, item.sharedAfterPackaging)) ids.add(item.groupId)
-  }
-  for (const item of run.developmentCases ?? []) {
-    const shared = item.sharedFromUserVerification
-    if (shared && !isPostPackagingShare(shared.sharedAt)) ids.add(item.groupId)
-  }
-  return ids
-}
-
 export function didSessionReadGroup(
-  run: Pick<Run, 'materialGroups' | 'developmentCases' | 'sharedUserMaterials' | 'packagedAt' | 'sessionReadMaterials'> | undefined,
+  run: Pick<Run, 'materialGroups' | 'sessionReadMaterials'> | undefined,
   groupId: string,
 ): boolean {
   if (!run) return false
   if (run.sessionReadMaterials?.length) {
     return run.sessionReadMaterials.includes(groupId)
   }
-  const group = run.materialGroups?.find((g) => g.id === groupId)
-  if (!group) return false
-  if (group.purpose === 'development') return true
-  return activeIngestedSharedGroupIds(run).has(groupId)
+  return !!run.materialGroups?.some(g => g.id === groupId)
 }
 
 export function isGroupRevoked(run: Pick<Run, 'materialGroups'> | undefined, groupId?: string): boolean {
@@ -159,58 +188,16 @@ export function isRootDevelopmentRevoked(run: Pick<Run, 'materialGroups'> | unde
   return isGroupRevoked(run, 'development-inputs')
 }
 
-export function isSharedMaterialRevoked(
-  run: Partial<Pick<Run, 'id' | 'materialGroups'>> | undefined,
-  entry: { sourceRunId?: string; groupId?: string; sourceGroupId?: string },
-  records?: Partial<Pick<Records, 'get'>>,
-): boolean {
-  if (!run) return false
-  const localGroupId = entry.groupId ?? entry.sourceGroupId
-  const sourceGroupId = entry.sourceGroupId ?? entry.groupId
-  if (localGroupId && isGroupRevoked(run, localGroupId)) return true
-  if (entry.sourceRunId && entry.sourceRunId === run.id && sourceGroupId && isGroupRevoked(run, sourceGroupId)) {
-    return true
-  }
-  if (entry.sourceRunId && entry.sourceRunId !== run.id) {
-    if (!records?.get) return true
-    const src = records.get(entry.sourceRunId)
-    const group = src?.materialGroups?.find((g) => g.id === sourceGroupId)
-    if (!group || group.revokedAt !== undefined) return true
-  }
-  return false
-}
-
 export function isMaterialGroupRevokedLive(
-  run: Partial<Pick<Run, 'id' | 'materialGroups' | 'sharedUserMaterials' | 'developmentCases'>> | undefined,
+  run: AuthorityRun | undefined,
   groupId: string | undefined,
-  records?: Partial<Pick<Records, 'get'>>,
+  records?: AuthorityRecords,
 ): boolean {
   if (!run || !groupId) return false
-  if (isGroupRevoked(run, groupId)) return true
-  for (const entry of run.sharedUserMaterials ?? []) {
-    if (entry.groupId === groupId && isSharedMaterialRevoked(run, entry, records)) return true
-  }
-  for (const entry of run.developmentCases ?? []) {
-    if (
-      entry.sharedFromUserVerification &&
-      (entry.groupId === groupId || entry.sharedFromUserVerification.sourceGroupId === groupId)
-    ) {
-      if (
-        isSharedMaterialRevoked(
-          run,
-          {
-            groupId: entry.groupId,
-            sourceRunId: entry.sharedFromUserVerification.sourceRunId,
-            sourceGroupId: entry.sharedFromUserVerification.sourceGroupId,
-          },
-          records,
-        )
-      ) {
-        return true
-      }
-    }
-  }
-  return false
+  const group = run.materialGroups?.find(g => g.id === groupId)
+  if (!group) return false
+  const origin = groupOrigin(run, group, records)
+  return group.revokedAt !== undefined || !origin || origin.original.revokedAt !== undefined
 }
 
 export function resolveGroupSource(
@@ -218,151 +205,122 @@ export function resolveGroupSource(
   groupId: string | undefined,
   records?: AuthorityRecords,
 ): MaterialSourcePolicy {
-  const liveSource = (sourceRun.id && records?.get?.(sourceRun.id)) || sourceRun
-  const sourceRunId = liveSource.id ?? sourceRun.id ?? ''
-  const snapshotArchived = isSnapshotArchived(liveSource)
-  if (!groupId) {
-    return {
-      sourceRunId,
-      usable: true,
-      revoked: false,
-      snapshotArchived,
-      allowOutboundSearch: true,
-      allowDistribution: true,
-    }
-  }
-
-  const group = liveSource.materialGroups?.find((g) => g.id === groupId)
-  const sharedIds = activeIngestedSharedGroupIds(liveSource)
-  let usable = true
-  let revoked = false
-  let allowOutboundSearch = true
-  let allowDistribution = true
-  let reason: string | undefined
-
-  if (group) {
-    if (group.purpose === 'user_only' && !sharedIds.has(group.id) && !(group.sharedCaseIds?.length)) {
-      return {
-        sourceRunId,
-        groupId,
-        usable: false,
-        revoked: false,
-        snapshotArchived,
-        allowOutboundSearch: false,
-        allowDistribution: false,
-        reason: `材料组「${group.label}」仅供用户单独核验，不可进入研发或跨运行复用。`,
-      }
-    }
-    if (group.revokedAt !== undefined) {
-      return {
-        sourceRunId,
-        groupId,
-        usable: false,
-        revoked: true,
-        snapshotArchived,
-        allowOutboundSearch: false,
-        allowDistribution: false,
-        reason: `材料组「${group.label}」已被撤权${group.revokedReason ? `：${group.revokedReason}` : ''}`,
-      }
-    }
-    allowOutboundSearch = group.allowOutboundSearch
-    allowDistribution = group.allowDistribution
-  } else if (sharedIds.has(groupId)) {
-    allowOutboundSearch = false
-    allowDistribution = false
-  }
-
-  // Intersect with direct live upstream shared-user-verification source referenced by this group.
-  const sharedUpstreams = new Map<string, { sourceRunId: string; sourceGroupId: string }>()
-  for (const item of liveSource.sharedUserMaterials ?? []) {
-    if (item.groupId === groupId && item.sourceRunId && item.sourceRunId !== sourceRunId) {
-      sharedUpstreams.set(`${item.sourceRunId}\0${item.groupId}`, {
-        sourceRunId: item.sourceRunId,
-        sourceGroupId: item.groupId,
-      })
-    }
-  }
-  for (const item of liveSource.developmentCases ?? []) {
-    const shared = item.sharedFromUserVerification
-    if (
-      shared?.sourceRunId &&
-      shared.sourceRunId !== sourceRunId &&
-      (item.groupId === groupId || shared.sourceGroupId === groupId)
-    ) {
-      sharedUpstreams.set(`${shared.sourceRunId}\0${shared.sourceGroupId}`, {
-        sourceRunId: shared.sourceRunId,
-        sourceGroupId: shared.sourceGroupId,
-      })
-    }
-  }
-  for (const edge of sharedUpstreams.values()) {
-    const upstream = records?.get?.(edge.sourceRunId)
-    const upGroup = upstream?.materialGroups?.find((g) => g.id === edge.sourceGroupId)
-    if (!upGroup || upGroup.revokedAt !== undefined) {
-      usable = false
-      revoked = true
-      allowOutboundSearch = false
-      allowDistribution = false
-      reason ??= upGroup
-        ? `共享材料来源版本 ${edge.sourceRunId} 的材料组「${upGroup.label}」已被撤权${upGroup.revokedReason ? `：${upGroup.revokedReason}` : ''}`
-        : `共享材料来源版本 ${edge.sourceRunId} 的材料组「${edge.sourceGroupId}」已不存在或已被撤权`
-    } else {
-      if (!upGroup.allowOutboundSearch) allowOutboundSearch = false
-      if (upGroup.allowDistribution === false) allowDistribution = false
-    }
-  }
-
+  const live = (sourceRun.id && records?.get?.(sourceRun.id)) || sourceRun
+  const group = live.materialGroups?.find(g => g.id === groupId)
+  const origin = group && groupOrigin(live, group, records)
+  const sourceRunId = group?.sourceRunId ?? live.id ?? ''
+  const snapshotArchived = isSnapshotArchived(live) || isSnapshotArchived(origin?.source)
+  const revoked = !!group && (group.revokedAt !== undefined || !origin || origin.original.revokedAt !== undefined)
   return {
-    sourceRunId,
-    groupId,
-    usable,
-    revoked,
-    snapshotArchived,
-    allowOutboundSearch,
-    allowDistribution,
-    ...(reason && { reason }),
+    sourceRunId, groupId, usable: !revoked, revoked, snapshotArchived,
+    allowOutboundSearch: !revoked && (!group || !!(group.allowOutboundSearch && origin?.original.allowOutboundSearch)),
+    allowDistribution: !revoked && (!group || !!(group.allowDistribution && origin?.original.allowDistribution)),
+    ...(revoked && { reason: `材料组「${group?.label}」已被撤权或原件授权无法核实。` }),
   }
 }
 
-// Resolve source policy strictly from direct group/source references — never guess
-// by prompt/file text similarity (Plan §3.1 & §7.2).
-export function resolveComparisonSource(
-  sourceRun: AuthorityRun,
-  row: Pick<Comparison, 'kind' | 'source' | 'materialGroupId' | 'sourceRunId'>,
-  records?: AuthorityRecords,
-): MaterialSourcePolicy {
-  const liveSource = (sourceRun.id && records?.get?.(sourceRun.id)) || sourceRun
-  const sourceRunId = liveSource.id ?? sourceRun.id ?? ''
-  const groupId =
-    row.materialGroupId ??
-    (row.kind === 'development' && row.source === 'user'
-      ? 'development-inputs'
-      : row.kind === 'validation'
-        ? 'validation-cases'
-        : undefined)
+// Only an explicit development case can supply a supplemental attachment.
+export function developmentFilesRevoked(
+  run: AuthorityRun, files?: DevelopmentFileSource[], records?: AuthorityRecords,
+) {
+  if (!files?.length) return false
+  const live = (run.id && records?.get?.(run.id)) || run
+  return files.some(({ groupId, caseId }) => {
+    if (isMaterialGroupRevokedLive(run, groupId, records) || isMaterialGroupRevokedLive(live, groupId, records)) return true
+    if (!caseId) return groupId !== 'development-inputs'
+    return !live.materialGroups?.some(g => g.id === groupId) ||
+      !live.developmentCases?.some(e => e.groupId === groupId && e.id === caseId)
+  })
+}
 
-  const policy = resolveGroupSource(liveSource, groupId, records)
+export function comparisonGroupId(row: Pick<Comparison, 'kind' | 'source' | 'materialGroupId'>) {
+  if (row.materialGroupId) return row.materialGroupId
+  if (row.source === 'user' && row.kind === 'development') return 'development-inputs'
+}
 
-  if (!row.sourceRunId || row.sourceRunId === sourceRunId) return policy
-  const origin = records?.get?.(row.sourceRunId)
-  if (!origin) {
-    return {
-      ...policy, sourceRunId: row.sourceRunId, usable: false,
-      allowOutboundSearch: false, allowDistribution: false,
-      reason: '无法核实来源版本 ' + row.sourceRunId + ' 的材料授权。',
+type MaterialRow = Pick<Comparison,
+  'kind' | 'source' | 'caseId' | 'sample' | 'materialGroupId' | 'sourceRunId' | 'executionIds' | 'reusedExecutions' | 'repetitions'> & Partial<Pick<Comparison, 'check'>>
+
+// Read a reused answer under the permissions of the actual execution and
+// its inputs. A copy on a later comparison is not an independent grant.
+function comparisonAccess(run: AuthorityRun, row: MaterialRow, records: AuthorityRecords) {
+  const groupId = comparisonGroupId(row)
+  const policy = resolveGroupSource(run, groupId, records)
+  const outbound = effectiveMaterialOutbound(run, groupId, records, row.sourceRunId)
+  const deny = (id: string) => {
+    policy.usable = policy.allowOutboundSearch = policy.allowDistribution = false
+    policy.reason ??= '无法核实来源版本 ' + id + ' 的执行记录或材料授权。'
+  }
+  const intersect = (source: AuthorityRun, access: MaterialSourcePolicy, producer?: string) => {
+    policy.usable &&= access.usable
+    policy.revoked ||= access.revoked
+    policy.snapshotArchived ||= access.snapshotArchived
+    policy.allowOutboundSearch &&= access.allowOutboundSearch
+    policy.allowDistribution &&= access.allowDistribution
+    policy.reason ??= access.reason
+    restrict(outbound, effectiveMaterialOutbound(source, access.groupId, records, producer))
+    return access
+  }
+  // An authored trial can combine files from several groups. Keep the
+  // comparison's own case identity separate from each input's permission.
+  const includeFiles = (source: AuthorityRun, item: MaterialRow) => {
+    const refs = item.check?.trialMaterials?.files?.flatMap(file => file.developmentFiles ?? [])
+    if (!refs?.length) return
+    if (developmentFilesRevoked(source, refs, records)) {
+      policy.revoked = true
+      deny(source.id!)
+    }
+    for (const ref of refs) {
+      const grant = resolveGroupSource(source, ref.groupId, records)
+      intersect(source, grant, grant.sourceRunId)
     }
   }
-  const original = resolveGroupSource(origin, groupId, records)
-  return {
-    sourceRunId: original.sourceRunId,
-    groupId,
-    usable: policy.usable && original.usable,
-    revoked: policy.revoked || original.revoked,
-    snapshotArchived: policy.snapshotArchived || original.snapshotArchived,
-    allowOutboundSearch: policy.allowOutboundSearch && original.allowOutboundSearch,
-    allowDistribution: policy.allowDistribution && original.allowDistribution,
-    reason: policy.reason ?? original.reason,
+  includeFiles(run, row)
+  const apply = (source: AuthorityRun, item: MaterialRow) => {
+    includeFiles(source, item)
+    const group = comparisonGroupId(item)
+    const access = resolveGroupSource(source, group, records)
+    if (group && !source.materialGroups?.some(g => g.id === group)) deny(source.id!)
+    return intersect(source, access, item.sourceRunId)
   }
+  if (row.sourceRunId && row.sourceRunId !== run.id) {
+    const source = supplier(run, row.sourceRunId, records)
+    if (!source) deny(row.sourceRunId)
+    else policy.sourceRunId = apply(source, row).sourceRunId
+  }
+  for (const side of ['candidate', 'original'] as const) {
+    const ref = row.reusedExecutions?.[side]
+    if (!ref || ref.sourceRunId === run.id) continue
+    const producer = records.get?.(ref.sourceRunId, run.projectId)
+    const id = ref.executionId
+    if (!producer || producer.id !== ref.sourceRunId || row.executionIds?.[side] !== id ||
+        !producer.executionHistory?.some(ticket => ticket.id === id)) {
+      deny(ref.sourceRunId)
+      continue
+    }
+    const owners = [...(producer.comparisons ?? []), ...(producer.attempts ?? []).flatMap(a => a.comparisons ?? [])]
+      .filter(item => item.executionIds?.[side] === id || item.repetitions?.some(r => r.executionIds?.[side] === id))
+    if (!owners.length) deny(ref.sourceRunId)
+    for (const owner of owners) {
+      apply(producer, owner)
+      if (owner.sourceRunId && owner.sourceRunId !== producer.id) {
+        const source = supplier(producer, owner.sourceRunId, records)
+        if (source) apply(source, owner)
+        else deny(owner.sourceRunId)
+      }
+    }
+  }
+  return { policy, outbound }
+}
+
+export function resolveComparisonSource(run: AuthorityRun, row: MaterialRow, records: AuthorityRecords = {}) {
+  return comparisonAccess(run, row, records).policy
+}
+
+export function comparisonOutbound(run: Run, row: Comparison, records: AuthorityRecords): OutboundPolicy {
+  const { policy, outbound } = comparisonAccess(run, row, records)
+  if (!policy.usable) throw new Error(policy.reason ?? '来源材料已不可用。')
+  return outbound
 }
 
 // Determine whether `targetRun` can automatically inherit/recall a historical material source.
@@ -381,8 +339,6 @@ export function canReceiveHistoricalSource(
   if (!source.groupId) return false
   const targetGroup = liveTarget.materialGroups?.find((g) => g.id === source.groupId)
   if (!targetGroup || targetGroup.revokedAt !== undefined) return false
-  const targetSharedIds = activeIngestedSharedGroupIds(liveTarget)
-  if (targetGroup.purpose === 'user_only' && !targetSharedIds.has(targetGroup.id)) return false
   if (!source.allowOutboundSearch && targetGroup.allowOutboundSearch) return false
   if (!source.allowDistribution && targetGroup.allowDistribution) return false
   return true
@@ -397,14 +353,81 @@ export function groupRestrictsSearch(run: AuthorityRun, group: MaterialGroupPoli
   )
 }
 
-// Non-recursive direct authority resolver (Plan §3.2, §4.3, §5.3, §7.2).
-// Evaluates ONLY direct facts on `run`, active materials ingested before packaging,
-// direct trial-only component selections, and live direct shared sources.
-// Never recursively aggregates ancestor parent/baseline bans and never lets
-// post-packaging `share_user_cases` retroactively restrict an already-built bundle.
-export function resolveRunAuthority(
+// Only retain references for the same installed component. The primary
+// key is the deployed content, not a parent or human-readable skill name.
+export function componentSources(skills: Skill[], producer: Run) {
+  const selected = new Set(skills.map(componentDigest))
+  const refs: NonNullable<Run['reusedComponentSources']> = []
+  for (const skill of producer.skills ?? (producer.skill ? [producer.skill] : [])) {
+    const componentSha256 = componentDigest(skill)
+    if (!selected.has(componentSha256)) continue
+    refs.push({ sourceRunId: producer.id, componentSha256, archiveSha256: producer.delivery?.archiveSha256 })
+    for (const dep of producer.reusedComponentSources ?? []) {
+      if ((dep.selectedSha256 ?? dep.componentSha256) === componentSha256) refs.push(dep)
+    }
+  }
+  return refs
+}
+
+function componentSupplier(
+  run: AuthorityRun, ref: NonNullable<Run['reusedComponentSources']>[number], records?: AuthorityRecords, metadataOnly = false,
+) {
+  const source = records?.get?.(ref.sourceRunId)
+  if (!source || source.id !== ref.sourceRunId || source.id === run.id) return
+  if (ref.archiveSha256 && (source.delivery?.archiveSha256 !== ref.archiveSha256 ||
+      (!metadataOnly && !records?.archive?.(source.id, ref.archiveSha256)))) return
+  const skills = source.skills ?? (source.skill ? [source.skill] : [])
+  // A queued copy can refer to the exact prior attempt of a subsequently
+  // resumed producer. An archived component must still match its own package.
+  const matches = (skill: Skill) => componentDigest(skill) === ref.componentSha256
+  const skill = skills.find(matches) ?? (!ref.archiveSha256
+    ? source.attempts?.flatMap(a => a.skills).find(matches) : undefined)
+  if (skill) return { source, skill }
+}
+
+type ExportScope = 'self' | 'project' | 'public'
+type AuthorityOptions = { selected?: Skill[]; metadataOnly?: boolean; includeSession?: boolean }
+export function resolveRunAuthority(run: AuthorityRun, records?: AuthorityRecords) {
+  return resolvePackageAuthority(run, records, 'self', { includeSession: true })
+}
+
+// The installable archive contains selected components and their declared
+// dependencies. Task inputs, probe fixtures and transcripts stay in the service.
+export function resolvePackageAuthority(
+  run: AuthorityRun, records?: AuthorityRecords, scope: ExportScope = 'self',
+  { selected, metadataOnly, includeSession = false }: AuthorityOptions = {},
+) {
+  const result = directAuthority(run, records, scope, includeSession, selected)
+  const digests = selected && new Set(selected.map(componentDigest))
+  for (const ref of run.reusedComponentSources ?? []) {
+    if (digests && !digests.has(ref.selectedSha256 ?? ref.componentSha256)) continue
+    const producer = componentSupplier(run, ref, records, metadataOnly)
+    if (!producer) {
+      const issue = { kind: 'revoked' as const, sourceRunId: ref.sourceRunId,
+        reason: '无法核实复用组件的来源版本 ' + ref.sourceRunId + ' 或原交付包。' }
+      result.hardBlocks.push(issue)
+      result.revokedBlocks.push(issue)
+      result.outboundRestricted = true
+      continue
+    }
+    const source = directAuthority(producer.source, records, scope, includeSession, [producer.skill])
+    // Availability follows the verified ZIP. A failure of a different
+    // installation never changes the rights to this component's material.
+    result.hardBlocks.push(...source.hardBlocks)
+    result.revokedBlocks.push(...source.revokedBlocks)
+    result.distributionRestrictions.push(...source.distributionRestrictions)
+    result.outboundRestricted ||= source.outboundRestricted
+  }
+  return result
+}
+
+// Check direct grants on this producer. Do not walk the parent/baseline tree.
+function directAuthority(
   run: AuthorityRun,
-  records?: AuthorityRecords,
+  records: AuthorityRecords | undefined,
+  scope: ExportScope,
+  includeSession: boolean,
+  selected = run.skills ?? (run.skill ? [run.skill] : []),
 ): {
   hardBlocks: AuthorityRestriction[]
   revokedBlocks: AuthorityRestriction[]
@@ -420,7 +443,8 @@ export function resolveRunAuthority(
   let outboundRestricted = Boolean(
     run.sessionOutboundTainted ||
     (run.goal && !run.goalAllowOutboundSearch) ||
-    run.conversation?.messages.some(m => !m.afterClosingCutoff && !m.allowOutboundSearch),
+    run.conversation?.messages.some(m => m.runId === run.id && !m.afterClosingCutoff &&
+      (m.withdrawnAt !== undefined || !m.allowOutboundSearch)),
   )
 
   const addHard = (entry: AuthorityRestriction) => {
@@ -436,6 +460,15 @@ export function resolveRunAuthority(
     if (seenDist.has(key)) return
     seenDist.add(key)
     distributionRestrictions.push(entry)
+  }
+
+  if (run.stage === 'ready' && run.delivery) {
+    const { candidate, configuration } = run.delivery
+    const skills = run.skills ?? (run.skill ? [run.skill] : [])
+    if ((candidate !== undefined && candidate !== run.selectedAttempt) ||
+        (configuration && configuration !== hash('sha256', JSON.stringify(skills.map(deployedComponentDigest))))) {
+      addHard({ sourceRunId: runId, kind: 'revoked', reason: '交付记录与锁定候选或组件摘要不符，无法核实该版本。' })
+    }
   }
 
   // 1. Direct publication block & trial-only scope on this run.
@@ -454,12 +487,22 @@ export function resolveRunAuthority(
     })
   }
 
-  // 2. Direct material groups actually participating in this run's development/packaging.
-  // Unshared user_only groups AND shares performed AFTER packaging never restrict this run's bundle.
-  const ingestedSharedIds = activeIngestedSharedGroupIds(run)
-  const byId = new Map((run.materialGroups ?? []).map((g) => [g.id, g]))
+  const trialIssue = componentLicenseIssue(selected, records, 'trial', run)
+  if (trialIssue) addHard({ sourceRunId: runId, kind: 'revoked', reason: trialIssue })
+  const exportIssue = componentLicenseIssue(selected, records, scope, run)
+  if (exportIssue) addDist({ sourceRunId: runId, kind: 'distribution_restricted', reason: exportIssue })
+  if (scope !== 'self') for (const skill of selected) {
+    for (const source of [skill.origin, skill.derivedFrom]) {
+      if (!source || source.licensePending) continue
+      const reason = sourceSharingIssue(source, skill.name, scope)
+      if (reason) addDist({ sourceRunId: runId, kind: 'distribution_restricted', reason })
+    }
+  }
+  if (!includeSession) return { hardBlocks, revokedBlocks, distributionRestrictions, outboundRestricted }
+
+  // Session history and knowledge include development material. Its original
+  // use and disclosure restrictions still govern every read and resend.
   for (const g of run.materialGroups ?? []) {
-    if (g.purpose !== 'development' && !ingestedSharedIds.has(g.id)) continue
     if (g.revokedAt !== undefined) {
       outboundRestricted = true
       addHard({
@@ -480,88 +523,84 @@ export function resolveRunAuthority(
       }
     }
   }
-  for (const gid of ingestedSharedIds) {
-    if (!byId.has(gid)) {
+  for (const group of run.materialGroups ?? []) {
+    if (!group.sourceRunId) continue
+    const origin = groupOrigin(run, group, records)
+    const sourceRunId = group.sourceRunId
+    if (!origin || origin.original.revokedAt !== undefined) {
       outboundRestricted = true
-      addDist({
-        sourceRunId: runId,
-        kind: 'distribution_restricted',
-        groupId: gid,
-        reason: `共享材料组「${gid}」未获得分发授权，不混入可带走的自用交付包。`,
-      })
-    }
-  }
-
-  // 3. Direct live shared-user-material sources ingested BEFORE packaging.
-  const packagedAt = run.packagedAt
-  const isPostPackaging = (sharedAt?: number, flag?: boolean) =>
-    Boolean(flag || (packagedAt !== undefined && sharedAt !== undefined && sharedAt > packagedAt))
-  const directSharedSources = new Map<string, { sourceRunId: string; groupId: string }>()
-  for (const item of run.sharedUserMaterials ?? []) {
-    if (item.sourceRunId && item.sourceRunId !== runId && item.groupId && !isPostPackaging(item.sharedAt, item.sharedAfterPackaging)) {
-      directSharedSources.set(`${item.sourceRunId}\0${item.groupId}`, {
-        sourceRunId: item.sourceRunId,
-        groupId: item.groupId,
-      })
-    }
-  }
-  for (const item of run.developmentCases ?? []) {
-    const shared = item.sharedFromUserVerification
-    if (shared?.sourceRunId && shared.sourceRunId !== runId && shared.sourceGroupId && !isPostPackaging(shared.sharedAt)) {
-      directSharedSources.set(`${shared.sourceRunId}\0${shared.sourceGroupId}`, {
-        sourceRunId: shared.sourceRunId,
-        groupId: shared.sourceGroupId,
-      })
-    }
-  }
-  for (const { sourceRunId, groupId } of directSharedSources.values()) {
-    const src = records?.get?.(sourceRunId)
-    if (!src) {
-      outboundRestricted = true
-      addHard({
-        sourceRunId,
-        kind: 'revoked',
-        groupId,
-        reason: `无法核实共享材料来源版本 ${sourceRunId} 的材料组「${groupId}」授权状态`,
-      })
-      continue
-    }
-    const srcGroup = src.materialGroups?.find((g) => g.id === groupId)
-    if (!srcGroup || srcGroup.revokedAt !== undefined) {
-      outboundRestricted = true
-      addHard({
-        sourceRunId,
-        kind: 'revoked',
-        groupId,
-        reason: srcGroup
-          ? `共享材料来源版本 ${sourceRunId} 的材料组「${srcGroup.label}」已被撤权${srcGroup.revokedReason ? `：${srcGroup.revokedReason}` : ''}`
-          : `共享材料来源版本 ${sourceRunId} 的材料组「${groupId}」已不存在或已被撤权`,
-      })
+      addHard({ sourceRunId, kind: 'revoked', groupId: group.id,
+        reason: `来源版本 ${sourceRunId} 的材料组「${group.label}」已被撤权或原件授权无法核实。` })
     } else {
-      if (!srcGroup.allowOutboundSearch) outboundRestricted = true
-      if (srcGroup.allowDistribution === false) {
-        addDist({
-          sourceRunId,
-          kind: 'distribution_restricted',
-          groupId,
-          reason: `共享材料来源版本 ${sourceRunId} 的材料组「${srcGroup.label}」未获得分发授权，不混入可带走的自用交付包。`,
-        })
-      }
+      if (groupRestrictsSearch(run, origin.original)) outboundRestricted = true
+      if (!origin.original.allowDistribution) addDist({ sourceRunId, kind: 'distribution_restricted', groupId: group.id,
+        reason: `来源版本 ${sourceRunId} 的材料组「${group.label}」未获得分发授权。` })
     }
   }
-
-  // The restriction travels with the selected component, including local edits
-  // and reuse across runs. Merely trying a plugin does not restrict another one.
-  const trialOnly = run.skills?.filter((s) => s.origin?.trialOnly || s.derivedFrom?.trialOnly)
-  if (trialOnly?.length) {
-    addDist({
-      sourceRunId: runId,
-      kind: 'distribution_restricted',
-      reason: `所选组件包含仅限隔离试用的第三方插件（${trialOnly.map((s) => s.name).join('、')}），不随自用交付包导出。`,
-    })
-  }
-
   return { hardBlocks, revokedBlocks, distributionRestrictions, outboundRestricted }
+}
+
+// Apply the source permissions of the selected components to a local installation.
+export function effectiveComponentOutbound(
+  run: AuthorityRun, records: AuthorityRecords = {}, env: NodeJS.ProcessEnv = process.env,
+) {
+  const policy = effectiveOutboundPolicy(run, records, env)
+  for (const ref of run.reusedComponentSources ?? []) {
+    const source = componentSupplier(run, ref, records)
+    restrict(policy, source && effectiveOutboundPolicy(source.source, records, env))
+  }
+  return policy
+}
+
+// Only information available in the development session contributes to its outbound policy.
+export function effectiveSessionOutbound(
+  run: AuthorityRun | undefined,
+  records: AuthorityRecords = {},
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  if (!run) return effectiveOutboundPolicy(undefined, records, env)
+  const policy = effectiveComponentOutbound(run, records, env)
+  const merge = (groupId?: string, producer?: string) => {
+    restrict(policy, effectiveMaterialOutbound(run, groupId, records, producer, env))
+  }
+  for (const group of run.materialGroups ?? []) {
+    if (!group.sourceRunId || isMaterialGroupRevokedLive(run, group.id, records)) continue
+    merge(group.id)
+  }
+  for (const row of run.comparisons ?? []) {
+    if (!row.sourceRunId && !row.reusedExecutions) continue
+    const access = comparisonAccess(run, row, records)
+    if (access.policy.usable) restrict(policy, access.outbound)
+  }
+  const sources = new Set([run.researchGoalRunId])
+  for (const message of run.conversation?.messages ?? []) {
+    if (message.runId === run.id && !message.afterClosingCutoff) sources.add(message.originRunId)
+  }
+  for (const id of sources) if (id && id !== run.id) merge(undefined, id)
+  return policy
+}
+
+// Invalidate saved transcripts on loss of an actual input or reused answer.
+export function sessionRevocations(run: Run, records?: AuthorityRecords) {
+  const groups = (run.materialGroups ?? [])
+    .filter(g => didSessionReadGroup(run, g.id) && isMaterialGroupRevokedLive(run, g.id, records))
+    .map(g => g.id).sort()
+  const answers = (run.comparisons ?? [])
+    .filter(row => (row.sourceRunId || row.reusedExecutions) && !resolveComparisonSource(run, row, records).usable)
+    .map(row => [row.sourceRunId, row.caseId, row.executionIds?.candidate, row.executionIds?.original]).sort()
+  const messages = (run.conversation?.messages ?? [])
+    .filter(m => m.runId === run.id && !m.afterClosingCutoff && m.withdrawnAt !== undefined)
+    .map(m => m.id).sort()
+  return { groups, answers, messages }
+}
+
+export function canRecallOutbound(source: AuthorityRun, target: AuthorityRun, records?: AuthorityRecords) {
+  const from = effectiveSessionOutbound((source.id && records?.get?.(source.id)) || source, records)
+  const to = effectiveSessionOutbound((target.id && records?.get?.(target.id)) || target, records)
+  if (to.remoteModel && !from.remoteModel) return false
+  if (!to.toolNetwork) return true
+  if (!from.toolNetwork) return false
+  return to.research === false || (from.research !== false && (!to.hostedSearch || from.hostedSearch))
 }
 
 // Determine whether a development/acceptance session has ingested material whose policy
@@ -570,84 +609,109 @@ export function hasRestrictedSessionMaterial(
   run?: AuthorityRun,
   records?: AuthorityRecords,
 ): boolean {
-  if (!run) return false
-  if (run.sessionOutboundTainted) return true
-  return resolveRunAuthority(run, records).outboundRestricted
+  return !!run && resolveRunAuthority(run, records).outboundRestricted
 }
 
-// Goal, material groups and individual messages have separate search grants.
+type SearchAttachment = {
+  groupId: string
+  caseId?: string
+  output?: true
+  range?: [number, number]
+  name: string
+  encoding: 'base64' | 'utf8'
+  bytes: number
+  sha256: string
+}
+
+type SearchText = { expected?: string; scoring?: unknown; service?: unknown }
+type SearchContext = SearchText & {
+  allowed: true
+  goal?: string
+  dailyRequest?: string
+  reference?: string
+  trial?: string
+  cases: (SearchText & { id: string; groupId: string; prompt?: string })[]
+  messages: { id: string; sequence?: number; text: string }[]
+  attachments?: SearchAttachment[]
+}
+
+// Resolve the submitted revision instead of any trial later created by an
+// agent. Original case IDs, file names and ranges come only from the grant.
 export function outboundAuthorizedContext(
-  run: Pick<
-    Run,
-    | 'goal'
-    | 'dailyRequest'
-    | 'goalAllowOutboundSearch'
-    | 'researchGoalRunId'
-    | 'reference'
-    | 'trial'
-    | 'fileTask'
-    | 'materialGroups'
-    | 'developmentCases'
-    | 'conversation'
-    | 'outboundPolicy'
-    | 'restoreContinuity'
-  >,
-  records?: AuthorityRecords,
+  run: Run,
+  records?: AuthorityRecords & Partial<Pick<Records, 'requirements'>>,
   env: NodeJS.ProcessEnv = process.env,
-):
-  | {
-      allowed: true
-      goal?: string
-      dailyRequest?: string
-      reference?: string
-      trial?: string
-      cases: { id: string; groupId: string; prompt: string }[]
-      messages: { id: string; sequence?: number; text: string }[]
-    }
-  | { allowed: false; reason: string } {
+  destination?: { remoteModel: boolean; hostedSearch?: boolean },
+): SearchContext | { allowed: false; reason: string } {
   if (isSnapshotArchived(run)) {
     return { allowed: false, reason: '该记录来自历史快照归档，已排除自动外发检索。' }
   }
-  const policy = effectiveOutboundPolicy(run, records, env)
-  if (!policy.toolNetwork) {
-    return { allowed: false, reason: '当前联网检索与下载已被直接控制或委托停用。' }
+  const allowed = (policy: OutboundPolicy) => policy.toolNetwork && policy.research !== false &&
+    (!destination?.remoteModel || policy.remoteModel) && (!destination?.hostedSearch || policy.hostedSearch)
+  if (!allowed(effectiveOutboundPolicy(run, records, env))) {
+    return { allowed: false, reason: '当前委托或直接控制已停用该联网检索通道。' }
   }
-  const groups = run.materialGroups ?? []
-  const devRoot = groups.find((g) => g.id === 'development-inputs')
-  const rootMaterialsAllowed = devRoot?.revokedAt === undefined && devRoot?.allowOutboundSearch === true
-  const origin = run.researchGoalRunId ? records?.get?.(run.researchGoalRunId) : run
-  const goal = origin?.goalAllowOutboundSearch && !isSnapshotArchived(origin) &&
-    !isRootDevelopmentRevoked(origin) && !isRootDevelopmentRevoked(run) ? origin.goal : undefined
-  const allowedGroupIds = new Set(
-    groups
-      .filter((g) => g.purpose === 'development' && g.revokedAt === undefined && g.allowOutboundSearch)
-      .map((g) => g.id),
-  )
-  const cases = (run.developmentCases ?? [])
-    .filter((entry) => allowedGroupIds.has(entry.groupId) && !entry.sharedFromUserVerification)
-    .map((entry) => ({ id: entry.id, groupId: entry.groupId, prompt: entry.case.prompt }))
-  const messages = (run.conversation?.messages ?? [])
-    .filter((m) => m.allowOutboundSearch === true && !m.afterClosingCutoff && m.text.trim())
-    .map((m) => ({ id: m.id, ...(m.sequence !== undefined && { sequence: m.sequence }), text: m.text }))
-
-  const hasRootMaterials = rootMaterialsAllowed && Boolean(run.dailyRequest?.trim() || run.reference?.trim() || run.trial?.trim())
-  if (!goal?.trim() && !hasRootMaterials && !cases.length && !messages.length) {
-    return {
-      allowed: false,
-      reason: '当前委托中没有任何获准用于联网检索的公开目标、消息线索或材料组，无法发起独立公开检索。',
+  const result: SearchContext = { allowed: true, cases: [], messages: [] }
+  const origin = run.researchGoalRunId ? records?.get?.(run.researchGoalRunId, run.projectId) : run
+  if (origin?.goalAllowOutboundSearch && !isSnapshotArchived(origin) &&
+      !isMaterialGroupRevokedLive(origin, rootInputs, records) &&
+      !isMaterialGroupRevokedLive(run, rootInputs, records) &&
+      allowed(effectiveMaterialOutbound(run, rootInputs, records ?? {}, origin.id, env)) &&
+      origin.goal?.trim() && !researchSecret(origin.goal)) result.goal = origin.goal
+  const groups = (run.materialGroups ?? []).filter(group => group.allowOutboundSearch || group.searchInputs?.length)
+  const submitted = groups.length ? records?.requirements?.(run) : undefined
+  for (const group of groups) {
+    const upstream = groupOrigin(run, group, records)
+    if (!upstream || isSnapshotArchived(upstream.source) || isMaterialGroupRevokedLive(run, group.id, records) ||
+        !allowed(effectiveMaterialOutbound(run, group.id, records ?? {}, undefined, env))) continue
+    // The grant on this revision covers its originals only. A new grant does
+    // not make the supplier's past discussions or generated inputs public.
+    const original = submitted?.materialGroups?.find(g => g.id === group.id)
+    if (group.sourceRunId && !upstream.original.allowOutboundSearch && !upstream.original.searchInputs?.length &&
+        !original?.allowOutboundSearch && !original?.searchInputs?.length) continue
+    const primary = group.id === rootInputs ? submitted ?? { dailyRequest: run.dailyRequest, reference: run.reference } : undefined
+    const cases = submitted ? original?.cases ?? []
+      : (run.developmentCases ?? []).filter(c => c.groupId === group.id)
+        .map(c => ({ ...c.case, id: c.id }))
+    for (const { ref, value } of searchInventory(primary, cases)) {
+      const selection = group.allowOutboundSearch ? ref : group.searchInputs?.find(item => sameInput(item, ref))
+      if (!selection) continue
+      const raw = ifFilesAvailable(value)
+      const content = typeof raw === 'string' ? selectedText(raw, selection.range) : raw
+      if (content === undefined || researchSecret(content)) continue
+      const { field, caseId, file } = ref
+      if (file && typeof content === 'string') {
+        const task = caseId ? cases.find(item => item.id === caseId)?.fileTask : submitted?.fileTask
+        const encoding = task?.encodings?.[file] ?? 'utf8'
+        const data = Buffer.from(content, encoding)
+        if (researchSecret(file) || researchSecret(data.toString('utf8').replaceAll('\0', ''))) continue
+        ;(result.attachments ??= []).push({
+          groupId: group.id, ...(caseId && { caseId }), name: file, encoding,
+          ...(field === 'output' && { output: true }), ...(selection.range && { range: selection.range }),
+          bytes: data.length, sha256: hash('sha256', data),
+        })
+      } else if (caseId) {
+        let entry = result.cases.find(item => item.groupId === group.id && item.id === caseId)
+        if (!entry) result.cases.push(entry = { id: caseId, groupId: group.id })
+        Object.assign(entry, { [field === 'trial' ? 'prompt' : field]: content })
+      } else Object.assign(result, { [field]: content })
     }
   }
-  return {
-    allowed: true,
-    ...(goal?.trim() && { goal }),
-    ...(rootMaterialsAllowed && {
-      ...(run.dailyRequest?.trim() && { dailyRequest: run.dailyRequest }),
-      ...(run.reference?.trim() && { reference: run.reference }),
-      ...(run.trial?.trim() && { trial: run.trial }),
-    }),
-    cases,
-    messages,
+  for (const m of run.conversation?.messages ?? []) {
+    if (m.runId !== run.id || !m.allowOutboundSearch || m.withdrawnAt !== undefined ||
+        m.afterClosingCutoff || !m.text.trim() || researchSecret(m.text)) continue
+    if (m.originRunId && m.originRunId !== run.id) {
+      const source = records?.get?.(m.originRunId, run.projectId)
+      if (!source || source.id !== m.originRunId || isSnapshotArchived(source) ||
+          !allowed(effectiveOutboundPolicy(source, records, env))) continue
+      const original = source.conversation?.messages.find(item => item.id === m.id && item.runId === source.id)
+      if (!original?.allowOutboundSearch || original.withdrawnAt !== undefined || original.text !== m.text) continue
+    }
+    result.messages.push({ id: m.id, ...(m.sequence !== undefined && { sequence: m.sequence }), text: m.text })
   }
+  if (result.goal || result.trial || result.reference || result.dailyRequest || result.expected || result.scoring ||
+      result.service || result.attachments?.length || result.cases.length || result.messages.length) return result
+  return { allowed: false, reason: '当前没有获准用于联网检索的目标、消息或研发原件。' }
 }
 
 // Plan Section 4.2 & 7.2: no `approvedQueries` bypass on restricted sessions.
@@ -659,8 +723,8 @@ export function checkSessionOutboundSearch(
   if (isSnapshotArchived(run)) {
     return { allowed: false, reason: '该记录来自历史快照归档，已排除自动外发检索。' }
   }
-  const policy = effectiveOutboundPolicy(run, records, env)
-  if (!policy.toolNetwork) {
+  const policy = effectiveSessionOutbound(run, records, env)
+  if (!policy.toolNetwork || policy.research === false) {
     return { allowed: false, reason: '当前联网检索与下载已被直接控制或委托停用。' }
   }
   if (hasRestrictedSessionMaterial(run, records)) {
@@ -672,14 +736,25 @@ export function checkSessionOutboundSearch(
   return { allowed: true }
 }
 
+// Agent-supplied requirements can contain material from the current session.
+// Predetermined declarations from trusted components use their own source grant.
+export function checkSessionDependencies(run: Run, records?: AuthorityRecords) {
+  const current = records?.get?.(run.id) ?? run
+  if (isSnapshotArchived(current) || !effectiveSessionOutbound(current, records).toolNetwork)
+    return { allowed: false as const, reason: '当前委托或来源已停止联网取包。' }
+  if (run.sessionOutboundTainted || hasRestrictedSessionMaterial(current, records))
+    return { allowed: false as const, reason: '当前会话含内部内容，不能将自拟的依赖声明发到包源。' }
+  return { allowed: true as const }
+}
+
 export function hostedSearchPermitted(
   run: AuthorityRun | undefined,
   records: AuthorityRecords | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   if (isSnapshotArchived(run)) return false
-  const policy = effectiveOutboundPolicy(run, records, env)
-  if (!policy.toolNetwork || !policy.hostedSearch) return false
+  const policy = effectiveSessionOutbound(run, records, env)
+  if (!policy.toolNetwork || policy.research === false || !policy.hostedSearch) return false
   if (hasRestrictedSessionMaterial(run, records)) return false
   return true
 }
@@ -692,60 +767,13 @@ export function hasActiveMaterialRevocation(
   return resolveRunAuthority(run, records).revokedBlocks.length > 0
 }
 
-function hasBrokenRequiredSupplementDirect(
-  run: AuthorityRun,
-  records?: AuthorityRecords,
-): boolean {
-  const sha = run.delivery?.archiveSha256
-  if (run.stage !== 'ready' || !sha || !run.id || !records?.deliverySupplements) return false
-  return records.deliverySupplements(run.id, sha).some(s => failedInstallationChecks(s.report).length > 0)
-}
-
-// Plan Section 5.2 & 7.3: Internal regrade checks ONLY the selected tasks, answers,
-// criteria, and directly required materials. Blocking public export NEVER blocks
-// authorized internal regrade, nor do unrelated material revocations.
-export function canRegradeComparison(
-  run: AuthorityRun,
-  rows: Pick<Comparison, 'kind' | 'source' | 'materialGroupId' | 'sourceRunId'>[],
-  records?: AuthorityRecords,
-): { allowed: true } | { allowed: false; reason: string } {
-  for (const row of rows) {
-    const gid =
-      row.materialGroupId ??
-      (row.kind === 'development' && row.source === 'user'
-        ? 'development-inputs'
-        : row.kind === 'validation'
-          ? 'validation-cases'
-          : undefined)
-    if (gid && isMaterialGroupRevokedLive(run, gid, records)) {
-      return { allowed: false, reason: '该案例所属材料组已被撤权，无法重判。' }
-    }
-    if (row.sourceRunId && row.sourceRunId !== run.id) {
-      const src = records?.get?.(row.sourceRunId)
-      if (!src) {
-        return { allowed: false, reason: `无法核实来源版本 ${row.sourceRunId} 的材料授权，已暂停重判。` }
-      }
-      const policy = resolveComparisonSource(src, row, records)
-      if (!policy.usable) {
-        return { allowed: false, reason: policy.reason ?? '该案例来源材料已被撤权，无法重判。' }
-      }
-    }
-  }
-  return { allowed: true }
-}
-
-// Plan Section 6.3: Isolated local tryout & workbench — blocked only by direct
-// material revocations or broken required install/entry checks, NOT by public-release block.
 export function canRunIsolatedUse(
   run: AuthorityRun,
   records?: AuthorityRecords,
 ): { allowed: true } | { allowed: false; reason: string } {
-  const { revokedBlocks } = resolveRunAuthority(run, records)
+  const { revokedBlocks } = resolvePackageAuthority(run, records)
   if (revokedBlocks.length) {
-    return { allowed: false, reason: `${revokedBlocks[0]!.reason}，已阻止隔离试用与工作台启动。` }
-  }
-  if (hasBrokenRequiredSupplementDirect(run, records)) {
-    return { allowed: false, reason: '同包补验证明必需入口或安装条件已不可用，已阻止启动。' }
+    return { allowed: false, reason: `${revokedBlocks[0]!.reason}，已阻止隔离执行。` }
   }
   return { allowed: true }
 }
@@ -755,22 +783,17 @@ export function canDeliverRun(
   run: AuthorityRun,
   records?: AuthorityRecords,
 ): { allowed: true; distributionRestricted?: string } | { allowed: false; reason: string } {
-  const { hardBlocks, distributionRestrictions } = resolveRunAuthority(run, records)
+  const { hardBlocks, revokedBlocks, distributionRestrictions } = resolvePackageAuthority(run, records)
   const runId = run.id ?? ''
-  if (hardBlocks.length) {
-    const block = hardBlocks[0]!
-    const fromOther = Boolean(block.sourceRunId && block.sourceRunId !== runId)
-    if (fromOther) {
-      return {
-        allowed: false,
-        reason: `来源版本 ${block.sourceRunId} 的有效撤权已阻止交付：${block.reason}`,
-      }
+  if (revokedBlocks.length) {
+    const block = revokedBlocks[0]!
+    const fromOther = block.sourceRunId && block.sourceRunId !== runId
+    return {
+      allowed: false,
+      reason: (fromOther ? '来源版本 ' + block.sourceRunId + ' 的有效撤权已阻止交付：' : '已阻止交付：') + block.reason,
     }
-    if (block.kind === 'publication_blocked') {
-      return { allowed: false, reason: '已阻止导出与发布：' + block.reason }
-    }
-    return { allowed: false, reason: `${block.reason}，已阻止交付与发布。` }
   }
+  if (hardBlocks.length) return { allowed: true, distributionRestricted: hardBlocks[0]!.reason }
   if (distributionRestrictions.length) {
     const dist = distributionRestrictions[0]!
     const fromOther = Boolean(dist.sourceRunId && dist.sourceRunId !== runId)
@@ -784,15 +807,20 @@ export function canDeliverRun(
   return { allowed: true }
 }
 
-// Plan Section 4.3, 5.3, 6.3: Personal self-download & personal local library (`scope: 'private'`).
+// Personal self-download and local library access.
 // Excludes trial-only / non-distributable materials used to build the bundle, direct revocations,
-// explicit user export blocks, and broken required install/entry supplements.
-// Post-packaging `share_user_cases` never restricts re-downloading the already-built bundle.
+// explicit user export blocks and missing required installation checks.
 export function canSelfDownload(
   run: AuthorityRun,
   records?: AuthorityRecords,
 ): { allowed: true } | { allowed: false; reason: string } {
-  const { hardBlocks, distributionRestrictions } = resolveRunAuthority(run, records)
+  return canExport(run, records, 'self')
+}
+
+function canExport(
+  run: AuthorityRun, records: AuthorityRecords | undefined, scope: ExportScope, options?: AuthorityOptions,
+): { allowed: true } | { allowed: false; reason: string } {
+  const { hardBlocks, distributionRestrictions } = resolvePackageAuthority(run, records, scope, options)
   const runId = run.id ?? ''
   if (hardBlocks.length) {
     const block = hardBlocks[0]!
@@ -813,7 +841,7 @@ export function canSelfDownload(
       reason: fromOther ? `来源版本 ${dist.sourceRunId} 的限制：${dist.reason}` : dist.reason,
     }
   }
-  const restriction = packageUseRestriction(run, records)
+  const restriction = packageUseRestriction(run, scope === 'self' ? 'self' : 'share')
   if (restriction) return { allowed: false, reason: restriction + '已阻止导出。' }
   return { allowed: true }
 }
@@ -821,8 +849,8 @@ export function canSelfDownload(
 const RESTRICTIVE_LICENSE_PATTERN =
   /^(?:unknown|unlicensed|noassertion|none|n\/a|proprietary|private|internal|restricted|confidential|trial[-_\s]?only|non[-_\s]?commercial|no[-_\s]?redistribution|all\s+rights\s+reserved|conflict|see\s+license|custom)$/i
 
-function sourceSharingIssue(
-  source: NonNullable<NonNullable<Run['skills']>[number]['origin']>,
+export function sourceSharingIssue(
+  source: { trialOnly?: true; license?: string; source?: string },
   skillName: string,
   targetScope: 'project' | 'public',
 ): string | undefined {
@@ -846,31 +874,52 @@ export function canShareOrRelease(
   records: AuthorityRecords | undefined,
   targetScope: 'project' | 'public',
 ): { allowed: true } | { allowed: false; reason: string } {
-  const self = canSelfDownload(run, records)
-  if (!self.allowed) return self
-  if (run.stage === 'ready') {
-    const restriction = packageRestriction(run.delivery, true)
-    if (restriction) return { allowed: false, reason: restriction }
-  }
-  if (run.skills?.length) {
-    for (const skill of run.skills) {
-      for (const source of [skill.origin, skill.derivedFrom]) {
-        if (!source) continue
-        const issue = sourceSharingIssue(source, skill.name, targetScope)
-        if (issue) return { allowed: false, reason: issue }
-      }
-    }
-  }
-  return { allowed: true }
+  return canExport(run, records, targetScope)
 }
 
-function packageUseRestriction(run: AuthorityRun, records?: AuthorityRecords): string | undefined {
+// A library entry contains one component. Check the actual assembly for
+// its transitive dependencies while verifying the full producing archive.
+export function canExportEntry(
+  run: Run, records: AuthorityRecords | undefined, scope: ExportScope, digest: string | undefined, metadataOnly: boolean,
+): { allowed: true } | { allowed: false; reason: string } {
+  const skills = run.skills ?? (run.skill ? [run.skill] : [])
+  if (!skills.length) return canExport(run, records, scope, { metadataOnly })
+  const root = skills.find(skill => componentDigest(skill) === digest)
+  if (!root) return { allowed: false, reason: '组件与来源版本不匹配，请核实交付包。' }
+  const selected = new Set([root])
+  const byName = new Map(skills.map(skill => [skill.name, skill]))
+  for (const skill of selected) {
+    for (const edge of skill.requires ?? []) {
+      const provider = byName.get(edge.name)
+      if (!provider && edge.optional) continue
+      if (!provider || (edge.sha256 && componentDigest(provider) !== edge.sha256))
+        return { allowed: false, reason: '无法核实来源版本中的依赖 ' + edge.name + '。' }
+      selected.add(provider)
+    }
+  }
+  return canExport(run, records, scope, { selected: [...selected], metadataOnly })
+}
+
+function packageUseRestriction(run: AuthorityRun, use: PackageUse): string | undefined {
   if (run.stage !== 'ready') return
-  if (run.skills?.some((skill) => skill.origin?.trialOnly || skill.derivedFrom?.trialOnly))
-    return '所选第三方组件仅限隔离试用。'
-  if (hasBrokenRequiredSupplementDirect(run, records))
-    return '同包补验证明必需入口或安装条件已不可用。'
-  return packageRestriction(run.delivery)
+  const delivery = run.delivery
+  const restriction = packageRestriction(delivery, use)
+  if (restriction) return restriction
+  // Check the actual package so that partial reports cannot hide a runtime or entry.
+  const report = delivery?.report
+  const skills = run.skills ?? (run.skill ? [run.skill] : [])
+  if (needsTerminal(skills) && report?.terminal.status !== 'pass') return '缺少随包脚本所需的终端检查。'
+  for (const skill of skills) {
+    const kind = declaredEntryKind(skill)
+    if (!kind) continue
+    const row = report?.entries.find(e => e.required && e.component === skill.name && e.entry === skill.entry && e.kind === kind)
+    if (!row)
+      return '缺少必需入口的验装记录（' + skill.name + '/' + skill.entry + '）。'
+    if (use === 'self') continue
+    const binding = run.deliveryProbes?.find(b => b.candidate === run.selectedAttempt && b.component === skill.name && b.entry === skill.entry)
+    if (binding && (!row.registered || row.probeSha256 !== binding.sha256))
+      return '缺少已登记的入口检查记录（' + skill.name + '/' + skill.entry + '）。'
+  }
 }
 
 // Plan Section 6.3: Local project selection — decoupled from public-release block
@@ -879,11 +928,11 @@ export function canSelectForProject(
   run: AuthorityRun,
   records?: AuthorityRecords,
 ): { allowed: true } | { allowed: false; reason: string } {
-  const { revokedBlocks } = resolveRunAuthority(run, records)
+  const { revokedBlocks, distributionRestrictions } = resolvePackageAuthority(run, records)
   if (revokedBlocks.length) {
     return { allowed: false, reason: `${revokedBlocks[0]!.reason}，已阻止选用该版本。` }
   }
-  const restriction = packageUseRestriction(run, records)
+  const restriction = distributionRestrictions[0]?.reason ?? packageUseRestriction(run, 'select')
   if (restriction) return { allowed: false, reason: restriction + '已阻止选用。' }
   return { allowed: true }
 }
@@ -902,12 +951,9 @@ export function canUseAsBaseline(
       reason: '该版本来自历史时点快照归档，不自动继承为默认对照基线；如需复用请在委托中显式指定并核对当前许可。',
     }
   }
-  const { revokedBlocks } = resolveRunAuthority(run, records)
+  const { revokedBlocks } = resolvePackageAuthority(run, records)
   if (revokedBlocks.length) {
     return { allowed: false, reason: `${revokedBlocks[0]!.reason}，不能作为对照基线。` }
-  }
-  if (!options?.explicit && hasBrokenRequiredSupplementDirect(run, records)) {
-    return { allowed: false, reason: '同包补验证明必需入口或安装条件已不可用，不能自动作为默认对照基线。' }
   }
   return { allowed: true }
 }

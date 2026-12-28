@@ -8,9 +8,13 @@
 
 ## 同一次定制中的并行执行
 
-公开试用或对照在后台执行时（`background: true` 或 `waitMs`），主 Agent 可继续研究、诊断或向验收 Agent 发起按需核查（`request_review`）。一个定制任务同时只允许一个作业修改公开案例或候选版本。同一作业内，公开案例先确定编号，再分别试用，完成顺序不会改变案例顺序。完成通知与用户普通消息均直接送达主 Agent 的 Pi 会话，主 Agent 也可只用作业编号等待结果，无须反复查询。
+公开试用或对照在后台执行时（`background: true` 或短等 `waitMs`），主 Agent 可继续研究、诊断或向验收 Agent 提问。一个任务同时只允许一个作业修改公开案例或候选版。案例编号和实际受测版本随执行记录保留。等待、查询或恢复同一作业时沿用原记录。完成通知送达主 Agent 后，也可按作业编号查阅结果。
 
-锁定交付对象进入评估、复核或打包前（以及固定复用/组件对照在提交时），服务会固定本版消息截止序号（`conversation.closingCutoffSequence`）。锁定后的剩余对比案例可按并发上限执行，仅供用户核验材料（`user_only`）在独立隔离工作区中针对固定对象单独执行；若显式委托了交付版独立意见（`deliveryReview: true`），验收 Agent 在对象锁定后以独立上下文单次完成复核。
+主 Agent 补测、研发咨询时的反例和锁版复核均按实际受测对象、输入、初态、判据和授权执行。首答、复答和补测分别记录。批次中途停止时，先核对已完成部分和出错项的派发状态。确认未派发的项可更正后再试。操作已结束但结果无法展示时，查阅原回执。可能计费或写入外部系统、结果又未确认的操作不能盲目重发。
+
+普通来信直接送达主 Agent。它可随时答复，也可在 `finish` 中用 `messageIds`、`reply` 和 `influencedDecision` 合并回应多条已送达的消息。服务在收尾时再次核对来信，仍有未处理的消息就先交给主 Agent。锁版或无目标停止时一并保存消息截止序号（`conversation.closingCutoffSequence`）。固定复用和组件对照在提交时锁定。截止后的来信留在对话中，标明未计入本版，不自动开工。
+
+研发咨询按需发起。用户明确委托交付版独立复核（`deliveryReview: true`）且已有锁定目标时，验收 Agent 另起上下文，可查阅获准的讨论和原件，也可自行补测。验收 Agent 直接向用户提交意见。用户可根据结果决定是否发起[续作](recovery.md#continuing-a-commission)。
 
 服务启动时可设置以下正整数。它们控制同一服务的并发量，不改变任务数量、模型配置或每次定制的时限。
 
@@ -38,13 +42,15 @@
 
 同一请求编号重试相同输入只会取回原记录，不会改变排队顺序或恢复暂停任务。新建项目时换用新编号会创建新任务。消息的运行编号、正文、联网授权和答复用途共同决定是否属于同一次请求。同号异义返回 HTTP 409。
 
-主 Agent 主动提问时，`resolvesClarification: false`（CLI `--background`）只记录背景。答复会将原运行重新排队，保留问题和消息的顺序。若用户明确改变受测底座、基线、比较任务或指定判据，主 Agent 可用 `request_revision` 另开版本。版本关联和新任务入队一起写入数据库。
+主 Agent 提问后仍可留言。只有标明 `resolvesClarification: true` 且带上当前 `questionId` 的答复才会将原运行重新排队。CLI 使用 `continue 编号 --answer 答复`。普通消息、进度询问及 `--background` 均不解除等待或暂停。
+
+若需改变受测底座、正式基线、比较任务或用户指定判据，主 Agent 可以用 `request_revision` 说明影响并等待用户提交新委托。提交后，版本关联和新任务入队一起写入数据库。回复普通消息不能代替确认改约、停止或撤回授权。
 
 ## 数据库、活动操作与备份
 
 [运行数据库](recovery.md#database-formats)用 `pending_runs` 保存入队顺序和运行编号，并在同一 SQLite 事务内为 `run_activities` 分配单调递增的事务序号 `seq`。写入或离开 `queued` 状态时，SQLite 触发器同步更新排队记录。领取操作先将最早的任务写成 `planning`，同时移出队列、递增 `execution_epoch` 并记录开始时间；`pause`、`cancel` 与后台工作协程均使用 `execution_epoch` 代际围栏，防止过期协程覆盖最新状态。若发生关键写入或存储故障，宿主会立即中止受影响任务而不假装已持久化失败状态，对 HTTP 请求返回 503（`storage_unavailable`），并在 `/api/customization/status` 暴露未确认的存储错误。事务提交后才调用执行器。若此时进程退出，重启时该任务按已中断处理。这个机制无法确定外部服务是否已收到某次请求。
 
-运行中的定制任务以及 `regrade`、`regrade-scoped`、`delivery-checks`、`user-verification` 均登记在统一活动操作表中，可通过 `GET /api/customization/operations` 查询并由 `POST /api/customization/operations/:operationId/cancel` 显式取消；客户端断开连接不会取消进行中的复评、补验或用户核验操作。
+用 `GET /api/customization/operations` 查询活动中的定制运行。用 `POST /api/customization/operations/:operationId/cancel` 取消指定操作。关闭客户端不会停止运行。
 
 按[备份指南](backup.md)创建和校验快照：
 - 使用 `--mode snapshot`（默认，历史时点快照）恢复后，快照中的全部运行都会归档为严格只读历史（`archived: true`），保留每条运行原本的业务 `stage` 并清空 `pending_runs`，阻止所有变更类接口，**不会**自动领取或恢复执行，也不自动重试结果未知的外部操作；有权用户仍可在新独立委托中显式复用。

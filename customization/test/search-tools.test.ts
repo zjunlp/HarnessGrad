@@ -165,10 +165,12 @@ test('SearXNG accepts the configured private endpoint, protects queries and refu
   })
   const search = f.search()
   assert.ok(!JSON.stringify([search, searchStatus()]).includes('127.0.0.1'))
-  assert.match(JSON.stringify(await search.execute({ query: 'Bearer private-fixture' })), /error/)
+  assert.match(JSON.stringify(await search.execute({ query: 'Authorization: Bearer private-fixture' })), /error/)
   const query = 'tide gauge calibration'
   assert.deepEqual(await search.execute({ query, offset: 2 }), {
     provider: 'SearXNG',
+    omitted: 1,
+    notice: '部分结果含疑似凭据或无效字符，已省略。可继续核查其他来源。',
     results: [{ url: publicSite, title: publicSite, snippet: 'first', engine: 'docs', score: 3 }],
   })
   assert.equal(calls.length, 1)
@@ -318,6 +320,8 @@ test('POST search sends only public terms and the search credential, hides sensi
   const result = await search.execute({ query })
   assert.deepEqual(result, {
     provider: 'Tavily Search',
+    omitted: 1,
+    notice: '部分结果含疑似凭据或无效字符，已省略。可继续核查其他来源。',
     results: [{ url: publicSite, title: publicSite, snippet: 'Public summary', score: 0.76 }],
   })
   assert.equal(calls.length, 1)

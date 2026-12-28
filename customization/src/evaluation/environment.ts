@@ -34,11 +34,12 @@ export function submissionTargets(components: TaskComponentReport[]) {
 // their recorded semantics and never consult the current provider registry.
 function coversTarget(component: TaskComponentReport, goal: FileTask['environmentRequirement']) {
   if (component.verifies === 'integrity') return goal === 'integrity'
-  return component.verifies !== 'unspecified'
+  return !!component.verifies && component.verifies !== 'unspecified'
 }
 
 export function contextPass(f: Finding) {
-  return f.status === 'pass' && (f.kind === 'files' || (f.kind === 'environment' && !!f.contextOnly))
+  return f.status === 'pass' &&
+    ((f.kind === 'files' && !f.presenceOnly) || (f.kind === 'environment' && !!f.contextOnly))
 }
 
 // The host checks private tests and remote state. Keep those details out of

@@ -1,6 +1,4 @@
 const prototypeField = /^(?:__proto__|constructor|prototype)$/
-const credentialKeyField =
-  /^(?:apikey|authorization|accesstoken|refreshtoken|clientsecret|secretkey|privatekey|password|passwd|pwd|密钥|口令)$/i
 
 const concreteSecretPatterns: readonly RegExp[] = [
   /\bsk-[A-Za-z0-9_-]{16,}\b/,
@@ -13,92 +11,22 @@ const concreteSecretPatterns: readonly RegExp[] = [
   /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{3,}\b/,
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
   /\b[a-z][a-z0-9+.-]{0,39}:\/\/[^\s/:@]+:[^\s/@]+@/i,
+  /\b(?:proxy-)?authorization["']?\s*[:=]\s*["']?(?:bearer|basic)\s+\S+/i,
+  /\bhttps?:\/\/[^\s?#]+\?(?:[^\s#]*&)?(?:access[_-]?token|token|api[_-]?key|password|secret)=\S+/i,
 ]
 
-const genericNonSecretValues = new Set([
-  'yes', 'no', 'true', 'false', 'on', 'off',
-  'required', 'optional', 'none', 'null', 'nil', 'undefined', 'empty', 'unset', 'unknown', 'default', 'auto',
-  'enabled', 'disabled', 'allowed', 'denied', 'forbidden', 'granted', 'revoked', 'valid', 'invalid', 'expired',
-  'string', 'number', 'integer', 'boolean', 'bool', 'object', 'array', 'any', 'text', 'bytes', 'base64', 'hex',
-  'env', 'environment', 'config', 'file', 'stdin', 'prompt', 'header', 'query', 'cookie', 'body', 'form',
-  'oauth', 'oauth2', 'oidc', 'saml', 'jwt', 'bearer', 'basic', 'digest', 'ntlm', 'kerberos', 'mtls', 'tls', 'ssl',
-  'sso', 'rbac', 'abac', 'acl', 'iam', 'kms', 'vault', 'hsm', 'pkcs', 'pem', 'jwk', 'jwks', 'http2', 'https',
-  'public', 'private', 'internal', 'external', 'local', 'remote', 'anonymous', 'guest', 'user', 'admin',
-  'placeholder', 'redacted', 'masked', 'hidden', 'omitted', 'truncated', 'example', 'sample', 'dummy', 'fake',
-  'mock', 'demo', 'test', 'todo', 'tbd', 'changeme', 'replaceme',
-  'token', 'tokens', 'secret', 'secrets', 'password', 'passwords', 'apikey', 'api_key', 'api-key',
-  'credential', 'credentials', 'auth', 'authorization', 'authentication', 'scheme', 'prefix', 'flow', 'format',
-  'kubernetes', 'k8s', 'spec', 'samesite', 'lax', 'strict', 'httponly', 'secure',
-])
-
-const bearerPattern = /\bBearer\s+([^\s"'`,;)\]}。，；！？]+)/gi
-const basicPattern = /\bBasic\s+([A-Za-z0-9+/]{16,}={0,2})(?=\s|$|["'`,;)\]}。，；！？])/gi
-const credentialAssignmentPattern =
-  /(?:^|[^\p{L}\p{N}_])["']?(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|authorization|token|secret|session[_-]?id|密钥|口令)["']?\s*[:=：]\s*(?:"([^"\r\n]{1,256})"|'([^'\r\n]{1,256})'|(\$\{[^{}\r\n]{1,128}\}|\{\{[^{}\r\n]{1,128}\}\}|<[^<>\r\n]{1,128}>)|([^\s,;)\]}<>'"`。，；！？]{1,256}))/giu
-
-function isPlaceholderToken(value: string): boolean {
-  if (!value) return true
-  if (
-    /^<[^<>]+>$/.test(value) ||
-    /^\{\{[^{}]+\}\}$/.test(value) ||
-    /^\$\{[^{}]+\}$/.test(value) ||
-    /^\$[A-Za-z_][A-Za-z0-9_]*$/.test(value) ||
-    /^%[A-Za-z_][A-Za-z0-9_]*%$/.test(value) ||
-    /^\[[^\[\]]+\]$/.test(value)
-  )
-    return true
-  if (/^(?:process\.env\.|os\.environ|env\.|vault:|kms:|secret:\/\/|https?:\/\/)/i.test(value)) return true
-  if (/^[*._xX?#-]+$/.test(value)) return true
-  if (/^(?:SameSite=(?:Lax|Strict|None)|HttpOnly|Secure|Path=\S*|Max-Age=\d+)$/i.test(value)) return true
-  const lower = value.toLowerCase()
-  if (genericNonSecretValues.has(lower)) return true
-  if (/^rfc\d+$/i.test(value)) return true
-  if (/^(?:your|example|sample|dummy|fake|placeholder|replace|change|insert|enter|todo)[_-]/i.test(value))
-    return true
-  if (/[_-](?:placeholder|example|here|template)$/i.test(value)) return true
-  if (/^[A-Z][A-Z0-9_]*(?:_API_KEY|_APIKEY|_KEY|_TOKEN|_SECRET|_PASSWORD|_PASSWD|_PWD|_AUTH)$/.test(value))
-    return true
-  return false
-}
-
-function hasBearerOrBasicSecret(text: string): boolean {
-  for (const match of text.matchAll(bearerPattern)) {
-    const tok = match[1]
-    if (!tok || isPlaceholderToken(tok)) continue
-    if (tok.length >= 10 && /^[A-Za-z0-9._~+/=-]+$/.test(tok)) return true
-    if (tok.length >= 6 && /[A-Za-z]/.test(tok) && /[0-9]/.test(tok) && /^[A-Za-z0-9._~+/=-]+$/.test(tok))
-      return true
-    if (looksLikeSecretValue(tok)) return true
-  }
-  for (const match of text.matchAll(basicPattern)) {
-    const tok = match[1]
-    if (!tok || isPlaceholderToken(tok)) continue
-    if (/^[a-z]+$/.test(tok) || /^[A-Z]+$/.test(tok)) continue
-    return true
+// Text can be source code, prose or a data sample. An assignment says
+// nothing about whether the value is a credential. Structured fields (e.g.
+// URL search parameters and component JSON) are validated by their owners.
+function basicAuth(text: string) {
+  // A standalone Basic value carries an encoded user:password pair.
+  // Explicit Authorization headers are checked independently above.
+  for (const [, value] of text.matchAll(/\bBasic\s+([a-z0-9+/]+={0,2})(?=\s|$|["'\x60,;)\]}。，；！？])/gi)) {
+    try {
+      if (atob(value).includes(':')) return true
+    } catch { /* ordinary text */ }
   }
   return false
-}
-
-export function looksLikeSecretValue(raw: string): boolean {
-  const value = raw.trim()
-  if (!value) return false
-  if (hasBearerOrBasicSecret(value)) return true
-  if (concreteSecretPatterns.some((pattern) => pattern.test(value))) return true
-  if (/\s/.test(value)) return false
-  // Non-ASCII prose (e.g. explanatory Chinese text like "从环境变量读取") is not a raw secret token.
-  if (/[^\x21-\x7e]/.test(value)) return false
-  if (isPlaceholderToken(value)) return false
-  if (/^(?:sk|pk|rk|ak|tok|pat|key|sec|whsec|hf|r8|gsk|xai|nvapi|pplx)[_-][A-Za-z0-9_-]{8,}$/i.test(value))
-    return true
-  if (/^\d+$/.test(value)) return false
-  if (/^[a-z]+$/.test(value)) return false
-  if (value.length < 12) return false
-  const classes =
-    Number(/[a-z]/.test(value)) +
-    Number(/[A-Z]/.test(value)) +
-    Number(/[0-9]/.test(value)) +
-    Number(/[-_./+~=!@#$%^&*:]/.test(value))
-  return classes >= 2
 }
 
 function hasCredential(text: string, key?: string) {
@@ -112,53 +40,80 @@ export function credentialMarker(text: string, key: string) {
   for (const value of text.matchAll(
     /(?:Bearer\s+|(?:api[_-]?key|apikey|key|token|secret|password|passwd|authorization|密钥|口令)["']?\s*[:=：]\s*["']?)(\S+)/gi,
   )) {
-    if (value[1].startsWith(key)) return true
+    const token = value[1]
+    if (token.startsWith(key) && (token.length === key.length || /["',;)}\]。，；！？]/.test(token[key.length]))) return true
   }
   return false
 }
 
-function matchesRealCredential(text: string): boolean {
-  if (text.includes('\0')) return true
-  if (concreteSecretPatterns.some((pattern) => pattern.test(text))) return true
-  if (hasBearerOrBasicSecret(text)) return true
-  for (const match of text.matchAll(credentialAssignmentPattern)) {
-    const candidate = match[1] ?? match[2] ?? match[3] ?? match[4] ?? ''
-    if (candidate && looksLikeSecretValue(candidate)) return true
+function knownKeys(apiKey?: string) {
+  // Read at each boundary so rotated keys and changes of recipient take
+  // effect on a restored session as well as a new one.
+  const keys = new Set<string>()
+  if (apiKey) keys.add(apiKey)
+  for (const name of Object.keys(process.env)) {
+    if (!/^HG_CUSTOMIZATION_.*API_KEY$/i.test(name)) continue
+    const key = process.env[name]?.trim()
+    if (key) keys.add(key)
   }
-  return false
+  return [...keys]
+}
+
+export function longestKnownKey() {
+  return Math.max(0, ...knownKeys().map(key => key.length))
+}
+
+function matchesCredential(text: string, keys: readonly string[]) {
+  return keys.some(key => hasCredential(text, key)) ||
+    concreteSecretPatterns.some(pattern => pattern.test(text)) || basicAuth(text)
+}
+
+function credential(text: string, keys: readonly string[]): boolean {
+  if (matchesCredential(text, keys)) return true
+  if (!/[^\x01-\x7f]/.test(text)) return false
+  const normalized = text.replaceAll('\0', '').normalize('NFKC')
+  return normalized !== text && matchesCredential(normalized, keys)
 }
 
 export function containsRealCredential(text: string, apiKey?: string): boolean {
-  if (hasCredential(text, apiKey)) return true
-  if (matchesRealCredential(text)) return true
-  if (/[^\x00-\x7f]/.test(text)) {
-    const normalized = text.normalize('NFKC')
-    if (normalized !== text && (hasCredential(normalized, apiKey) || matchesRealCredential(normalized))) {
-      return true
-    }
-  }
-  return false
+  return text.includes('\0') || credential(text, knownKeys(apiKey))
 }
 
-// Strict security guard for real credentials, tokens, private keys, and
-// dangerous prototype keys only — never rejects ordinary technical prose,
-// generic JSON keys (e.g. authorization/thinking/reasoning), or `<think>` tags.
-export function securitySecret(value: unknown, apiKey?: string): boolean {
-  if (typeof value === 'string') {
-    return containsRealCredential(value, apiKey)
-  }
-  if (Array.isArray(value)) return value.some((item) => securitySecret(item, apiKey))
-  if (!value || typeof value !== 'object') return false
-  return Object.entries(value).some(([name, item]) => {
-    if (prototypeField.test(name) || hasCredential(name, apiKey)) return true
-    const normalized = name.replace(/[_-]/g, '')
-    if (typeof item === 'string' && credentialKeyField.test(normalized)) {
-      if (hasCredential(item, apiKey) || (apiKey && item.startsWith(apiKey)) || looksLikeSecretValue(item)) {
-        return true
+// Invalid object keys and embedded NULs prevent execution, but by themselves
+// do not make the rejected arguments confidential. Inspect the entire object
+// before permitting a correction. A credential always takes precedence.
+export function protectedContent(value: unknown, apiKey?: string, serialized = false): 'credential' | 'invalid' | undefined {
+  const keys = knownKeys(apiKey)
+  let invalid = false
+  function visit(item: unknown): boolean {
+    if (typeof item === 'string') {
+      if (item.includes('\0')) invalid = true
+      if (credential(item, keys)) return true
+      // Pi embeds JSON strings for arguments and tool output in both wire
+      // formats. Recheck decoded values, including escaped and restored calls.
+      if (serialized && /^\s*[\[{]/.test(item)) {
+        let decoded: unknown
+        try { decoded = JSON.parse(item) } catch { return false }
+        return protectedContent(decoded, apiKey) === 'credential'
       }
+      return false
     }
-    return securitySecret(item, apiKey)
-  })
+    if (Array.isArray(item)) return item.some(visit)
+    if (!item || typeof item !== 'object') return false
+    return Object.entries(item).some(([name, field]) => {
+      if (prototypeField.test(name)) invalid = true
+      if (/^(?:proxy-)?authorization$/i.test(name)) {
+        const values = Array.isArray(field) ? field : [field]
+        if (values.some(v => typeof v === 'string' && credential(name + ': ' + v, keys))) return true
+      }
+      return visit(name) || visit(field)
+    })
+  }
+  return visit(value) ? 'credential' : invalid ? 'invalid' : undefined
+}
+
+export function securitySecret(value: unknown, apiKey?: string): boolean {
+  return protectedContent(value, apiKey) !== undefined
 }
 
 // The actor reads binary files from its isolated project. Planner and review

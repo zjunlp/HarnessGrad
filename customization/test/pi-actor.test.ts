@@ -304,19 +304,30 @@ test('Pi exports only requested artifacts and the count of other files', native,
   assert.doesNotMatch(JSON.stringify([activities, result]), /hidden|sensitive-work/)
 })
 
-test('Pi refuses sensitive text in model output or file content', native, async (t) => {
+test('Pi refuses credentials in model output or file content', native, async (t) => {
   const { input, activities } = await fixture(t, (res, n) => {
     if (n === 1) reply(res, n, undefined, apiKey)
     else
       reply(
         res,
         n,
-        n === 2 ? { name: 'write', args: { path: 'out', content: '<think>private</think>' } } : undefined,
+        n === 2 ? { name: 'write', args: { path: 'out', content: 'sk-synthetic-secret-12345' } } : undefined,
       )
   })
   await assert.rejects(runPiActor(input), /敏感信息/)
   await assert.rejects(runPiActor({ ...input, files: { inputs: {}, outputs: ['out'] } }), /敏感信息/)
-  assert.doesNotMatch(JSON.stringify(activities), /local-model-fixture-key|private/)
+  assert.doesNotMatch(JSON.stringify(activities), /local-model-fixture-key|synthetic-secret|private-thinking/)
+})
+
+test('Pi preserves literal tags and JSON and keeps provider reasoning out of the answer', native, async (t) => {
+  const content = '<think>example</think>'
+  const output = '{"reasoning_content":"example"}'
+  const { input, activities } = await fixture(t, (res, n) =>
+    reply(res, n, n === 1 ? { name: 'write', args: { path: 'out', content } } : undefined, output))
+  const result = await runPiActor({ ...input, files: { inputs: {}, outputs: ['out'] } })
+  assert.equal(result.output, output)
+  assert.deepEqual(result.artifacts, { out: content })
+  assert.doesNotMatch(JSON.stringify([result, activities]), /private-thinking-/)
 })
 
 test('Pi does not silently substitute a different version when a pinned runtime disappears', native, async (t) => {
@@ -594,7 +605,7 @@ test('Pi lists, calls and removes a private native MCP service alongside its ord
     async smoke(skills) {
       const files = { inputs: { 'input.txt': 'report' }, outputs: ['result.txt'] }
       const result = await runPiActor({ ...input, harnessBin: bin, harnessVersion: version, launcher, skills, files })
-      assert.deepEqual(result.skillReads, [service.name, skill.name])
+      assert.deepEqual(result.skillReads, [skill.name])
       assert.deepEqual(result.executions, [{ kind: 'mcp', component: service.name, entry: 'run', status: 'succeeded' }])
       assert.deepEqual(result.artifacts, { 'result.txt': 'report' })
       assert.doesNotMatch(JSON.stringify([activities, result]), /private-|PRIVATE-|isolated:|local-model-fixture-key/)
@@ -610,7 +621,7 @@ test('Pi lists, calls and removes a private native MCP service alongside its ord
   assert.match(JSON.parse(requests[1].payload).messages.at(-1).content, /isolated:PRIVATE-ARGUMENT/)
 })
 
-test('Pi ignores MCP documentation and invented calls and records server errors without credit', native, async (t) => {
+test('Pi records MCP documentation reads separately from invented calls and server errors', native, async (t) => {
   const calls = [
     { name: 'read', args: { path: '.agents/skills/case-tool/SKILL.md' } },
     { name: 'mcp__hg_case_tool__invented', args: {} },
@@ -620,8 +631,8 @@ test('Pi ignores MCP documentation and invented calls and records server errors 
   const result = await runPiActor({ ...input, prompt: '/skill:case-tool check', skills: [service] })
   assert.match(requests[1].payload, /Use the native service/)
   assert.match(JSON.parse(requests[3].payload).messages.at(-1).content, /could not process/)
-  assert.equal(result.skillRead, false)
-  assert.deepEqual(result.skillReads, [])
+  assert.equal(result.skillRead, true)
+  assert.deepEqual(result.skillReads, [service.name])
   assert.deepEqual(result.executions, [{ kind: 'mcp', component: service.name, entry: 'run', status: 'failed' }])
   assert.doesNotMatch(JSON.stringify([activities, result]), /private-|成功调用|invented/)
 })

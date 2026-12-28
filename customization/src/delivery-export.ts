@@ -3,12 +3,13 @@ import { constants as bufferConstants } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { constants, closeSync, openSync, readFileSync, readlinkSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import type { inspectZip } from './deploy-project.ts'
 import type { Skill } from '../contract.ts'
 import type { DeliveryFormat, DeliveryReport } from './delivery-contract.ts'
 import {
   deepseekEntry, deepseekPaths, deepseekPayload, fixedFileDigest, fixedNativeDigest, nativeFiles,
 } from './fixed-runtime.ts'
-import { isPythonHelper } from './bundle-files.ts'
+import { usesNode, usesPython } from './dependency-runtime.ts'
 import { detectDependencies } from './import-dependencies.ts'
 import { isHarness } from './harness.ts'
 import {
@@ -20,11 +21,7 @@ type Profiles = ReturnType<typeof deliveryProfiles>
 const external = (profiles: Profiles) => profiles.some(p => p.components.some(c => c.type !== 'runtime'))
 const needsNode = (profiles: Profiles) => profiles.some(p => p.runtimes.some(r => r.runtime === 'node'))
 
-function archiveProfiles(original: Uint8Array) {
-  const manifest = unzipSync(original, { filter: ({ name }) => name === 'manifest.json' })['manifest.json']
-  if (!manifest) return []
-  return deliveryProfiles(JSON.parse(new TextDecoder('utf8', { fatal: true }).decode(manifest)).taskEnvironments)
-}
+type Bundle = ReturnType<typeof inspectZip>
 
 // fflate emits ZIP32. Node 26's fs.readFileSync (internal/fs/utils,
 // kIoMaxLength) refuses regular files larger than a signed 32-bit size.
@@ -61,8 +58,7 @@ function plan(skills: Skill[], target: Target, format: Expanded, profiles: Profi
   }
   for (const skill of skills) {
     const deps = detectDependencies(skill)
-    if (skill.kind === 'mcp' || skill.runtime?.python || skill.runtime?.packages?.length ||
-        Object.keys(skill.files ?? {}).some(isPythonHelper) || deps.packages.length || deps.python.length)
+    if (usesPython({ ...skill, dependencies: deps }))
       return '未封存可分发的 Python 解释器、标准库与所需依赖。'
     if (deps.services.length || deps.network || deps.commands.some(cmd => cmd !== 'node') || deps.notes.length)
       return '存在未封存的外部命令、服务、网络或待复核依赖。'
@@ -85,7 +81,7 @@ function plan(skills: Skill[], target: Target, format: Expanded, profiles: Profi
 export function exportTarget(skills: Skill[], report: DeliveryReport, bin?: string, profiles: Profiles = []) {
   const target = report.target
   if (bin) target.harnessSha256 = fixedNativeDigest(target.harness, bin)
-  if (needsNode(profiles) || skills.some(skill => detectDependencies(skill).commands.includes('node')))
+  if (needsNode(profiles) || skills.some(usesNode))
     target.nodeSha256 = fixedFileDigest(process.execPath)
   const dshNode = bin && target.harness === 'deepseek-harness' && fixedFileDigest(deepseekPaths(bin).node)
   if (dshNode) target.nodeSha256 ??= dshNode
@@ -107,30 +103,32 @@ export function exportOptions(skills: Skill[], report: DeliveryReport, bin?: str
     report.formats.push({
       format, available: typeof result !== 'string',
       reason: typeof result === 'string' ? result : (format === 'environment'
-        ? '含展开的项目环境，需自备兼容底座。目标机待复验。'
-        : '附带已授权的固定底座，需自行配置凭据。目标机待复验。') + note,
+        ? '含展开的项目环境，需自备兼容底座。'
+        : '附带已授权的固定底座，需自行配置凭据。') +
+        '新增文件仅核对完整性。启动器和目标机环境未实测，轻量包的安装和业务结果仅适用于原受测环境。' + note,
     })
   }
 }
 
 // Only the verified lightweight ZIP can request a runtime. Resolve its exact
 // lock against operator registrations and grants again on every download.
-export function expandedArchive(
-  original: Uint8Array, skills: Skill[], report: DeliveryReport, format: Expanded, bin?: string,
-) {
+export function expandedArchive(bundle: Bundle, report: DeliveryReport, format: Expanded, bin?: string) {
   const { target } = report
-  if (report.format !== 'lightweight' || digest(original) !== report.archiveSha256 ||
+  if (report.format !== 'lightweight' || bundle.sha256 !== report.archiveSha256 ||
       !report.formats.some(row => row.format === format && row.available)) throw new Error(locked)
-  const profiles = archiveProfiles(original)
-  const grant = plan(skills, target, format, profiles)
+  const grant = plan(bundle.skills, target, format, bundle.profiles)
   if (typeof grant === 'string') throw new Error(grant)
-  return assemble(original, target, format, grant, profiles, bin)
+  return assemble(bundle, target, format, grant, bin)
 }
 
 function assemble(
-  original: Uint8Array, target: Target, format: Expanded, grant: Plan, profiles: Profiles,
+  bundle: Bundle, target: Target, format: Expanded, grant: Plan,
   bin?: string, received?: Record<string, Uint8Array>,
 ) {
+  const { archive: original, profiles } = bundle
+  if (bundle.harness !== target.harness || bundle.harnessVersion !== target.version ||
+      bundle.sha256 !== digest(original) || (bundle.harnessSha256 && bundle.harnessSha256 !== target.harnessSha256))
+    throw new Error(locked)
   const files: Zippable = {}
   // Stored entries, no comments or extra fields. The end record is 22
   // bytes, each file has a 30-byte local and 46-byte central header.
@@ -148,7 +146,7 @@ function assemble(
     files[path] = [bytes, { os: 3, attrs: (mode ?? (executable ? 0o100755 : 0o100644)) << 16 }]
   }
   add('lightweight.zip', original)
-  for (const [path, bytes] of Object.entries(unzipSync(original))) {
+  for (const [path, bytes] of Object.entries(bundle.files)) {
     if (path.startsWith('skills/')) add('project/.agents/' + path, bytes)
     if (path === 'AGENTS.md') add('project/AGENTS.md', bytes)
   }
@@ -228,7 +226,7 @@ function assemble(
     'cd project', 'exec ' + cli + ' "$@"', '',
   ].join('\n'), true)
   add('environment.json', JSON.stringify({
-    format, target: Object.fromEntries(Object.entries(target).sort()), lightweightSha256: digest(original), verification: 'integrity-only',
+    format, target: Object.fromEntries(Object.entries(target).sort()), lightweightSha256: bundle.sha256, verification: 'integrity-only',
     ...(tools.length && { tools }),
     requires: ['Linux', 'compatible system libraries', 'sh', 'sha256sum', 'model credentials',
       ...(python ? ['Python ' + python.version + ' ' + python.sha256] : []),
@@ -292,17 +290,17 @@ export function readExpansion(archive: Uint8Array, format: Expanded, checkBytes:
   if (!original) throw invalid
   return {
     original, sha256,
-    check(skills: Skill[], target: Target, bin: string) {
+    check(bundle: Bundle, target: Target, bin: string) {
+      if (bundle.sha256 !== digest(original)) throw invalid
       // License notices in a received package are inert text. They can
       // reproduce the original bytes but never authorize redistribution.
-      const profiles = archiveProfiles(original)
-      const grant = plan(skills, target, format, profiles, (id, hash) => {
+      const grant = plan(bundle.skills, target, format, bundle.profiles, (id, hash) => {
         const data = headers['licenses/' + id + '.txt']
         const text = hash && data && new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data)
         return text?.trim() && !text.includes('\0') ? text : undefined
       })
       if (typeof grant === 'string' ||
-          assemble(original, target, format, grant, profiles, bin, headers).sha256 !== sha256)
+          assemble(bundle, target, format, grant, bin, headers).sha256 !== sha256)
         throw invalid
     },
   }

@@ -37,7 +37,6 @@ function fixture(): Run {
     goal: '用单一代码对仓库工单分流。',
     reference: '复核优先 H，普通取货 Q。',
     trial: '工单 #0007 取货',
-    validation: { prompt: 'private-holdout', expected: 'private-key' },
     stage: 'planning',
     createdAt: 1,
     updatedAt: 1,
@@ -48,7 +47,7 @@ function fixture(): Run {
     activities: [],
     mode: 'offline',
     title: 'fixture',
-    policy: 'independent',
+    trialSide: 'both',
   }
 }
 
@@ -110,6 +109,7 @@ test('only measured public cases support diagnoses, predictions and probe contra
   regression.originalVerdict!.status = 'pass'
   regression.candidateVerdict!.status = 'fail'
   regression.check.fileTask = { inputs: {}, outputs: { 'report.csv': 'Q' } }
+  regression.candidate!.artifacts = {}
   uncertain.candidateVerdict!.status = 'uncertain'
   ungraded.check.expected = ''
   privateRow.kind = 'validation'
@@ -123,7 +123,11 @@ test('only measured public cases support diagnoses, predictions and probe contra
     ['gain', 'regression', 'uncertain', 'ungraded'],
   )
   assert.match(observations[0].observations.join(' '), /未确认.*python3 退出码 3/)
-  assert.match(observations[1].observations.join(' '), /report\.csv/)
+  assert.match(observations[1].observations.join(' '), /缺少交付文件 report\.csv/)
+  delete version.comparisons![1].candidate!.artifacts
+  const unavailable = diagnose(rows, version)[1].observations.join(' ')
+  assert.match(unavailable, /未取得有效文件采集记录/)
+  assert.doesNotMatch(unavailable, /缺少交付文件/)
   assert.deepEqual(hypothesis(prediction, 1, [version], rows), prediction)
   for (const change of [{ candidate: 2 }, { examples: [5] }, { examples: [6] }, { examples: [7] }])
     assert.throws(() => hypothesis({ ...prediction, candidate: 1, ...change }, 1, [version], rows), /试用/)
@@ -148,6 +152,7 @@ test('unified peer review materials expose installed files and matched public ro
   const hidden = row()
   hidden.kind = 'validation'
   hidden.check.prompt = 'private-holdout'
+  hidden.check.expected = 'private-key'
   const example = row()
   example.check.scoring = {
     criteria: [{ id: 'code', kind: 'python', requirement: '分流', script: 'route' }],
@@ -157,14 +162,13 @@ test('unified peer review materials expose installed files and matched public ro
   const version = attempt(structuredClone(example), hidden)
   run.attempts = [version]
   run.comparisons = [example, { ...row(), publicCase: publicRef(2) }, hidden]
-  run.rounds = [{ candidate: 1, at: 2, comparisons: [hidden], feedback: 'feedback-marker' }]
   const material = publicReviewData(run, 1)
-  assert.doesNotMatch(material, /private-holdout|private-key|writer-marker|prediction-marker|feedback-marker/)
+  assert.doesNotMatch(material, /private-holdout|private-key|writer-marker|prediction-marker/)
   assert.match(material, /catalog-marker/)
   assert.match(material, /工单 #0007/)
 
   const exchange: Exchange = {
-    id: '1/0/review-1',
+    id: '1/review-1',
     revision: 1,
     candidate: 1,
     question: '请逐文件核查分流规则。',
@@ -296,10 +300,11 @@ test(
       throw new Error('unexpected fixture call')
     }
     const run = fixture()
+    run.trialId = crypto.randomUUID()
     run.collaboration = {
       exchanges: [
         {
-          id: '1/0/review-1',
+          id: '1/review-1',
           revision: 1,
           candidate: 1,
           question: '请核查复核优先级遗漏。',
@@ -333,7 +338,10 @@ test(
       },
       tasks: {
         history: [],
-        trial: async () => ({ kind: 'development', source: 'user', check: row().check }),
+        trial: async () => ({
+          kind: 'development', source: 'user', check: row().check,
+          caseId: run.trialId, materialGroupId: 'development-inputs',
+        }),
         probe: async (probePurpose) => {
           purposes.push(probePurpose)
           return {
@@ -363,14 +371,12 @@ test(
       checks.map((c) => c.kind),
       ['development', 'development'],
     )
-    assert.equal(ctx.run.pendingSelection, 2)
     assert.equal(ctx.run.phase, 'evaluation')
     assert.equal(uses, calls.length)
     assert.equal(requests.length, calls.length)
     for (const [i, [method]] of calls.entries()) {
       assert.ok(requests[i].tools.some(t => t.function.name === method), method)
     }
-    assert.doesNotMatch(JSON.stringify(requests), /private-holdout|private-key/)
     assert.doesNotMatch(JSON.stringify(ctx.run), /synthetic-private-|synthetic-fixture-key/)
     assert.deepEqual(purposes, [purpose])
     assert.deepEqual(ctx.run.diagnosticProbes, [

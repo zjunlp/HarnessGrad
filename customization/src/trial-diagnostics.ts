@@ -15,6 +15,7 @@ export function diagnoseTrial(
 ): AgentTool {
   return {
     name: 'diagnose_trial',
+    repeatable: () => true,
     description:
       '在全新断网沙箱中诊断一次公开试用。只读目录 repo/ 仅含留存的新增和修改文件，artifacts/ 仅含已确认交付文件。' +
       '传 includeContext=true 可读 inputs/ 原始公开输入文件和 trial.json 中的任务、工具、控件状态与本地服务响应。请按 inspect_trial_execution 的 manifest[].path 读取文件。默认用 Python 3，runtime=node 时用 CommonJS，加载本地模块需在路径前加 ./。' +

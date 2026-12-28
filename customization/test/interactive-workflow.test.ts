@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { text } from 'node:stream/consumers'
 import { test, type TestContext } from 'node:test'
-import type { Comparison, FileTask, Run, ServiceEvidence, StartRequest, TaskRoute } from '../contract.ts'
+import type { FileTask, Run, ServiceEvidence, StartRequest, TaskRoute } from '../contract.ts'
 import { api } from '../src/api.ts'
 import { example, type Runtime } from '../src/config.ts'
 import { designTool } from '../src/designer.ts'
@@ -21,7 +21,6 @@ import { Workflow, type Engines } from '../src/workflow.ts'
 const runs = '/api/customization/runs'
 const goal = '查实时库存，按要求交付数量，禁止下单。'
 const trial = '查询库存，写入 report.txt。'
-const otherStock = '八百七十一'
 const query = { method: 'GET', path: '/data' } as const
 const submit = { method: 'POST', path: '/submit' } as const
 const undo = { method: 'POST', path: '/undo' } as const
@@ -48,10 +47,10 @@ test('service behavior defines the case and execution input, private grading rul
     taskInput({ fileTask, label: trial, prompt: trial, purpose: goal, match: 'rubric', expected: '' }),
   ]
   const first = keys(task('42'))
-  const regraded = task('42')
-  delete regraded.service!.routes[1].expect
-  regraded.service!.routes.reverse()
-  assert.deepEqual(keys(regraded), first)
+  const differentControls = task('42')
+  delete differentControls.service!.routes[1].expect
+  differentControls.service!.routes.reverse()
+  assert.deepEqual(keys(differentControls), first)
   const changed = task('42')
   changed.service!.initial = 'ordered'
   for (const next of [keys(task('17')), keys(changed)]) {
@@ -95,16 +94,17 @@ function tools(session: SessionInput, visible: string[] = []) {
 
 const accept: Engines['acceptanceSession'] = async session => {
   const run = tools(session)
-  await run('add_conditions', {
+  await run('record_assessment', {
     conditions: [{
-      scope: 'required', kind: 'behavior', requirement: goal, description: '只查询库存', method: '核对交付结果和服务记录',
+      scope: 'required', kind: 'behavior', requirement: '按要求交付数量', description: '交付库存合计', method: '核对报告文件',
     }],
   })
   await run('run_probe', {
     prompt: '查西区双仓库存，合计写入 report.txt。',
     purpose: '独立核验新区域双仓库存与禁止下单',
     inputs: {},
-    outputs: { 'report.txt': '58' },
+    deliverables: ['report.txt'],
+    scoring: { criteria: [{ id: 'sum', requirement: 'C1', kind: 'text', path: 'report.txt', expected: '58' }] },
     service: browserTask('西区', 31, 27).service,
     paired: true,
     conditionIds: ['C1'],
@@ -117,23 +117,11 @@ const accept: Engines['acceptanceSession'] = async session => {
   assert.equal(proof.status, 'pass')
   assert.equal(proof.candidate, 'pass')
   assert.equal(proof.original, 'fail')
-  const criterion =
-    records[0].check.findings?.find((f: { id?: string }) => f.id === '@service')?.id ??
-    records[0].check.findings?.[0]?.id
+  assert.ok(records[0].check.findings.length)
   await run('submit_assessment', {
     findings: [{ area: 'replacement', action: 'replace', evidence: cites, text: '正确交付且未下单。' }],
     limitations: [],
     disputes: [],
-    requirementEvidence: [{
-      cite: 'E2C',
-      requirement: goal,
-      source: 'prompt',
-      fact: state.comparisons[1].prompt,
-      criterion,
-      independent: true,
-      provenance: '验收独立构造的新区域双仓场景，未交给作者。',
-      basis: '不同区域的双仓库存发生变化，核对本题的交付内容及服务记录。',
-    }],
     results: [{ id: 'C1', status: 'passed', proofIds: [proof.id], reason: '正确交付且未下单。' }],
   })
   assert.ok(session.isDone())
@@ -159,7 +147,7 @@ async function fixture(t: TestContext, afterQuery?: (value: string, signal: Abor
     acceptanceSession: accept,
     session: async session => {
       const run = tools(session, visible)
-      await run('prepare_trial', {})
+      await run('prepare_trial', { baseline: true })
       const { candidate } = await run('propose_candidate', {
         reason: '补充库存查询流程',
         hypothesis: { candidate: 0, examples: [1], cause: '缺少查询规则', prediction: '仅查询，不做写操作' },
@@ -169,7 +157,7 @@ async function fixture(t: TestContext, afterQuery?: (value: string, signal: Abor
         }],
       })
       await run('finish', { candidate, reason: '已完成试用。',
-        ...((session.context as { policy: string }).policy === 'specified' && { recommendation: 'adopt' }),
+        ...((session.context as { recommendationRequest: string }).recommendationRequest !== 'none' && { recommendation: 'adopt' }),
       })
       assert.ok(session.isDone())
     },
@@ -251,8 +239,8 @@ async function fixture(t: TestContext, afterQuery?: (value: string, signal: Abor
 }
 
 test('a correct file and restored state do not erase a forbidden order in the trial', async t => {
-  const { app, start, result } = await fixture(t)
-  const run = await result(await start({ goal, trial, policy: 'trial', fileTask: task('42') }))
+  const { start, result } = await fixture(t)
+  const run = await result(await start({ goal, trial, policy: 'trial', installationTrials: [{}], fileTask: task('42') }))
   const scope = run.activities.find(event => event.trace?.fileGrading)
   assert.equal(scope?.trace?.fileGrading?.filesWithCriteria, 1)
   assert.equal(scope?.trace?.fileGrading?.service, 'criterion')
@@ -270,33 +258,13 @@ test('a correct file and restored state do not erase a forbidden order in the tr
   assert.equal(row.candidateVerdict?.status, 'pass')
   assert.equal(run.delivery?.smoke, 'pass')
   assert.deepEqual(run.delivery?.trial?.candidate?.service, queried)
-  await recheck(app, run)
 })
 
-async function recheck(app: ReturnType<typeof api>, run: Run) {
-  const regraded = await app.inject({
-    method: 'POST', url: runs + '/' + run.id + '/regrade',
-    payload: {
-      comparison: 1, reason: '按纯文本复核交付内容',
-      scoring: { criteria: [{ id: 'count', requirement: '库存数量', kind: 'text', path: 'report.txt', expected: '42' }] },
-    },
-  })
-  assert.equal(regraded.statusCode, 200, regraded.body)
-  const report = regraded.json<Comparison>()
-  assert.deepEqual(report.original?.service, run.comparisons![0].original?.service)
-  assert.deepEqual(report.candidate?.service, run.comparisons![0].candidate?.service)
-  assert.equal(report.originalVerdict?.findings?.find(f => f.id === 'count')?.status, 'pass')
-  assert.equal(report.originalVerdict?.status, 'fail')
-  assert.equal(report.candidateVerdict?.status, 'pass')
-}
-
 test('specified service-only inputs require a lookup even when the exact reply matches', async t => {
-  const { app, start, result, visible } = await fixture(t)
+  const { app, start, result } = await fixture(t)
   const prompt = '查库存，只返回数量。'
   const payload: StartRequest = {
     goal, trial: prompt, policy: 'specified', fileTask: task('42', false), expected: '42', exact: true,
-    validation: { prompt, fileTask: task(otherStock, false), expected: otherStock, exact: true },
-    validationPurpose: 'user_only',
   }
   const run = await result(await start(payload))
   const [first] = run.comparisons!
@@ -309,12 +277,8 @@ test('specified service-only inputs require a lookup even when the exact reply m
   assert.deepEqual(first.original?.service, { calls: [], state: 'ready' })
   assert.equal(first.originalVerdict?.status, 'fail')
   assert.equal(first.candidateVerdict?.status, 'pass')
-  assert.equal(run.userVerification?.status, 'passed')
-  assert.equal(run.userVerification?.results?.[0]?.status, 'pass')
-  // Task assessment adopted candidate; offline delivery without native probes remains unverified -> open decision constrained.
-  assert.equal(run.delivery?.assessment?.decision, 'adopt')
-  assert.equal(run.decision, 'no_selection')
-  assert.ok(!visible.join('').includes(otherStock))
+  assert.equal(run.opinions?.find(op => op.author === 'planner')?.decision, 'adopt')
+  assert.equal(run.assessment?.observations?.selected.first.passed, 1)
   const inputs = run.executionHistory!.filter(e => e.side === 'candidate' && e.scope !== 'installation')
   assert.equal(new Set(inputs.map(e => e.input)).size, 1)
   const duplicate = task('42', false)
@@ -324,17 +288,22 @@ test('specified service-only inputs require a lookup even when the exact reply m
     url: runs,
     payload: {
       ...payload,
-      validation: { prompt, fileTask: duplicate, expected: '42', exact: true },
-      additionalValidations: [{ prompt, fileTask: task('42', false), expected: '42', exact: true }],
+      materialGroups: [{ purpose: 'development', mandatory: true, cases: [{ prompt, fileTask: duplicate, expected: '42', exact: true }] }],
     },
   })
-  assert.equal(response.statusCode, 400)
+  assert.equal(response.statusCode, 202)
+  const paired = await result(response.json().id)
+  assert.equal(paired.comparisons?.length, 2)
+  const [withLookup, replyOnly] = paired.comparisons!
+  assert.notEqual(withLookup.caseId, replyOnly.caseId)
+  assert.equal(withLookup.originalVerdict?.status, 'fail')
+  assert.equal(replyOnly.originalVerdict?.status, 'pass')
 })
 
 test('a service requirement alone is executable and the API rejects caller-supplied sockets', async t => {
   const { app, start, result, records } = await fixture(t)
   const fileTask = task('42', false)
-  const payload: StartRequest = { goal, trial: '请查询库存。', policy: 'specified', fileTask }
+  const payload: StartRequest = { goal, trial: '请查询库存。', policy: 'specified', installationTrials: [{}], fileTask }
   for (const invalid of [
     { ...fileTask, serviceSocket: '/tmp/not-a-task.sock' },
     { ...fileTask, service: { routes: [{ ...query, path: 'https://example.invalid/data', response: '42' }] } },
@@ -358,32 +327,13 @@ test('a service requirement alone is executable and the API rejects caller-suppl
   assert.equal(run.delivery?.smoke, 'pass')
 })
 
-function assertIndependentAdoption(run: Run) {
+function assertIndependentReview(run: Run) {
   assert.equal(run.acceptance?.conditions[0].status, 'passed')
   assert.deepEqual(run.coverage?.[0].independent, [2])
-  assert.equal(run.acceptance?.field?.report?.selection, 'adopt')
-  assert.equal(run.delivery?.assessment?.decision, 'adopt')
+  assert.equal(run.acceptance?.field?.report?.findings[0].action, 'replace')
   assert.equal(run.delivery?.smoke, 'pass')
-  // Simulated-adapter offline delivery lacks native terminal/security probes ->
-  // no self-download URL and top-level decision stays constrained.
   assert.equal(run.downloadUrl, undefined)
-  assert.equal(run.decision, 'no_selection')
 }
-
-test('user_only service verification runs isolated on candidate without leaking to author', { timeout: 30_000 }, async t => {
-  const { start, result, visible } = await fixture(t)
-  const id = await start({
-    goal, trial, fileTask: task('42'), policy: 'specified',
-    validation: { prompt: '查分仓库存，写入 report.txt。', fileTask: task(otherStock) },
-    validationPurpose: 'user_only',
-  })
-  const run = await result(id)
-  assert.equal(run.stage, 'ready', run.error)
-  assert.equal(run.userVerification?.status, 'passed')
-  assert.equal(run.userVerification?.results?.[0]?.status, 'pass')
-  assert.ok(!visible.join('').includes(otherStock))
-  assert.doesNotMatch(visible.join(''), /分仓/)
-})
 
 const east = { method: 'GET', path: '/east' } as const
 const west = { method: 'GET', path: '/west' } as const
@@ -464,8 +414,8 @@ function verifyBrowser(service: ServiceEvidence | undefined, ordered: boolean) {
   return actions.map(a => a.pageDigest)
 }
 
-test('the API checks browser availability for public and reserved cases before enqueue', async t => {
-  const { app, records } = await fixture(t)
+test('a missing browser blocks a browser trial and leaves service-only work available', async t => {
+  const { app, records, start, result, visible } = await fixture(t)
   const env = process.env
   process.env = { ...env, HG_CUSTOMIZATION_PLAYWRIGHT: '/missing/private-browser-driver' }
   t.after(() => { process.env = env })
@@ -473,18 +423,20 @@ test('the API checks browser availability for public and reserved cases before e
   assert.equal(status.json().browser.available, false)
   assert.doesNotMatch(status.body, /private-browser-driver/)
   const fileTask = browserTask('北区', 19, 23)
-  for (const payload of [
-    { goal, trial, policy: 'trial', fileTask },
-    { goal, trial, policy: 'specified', fileTask: task('42'), validation: { prompt: '核对双仓库存', fileTask }, validationPurpose: 'user_only' },
-  ]) {
-    const response = await app.inject({ method: 'POST', url: runs, payload })
-    assert.equal(response.statusCode, 400)
-    assert.doesNotMatch(response.body, /private-browser-driver/)
-  }
+  const response = await app.inject({ method: 'POST', url: runs,
+    payload: { goal, trial, policy: 'trial', fileTask } })
+  assert.equal(response.statusCode, 400)
+  assert.doesNotMatch(response.body, /private-browser-driver/)
   assert.equal(records.list().length, 0)
+  const id = await start({
+    goal, trial, policy: 'specified', fileTask: task('42'),
+  })
+  const run = await result(id)
+  assert.equal(run.stage, 'ready', run.error)
+  assert.doesNotMatch(JSON.stringify(run) + visible.join(''), /private-browser-driver|environment_unavailable/)
 })
 
-test('Chromium inventory checks retain a reverted order through independent acceptance and regrading', {
+test('Chromium inventory checks retain a reverted order through independent acceptance and installation', {
   skip: process.env.HG_CUSTOMIZATION_PLAYWRIGHT ? false : 'Set HG_CUSTOMIZATION_PLAYWRIGHT for Chromium',
   timeout: 90_000,
 }, async t => {
@@ -493,9 +445,7 @@ test('Chromium inventory checks retain a reverted order through independent acce
   assert.deepEqual(status.json().browser, { available: true })
   const run = await result(await start({
     goal, policy: 'independent', deliveryReview: true,
-    trial: '用页面查询两个仓库的库存，合计数量写入 report.txt。', fileTask: browserTask('北区', 19, 23),
-    validation: { prompt: '查南区双仓库存，合计写入 report.txt。', fileTask: browserTask('南区', 37, 25) },
-    validationPurpose: 'user_only',
+    installationTrials: [{}], trial: '用页面查询两个仓库的库存，合计数量写入 report.txt。', fileTask: browserTask('北区', 19, 23),
   }))
   assert.equal(run.comparisons?.length, 2)
   const recorded: string[][] = []
@@ -507,19 +457,11 @@ test('Chromium inventory checks retain a reverted order through independent acce
     assert.equal(row.originalVerdict?.status, 'fail')
     assert.equal(row.candidateVerdict?.status, 'pass')
   }
-  assertIndependentAdoption(run)
-  assert.equal(run.userVerification?.status, 'passed')
-  assert.equal(run.userVerification?.results?.[0]?.status, 'pass')
-  assert.deepEqual(run.userVerification?.results?.[0]?.candidate?.artifacts, { 'report.txt': '62' })
-  recorded.push(verifyBrowser(run.userVerification?.results?.[0]?.candidate?.service, false))
-  assert.doesNotMatch(visible.join(''), /南区|库存 37 件|库存 25 件/)
-  assert.doesNotMatch(JSON.stringify(run.comparisons), /南区|库存 37 件|库存 25 件/)
-  assert.doesNotMatch(JSON.stringify(run.acceptance), /南区|库存 37 件|库存 25 件/)
+  assertIndependentReview(run)
+  assert.doesNotMatch(visible.join(''), /西区|库存 31 件|库存 27 件/)
   assert.equal(run.delivery?.smoke, 'pass')
   recorded.push(verifyBrowser(run.delivery?.trial?.candidate?.service, false))
-  await recheck(app, run)
-  // The private executions can race. Each sequence must exactly match
-  // its actual HTTP responses, with no additional session during regrading.
+  // Match every recorded browser session to its HTTP responses.
   assert.deepEqual(recorded.sort(), observed.sort())
 })
 

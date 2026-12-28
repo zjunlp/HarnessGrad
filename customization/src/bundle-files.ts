@@ -1,4 +1,6 @@
 import { dirname } from 'node:path'
+import { sensitiveAttachment } from './component-content.ts'
+import { privateContent } from './planner-data.ts'
 import type { Skill } from '../contract.ts'
 import { HARNESSES, mcpPaths } from './harness.ts'
 
@@ -45,6 +47,24 @@ function validPart(part: string) {
   )
 }
 
+// Common Python flags that do not consume a following operand. The project
+// launcher and invocation evidence both preserve the script's position.
+export const pythonFlags = 'bBdEIOqRsSuv'
+
+// Match direct python3 invocation in the probe and the installed launcher.
+// run_path(relative) leaves __file__ relative, while run_path(absolute)
+// changes argv[0]. Keep the original operand and load an absolute filename.
+export const pythonScriptMain = [
+  'from importlib.machinery import SourceFileLoader',
+  'from types import ModuleType',
+  'filename = os.path.abspath(sys.argv[0])',
+  'sys.path.insert(0, os.path.dirname(filename))',
+  'main = sys.modules["__main__"] = ModuleType("__main__")',
+  'main.__file__ = filename',
+  'main.__loader__ = SourceFileLoader("__main__", filename)',
+  'main.__loader__.exec_module(main)',
+].join('\n')
+
 // Keep imported helpers in their original directories so sibling imports and
 // paths relative to __file__ still work. No directory is added to PYTHONPATH.
 export function isPythonHelper(path: string) {
@@ -85,11 +105,40 @@ export function validText(value: string) {
   return typeof value === 'string' && value.isWellFormed() && !value.includes('\0')
 }
 
+function headerLines(markdown: string) {
+  const fields = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(markdown)?.[1]
+  return fields?.split(/\r?\n/) ?? []
+}
+
+export function skillField(text: string, field: string) {
+  const lines = headerLines(text)
+  const index = lines.findIndex(line => line.slice(0, field.length + 1).toLowerCase() === field + ':')
+  if (index === -1) return
+  const value = lines[index].slice(field.length + 1).trim()
+  if (/^[>|][-+]?$/.test(value)) {
+    const body = []
+    for (const line of lines.slice(index + 1)) {
+      if (line && !/^\s/.test(line)) break
+      if (line.trim()) body.push(line.trim())
+    }
+    return body.join(' ')
+  }
+  return value.replace(/^(['"])(.*)\1$/, '$2')
+}
+
 // Never turn a source repository's tool permissions into local permissions.
 export function skillRuntimeFields(markdown: string) {
-  const header = markdown.replace(/^\uFEFF/, '').split(/^---[ \t]*\r?$/m)[1] ?? ''
-  const fields = /^[ \t]*["']?(hooks|mcp-servers|allowed-tools|context|agent|<<)["']?[ \t]*:/gim
-  return [...header.matchAll(fields)].map((match) => match[1].toLowerCase())
+  // Only top-level fields configure the host. In particular, an indented
+  // example inside a multiline description is part of that description.
+  const lines = headerLines(markdown).filter(line => line.trim() && !/^\s*#/.test(line))
+  return lines.flatMap((line, i) => {
+    const match = /^["']?(hooks|mcp-servers|allowed-tools|context|agent|<<)["']?[ \t]*:(.*)$/i.exec(line)
+    if (!match) return []
+    const value = match[2].trim()
+    const block = /^(?:\s|-\s)/.test(lines[i + 1] ?? '')
+    if (!block && /^(?:\[\s*\]|\{\s*\}|''|""|~|null)?\s*(?:#.*)?$/i.test(value)) return []
+    return [match[1].toLowerCase()]
+  })
 }
 
 // Keep original line endings and whitespace for exact edits and comparisons.
@@ -141,7 +190,10 @@ function validateMarkdown(name: string, markdown: string) {
 export function validateBundle(skills: Skill[]): void {
   if (!Array.isArray(skills) || !skills.length) throw new Error('请至少选择一个技能。')
   const names = new Set<string>()
-  for (const { name, markdown, files = {} } of skills) {
+  for (const skill of skills) {
+    const { name, markdown, files = {}, ...metadata } = skill
+    if (privateContent([name, markdown])) throw new Error('技能含受保护的字段或凭据。')
+    if (privateContent(metadata)) throw new Error('技能来源或元数据含受保护的字段或凭据。')
     if (typeof name !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || reserved.test(name))
       throw new Error('技能名称不能作为目录名。')
     if (names.has(name)) throw new Error('技能名称重复，请为每个组件使用独立的名称。')
@@ -154,6 +206,7 @@ export function validateBundle(skills: Skill[]): void {
     for (const [path, content] of Object.entries(files)) {
       validateSkillPath(path)
       if (!validText(content)) throw new Error('技能附件必须是有效文本。')
+      if (privateContent(path) || sensitiveAttachment(path, content)) throw new Error('技能附件含受保护的字段或凭据。')
       const key = path.normalize().toLowerCase()
       if (paths.has(key)) throw new Error('技能附件路径重复。')
       paths.add(key)

@@ -10,9 +10,11 @@ import { acceptanceSourceDirectory } from '../src/acceptance-resources-contract.
 import { example } from '../src/config.ts'
 import { designTool } from '../src/designer.ts'
 import { plannerSession, resumeProjection, type PlannerNotice } from '../src/planner-checkpoint.ts'
+import { plannerCompaction } from '../src/planner-compaction.ts'
 import { runSession } from '../src/planner.ts'
 import { plannerNotices, publicSupplements } from '../src/planner-notices.ts'
-import { PlannerAccessChanged, withPlannerResults } from '../src/planner-tools.ts'
+import { projectRecordAccess } from '../src/knowledge-filter.ts'
+import { MaterialRevoked, PlannerAccessChanged, withPlannerResults } from '../src/planner-tools.ts'
 import { Records, terminal } from '../src/records.ts'
 import { dispatchTool, type SessionInput } from '../src/session-tools.ts'
 import { Workflow, type Engines } from '../src/workflow.ts'
@@ -74,13 +76,12 @@ test('the Pi checkpoint indexes only completed allowed operations and pages the 
     { ...step, id: 'hostile-id' },
     { ...step, id: randomUUID(), endedAt: undefined },
   ]
-  run.validation = { prompt: 'private-holdout' }
   const input = request()
   const data = {
     goal: run.goal,
     previous: [{ markdown: 'long-component'.repeat(10000) }],
     resume: {
-      selected: 0,
+      editingCandidate: 0,
       publicCases: [{ answer: 'large-answer'.repeat(10000) + 'THE_END' }],
       actions: [
         { tool: 'prepare_trial', outcome: 'done' },
@@ -97,7 +98,7 @@ test('the Pi checkpoint indexes only completed allowed operations and pages the 
   assert.deepEqual(projected.checkpoint?.confirmed, { prepare_trial: 1 })
   assert.doesNotMatch(
     JSON.stringify(projected),
-    /secret-step|raw-result|private-holdout|never-send|hostile-id|revoked/,
+    /secret-step|raw-result|never-send|hostile-id|revoked/,
   )
   const session = withPlannerResults({ ...input, ...projected })
   assert.doesNotMatch(JSON.stringify(session.context), /large-answer|THE_END|long-component/)
@@ -123,7 +124,7 @@ test('the Pi checkpoint indexes only completed allowed operations and pages the 
     { id: randomUUID() },
     { projectId: randomUUID() },
     { conversation: { revision: 2, messages: [] } },
-    { selectedAttempt: 1 },
+    { editingAttempt: 1 },
   ])
     assert.notEqual(resumeProjection({ ...run, ...patch }, 'author', input).checkpoint?.identity, identity)
   for (const patch of [
@@ -149,7 +150,7 @@ test('a reviewer can recover only the visible proof snapshot in the correct spac
     candidate: 0,
     startedAt: 1,
     updatedAt: 1,
-    status: 'waiting',
+    status: 'completed',
     conditions: [],
     proofs: [{ id: 'forbidden-proof' } as never],
     cases: [],
@@ -302,12 +303,15 @@ test('an internal message during hosted search reaches Pi on a restricted contin
       isolated: body.tools.some(tool => tool.name === 'run_public_research'),
       note: JSON.stringify(body.input).includes(note),
     })
-    if (turn === 1) flow.message(id, { operationId, text: note })
-    reply(res, body.model, turn, turn === 1
-      ? { name: 'tool_search', args: { query: 'run_public_research' } }
-      : turn === 2
+    if (turn === 1) {
+      // The provider never answers. The access change must abort this request
+      // and reopen a restricted session before forwarding the private note.
+      flow.message(id, { operationId, text: note })
+      return
+    }
+    reply(res, body.model, turn, turn === 2
         ? { name: 'reply_to_user', args: { messageId: operationId, reply: '已记录列名要求。' } }
-        : { name: 'finish', args: { candidate: 0, reason: '已核实范围。', stopReason: '暂不执行试用。' } })
+        : { name: 'finish', args: { stop: true, reason: '暂不执行试用。' } })
   })
   t.after(() => {
     if (provider === undefined) delete process.env.HG_CUSTOMIZATION_SEARCH_PROVIDER
@@ -363,6 +367,29 @@ test('ordinary user messages steer directly to the active session, ignore wrong 
   assert.deepEqual(publicSupplements(run, records, request()), [advisory])
 })
 
+test('fresh author compaction distinguishes replied and pending live messages', async t => {
+  const first = randomUUID(), second = randomUUID()
+  const { flow, completed } = live(t, async session => {
+    const summary = plannerCompaction({ tools: session.tools, prompt: JSON.stringify(session.context),
+      finish: session.finish, getMessages: session.getMessages })
+    session.subscribeNotices!(() => {})
+    for (const operationId of [first, second]) {
+      flow.message(id, { operationId, text: advisory })
+      session.onNoticeDelivered!(operationId)
+    }
+    await call(session, 'reply_to_user', { messageId: first, reply: '第一条已收到。' })
+    const { task } = JSON.parse(summary.summary())
+    assert.deepEqual(task.pendingMessageIds, [second])
+    assert.equal(task.userSupplements[0].reply, '第一条已收到。')
+    assert.equal(task.userSupplements[1].needsHandling, true)
+    await call(session, 'reply_to_user', { messageId: second, reply: '第二条已收到。' })
+    await call(session, 'ask_user', { question: '请确认规则？' })
+  })
+  const { id } = flow.start({ goal: '核对青岚书店现行规则' })
+  const run = await completed(id)
+  assert.equal(run.stage, 'waiting', run.error)
+})
+
 test('pause retains an unconfirmed steer, ignores late receipts and redelivers on resume', async (t) => {
   const notices: PlannerNotice[] = []
   const operationId = randomUUID()
@@ -404,44 +431,111 @@ test('pause retains an unconfirmed steer, ignores late receipts and redelivers o
   )
 })
 
-test('request_revision preserves other messages, requires a reply and ignores late acknowledgements', async (t) => {
-  const notices: PlannerNotice[] = []
-  const operationId = randomUUID()
-  const revisionId = randomUUID()
-  let lateReceipt: ((id: string) => void) | undefined
-  const { flow, records, completed } = live(t, async (session) => {
-    session.subscribeNotices!((m) => notices.push(m))
-    if (lateReceipt) {
+test('request_revision keeps the current contract and pending mail until the user submits a revision', async t => {
+  const note = randomUUID(), change = randomUUID()
+  let calls = 0
+  const { flow, records, completed } = live(t, async session => {
+    session.subscribeNotices!(() => {})
+    if (++calls === 1) {
+      flow.message(id, { operationId: note, text: advisory })
+      flow.message(id, { operationId: change, text: '改为分类普通包裹。' })
+      session.onNoticeDelivered!(note)
+      session.onNoticeDelivered!(change)
+      await call(session, 'request_revision', { messageIds: [change], reply: '请确认新的比较任务。' })
+    } else {
+      const input = session.context as { pendingMessages: { messageId: string }[] }
+      assert.deepEqual(input.pendingMessages.map(m => m.messageId), [note])
+      session.onNoticeDelivered!(note)
+      await call(session, 'reply_to_user', { messageId: note, influencedDecision: '别名仍适用。' })
       await call(session, 'ask_user', { question: '新版规则？' })
-      return
     }
-    lateReceipt = session.onNoticeDelivered
-    flow.message(id, { operationId, text: advisory })
-    flow.message(id, { operationId: revisionId, text: '改为分类普通包裹。' })
-    const change = { messageIds: [revisionId], reply: '收到，另开新版本。' }
-    const waiting = JSON.parse((await call(session, 'request_revision', change)).output) as {
-      revised: boolean; pendingMessages: { messageId: string }[]
-    }
-    assert.equal(waiting.revised, false)
-    assert.deepEqual(waiting.pendingMessages.map((m) => m.messageId), [operationId])
-    assert.ok(records.get(id)!.conversation!.messages.every((m) => !m.reply))
-    await call(session, 'reply_to_user', { messageId: operationId, reply: '别名仍适用。' })
-    await call(session, 'request_revision', change)
   })
   const { id } = flow.start({ goal: '按青岚书店的规则分流' })
   const old = await completed(id)
-  assert.equal(old.stage, 'cancelled', old.error)
-  const next = await completed(old.conversation!.nextRunId!)
-  lateReceipt!(operationId)
+  assert.equal(old.stage, 'waiting', old.error)
+  assert.equal(old.replyMode, 'revision')
+  assert.equal(old.conversation?.nextRunId, undefined)
+  assert.equal(old.goal, '按青岚书店的规则分流')
+  assert.equal(calls, 1)
+  assert.equal(records.list().length, 1)
+  const next = await completed(flow.start({ parentId: id, goal: '改为分类普通包裹。' }).id)
   assert.equal(next.stage, 'waiting', next.error)
   assert.equal(next.conversation!.revision, 2)
-  assert.equal(records.get(id)!.conversation!.messages[0].reply, '别名仍适用。')
-  assert.ok(next.goal.includes(advisory))
-  assert.ok(next.goal.includes('改为分类普通包裹。'))
-  assert.deepEqual(publicSupplements(next, records, request()), [])
+  assert.equal(records.get(id)!.conversation!.nextRunId, next.id)
+  assert.equal(next.goal, '改为分类普通包裹。')
+  assert.deepEqual(publicSupplements(next, records, request()), [advisory, '改为分类普通包裹。'])
+  flow.updateRunControls(id, { action: 'withdraw_message', messageId: note })
+  assert.deepEqual(publicSupplements(next, records, request()), ['改为分类普通包裹。'])
 })
 
-test('revoking an unread user_only group never aborts an active session, while revoking a read group aborts immediately', async (t) => {
+test('a pause after request_revision returns to user confirmation without asking the agent again', async t => {
+  const operationId = randomUUID()
+  let paused!: Promise<Run>
+  let calls = 0
+  const { flow, completed } = live(t, async session => {
+    assert.equal(++calls, 1)
+    session.subscribeNotices!(() => {})
+    flow.message(id, { operationId, text: '正式更换比较任务。' })
+    session.onNoticeDelivered!(operationId)
+    await call(session, 'request_revision', { messageIds: [operationId], reply: '请确认新的比较任务。' })
+    paused = flow.pause(id)
+  })
+  const { id } = flow.start({ goal: '核对规则' })
+  assert.equal((await completed(id)).stage, 'paused')
+  assert.equal((await paused).conversation?.messages[0].requestedRevisionIn, id)
+  flow.resume(id)
+  const restored = await completed(id)
+  assert.equal(restored.stage, 'waiting', restored.error)
+  assert.equal(restored.replyMode, 'revision')
+  assert.equal(restored.question, '请确认新的比较任务。')
+  assert.equal(calls, 1)
+})
+
+test('messages are handled together only after delivery and a later request blocks the cutoff', async t => {
+  const first = randomUUID(), second = randomUUID(), late = randomUUID()
+  let sessions = 0
+  const { flow, records, completed } = live(t, async session => {
+    if (++sessions > 1) {
+      assert.doesNotMatch(JSON.stringify(session.context), /撤回之前的说明/)
+      await call(session, 'finish', { stop: true, reason: '完成。' })
+      return
+    }
+    const received: string[] = []
+    session.subscribeNotices!(m => received.push(m.id))
+    for (const operationId of [first, second]) flow.message(id, { operationId, text: advisory })
+    assert.deepEqual(received, [first, second])
+    session.onNoticeDelivered!(first)
+    const batch = { messageIds: [first, second], influencedDecision: '按别名核对。' }
+    assert.equal((await call(session, 'reply_to_user', batch)).isError, true)
+    assert.equal(records.get(id)?.conversation?.messages[0].state, 'read')
+    session.onNoticeDelivered!(second)
+    assert.equal((await call(session, 'reply_to_user', batch)).isError, false)
+    const stale = records.get(id)!
+    flow.message(id, { operationId: late, text: '撤回之前的说明' })
+    assert.equal((await call(session, 'finish', { stop: true, reason: '完成。' })).isError, true)
+    assert.equal(records.get(id)?.conversation?.closingCutoffSequence, undefined)
+    flow.updateRunControls(id, { action: 'withdraw_message', messageId: late })
+    session.onNoticeDelivered!(late)
+    assert.ok(records.get(id)?.conversation?.messages.at(-1)?.withdrawnAt)
+    assert.equal(records.get(id)?.conversation?.messages.at(-1)?.delivery, undefined)
+    assert.equal(stale.conversation!.messages.length, 2)
+    session.signal.throwIfAborted()
+    await call(session, 'finish', { stop: true, reason: '完成。' })
+  })
+  const { id } = flow.start({ goal: '核对青岚书店现行规则' })
+  const run = await completed(id)
+  assert.equal(run.stage, 'unchanged', run.error)
+  assert.equal(sessions, 2)
+  assert.equal(run.conversation?.closingCutoffSequence, 3)
+  const [a, b] = run.conversation!.messages
+  assert.equal(a.processingStepId, b.processingStepId)
+  assert.ok(a.processingStepId)
+  assert.equal(a.state, 'applied')
+  assert.equal(b.reply, undefined)
+  assert.equal(b.influencedDecision, '按别名核对。')
+})
+
+test('revocation interrupts an active session only when it used the withdrawn development group', async (t) => {
   const records = memory(t)
   const run = snapshot()
   run.materialGroups = [
@@ -449,17 +543,15 @@ test('revoking an unread user_only group never aborts an active session, while r
       id: 'development-inputs',
       label: '研发材料',
       purpose: 'development',
-      releaseTiming: 'immediate',
       mandatory: false,
       allowOutboundSearch: true,
       allowDistribution: true,
       caseCount: 1,
     },
     {
-      id: 'private-eval',
-      label: '用户私检',
-      purpose: 'user_only',
-      releaseTiming: 'explicit_user_share',
+      id: 'unread',
+      label: '补充样例',
+      purpose: 'development',
       mandatory: true,
       allowOutboundSearch: false,
       allowDistribution: false,
@@ -470,17 +562,18 @@ test('revoking an unread user_only group never aborts an active session, while r
   records.put(run)
 
   const wrapped = plannerSession(run, records, 'author', async (session) => {
-    // Revoking an unread user_only group must NOT disrupt the active development session.
     records.mutateRun(run.id, (latest) => {
-      const g = latest.materialGroups!.find((item) => item.id === 'private-eval')!
+      const g = latest.materialGroups!.find((item) => item.id === 'unread')!
       g.revokedAt = Date.now()
-      g.revokedReason = '用户撤回私检组'
+      g.revokedReason = '用户撤回补充样例'
       return { result: undefined, persist: true }
     })
     session.beforeSend!()
     assert.equal(session.reviewAllowed!(new Set()), true)
 
-    // Revoking a group actually read by this session MUST throw PlannerAccessChanged and bump revocationGeneration.
+    assert.doesNotMatch(JSON.stringify(resumeProjection(run, 'author', request(), records).context),
+      /unread|用户撤回补充样例/)
+    // The principal must resume explicitly after withdrawing an actual input.
     records.mutateRun(run.id, (latest) => {
       const g = latest.materialGroups!.find((item) => item.id === 'development-inputs')!
       g.revokedAt = Date.now()
@@ -492,7 +585,130 @@ test('revoking an unread user_only group never aborts an active session, while r
   })
 
   await wrapped(request())
-  assert.equal(run.revocationGeneration, 1)
+})
+
+test('withdrawing a material pauses the reader until explicit resume, with or without a draft', async t => {
+  for (const draft of [false, true]) {
+    let sessions = 0
+    let id: string
+    const { flow, completed } = live(t, async session => {
+      if (++sessions === 1) {
+        assert.match(JSON.stringify(session.context), /withdrawn-example/)
+        if (draft) await call(session, 'propose_candidate', {
+          test: false, reason: 'Try formatting.',
+          author: [{ name: 'format', description: 'Format keys', summary: 'Format output', body: 'Use a table.' }],
+        })
+        flow.updateRunControls(id, { action: 'revoke_material', groupId: 'extra' })
+        assert.ok(session.signal.aborted)
+        return
+      }
+      assert.doesNotMatch(JSON.stringify(session.context), /withdrawn-example/)
+      assert.match(JSON.stringify(session.context), /keep-example/)
+      await call(session, 'ask_user', { question: '继续检查保留项吗？' })
+    })
+    id = flow.start({
+      goal: '检查编号', trial: 'keep-example', expected: '01', exact: true,
+      materialGroups: [{ id: 'extra', purpose: 'development', cases: [{ prompt: 'withdrawn-example', expected: '02', exact: true }] }],
+    }).id
+    const paused = await completed(id)
+    assert.equal(paused.stage, 'paused', paused.error)
+    assert.match(paused.error!, /材料.*撤回/)
+    assert.equal(sessions, 1)
+    assert.equal(paused.attempts?.length ?? 0, Number(draft))
+    await new Promise<void>(resolve => setImmediate(resolve))
+    flow.resume(id)
+    const after = await completed(id)
+    assert.equal(after.stage, 'waiting', after.error)
+    assert.equal(sessions, 2)
+    assert.deepEqual(after.attempts, paused.attempts)
+  }
+})
+
+test('withdrawal also interrupts the active reader of a historical record', async t => {
+  const records = memory(t)
+  const run = snapshot()
+  const source: Run = {
+    ...snapshot(), projectId: run.projectId, stage: 'unchanged', sessionReadMaterials: ['development-inputs'],
+    materialGroups: [{ id: 'development-inputs', purpose: 'development', label: '范例', mandatory: false,
+      allowOutboundSearch: true, allowDistribution: true, caseCount: 1 }],
+  }
+  records.put(run)
+  records.put(source)
+  const grant = projectRecordAccess(source, run, records)!.grant
+  const wrapped = plannerSession(run, records, 'author', async session => {
+    assert.equal(session.signal.aborted, false)
+    records.mutateRun(source.id, prior => {
+      prior.materialGroups![0].revokedAt = Date.now()
+      return { result: undefined }
+    }, { authChanged: 'global' })
+    assert.ok(session.signal.reason instanceof MaterialRevoked)
+  })
+  await assert.rejects(wrapped({ ...request(), reviewGrants: new Set([grant]) }), MaterialRevoked)
+})
+
+test('disabling independent research does not restart a still authorized model session', async t => {
+  const records = memory(t)
+  const run = { ...snapshot(), goalAllowOutboundSearch: true }
+  records.put(run)
+  const input = request()
+  input.tools.push({ ...input.tools[0], name: 'search_plugins' })
+  await plannerSession(run, records, 'author', async session => {
+    records.saveServiceOutboundPolicy({ research: false })
+    assert.equal(session.signal.aborted, false)
+    session.beforeSend!()
+  })(input)
+})
+
+test('repeating unmeasured preparation after revocation keeps the other example and the prior receipts', async t => {
+  const responses: string[] = []
+  const { flow, completed } = live(t, async session => {
+    const reply = await call(session, 'prepare_trial', { baseline: false })
+    responses.push(reply.output)
+    await call(session, 'ask_user', { question: '继续准备哪一组？' })
+  })
+  const { id } = flow.start({
+    goal: '检查编号', trial: '原始编号', expected: '01', exact: true,
+    materialGroups: [{ id: 'other', purpose: 'development', mandatory: true, cases: [{ prompt: '另一编号', expected: '02', exact: true }] }],
+  })
+  const before = await completed(id)
+  assert.equal(before.stage, 'waiting', before.error)
+  assert.match(responses[0], /原始编号/)
+  assert.match(responses[0], /另一编号/)
+  flow.updateRunControls(id, { action: 'revoke_material', groupId: 'development-inputs' })
+  flow.message(id, { operationId: randomUUID(), text: '仅用剩余资料。', resolvesClarification: true, questionId: before.questionId })
+  const after = await completed(id)
+  assert.equal(after.stage, 'waiting', after.error)
+  assert.doesNotMatch(responses[1], /原始编号/)
+  assert.match(responses[1], /另一编号/)
+  assert.equal(JSON.parse(responses[1]).example, 2)
+  assert.equal(after.comparisons!.length, 2)
+})
+
+test('a carried group follows its original grant on a live call and on resume', async t => {
+  const records = memory(t)
+  const source = snapshot()
+  source.materialGroups = [{ id: 'retained', label: '补充', purpose: 'development',
+    mandatory: false, allowOutboundSearch: false, allowDistribution: false, caseCount: 1 }]
+  records.put(source)
+  const run = snapshot()
+  run.projectId = source.projectId
+  run.materialGroups = [{ ...source.materialGroups[0], sourceRunId: source.id }]
+  run.sessionReadMaterials = ['retained']
+  records.put(run)
+  const wrapped = plannerSession(run, records, 'author', async session => {
+    session.beforeSend!()
+    source.outboundPolicy = { remoteModel: false, hostedSearch: true, toolNetwork: true }
+    records.put(source)
+    assert.throws(() => session.beforeSend!(), /远端模型/)
+    source.materialGroups![0].revokedAt = Date.now()
+    records.put(source)
+    assert.equal(session.reviewAllowed!(new Set()), false)
+    assert.throws(() => session.beforeSend!(), PlannerAccessChanged)
+  })
+  await wrapped(request())
+  const resumed = resumeProjection(run, 'author', request(), records)
+  const context = resumed.context as { resume: { newChanges: { revokedMaterialGroups: string[] } } }
+  assert.deepEqual(context.resume.newChanges.revokedMaterialGroups, ['retained'])
 })
 
 test('replay preserves user-supplied paths and business terms while excluding credentials and other revisions', (t) => {
@@ -513,14 +729,10 @@ test('replay preserves user-supplied paths and business terms while excluding cr
     { ...entry, id: randomUUID(), text: 'older entry', revision: 0 },
     { ...entry, id: randomUUID(), text: '本地文件 /home/test/input.txt' },
     { ...entry, id: randomUUID(), text: businessNote },
-    { ...entry, id: randomUUID(), text: 'Bearer sk-leakedtoken123' },
-    { ...entry, id: randomUUID(), text: 'password: leaked-password' },
+    { ...entry, id: randomUUID(), text: 'Authorization: Bearer sk-leakedtoken123' },
+    { ...entry, id: randomUUID(), text: 'password=sk-leaked-password-1234' },
     { ...entry, id: randomUUID(), text: model.apiKey },
   ]
-  assert.deepEqual(publicSupplements(run, records, request()), [advisory, '本地文件 /home/test/input.txt', businessNote])
-  // A user background note is not retroactively censored by lexical overlap with another run's validation prompt (Plan Section 4.2).
-  const other = snapshot()
-  records.put({ ...other, projectId: run.projectId, validation: { prompt: advisory } })
   assert.deepEqual(publicSupplements(run, records, request()), [advisory, '本地文件 /home/test/input.txt', businessNote])
 })
 

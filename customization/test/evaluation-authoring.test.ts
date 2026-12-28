@@ -3,6 +3,8 @@ import { test } from 'node:test'
 import type { Check } from '../contract.ts'
 import type { Control, ScoringPlan } from '../src/evaluation/types.ts'
 import { prepareGrading } from '../src/evaluation/engine.ts'
+import { authoredScoring } from '../src/evaluation/authoring.ts'
+import { bindScoring } from '../src/evaluation/plan.ts'
 import { createFileProbe, reviewFileProbe } from '../src/file-probes.ts'
 import { createTask, reviewTask } from '../src/task-review.ts'
 import { reviewedCheck } from '../src/protocol.ts'
@@ -48,6 +50,16 @@ const prior: ScoringPlan = {
   tests: [{ name: 'old-control', output: '4\n3', expected: { rows: 'pass' } }],
 }
 
+test('only a reference resolved from a registered script keeps its identity', () => {
+  const scriptRefs = { compare: { spaceId: 'space', id: 'method', version: 1 } }
+  const registered = { ...prior, scriptRefs }
+  const inherited = authoredScoring({ criteria: scoring.criteria }, registered)
+  assert.deepEqual(inherited.scriptRefs, scriptRefs)
+  assert.equal(inherited.tests, undefined)
+  assert.equal(authoredScoring(scoring, registered).scriptRefs, undefined)
+  assert.throws(() => authoredScoring({ ...scoring, scriptRefs }, registered), /scriptRefs/)
+})
+
 test('a new task explicitly reuses a method without inheriting prior answers or tests', async () => {
   const requirements = [request.goal]
   const created = await createTask(
@@ -60,10 +72,10 @@ test('a new task explicitly reuses a method without inheriting prior answers or 
       assert.partialDeepStrictEqual(context, { requirements, reusableScoring: { scripts: scoring.scripts } })
       assert.doesNotMatch(JSON.stringify(context), /old-key|old-parameter|old-control/)
       assert.match(JSON.stringify(tool.parameters), /"scoring"/)
-      return { check: { ...check, scoring: { criteria: scoring.criteria } } }
+      return { check: { label: check.label, purpose: check.purpose, scoring: { criteria: scoring.criteria } } }
     },
   )
-  assert.deepEqual(created, { ...check, scoring })
+  assert.deepEqual(created, { ...check, expected: 'C1', scoring })
   const result = await reviewTask(
     { ...request, requirements, check: { ...created, scoring: { ...scoring, tests: prior.tests } } },
     async ({ context, tool }) => {
@@ -79,6 +91,29 @@ test('a new task explicitly reuses a method without inheriting prior answers or 
   assert.deepEqual(reviewedCheck(created, result, false).scoring, scoring)
 })
 
+test('a delegated criterion binds to a reviewed requirement once and preserves its original wording', async () => {
+  const prompt = 'Summarize the attached list.'
+  const authored = await createTask({
+    ...request, resumeInput: { prompt, inputs: { 'data.txt': check.prompt }, deliverables: [] },
+  }, async () => ({ expected: check.expected }))
+  const options = { ...request, requirements: [request.goal], check: authored }
+  const decision = {
+    ...accepted, origins: [{ requirement: 1, method: 'original' }], criterionBindings: [{ id: 'Q1', requirement: 1 }],
+  }
+  const review = await reviewTask(options, async ({ tool }) => {
+    assert.ok(Object.hasOwn(tool.parameters.properties as object, 'criterionBindings'))
+    return decision
+  })
+  const bound = reviewedCheck(authored, review, false)
+  assert.equal(bound.scoring?.criteria[0].requirement, request.goal)
+  assert.equal(bound.originalRequirements?.Q1, authored.scoring?.criteria[0].requirement)
+  assert.notEqual(authored.scoring?.criteria[0].requirement, request.goal)
+  assert.equal((await prepareGrading({ kind: 'validation', source: 'agent', check: bound, review }, request)).status, 'validated')
+  const replacement = { criteria: [{ ...bound.scoring!.criteria[0], requirement: 'unrelated' }] }
+  assert.throws(() => bindScoring({ ...bound, scoring: replacement }, review), /未关联/)
+  await assert.rejects(reviewTask(options, async () => ({ ...decision, origins: [] })), /criterionBindings/)
+})
+
 test('reusing a script restores only the modules of the referenced criterion', async () => {
   const modules = { lists: 'def ordered(rows): return sorted(rows)' }
   const reusableScoring: ScoringPlan = {
@@ -90,7 +125,7 @@ test('reusing a script restores only the modules of the referenced criterion', a
   }
   const create = (plan: ScoringPlan) =>
     createTask({ ...request, reusableScoring, resumeInput: { prompt: check.prompt } }, async () => ({
-      check: { ...check, scoring: plan },
+      check: { label: check.label, purpose: check.purpose, scoring: plan },
     }))
   const reused = await create({ criteria: scoring.criteria })
   assert.deepEqual(reused.scoring, {
@@ -140,11 +175,11 @@ test('an independent reviewer can supply a plan, but cannot use author tests as 
   const result = await reviewTask({ ...request, check }, async () => ({ ...accepted, scoring, controls }))
   assert.deepEqual(reviewedCheck(check, result, false).scoring, scoring)
   const proposed = { ...check, scoring: { ...scoring, tests: controls } }
+  for (const optional of [undefined, [], [controls[0]], [controls[1]]]) {
+    const review = await reviewTask({ ...request, check: proposed }, async () => ({ ...accepted, controls: optional }))
+    assert.deepEqual(review.controls, optional)
+  }
   for (const invalid of [
-    undefined,
-    [],
-    [controls[0]],
-    [controls[1]],
     [...controls, { name: 'unknown', output: '1', expected: { other: 'pass' } }],
     [...controls, { name: 'bad status', output: '1', expected: { rows: 'ok' } }],
   ]) {
@@ -153,14 +188,12 @@ test('an independent reviewer can supply a plan, but cannot use author tests as 
       SubmissionIssue,
     )
   }
-  await assert.rejects(
-    reviewTask({ ...request, check }, async () => ({
-      ...accepted,
-      scoring: { ...scoring, criteria: [...scoring.criteria, { ...scoring.criteria[0], id: 'duplicates' }] },
-      controls,
-    })),
-    SubmissionIssue,
-  )
+  const partial = await reviewTask({ ...request, check }, async () => ({
+    ...accepted,
+    scoring: { ...scoring, criteria: [...scoring.criteria, { ...scoring.criteria[0], id: 'duplicates' }] },
+    controls,
+  }))
+  assert.deepEqual(partial.controls, controls)
   const builtin = await reviewTask({ ...request, check }, async () => ({
     ...accepted,
     controls: [{ name: '漏行', output: '1', expected: { Q1: 'fail' } }],
@@ -169,15 +202,13 @@ test('an independent reviewer can supply a plan, but cannot use author tests as 
   assert.equal(reviewedCheck(check, builtin, false).scoring, undefined)
 })
 
-test('a text criterion cannot bypass the literal basis rule or override a user-specified method', async () => {
+test('a literal quote documents the chosen criterion and cannot override a user-specified method', async () => {
   const exact: ScoringPlan = {
     criteria: [{ id: 'literal', kind: 'text', expected: check.expected, requirement: 'R1' }],
   }
   const proposed = { ...request, check: { ...check, scoring: exact } }
-  await assert.rejects(
-    reviewTask(proposed, async () => accepted),
-    /逐字判据/,
-  )
+  const unchanged = await reviewTask(proposed, async () => accepted)
+  assert.deepEqual(reviewedCheck(proposed.check, unchanged, false).scoring, exact)
   const corrected = await reviewTask(proposed, async () => ({ ...accepted, scoring, controls }))
   assert.deepEqual(reviewedCheck(proposed.check, corrected, false).scoring, scoring)
   const literalBasis = '须逐字一致。'
@@ -213,7 +244,7 @@ test('file probes keep scripts and controls out of the input conversation and pr
   const created = await createFileProbe(input, async ({ tool, context }) => {
     if (tool.name === 'submit_file_inputs') {
       assert.doesNotMatch(JSON.stringify({ tool, context }), /scoring|compare|controls|reusableScoring/)
-      return { inputs }
+      return { prompt: '请逐行列出', inputs, deliverables: ['out.txt'] }
     }
     assert.match(JSON.stringify(tool.parameters), /"scoring"/)
     assert.partialDeepStrictEqual(context, { reusableScoring: fileScoring })
@@ -229,10 +260,9 @@ test('file probes keep scripts and controls out of the input conversation and pr
   assert.deepEqual(revised.controls, samples)
   assert.deepEqual(revised.scoring, fileScoring)
   const file = reviewedCheck(created, revised, false)
-  assert.equal(file.match, 'exact')
-  assert.deepEqual(file.fileTask, { inputs, outputs })
-  await assert.rejects(
-    reviewFileProbe({ ...input, check: created }, async () => accepted),
-    SubmissionIssue,
-  )
+  assert.equal(file.match, 'rubric')
+  assert.deepEqual(file.fileTask, { inputs, outputs, deliverables: ['out.txt'] })
+  const untested = await reviewFileProbe({ ...input, check: created }, async () => accepted)
+  assert.equal(untested.controls, undefined)
+  assert.deepEqual(reviewedCheck(created, untested, false).scoring, fileScoring)
 })

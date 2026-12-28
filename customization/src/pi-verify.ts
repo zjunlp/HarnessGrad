@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { text } from 'node:stream/consumers'
 import type { Skill } from '../contract.ts'
 import { nativeProject, type Reinstall } from './delivery.ts'
-import { nativeProjectFiles } from './fixed-runtime.ts'
 import { mcpMounts, mcpPaths } from './mcp.ts'
 import { piMcpServers } from './pi-mcp.ts'
 import { nativeBubblewrap } from './sandbox-launcher.ts'
@@ -20,7 +19,7 @@ async function probe({ project, signal, harnessBin, launcher }: Selected, mounts
     launcher,
     [
       ...piSandbox(harnessBin), '--tmpfs', '/home', '--tmpfs', '/tmp', '--dir', '/home/actor',
-      '--ro-bind', join(project, '.agents/skills'), '/work/.agents/skills', ...mounts,
+      '--ro-bind', project, '/work', ...mounts,
       '--remount-ro', '/', '--chdir', '/work', '--', '/opt/pi/pi', ...args,
     ],
     { env: {}, cwd: project, signal, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'ignore'] },
@@ -42,14 +41,8 @@ async function inspectMcp(input: Selected, skills: Skill[]) {
   const root = await mkdtemp('/tmp/hg-pi-mcp-')
   const source = join('/work', mcpPaths('pi').project)
   try {
-    // Only trust the disposable project. Mount the exact ZIP bytes already
-    // checked by nativeProject, so Pi starts the portable command itself.
     const mounts = [...mcpMounts(skills, input.launcher), '--ro-bind', join(root, 'trust.json'), '/home/actor/.pi/agent/trust.json']
     await writeFile(join(root, 'trust.json'), '{"/work":true}', { flag: 'wx', mode: 0o400 })
-    if (input.mcpConfig) {
-      await writeFile(join(root, 'mcp.json'), input.mcpConfig, { flag: 'wx', mode: 0o400 })
-      mounts.push('--ro-bind', join(root, 'mcp.json'), source)
-    }
     const report = await probe(input, mounts, ['mcp', 'list', '--json'])
     if (!Array.isArray(report.servers) || !Array.isArray(report.errors) || report.errors.length) throw new Error()
     for (const server of report.servers) {
@@ -69,16 +62,14 @@ async function inspectMcp(input: Selected, skills: Skill[]) {
 }
 
 async function inspect(input: Install, phase: 'installed' | 'removed') {
-  // Keep the bytes checked by nativeProject stable across both CLI lookups.
-  input = { ...input, mcpConfig: input.mcpConfig && Buffer.from(input.mcpConfig) }
-  const { project, harnessBin, version, signal } = input
+  const { harnessBin, version, signal } = input
   const { names, instructions, skills } = await nativeProject(input, phase, 'pi')
   const remaining = new Set(phase === 'installed' ? names : [])
   const launcher = input.launcher ?? nativeBubblewrap()
   const { bin } = piInstallation(harnessBin, version, launcher)
   const selected = { ...input, harnessBin: bin, launcher }
   try {
-    const message = await probe(selected, nativeProjectFiles(project, instructions),
+    const message = await probe(selected, [],
       [...piFlags(instructions), '--mode', 'rpc', '--no-tools'], '{"type":"get_commands","id":"inspect"}\n')
     if (message.type !== 'response' || message.id !== 'inspect' || message.success !== true ||
         message.command !== 'get_commands' || !Array.isArray(message.data.commands))

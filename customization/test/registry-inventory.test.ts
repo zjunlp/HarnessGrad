@@ -185,7 +185,7 @@ test('personal originals survive sharing and revision changes without entering t
   assert.deepEqual((await resumed.get(original)).rawPayload, first.rawPayload)
 })
 
-test('package validation gates publication and locks delivered files without importing them', async (t) => {
+test('a missing package allows catalog inspection but gates execution and delivery', async (t) => {
   const fx = fixture(t)
   const spec = 'example-tool>=1.2,<2'
   mkdirSync(join(fx.folder, 'lib'))
@@ -203,12 +203,12 @@ test('package validation gates publication and locks delivered files without imp
   validateStoredComponent(skill)
   assert.throws(() => validateComponent(skill), /标准库/)
   assert.throws(() => exportSkill(skill), /标准库/)
-  assert.equal((await fx.post(draft.key + '/publish', published)).statusCode, 409)
+  assert.equal((await fx.post(draft.key + '/publish', published)).statusCode, 200)
+  assert.equal(readPublished(draft.id)!.markdown, skill.markdown)
   fx.prepare('2.0')
-  assert.equal((await fx.post(draft.key + '/publish', published)).statusCode, 409)
+  assert.equal((await fx.get(path + '/download')).statusCode, 409)
   fx.prepare('1.4')
   assert.equal((await fx.get(path)).json().entry.availability.status, 'ready')
-  assert.equal((await fx.post(draft.key + '/publish', published)).statusCode, 200)
   assert.equal(registryCatalog()[0].id, draft.id)
   const active = readPublished(draft.id)!
   const changed = { ...active, dependencies: { ...active.dependencies!, packages: ['example-tool'] } }
@@ -249,7 +249,7 @@ test('package validation gates publication and locks delivered files without imp
   const frozen = join(fx.root, 'locked.zip')
   writeFileSync(frozen, archive)
   writeFileSync(join(fx.root, 'prepared/example_tool.py'), 'raise RuntimeError("modified")')
-  assert.match(checkDeployment(frozen, fx.root).errors.join(' '), /重现清单/)
+  assert.match((await checkDeployment(frozen, fx.root)).errors.join(' '), /重现清单/)
   fx.prepare('1.4')
   assert.doesNotMatch(JSON.stringify(manifest), /input\.dat|original\.py|\/prepared/)
   const [item] = await importSkills({ kind: 'zip', source: '' }, '', archive)
@@ -265,13 +265,13 @@ test('package validation gates publication and locks delivered files without imp
   assert.deepEqual(released.component.dependencies, active.dependencies)
 
   delete process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
-  assert.equal(registryCatalog().length, 0)
-  assert.throws(() => readPublished(draft.id), /第三方包/)
+  assert.equal(registryCatalog()[0].id, draft.id)
+  assert.throws(() => validateComponent(readPublished(draft.id)!), /第三方包/)
   assert.equal((await fx.get(path + '/download')).statusCode, 409)
   assert.equal((await fx.post('release', release(draft.key))).statusCode, 400)
   const zip = join(fx.root, 'sample.zip')
   writeFileSync(zip, archive)
-  assert.match(checkDeployment(zip, fx.root).errors.join(' '), /example-tool/)
+  assert.match((await checkDeployment(zip, fx.root)).errors.join(' '), /example-tool/)
   const imported = await fx.post('import', {
     kind: 'index',
     source: 'https://example.org/index.json',
@@ -349,18 +349,16 @@ test('explicit runtime declarations remain reviewable and cannot widen the avail
   const usable = readPublished(entry.id)!
   assert.deepEqual(usable.runtime?.packages, ['example-tool==1.4'])
   assert.throws(() => validateComponent({ ...usable, kind: 'mcp' }), /MCP.*标准库/)
-  assert.throws(
-    () =>
-      authorComponent(
-        { ...usable, name: 'derived' },
-        'run scripts/helper.py',
-        'sample',
-        { deriveFrom: entry.id, runtime: { packages: ['unapproved'] } },
-        new Map(),
-        () => usable,
-      ),
-    /不可自行添加/,
+  const derived = authorComponent(
+    { name: 'derived', markdown: sample.replace('name: sample', 'name: derived'), summary: 'edit' },
+    'run scripts/helper.py',
+    'sample',
+    { deriveFrom: entry.id, runtime: { packages: ['unapproved'] } },
+    new Map(),
+    () => usable,
   )
+  assert.deepEqual(derived.runtime?.packages, ['example-tool==1.4', 'unapproved'])
+  assert.throws(() => validateComponent(derived), /unapproved/)
   const added = { ...usable, runtime: { packages: ['example-tool @ https://example.org/'] } }
   assert.throws(() => validateStoredComponent(added), /依赖声明/)
   writeFileSync(
@@ -377,9 +375,9 @@ test('explicit runtime declarations remain reviewable and cannot widen the avail
   assert.equal(registryCatalog()[0].id, entry.id)
 })
 
-test('older archives with undeclared requirements cannot bypass inspection or deployment', async (t) => {
+test('undeclared requirements prevent export even when the host has a matching package', (t) => {
   const fx = fixture(t)
-  const legacy: Skill = {
+  const incomplete: Skill = {
     name: 'sample',
     markdown: sample,
     summary: 'sample',
@@ -389,16 +387,7 @@ test('older archives with undeclared requirements cannot bypass inspection or de
       'scripts/helper.py': 'pass',
     },
   }
-  const payload = exportSkill(legacy)
-  const zip = join(fx.root, 'legacy.zip')
-  writeFileSync(zip, payload)
-  assert.match(checkDeployment(zip, fx.root).errors.join(' '), /example-tool/)
-  const imported = await fx.post('import', { kind: 'zip', source: Buffer.from(payload).toString('base64') })
-  assert.equal(imported.statusCode, 200, imported.body)
-  const [entry]: RegistryEntry[] = imported.json().entries
-  assert.equal(entry.componentSha256, componentDigest(legacy))
-  assert.equal(entry.availability?.status, 'blocked')
+  assert.throws(() => exportSkill(incomplete), /example-tool/)
   fx.prepare('1.4')
-  assert.equal((await fx.get('/' + entry.key)).json().entry.availability.status, 'unverified')
-  assert.equal((await fx.post(entry.key + '/publish', published)).statusCode, 409)
+  assert.throws(() => exportSkill(incomplete), /未纳入清单/)
 })

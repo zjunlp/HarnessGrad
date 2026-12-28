@@ -8,8 +8,9 @@ export type RecordMcp = (toolName: string, status: Status, originalEntry?: strin
 
 // A tool in a CLI's catalog only establishes availability. A read of SKILL.md,
 // the server's Python file, or a name invented by the model isn't a call.
-export function mcpUsage(skills: Skill[], reads: Set<string>, input: ActorInput) {
+export function mcpUsage(skills: Skill[], input: ActorInput) {
   const services = new Set(skills.filter((s) => s.kind === 'mcp').map((s) => s.name))
+  const announced = new Set<string>()
   const tools = new Map<string, Tool>()
   const pending = new Set(services)
   const valid = (name: string) => typeof name === 'string' && /^[a-zA-Z0-9_.-]+$/.test(name) &&
@@ -30,8 +31,8 @@ export function mcpUsage(skills: Skill[], reads: Set<string>, input: ActorInput)
       const tool = tools.get(name)
       if (!tool || (originalEntry !== undefined && !valid(originalEntry))) return
       const { component } = tool
-      if (status === 'succeeded' && !reads.has(component)) {
-        reads.add(component)
+      if (status === 'succeeded' && !announced.has(component)) {
+        announced.add(component)
         if (!input.signal.aborted) input.onActivity('已成功调用 MCP 服务 ' + component + '。')
       }
       return { kind: 'mcp' as const, component, entry: originalEntry ?? tool.entry, status }

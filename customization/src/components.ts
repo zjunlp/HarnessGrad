@@ -2,7 +2,7 @@ import { componentHarness, removedComponents } from './component-selection.ts'
 import { harnessName, isHarness } from './harness.ts'
 import { createHash } from 'node:crypto'
 import { requireDependencies } from './dependency-check.ts'
-import { hasDependencies, nodeIssue, validateDependencies } from './import-dependencies.ts'
+import { hasDependencies, validateDependencies } from './import-dependencies.ts'
 import type { Harness, Skill } from '../contract.ts'
 import { componentKinds, type ComponentRequirement, type ComponentRuntime } from './component-contract.ts'
 import { bindRemoteGroup, pluginPlan, validatePlugin } from './plugins.ts'
@@ -37,7 +37,6 @@ export function componentDigest(skill: Skill): string {
     harness: componentHarness(skill),
     python: runtime?.python,
     packages: [...(runtime?.packages ?? [])].sort(),
-    // Keep pre-inventory hashes for components with no new requirements.
     dependencies: dependencies && hasDependencies(dependencies) ? {
       python: [...dependencies.python].sort(),
       packages: [...dependencies.packages].sort(),
@@ -45,9 +44,29 @@ export function componentDigest(skill: Skill): string {
       services: [...dependencies.services].sort(),
       network: dependencies.network,
       notes: [...dependencies.notes].sort(),
+      fromScripts: dependencies.fromScripts,
     } : undefined,
   }
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex')
+}
+
+// Runtime observations refer to both the selected files and the exact
+// dependency set. Source grants and component-to-component pins use only
+// componentDigest, which is established before preparing a host environment.
+export function deployedComponentDigest(skill: Skill) {
+  const component = componentDigest(skill)
+  return skill.dependencyPin
+    ? createHash('sha256').update(JSON.stringify([component, skill.dependencyPin])).digest('hex')
+    : component
+}
+
+// User approvals bind the original files and declaration. Verify each
+// installed provider separately, including host-resolved dependency locks.
+export function sourceComponentDigest(skill: Skill) {
+  if (!skill.origin || !skill.resolvedRequirements?.length) return componentDigest(skill)
+  const resolved = new Set(skill.resolvedRequirements)
+  const requires = skill.requires?.map(edge => resolved.has(edge.name) ? { ...edge, sha256: undefined } : edge)
+  return componentDigest({ ...skill, requires })
 }
 
 function checkRuntime(label: string, runtime: ComponentRuntime, harness?: Harness) {
@@ -141,11 +160,11 @@ function checkFields(skill: Skill, harness?: Harness) {
     throw new Error(skill.name + ' 的修改历史无效。')
   if (
     derivedFrom !== undefined &&
-    (!fields(derivedFrom, ['id', 'version', 'source', 'author', 'license', 'upstreamId', 'trialOnly']) ||
+    (!fields(derivedFrom, ['id', 'version', 'source', 'author', 'license', 'upstreamId', 'upstreamVersion', 'trialOnly', 'licensePending']) ||
       !derivedFrom.id ||
       !derivedFrom.version ||
       !Object.entries(derivedFrom).every(([key, value]) =>
-        value === undefined || (key === 'trialOnly' ? value === true : typeof value === 'string')) ||
+        value === undefined || (key === 'trialOnly' || key === 'licensePending' ? value === true : typeof value === 'string')) ||
       !history.length)
   )
     throw new Error(skill.name + ' 缺少派生来源或原始组件摘要。')
@@ -159,13 +178,7 @@ export function validateStoredComponent(skill: Skill, harness?: Harness): void {
 
 export function validateComponent(skill: Skill, harness?: Harness): void {
   validateStoredComponent(skill, harness)
-  requireRuntime(skill)
-}
-
-function requireRuntime(skill: Skill) {
   requireDependencies(skill)
-  const issue = nodeIssue(skill)
-  if (issue) throw new Error(skill.name + ' ' + issue)
 }
 
 // Shared helpers are invoked via their public entry point, not by reaching
@@ -197,7 +210,7 @@ type Need = { requiredBy?: string; pins: Map<string, string> }
 
 // Collect all known consumers before choosing a provider. A later branch may
 // disambiguate an earlier requirement, including one on an optional edge.
-function completeDependencies(explicit: Map<string, Skill>, harness: Harness | undefined, resolve: Resolve) {
+function completeDependencies(explicit: Map<string, Skill>, harness: Harness | undefined, resolve: Resolve, deferPackages: boolean) {
   const chosen = new Map<string, { skill: Skill; sha256?: string }>()
   const seen = new Set<string>()
   for (;;) {
@@ -244,7 +257,8 @@ function completeDependencies(explicit: Map<string, Skill>, harness: Harness | u
         continue
       }
       if (provider.name !== name) throw new Error('解析到的依赖组件与声明名称不一致。')
-      validateComponent(provider, harness)
+      validateStoredComponent(provider, harness)
+      requireDependencies(provider, deferPackages)
       chosen.set(name, { skill: provider, sha256 })
       replaced ||= !!prior
       changed = true
@@ -264,14 +278,14 @@ function completeDependencies(explicit: Map<string, Skill>, harness: Harness | u
 
 // Resolve bottom-up so a lock also covers the provider's own locked dependencies.
 // Preserve proposal order (it controls presentation and the primary Skill).
-function assemble(skills: Skill[], harness: Harness | undefined, resolve: Resolve | undefined, actor: boolean) {
+function assemble(skills: Skill[], harness: Harness | undefined, resolve: Resolve | undefined, mode: 'stored' | 'proposal' | 'execution') {
   validateBundle(skills)
   const explicit = new Map(skills.map((skill) => [skill.name, skill]))
   for (const skill of skills) {
     checkFields(skill, harness)
-    if (actor) requireRuntime(skill)
+    if (mode !== 'stored') requireDependencies(skill, mode === 'proposal')
   }
-  const installed = resolve ? completeDependencies(explicit, harness, resolve) : explicit
+  const installed = resolve ? completeDependencies(explicit, harness, resolve, mode === 'proposal') : explicit
   const items = [...installed.values()]
   const targets = [...new Set(items.map(componentHarness).filter(isHarness))]
   if (targets.length > 1)
@@ -286,7 +300,7 @@ function assemble(skills: Skill[], harness: Harness | undefined, resolve: Resolv
     if (visiting.has(skill.name))
       throw new Error('组件循环依赖 ' + [...visiting, skill.name].join(' → ') + '。')
     visiting.add(skill.name)
-    let changed = false
+    const added: string[] = []
     const requires = skill.requires?.map((edge): ComponentRequirement => {
       const target = installed.get(edge.name)
       if (!target) {
@@ -302,26 +316,33 @@ function assemble(skills: Skill[], harness: Harness | undefined, resolve: Resolv
           `${skill.name} 固定的 ${edge.name} 版本与本次内容冲突，要求 ${edge.sha256}，实际 ${sha256}。` +
             '请恢复原版或显式更新依赖。',
         )
-      changed = true
+      added.push(edge.name)
       return { ...edge, sha256 }
     })
     checkLinks(skill, installed)
     visiting.delete(skill.name)
-    const pinned = changed ? { ...skill, requires } : skill
+    const pinned = added.length ? { ...skill, requires } : skill
+    if (added.length && skill.origin) pinned.resolvedRequirements = [...(skill.resolvedRequirements ?? []), ...added]
     resolved.set(skill.name, pinned)
     return pinned
   }
   return Array.from(installed.values(), visit)
 }
 
+// Resolve a proposal before the host prepares its permitted Python packages.
+// Execution and installation continue to require the complete runtime.
+export function assembleProposal(skills: Skill[], harness: Harness, resolve?: Resolve): Skill[] {
+  return assemble(skills, harness, resolve, 'proposal')
+}
+
 export function assembleComponents(skills: Skill[], harness?: Harness, resolve?: Resolve): Skill[] {
-  return assemble(skills, harness, resolve, true)
+  return assemble(skills, harness, resolve, 'execution')
 }
 
 // The installer checks the target runtime separately. Do not reapply the
 // actor's interpreter constraints to a project using another Python.
 export function validateStoredComponents(skills: Skill[], harness?: Harness): void {
-  assemble(skills, harness, undefined, false)
+  assemble(skills, harness, undefined, 'stored')
 }
 
 export function validateComponents(skills: Skill[], harness?: Harness): void {

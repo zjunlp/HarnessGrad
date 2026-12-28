@@ -6,62 +6,15 @@ import {
 import { nodeManifest, testSource, unsupportedScript } from './import-dependencies.ts'
 import type { ImportFile } from './import-contract.ts'
 import { privateContent } from './planner-data.ts'
+import { sensitiveAttachment } from './component-content.ts'
+
+export { sensitiveAttachment } from './component-content.ts'
 
 const ignored = /(?:^|\/)(?:\.[^/]+|node_modules|__pycache__|venv|hooks|agents|commands)(?:\/|$)/i
 const sensitive =
   /(?:^|\/)(?:credentials?|secrets?|id_rsa|id_ed25519|token|passwords?)(?:[.\/]|$)|\.(?:pem|pfx|key|p12|keystore)$/i
 const executable = /\.(?:exe|com|dll|dylib|so|pyd|pyc|wasm|class|jar)$/i
 const notice = /^(?:licen[sc]e|notice|copying|copyright)(?:\.(?:md|txt))?$/i
-const credential =
-  /-----BEGIN (?:\w+ )?PRIVATE KEY-----|\bhttps?:\/\/[^\s/]+:[^\s/]+@|\b(?:api[_-]?key|access[_-]?token|secret|password)\s*[:=]\s*['"]?[^\s$'"]+/i
-
-function privateValue(text: string) {
-  return (
-    credential.test(text) ||
-    ['HG_CUSTOMIZATION_API_KEY', 'HG_CUSTOMIZATION_ACTOR_API_KEY', 'HG_CUSTOMIZATION_SEARCH_API_KEY'].some(
-      (key) => privateContent(text, process.env[key]),
-    )
-  )
-}
-
-// An authorization object can describe permissions in a JSON data template.
-// Only a structured checklist can qualify. Check both the original text and
-// the decoded values, including credentials nested inside that object.
-export function sensitiveAttachment(path: string, text: string) {
-  if (!/\.json$/i.test(path)) return privateValue(text)
-  const group = /"authorization"\s*:\s*(?=\{)/gi
-  if (privateValue(text.replace(group, ''))) return true
-  try {
-    const decoded = JSON.parse(text, (key, value) => {
-      if (
-        /^(?:token|secret|bearer|credentials?|password|api[_-]?key|(?:access|refresh|auth)[_-]?token)$/i.test(
-          key,
-        )
-      )
-        throw new Error()
-      if (/^authorization$/i.test(key)) {
-        if (
-          !value ||
-          typeof value !== 'object' ||
-          Array.isArray(value) ||
-          !Object.values(value).some((v) => typeof v === 'boolean') ||
-          Object.keys(value).some((name) => /key|token|secret|password|cookie|header/i.test(name))
-        )
-          throw new Error()
-      }
-      if (typeof value === 'string' && (privateValue(value) || /^(?:Bearer|Basic)\s+/i.test(value)))
-        throw new Error()
-      return value
-    })
-    return privateValue(JSON.stringify(decoded).replace(group, ''))
-  } catch (error) {
-    return (
-      !(error instanceof SyntaxError) ||
-      privateValue(text) ||
-      /"(?:token|secret|bearer|credentials?|password|(?:access|refresh|auth)[_-]?token)"\s*:/i.test(text)
-    )
-  }
-}
 
 function classify(path: string): ImportFile {
   if (path === 'SKILL.md') return { path, action: 'install' }
@@ -107,7 +60,7 @@ export function planFiles(files: ReadonlyMap<string, unknown>, dir: string) {
     if (
       /[\\:\x00-\x1f\x7f]/.test(path) ||
       path.split('/').some((part) => !part || ['.', '..', '__proto__'].includes(part)) ||
-      privateValue(path)
+      privateContent(path)
     )
       throw new Error('组件包含不安全的文件名。')
     if (

@@ -8,7 +8,9 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { strToU8, unzipSync, zipSync } from 'fflate'
+import { unzipSync } from 'fflate'
+import { deliverBundle } from '../src/delivery.ts'
+import { inspectZip } from '../src/deploy-project.ts'
 import { answerRuntimes, launcherFor } from '../src/answer-runtimes.ts'
 import { deepseekCommand, deepseekInstallation, deepseekSandbox, deepseekVersions } from '../src/deepseek-runtime.ts'
 import { exportOptions, expandedArchive, readExpansion } from '../src/delivery-export.ts'
@@ -216,12 +218,12 @@ test('DSH rejects sealed links that traverse outside the mount and then reenter 
   assert.deepEqual(deepseekVersions(), [])
 })
 
-test('DSH standalone distribution binds both grants, preserves internal links and launches the bundled entry', linux, t => {
+test('DSH standalone distribution binds both grants, preserves internal links and launches the bundled entry', linux, async t => {
   const { bin, home, nodeHash } = fixture(t)
-  const skills = [{ name: 'fixture', summary: 'Guide', markdown: 'Read this.' }]
-  const original = zipSync({ 'skills/fixture/SKILL.md': strToU8('Read this.') })
+  const skills = [{ name: 'fixture', summary: 'Guide', markdown: '---\nname: fixture\ndescription: Guide\n---\nRead this.' }]
   const report = deliveryReport(harness, version, skills)
-  report.archiveSha256 = sha256(original)
+  const original = await deliverBundle(skills, version, t.signal, async () => {}, { harness, harnessBin: bin, report })
+  const bundle = inspectZip(original)
   const permission = { [harness]: { sha256: fixedNativeDigest(harness, bin), notice: 'DSH fixture terms.' } }
   process.env.HG_CUSTOMIZATION_REDISTRIBUTION = JSON.stringify(permission)
   exportOptions(skills, report, bin)
@@ -231,7 +233,7 @@ test('DSH standalone distribution binds both grants, preserves internal links an
     ...permission, node: { sha256: nodeHash, notice: 'Node fixture terms.' },
   })
   exportOptions(skills, report, bin)
-  const result = expandedArchive(original, skills, report, 'standalone', bin)
+  const result = expandedArchive(bundle, report, 'standalone', bin)
   const files = unzipSync(result.bytes)
   assert.ok(files['runtime/deepseek-harness/package/' + cli])
   assert.ok(files['runtime/bin/node'])
@@ -248,8 +250,8 @@ test('DSH standalone distribution binds both grants, preserves internal links an
   writeFileSync(join(target, 'runtime/deepseek-harness/package/node_modules/helper/index.js'), 'changed')
   assert.throws(run)
   delete process.env.HG_CUSTOMIZATION_REDISTRIBUTION
-  readExpansion(result.bytes, 'standalone', () => {}).check(skills, report.target, bin)
-  assert.throws(() => expandedArchive(original, skills, report, 'standalone', bin), /授权/)
+  readExpansion(result.bytes, 'standalone', () => {}).check(bundle, report.target, bin)
+  assert.throws(() => expandedArchive(bundle, report, 'standalone', bin), /授权/)
 })
 
 test('the installed fixed DSH reports its release through the isolated command', nativeFixture(harness), () => {

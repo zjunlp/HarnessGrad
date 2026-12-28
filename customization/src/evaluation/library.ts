@@ -16,7 +16,7 @@ import { researchSecret } from '../research-privacy.ts'
 import { CheckIssue } from '../trials.ts'
 import { readControls, validateControls } from './plan.ts'
 import { runScript } from './script.ts'
-import type { Control, Criterion } from './types.ts'
+import type { Control, Criterion, ScoringPlan } from './types.ts'
 
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -40,15 +40,18 @@ export function usableMethod(state: AcceptanceResourcesState, method: Evaluation
   return (
     cleanText(method) &&
     !researchSecret(method) &&
-    (!method.kind || (!!method.script && !!method.tests?.length && method.seal === seal(state, method)))
+    (!method.kind || (!!method.script && method.seal === seal(state, method)))
   )
 }
 
 // Resolve only in the private draft parser. The executable plan and its
 // independent reviewer receive a snapshot, never a live library pointer.
 export function resolveEvaluationScripts(space: AcceptanceSpace, raw: unknown) {
+  if (object(raw) && Object.hasOwn(raw, 'scriptRefs'))
+    throw new SubmissionIssue('scriptRefs 由系统保存，请在 scripts 中按 id 和 version 引用。')
   if (!object(raw) || !object(raw.scripts)) return raw
   const state = space.resources
+  const refs: NonNullable<ScoringPlan['scriptRefs']> = Object.create(null)
   const entries = Object.entries(raw.scripts).map(([name, ref]) => {
     if (!object(ref)) return [name, ref]
     const method = state?.methods.find((m) => m.id === ref.id && m.version === ref.version)
@@ -59,10 +62,11 @@ export function resolveEvaluationScripts(space: AcceptanceSpace, raw: unknown) {
       !usableMethod(state, method) ||
       Object.keys(ref).some((k) => k !== 'id' && k !== 'version')
     )
-      throw new SubmissionIssue('请用本轮已检查的 grader 方法的 id 和 version 引用评分脚本。')
+      throw new SubmissionIssue('请用本轮已保存的 grader 方法的 id 和 version 引用评分脚本。')
+    refs[name] = { spaceId: space.id, id: method.id, version: method.version }
     return [name, method.script]
   })
-  return { ...raw, scripts: Object.fromEntries(entries) }
+  return { ...raw, scripts: Object.fromEntries(entries), ...(Object.keys(refs).length && { scriptRefs: refs }) }
 }
 
 // The sandbox receives only the selected synthetic/task input and source.
@@ -121,23 +125,31 @@ export async function probeGrader(
   check: Check,
   answer: Answer,
   signal: AbortSignal,
+  declared?: unknown,
 ) {
-  const criteria = rules(Object.keys(method.tests![0].expected))
+  const ids = declared ?? (method.tests?.length ? Object.keys(method.tests[0].expected) : undefined)
+  if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length ||
+      !ids.every(id => typeof id === 'string' && id.trim() && !Object.hasOwn(Object.prototype, id)))
+    throw new SubmissionIssue('请用 criteria 指定本次复算脚本的判项编号。')
+  const criteria = rules(ids)
   const findings = await runScript({ criteria, code: method.script!, check, answer, signal })
   return findings.map((finding) => ({ id: finding.id!, outcome: finding.outcome ?? finding.status }))
 }
 
-// These fixtures check that the program is runnable and sensitive to a
-// change. They are never injected into the independent case review or graded
-// as evidence of an actor's performance.
+// Seal the exact source even when the reviewer has chosen no self-tests.
 export async function validateProgram(
   state: AcceptanceResourcesState,
   method: EvaluationMethod,
   tests: unknown,
   signal: AbortSignal,
 ) {
-  if (!method.script || !Array.isArray(tests) || tests.length < 2)
-    throw new SubmissionIssue('请提供完整脚本和至少两个合成检查用例。')
+  if (!method.script || (tests !== undefined && !Array.isArray(tests)))
+    throw new SubmissionIssue('请提供完整脚本，若提供检查用例须为数组。')
+  signal.throwIfAborted()
+  if (!tests?.length) {
+    method.seal = seal(state, method)
+    return
+  }
   const samples: EvaluationTest[] = []
   for (const value of tests) {
     if (!object(value)) throw new SubmissionIssue('检查用例须为对象。')
@@ -163,13 +175,7 @@ export async function validateProgram(
   const ids = Object.keys(samples[0].expected)
   if (!samples.every((s) => isDeepStrictEqual(Object.keys(s.expected).sort(), [...ids].sort())))
     throw new SubmissionIssue('同一方法的检查用例须声明相同的判项或文件名。')
-  if (method.kind === 'reference') {
-    if (
-      new Set(samples.map(({ prompt, inputs }) => digest({ prompt, inputs }))).size < 2 ||
-      new Set(samples.map((s) => digest(s.expected))).size < 2
-    )
-      throw new SubmissionIssue('请用不同输入和相应不同的输出检查参考实现。')
-  } else validateControls(rules(ids), samples as Control[])
+  if (method.kind === 'grader') validateControls(rules(ids), samples as Control[])
   for (const [i, sample] of samples.entries()) {
     const { prompt, inputs, expected } = sample
     const issue = '第 ' + (i + 1) + ' 个方法检查用例未通过。请核对脚本、预期和隔离环境。'

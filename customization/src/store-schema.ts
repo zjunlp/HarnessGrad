@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 
-export const formats = { runs: 16, knowledge: 8, library: 4, shared: 5, tryouts: 1, workbench: 1 } as const
+export const formats = { runs: 23, knowledge: 9, library: 4, shared: 5, tryouts: 1, workbench: 1 } as const
 
 export type Store = keyof typeof formats
 const names: Record<Store, string> = {

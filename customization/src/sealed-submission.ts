@@ -1,3 +1,4 @@
+import { resolveComparisonSource } from './controls.ts'
 import type { Answer, Comparison, Run } from '../contract.ts'
 import type { Execution } from './project-contract.ts'
 import { digest } from './execution.ts'
@@ -70,6 +71,13 @@ export function checkInstallationDispatch(
 // Restore the result after a crash between sealing the environment and
 // committing the Run. Do not dispatch another command to resolve ambiguity.
 export function recoverSubmission(root: string, project: string, ticket: Execution) {
+  const result = reconcileSubmission(root, project, ticket)
+  return result === 'cancelled' ? undefined : result
+}
+
+// A verified cancellation without an outstanding write can be retried as
+// a new attempt. A missing result by itself offers no such guarantee.
+export function reconcileSubmission(root: string, project: string, ticket: Execution) {
   const engine = new EnvironmentEngine(root, project)
   try {
     const status = engine.lookup(ticket.id)
@@ -89,14 +97,24 @@ export function recoverSubmission(root: string, project: string, ticket: Executi
       // missing acknowledgement just like a known write, not a safe retry.
       if (outstandingWrites(engine, ticket.id).size)
         throw new EnvironmentPending('上次试用已向业务站点发起写入，可能已经生效。已阻止重发，请核对业务回执。')
-      if (!ticket.receipt && (status.reason === 'cancelled' || status.reason === 'failed' || status.reason === 'budget')) return
+      if (!ticket.receipt && status.reason === 'cancelled') return 'cancelled' as const
+      if (!ticket.receipt && (status.reason === 'failed' || status.reason === 'budget')) return
       throw new EnvironmentIntegrityError()
     }
     if (ticket.taskEnvironment !== saved.answer.environment?.digest) throw new EnvironmentIntegrityError()
+    if (ticket.receipt) {
+      // Cleanup can finish after sealing and is not part of the evidence.
+      const { cleanupPending: _cleanup, ...seal } = ticket.receipt
+      if (digest(seal) !== digest(status.seal)) throw new EnvironmentIntegrityError()
+    }
     const { sealedAt } = engine.read(saved.receipt)
-    const answer = { ...saved.answer, durationMs: ticket.late?.durationMs ?? Math.max(0, sealedAt - ticket.at) }
+    // A completed submission includes scheduler time. Only a crash before the
+    // scheduler committed that measurement requires the seal-time estimate.
+    const durationMs = ticket.durationMs ?? ticket.late?.durationMs ?? ticket.installation?.durationMs ??
+      Math.max(0, sealedAt - ticket.at)
+    const answer = { ...saved.answer, durationMs }
     if (ticket.answerDigest && ticket.answerDigest !== digest(answer)) throw new EnvironmentIntegrityError()
-    return { answer, receipt: saved.receipt }
+    return { answer, receipt: saved.receipt, sealedAt }
   } finally {
     engine.dispose()
   }
@@ -113,7 +131,7 @@ export interface ResolvedComparisonReceipt {
   sourceRunId: string
 }
 
-// Single receipt resolver shared by execution, independent acceptance, regrade,
+// Single receipt resolver shared by execution, independent acceptance,
 // and deployment comparison. Resolves local receipts, cross-run reused receipts
 // via `reusedExecutions`, and locally recovered sealed workspace submissions.
 export function resolveComparisonReceipt(
@@ -130,6 +148,7 @@ export function resolveComparisonReceipt(
 ): ResolvedComparisonReceipt | undefined {
   const id = row.executionIds?.[side]
   if (!id) return undefined
+  if (row.reusedExecutions?.[side] && !resolveComparisonSource(run, row, opts.records).usable) return
   const cacheKey = `${side}:${id}:${row.reusedExecutions?.[side]?.sourceRunId ?? run.id}`
   if (opts.cache?.has(cacheKey)) return opts.cache.get(cacheKey) ?? undefined
 
@@ -154,10 +173,7 @@ export function resolveComparisonReceipt(
   }
 
   if (reuse && reuse.executionId === id && reuse.sourceRunId && reuse.sourceRunId !== run.id) {
-    const sourceRun =
-      opts.previous?.id === reuse.sourceRunId
-        ? opts.previous
-        : opts.records?.get?.(reuse.sourceRunId, projectId)
+    const sourceRun = opts.records?.get?.(reuse.sourceRunId, projectId)
     const source = sourceRun?.executionHistory?.find((e) => e.id === id)
     if (!source) return remember(undefined)
     if (source.status === 'interrupted' || source.status === 'failed') {

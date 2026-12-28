@@ -9,7 +9,7 @@ import type { assemble } from './observations.ts'
 import { checkProbeInput } from './probes-privacy.ts'
 
 // Only an actual, verified development submission can supply files to a
-// component diagnostic. A sealed check, reference answer or private case
+// component diagnostic. A sealed check, reference answer or review case
 // never becomes a test fixture just because the reviewer can read it.
 export function publicScriptInputs(
   run: Run, current: () => ReturnType<typeof assemble>, sensitive: (value: unknown) => boolean,
@@ -38,7 +38,7 @@ export function publicScriptInputs(
     const { inputs, outputs } = files
     if (!Object.keys(inputs).length || sensitive([inputs, outputs])) return
     try {
-      checkProbeInput(run, { prompt: '', inputs, deliverables: outputs })
+      checkProbeInput({ prompt: '', inputs, deliverables: outputs })
     } catch (e) {
       if (e instanceof CheckIssue) return
       throw e

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { Component } from '../contract.ts'
+import type { Component, Comparison } from '../contract.ts'
 import { removedComponents } from '../src/component-selection.ts'
 import { assembleComponents } from '../src/components.ts'
-import { componentChanges, makeVariant } from '../src/contrast.ts'
+import { componentChanges, makeVariant, observedChange } from '../src/contrast.ts'
 
 function part(name: string, fields: Partial<Component> = {}): Component {
   return {
@@ -99,4 +99,17 @@ test('a runtime dependency edit appears once even when component requirements ch
   const both = { ...after, requires: [{ name: 'rules' }] }
   assert.deepEqual(componentChanges([before], [both])[0].parts, ['dependencies'])
   assert.deepEqual(componentChanges([before], [structuredClone(before)]), [])
+})
+
+test('executing a Python script observes a changed environment even when the script is identical', () => {
+  const before = part('lookup', { ...tool, dependencyPin: 'a'.repeat(64) })
+  const after = { ...before, dependencyPin: 'b'.repeat(64) }
+  const changed = new Set(['lookup'])
+  const read = { candidate: { skillReads: ['lookup'] } } as Comparison
+  assert.equal(observedChange(read, [before], [after], changed), false)
+  const called = { candidate: { executions: [
+    { component: 'lookup', kind: 'python', entry, status: 'succeeded' },
+  ] } } as Comparison
+  assert.equal(observedChange(called, [before], [after], changed), true)
+  assert.equal(observedChange(called, [before], [before], changed), false)
 })

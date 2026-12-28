@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import type { AgentStep, ResearchJob, Run } from '../contract.ts'
 import { collectedProbe } from './dependency-probe.ts'
 import type { ScriptObservation } from './script-probe-contract.ts'
-import { publicText, type visibleText } from './knowledge-filter.ts'
+import { publicText } from './knowledge-filter.ts'
 import { privateContent } from './planner-data.ts'
 import { publicUrl } from './research-client.ts'
 import { publicTerms, researchSecret, safeOutbound } from './research-privacy.ts'
@@ -15,9 +15,10 @@ import { publicTrialExecutions } from './trial-files.ts'
 const detailFields = new Map([
   ['propose_candidate', 'reason'],
   ['compare_variant', 'reason'],
-  ['compare_without', 'reason'],
   ['finish', 'reason'],
   ['add_probe', 'purpose'],
+  ['repeat_probe', 'reason'],
+  ['attach_criterion', 'reason'],
   ['ask_user', 'question'],
   ['reply_to_user', 'reply'],
   ['request_revision', 'reply'],
@@ -30,7 +31,6 @@ const nextTools = new Set([
   'propose_candidate',
   'check_candidate',
   'compare_variant',
-  'compare_without',
   'add_probe',
 ])
 
@@ -84,28 +84,22 @@ export function authorText(apiKey: string, value: unknown) {
   return publicText(value)?.trim()
 }
 
-// Display and external exchanges still cross a publication boundary.
-export function stepText(_run: Run, apiKey: string, value: unknown, visible?: ReturnType<typeof visibleText>) {
-  const text = authorText(apiKey, value)
-  if (text) return (visible ?? publicText)(text)?.trim()
-}
-
-export function stepInput(run: Run, apiKey: string, tool: string, input: Record<string, unknown>) {
+export function stepInput(apiKey: string, tool: string, input: Record<string, unknown>) {
   const { understanding, next, ...args } = input
   const field = detailFields.get(tool)
   const notes = {
-    ...(field && { detail: stepText(run, apiKey, args[field]) }),
-    ...(tool === 'prepare_trial' && { understanding: stepText(run, apiKey, understanding) }),
-    ...(nextTools.has(tool) && { next: stepText(run, apiKey, next) }),
+    ...(field && { detail: authorText(apiKey, args[field]) }),
+    ...(tool === 'prepare_trial' && { understanding: authorText(apiKey, understanding) }),
+    ...(nextTools.has(tool) && { next: authorText(apiKey, next) }),
   }
   return { args: nextTools.has(tool) ? args : input, notes }
 }
 
-function webItems(run: Run, key: string, rows: unknown[], provider: unknown): StepItem[] {
+function webItems(key: string, rows: unknown[], provider: unknown): StepItem[] {
   const items: StepItem[] = []
-  const label = stepText(run, key, provider)
+  const label = authorText(key, provider)
   const text = (value: unknown) => {
-    const clean = stepText(run, key, value)
+    const clean = authorText(key, value)
     if (clean && safeOutbound(clean)) return clean
   }
   for (const row of rows) {
@@ -155,14 +149,14 @@ export function recordResearch(step: AgentStep, run: Run, key: string, query: un
   if (!value || typeof value !== 'object') return
   const result = value as Record<string, unknown>
   if ('error' in result || result.ok === false) {
-    step.result = stepText(run, key, result.error) ?? '操作未完成'
+    step.result = authorText(key, result.error) ?? '操作未完成'
     return
   }
   if (step.tool === 'search_web' || step.tool === 'search_public_web') {
     if (!Array.isArray(result.results)) return
-    step.query = stepText(run, key, publicTerms(query))
+    step.query = authorText(key, publicTerms(query))
     step.total = result.results.length
-    step.items = webItems(run, key, result.results, result.provider)
+    step.items = webItems(key, result.results, result.provider)
     step.result = '找到 ' + step.total + (step.tool === 'search_web' ? ' 条文献记录' : ' 条网页结果')
     return
   }
@@ -224,14 +218,24 @@ export function recordStep(
   if (!value || typeof value !== 'object') return
   const { tool } = step
   const result = value as Record<string, unknown>
-  if (tool === 'probe_candidate_script') {
+  if (tool === 'finish' && result.locked === false) {
+    step.outcome = 'waiting'
+    step.result = '尚有用户消息待处理，未锁定版本'
+    return
+  }
+  if (tool === 'finish' && result.stoppedWithoutTarget === true) {
+    step.result = '已停止并保留已有试验结果，未锁定版本'
+    delete step.candidate
+    return
+  }
+  if (tool === 'probe_script') {
     const source = collectedProbe(value)
     const { componentSha256, timing, exitCode, ok, truncated, artifacts } = value as ScriptObservation
     const { candidate } = args
     if (source && timing && componentSha256 && candidate === source.candidate) {
       step.candidate = candidate
       step.scriptProbe = {
-        revision: run.conversation?.revision ?? 1, round: run.rounds?.length ?? 0,
+        revision: run.conversation?.revision ?? 1,
         candidate, componentSha256, ...(source.example && { example: source.example }), probeRef: source.probeRef, inputDigest: source.inputDigest, origin: source.origin,
         component: source.component, path: source.path, dependencySha256: source.dependencySha256,
         timing: { ...timing }, exitCode, ok, truncated: truncated === true, outputFiles: Object.keys(artifacts ?? {}).length,
@@ -239,12 +243,12 @@ export function recordStep(
       const elapsed = '隔离试跑耗时 ' + timing.durationMs + ' 毫秒'
       step.result = elapsed + (timing.timedOut ? '，已超时' : ok
         ? '，取得 ' + step.scriptProbe.outputFiles + ' 个文件，内容未经评分'
-        : '，' + (stepText(run, key, result.error) ?? '未完成'))
+        : '，' + (authorText(key, result.error) ?? '未完成'))
       return
     }
   }
   if ('error' in result || result.ok === false) {
-    step.result = stepText(run, key, result.error) ?? '操作未完成'
+    step.result = authorText(key, result.error) ?? '操作未完成'
     return
   }
   if (result.job && typeof result.job === 'object' && 'id' in result.job) {
@@ -288,7 +292,7 @@ export function recordStep(
     return
   }
   Object.assign(step, stepItems(tool, args, value, key))
-  const selected = run.selectedAttempt ?? 0
+  const draft = run.editingAttempt ?? 0
   switch (tool) {
     case 'inspect_trial_execution':
     case 'diagnose_trial': {
@@ -301,11 +305,13 @@ export function recordStep(
       break
     case 'check_candidate':
     case 'compare_variant':
-    case 'compare_without':
     case 'propose_candidate':
     case 'finish': {
-      step.candidate = selected
-      const candidate = run.attempts?.[selected - 1]
+      const actual = tool === 'finish' ? run.selectedAttempt ?? (run.versionKind === 'baseline' ? 0 : undefined)
+        : typeof result.candidate === 'number' ? result.candidate : step.candidate
+      if (actual === undefined) break
+      step.candidate = actual
+      const candidate = run.attempts?.[actual - 1]
       if (tool.startsWith('compare_') && typeof args.candidate === 'number') step.control = args.candidate
       if (tool === 'propose_candidate') step.control = candidate?.hypothesis?.candidate
       if (candidate?.citations?.length)
@@ -326,7 +332,7 @@ export function recordStep(
       break
     case 'prepare_trial':
       step.candidate = 0
-      step.caseNo = 1
+      if (typeof result.example === 'number') step.caseNo = result.example
       break
     case 'add_probe':
       if (result.observeOnly === true) {
@@ -335,7 +341,7 @@ export function recordStep(
         if (result.reused) step.reused = true
         break
       }
-      step.candidate = selected
+      step.candidate = args.side === 'original' ? 0 : typeof result.candidate === 'number' ? result.candidate : draft
       if (typeof result.example === 'number') step.caseNo = result.example
       if (typeof result.review === 'number' || typeof result.review === 'string') step.reviewId = result.review
       break

@@ -78,14 +78,13 @@ export function consoleAnswer(answer: Answer, task?: FileTask): Answer {
 }
 
 export function consoleExecutions(run: Run, full: boolean, sealed: Set<string>) {
-  const trials = publicTrialExecutions(run)
+  const trials = publicTrialExecutions(run).filter(ticket => !sealed.has(ticket.id))
   const ids = new Set(trials.map(e => e.id))
   const visible = run.executionHistory?.filter(e => !sealed.has(e.id) &&
     (e.scope === 'development' ? ids.has(e.id) : full || e.scope !== 'validation'))
   const spans = publicOperationIds(run, trials)
   const observed = new Map<string, NonNullable<Execution['trialOperations']>>()
-  // Keep event positions stable for incremental updates. A private case can
-  // run in parallel with a public one, including under the same planner step.
+  // Preserve event positions when filtering operations outside the visible trial spans.
   const activities = (run.activities ?? []).map(event => {
     if (!event.trace) return event
     const { operation, tool, ...trace } = event.trace
@@ -131,6 +130,9 @@ export function consoleExecutions(run: Run, full: boolean, sealed: Set<string>) 
             components: context.components, localResponses: context.localResponses, scope: context.scope,
           } }),
           manifest: submission.manifest, missing: submission.missing,
+          ...(submission.collection?.open && { open: true }),
+          ...(submission.collection?.unavailable && { collectionUnavailable: true }),
+          ...(submission.collection?.omissions && { artifactOmissions: submission.collection.omissions }),
           ...(submission.extraArtifactCount && { extraArtifactCount: submission.extraArtifactCount }),
           ...(service && { service: publicServiceEvidence(service) }),
           ...(environment && { taskEnvironment: publicTaskReport(environment) }),

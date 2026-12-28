@@ -59,7 +59,7 @@ function fixture(t: TestContext) {
   return { execute, records, run, controller, latest: () => records.get(run.id)!.activities.at(-1) }
 }
 
-test('editing a listed method resumes from committed operations with a fresh directory', async t => {
+test('editing a listed method keeps the session valid and deletion resumes with a fresh directory', async t => {
   const { execute, records, run } = fixture(t)
   const store = isolatedKnowledge(t, records)
   records.put(run)
@@ -75,15 +75,18 @@ test('editing a listed method resumes from committed operations with a fresh dir
         id, version: 1, ...text, body: 'Keep ID width and case.',
       } })
       active.checkAccess()
-      assert.fail('expected the old transcript to expire')
+      assert.equal(active.skills()[0].version, 2)
+      await dispatchTool(active, { kind: 'tool', name: 'delete_knowledge', args: { id, version: 2 } })
+      active.checkAccess()
+      assert.fail('deleting the method must invalidate the old transcript')
     }
     assert.equal(turns, 2)
-    assert.equal(skills[0].version, 2)
+    assert.deepEqual(skills, [])
     await dispatchTool(active, { kind: 'tool', name: 'ask_user', args: { question: 'Which rule?' } })
   })
   assert.equal(saved.stage, 'waiting', saved.error ?? 'unexpected interruption')
   assert.equal(turns, 2)
-  assert.deepEqual(saved.steps?.map(s => s.tool), ['revise_knowledge', 'ask_user'])
+  assert.deepEqual(saved.steps?.map(s => s.tool), ['revise_knowledge', 'delete_knowledge', 'ask_user'])
 })
 
 test('main session publishes each wait before the reply, including retries, without changing usage or tool steps', async (t) => {

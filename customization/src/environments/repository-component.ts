@@ -60,17 +60,16 @@ function matches(rule: FileCheck, tree: ReturnType<typeof committedTree>) {
     !rule.excludes?.some(term => file.bytes.includes(term))
 }
 
-const credential = /\b(?:Bearer\s+\S+|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[a-z0-9_-]{8,})/i
 function sensitivePath(path: string) {
   return /(?:^|\/)(?:\.env|\.netrc|\.npmrc|id_rsa|id_ed25519|credentials?)(?:\.|$)|\.(?:pem|pfx|p12|key)$/i.test(path) ||
-    credential.test(path) || sensitiveAttachment('', path)
+    sensitiveAttachment('', path)
 }
 
 // The commit must already be approved for the actor. Check the original
 // bytes on both input and export, since base64 would hide credential markers.
 export function sensitiveRepositoryFile(path: string, bytes: Buffer, privatePaths: string[] = []) {
   const text = bytes.toString('utf8').replaceAll('\0', '')
-  return sensitivePath(path) || credential.test(text) || privatePaths.some(dir => text.includes(dir)) ||
+  return sensitivePath(path) || privatePaths.some(dir => text.includes(dir)) ||
     sensitiveAttachment(path, text)
 }
 

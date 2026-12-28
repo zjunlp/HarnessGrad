@@ -4,11 +4,14 @@ import { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises'
 import https, { type RequestOptions } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { Readable } from 'node:stream'
 import { test, type TestContext } from 'node:test'
 import type { ResearchEvidence, Run, Source } from '../contract.ts'
 import { api } from '../src/api.ts'
-import type { Workflow } from '../src/workflow.ts'
+import { Workflow } from '../src/workflow.ts'
+import { describeTaskInputs, researchInputs, researchWorkspace } from '../src/research-workspace.ts'
+import { makeEngines, makeRuntime } from './workflow-fixture.ts'
 import type { Engines } from '../src/experiment.ts'
 import { Records } from '../src/records.ts'
 import { researchReceipts } from '../src/research-receipts.ts'
@@ -16,6 +19,7 @@ import { researchEvidence } from '../src/research-evidence.ts'
 import { researchFindings } from '../src/research-findings.ts'
 import { researchSession } from '../src/research.ts'
 import { CheckIssue, trials } from '../src/trials.ts'
+import { createTask as deriveTask, reviewTask as inspectTask } from '../src/task-review.ts'
 
 const url = 'https://data.example.org/tide.txt'
 const heading = '观测记录。\n'
@@ -153,6 +157,60 @@ test('Console reads only the exact public passage and rejects changed or private
   assert.deepEqual(requests, ['/tide.txt'])
 })
 
+test('a lost attachment cannot replace a valid empty file or block other authorized originals', async t => {
+  const { dir, run, call } = await fixture(t)
+  const { id } = await call('download_source', { url })
+  const { evidenceId } = await call('read_source', { id, offset })
+  const path = join(dir, 'customization.sqlite')
+  const missing = 'sample 1\n'.repeat(2000)
+  const kept = 'sample 2\n'.repeat(2000)
+  const initial = new Records(path)
+  initial.put({
+    ...run, mode: 'offline', stage: 'unchanged', actor: 'fixture', planner: 'fixture', harnessVersion: 'fixture',
+    title: 'test', goal: 'test', createdAt: 0, updatedAt: 0, activities: [],
+    fileTask: { inputs: { 'a/b.txt': missing, 'kept.txt': kept, 'empty.txt': '' }, outputs: {} },
+  })
+  const workspace = (saved: Run) => researchWorkspace({ runId: saved.id, ...researchInputs(saved) })
+  const entries = workspace(initial.get(run.id)!).list()
+  const ref = (name: string) => entries.find(file => file.name === name)!.id
+  initial.close()
+  const db = new DatabaseSync(path)
+  assert.equal(db.prepare('DELETE FROM run_files WHERE bytes=?').run(Buffer.from(JSON.stringify(missing))).changes, 1)
+  db.close()
+
+  const records = new Records(path)
+  const flow = new Workflow(makeRuntime(), records, makeEngines())
+  const app = api(flow)
+  t.after(async () => { await app.close(); await flow.close(); records.close() })
+  const saved = records.get(run.id)!
+  const files = workspace(saved)
+  const description = describeTaskInputs(run.id, saved.fileTask!, { groupId: 'development-inputs' })
+  assert.partialDeepStrictEqual(description.inputs['a/b.txt'], { unavailable: true })
+  assert.equal(description.inputs['kept.txt'], kept)
+  assert.equal(description.inputs['empty.txt'], '')
+  assert.equal(files.select([ref('a/b.txt')]), undefined)
+  assert.deepEqual(files.select([ref('kept.txt'), ref('empty.txt')])?.map(file => file.content), [kept, ''])
+  const endpoint = '/api/customization/runs/' + run.id
+  const readRun = async () => {
+    const response = await app.inject(endpoint)
+    assert.equal(response.statusCode, 200)
+    return response.json<Run>()
+  }
+  const view = await readRun()
+  assert.deepEqual(view.unavailableFiles, ['/fileTask/inputs/a~1b.txt'])
+  assert.deepEqual(view.fileTask?.inputs, { 'kept.txt': kept, 'empty.txt': '' })
+  assert.equal((await app.inject(endpoint + '/sources/' + id)).body, body)
+  assert.deepEqual((await app.inject(endpoint + '/passages/' + evidenceId)).json(), { text: body.slice(heading.length) })
+
+  saved.materialGroups = [{ id: 'development-inputs', label: 'fixture', purpose: 'development',
+    mandatory: false, allowOutboundSearch: false, allowDistribution: false, caseCount: 1, revokedAt: 10 }]
+  records.put(saved)
+  const restricted = await readRun()
+  assert.equal(restricted.fileTask, undefined)
+  assert.equal(restricted.unavailableFiles, undefined)
+  assert.equal(workspace(records.get(run.id)!).select([ref('kept.txt')]), undefined)
+})
+
 test('model-facing tools omit receipts before and after resume while host checks still work', async (t) => {
   const { run, call, open } = await fixture(t)
   const { id } = await call('download_source', { url })
@@ -215,6 +273,7 @@ test('task authoring and review receive the passage without host receipt metadat
   )
   const direct = await directTasks.trial([evidenceId])
   assert.equal(direct.source, 'user')
+  assert.deepEqual(direct.check.trialMaterials, { evidenceIds: [evidenceId] })
   assert.equal(direct.check.expected, '五米')
 
   // Delegated development authoring receives the passage via research without host receipt metadata.
@@ -234,7 +293,8 @@ test('task authoring and review receive the passage without host receipt metadat
       criteria: ['核对潮位'],
     }
   }
-  const createTask: Engines['createTask'] = async ({ reference }) => {
+  const createTask: Engines['createTask'] = async ({ reference, research }) => {
+    assert.ok(research?.includes(evidenceId))
     assert.ok(reference && reference.includes(evidenceId))
     assert.ok(reference.includes('采样'.repeat(200)))
     assert.doesNotMatch(reference, /receipt|runId|run-1/)
@@ -246,7 +306,10 @@ test('task authoring and review receive the passage without host receipt metadat
       match: 'exact',
     }
   }
-  const reviewTask: Engines['reviewTask'] = async ({ reference }) => {
+  const reviewTask: Engines['reviewTask'] = async ({ reference, reviewLibrary }) => {
+    assert.ok(reviewLibrary?.size)
+    const reader = reviewLibrary.reader((source, text) => ({ source, text }))
+    assert.match(JSON.stringify(await reader.execute({ evidenceId, offset: 0, length: Buffer.byteLength(heading) })), /观测记录/)
     assert.ok(reference && reference.includes(evidenceId))
     assert.ok(reference.includes('采样'.repeat(200)))
     assert.doesNotMatch(reference, /receipt|runId|run-1/)
@@ -263,7 +326,7 @@ test('task authoring and review receive the passage without host receipt metadat
   const developed = await tasks.trial([evidenceId])
   assert.equal(developed.check.expected, '五米')
   const reviewed = await tasks.checkIndependent({
-    purpose: '独立核对潮位',
+    reviewDraft: true, purpose: '独立核对潮位',
     prior: [developed.check],
     draft: { evidenceIds: [evidenceId] },
     requirements: ['报告观测值'],
@@ -295,7 +358,7 @@ test('reading and correcting a source never silently selects it for public or in
   await record.execute(finding)
   await record.execute({ ...finding, claim: 'revised-author-conclusion', evidenceId: correction.id,
     supersedes: state.findings![0].id })
-  assert.match((await review.checkCitation(old.id, claim))!, /更正/)
+  assert.equal(await review.checkCitation(old.id, claim), undefined)
   const trialResearch: (string | undefined)[] = []
   const designChecks: Engines['designChecks'] = async input => {
     trialResearch.push(input.research)
@@ -325,7 +388,8 @@ test('reading and correcting a source never silently selects it for public or in
     () => {},
   )
   await tasks.trial()
-  await tasks.trial([correction.id])
+  const cited = await tasks.trial([correction.id])
+  assert.deepEqual(cited.check.trialMaterials, { evidenceIds: [correction.id] })
   await tasks.trial([])
   await tasks.trial([old.id, correction.id])
   assert.equal(trialResearch[0], undefined)
@@ -333,13 +397,14 @@ test('reading and correcting a source never silently selects it for public or in
   assert.doesNotMatch(trialResearch[1]!, /Rate 5%/)
   assert.equal(trialResearch[2], undefined)
   assert.match(trialResearch[3]!, /"corrected":true/)
-  assert.doesNotMatch(trialResearch[3]!, /author-conclusion|author-only-reason/)
+  assert.match(trialResearch[3]!, /revised-author-conclusion/)
+  assert.match(trialResearch[3]!, /author-only-reason/)
   await assert.rejects(tasks.trial([correction.id, 'unknown']), /资料不可用/)
   assert.equal(trialResearch.length, 4)
 
   const checkCase = (evidenceIds?: string[]) =>
     tasks.checkIndependent({
-      purpose: '核对费用',
+      reviewDraft: true, purpose: '核对费用',
       prior: [],
       draft: evidenceIds === undefined ? {} : { evidenceIds },
       requirements: ['计算费用'],
@@ -355,9 +420,35 @@ test('reading and correcting a source never silently selects it for public or in
   assert.doesNotMatch(references[1]!, /Rate 5%/)
   assert.equal(references[2], undefined)
   assert.match(references[3]!, /"corrected":true/)
-  assert.doesNotMatch(references[3]!, /author-conclusion|author-only-reason/)
+  assert.match(references[3]!, /revised-author-conclusion/)
+  assert.match(references[3]!, /author-only-reason/)
   await assert.rejects(checkCase([correction.id, 'unknown']), /资料不可用/)
   assert.equal(references.length, 4)
+
+  const context = { provenance: { source: 'fee schedule' }, conditions: ['billing date'], doubts: ['tax included?'] }
+  const criterionEvidence = [{ criterion: 'Q1', evidenceIds: [correction.id] }]
+  const inspected: string[] = []
+  const independent = trials(state, undefined, records, {
+    createTask: input => deriveTask(input, async ({ context: request, tool, aids }) => {
+      inspected.push(tool.name)
+      assert.partialDeepStrictEqual(request, { ...context, purpose: '费用复核' })
+      assert.match(JSON.stringify(request), /revised-author-conclusion/)
+      assert.match(JSON.stringify(request), /author-only-reason/)
+      assert.equal(aids, undefined)
+      return { check: { label: 'fee', purpose: '费用复核', expected: '18', match: 'rubric' }, criterionEvidence }
+    }),
+    reviewTask: input => inspectTask(input, async ({ context: request, tool }) => {
+      inspected.push(tool.name)
+      assert.partialDeepStrictEqual(request, { ...context, trialMaterials: { criterionEvidence } })
+      return { issues: [] }
+    }),
+  } as Engines, request, () => {})
+  const derived = await independent.checkIndependent({
+    purpose: '费用复核', input: { prompt: '费用是多少？' }, context, prior: [], requirements: [],
+    draft: { evidenceIds: [correction.id] }, reviewDraft: true,
+  })
+  assert.deepEqual(inspected, ['submit_task', 'submit_task_review'])
+  assert.deepEqual(derived.check.trialMaterials, { evidenceIds: [correction.id], criterionEvidence })
 
   const observed: boolean[] = []
   const createTask: Engines['createTask'] = async input => {

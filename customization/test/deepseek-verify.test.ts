@@ -104,10 +104,10 @@ test('DSH checks a clean ZIP offline and uses the restored MCP and AGENTS throug
         prompt: 'Test the service.', signal: t.signal, onActivity() {},
         model: { model: 'probe', baseUrl: 'http://127.0.0.1:' + address.port, apiKey: 'synthetic-key', wireApi: 'openai-completions' },
       })
-      const loaded = answer.skillReads?.includes('policy') && answer.skillReads.includes('case-tool')
+      assert.deepEqual(answer.skillReads, ['policy'])
       const called = answer.executions?.some(call => call.kind === 'mcp' && call.component === 'case-tool' &&
         call.entry === 'run' && call.status === 'succeeded')
-      return { status: loaded && called ? 'pass' : 'fail', reason: 'Fixture' }
+      return { status: called ? 'pass' : 'fail', reason: 'Fixture' }
     },
   })
   assert.equal(strFromU8(unzipSync(archive)['deepseek-mcp.yml']), portableMcpConfig(skills, harness))

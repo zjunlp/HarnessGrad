@@ -32,17 +32,16 @@ export interface RetiredKnowledge {
 export const knowledgeFindings = [
   'duplicate',
   'conflict',
-  'stale',
+  'context_changed',
   'inactive',
   'failure',
   'mixed',
-  'repeat_issue',
   'not_applicable',
 ] as const
 export type KnowledgeFinding = (typeof knowledgeFindings)[number]
 
 // Public pairs describe the complete task. They are never method ratings.
-export type PublicRepeats = Partial<Record<'original' | 'candidate', Record<'pass' | 'fail' | 'uncertain' | 'invalid', number>>>
+export type PublicRepeats = Partial<Record<'original' | 'candidate', Record<'pass' | 'fail' | 'uncertain', number>>>
 export interface PublicPairs {
   total: number
   original: number
@@ -57,7 +56,9 @@ export interface KnowledgeEffectiveness {
   findings: KnowledgeFinding[]
   tests: { pass: number; mismatch: number; error: number }
   uses: { referenced: number; completed: number; error: number }
-  tasks: PublicPairs & { runs: number }
+  references: string[]
+  observations: (MethodObservation & { operation: 'test' | 'apply' })[]
+  feedbackHistory: { runId: string; at: number; result: KnowledgeFeedback | 'clear'; reason?: string }[]
   feedback: { effective: number; notApplicable: number; current?: KnowledgeFeedback }
   related: { id: string; version: number; title: string; relation: 'duplicate' | 'conflict' }[]
 }
@@ -76,12 +77,13 @@ export interface KnowledgeItem extends KnowledgeText {
   createdAt: number
   updatedAt: number
   applications: number
-  state: 'active' | 'review' | 'inactive'
+  state: 'active' | 'inactive'
+  contextChanged?: boolean
+  disabledByOwner?: boolean
   scopeRunId: string
   reviewedAt?: number
   authorized?: boolean
   lastTest?: MethodObservation
   lastUse?: MethodObservation
-  publicResult?: { runId: string; total: number; original: number; candidate: number }
   effectiveness?: KnowledgeEffectiveness
 }

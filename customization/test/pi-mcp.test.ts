@@ -57,9 +57,9 @@ test('Pi keeps long sibling service names distinct and only credits advertised c
   const skills = ['a', 'b'].map(suffix => ({ ...service, name: 'case-' + 'x'.repeat(58) + suffix }))
   const names = piMcpServers(skills).map(id => 'mcp__' + id + '__run')
   assert.notEqual(names[0], names[1])
-  const reads = new Set<string>()
-  const usage = mcpUsage(skills, reads, {
-    prompt: 'test', signal: new AbortController().signal, onActivity() {},
+  const notices: string[] = []
+  const usage = mcpUsage(skills, {
+    prompt: 'test', signal: new AbortController().signal, onActivity(text) { notices.push(text) },
     model: { model: 'offline', baseUrl: 'http://localhost', apiKey: 'placeholder' },
   })
   assert.ok(usage.advertise(names[0], piMcpTool(names[0], skills)))
@@ -68,9 +68,9 @@ test('Pi keeps long sibling service names distinct and only credits advertised c
   assert.ok(usage.advertise(names[1], piMcpTool(names[1], skills)))
   assert.equal(usage.missing(), undefined)
   assert.equal(usage.complete(names[0], 'failed')?.status, 'failed')
-  assert.equal(reads.size, 0)
+  assert.equal(notices.length, 0)
   assert.equal(usage.complete(names[1], 'succeeded')?.component, skills[1].name)
-  assert.deepEqual([...reads], [skills[1].name])
+  assert.deepEqual(notices, ['已成功调用 MCP 服务 ' + skills[1].name + '。'])
 })
 
 test('Pi rejects a connected MCP server that returned an empty tools/list', nativeFixture('pi'), async () => {

@@ -4,7 +4,10 @@ import { EventEmitter } from 'node:events'
 import https, { type RequestOptions } from 'node:https'
 import { Readable } from 'node:stream'
 import { test, type TestContext } from 'node:test'
-import { researchTools } from '../src/research.ts'
+import { researchSession, researchTools } from '../src/research.ts'
+import { researchReceipts } from '../src/research-receipts.ts'
+import { outcome } from '../src/tool-operations.ts'
+import type { Source, ResearchEvidence } from '../contract.ts'
 
 const doi = '10.1234/sample.9'
 const url = 'https://doi.org/' + doi
@@ -70,6 +73,43 @@ function fixture(t: TestContext) {
   return { search, fetch, lookups, requests, connected, config, controller, activity, saved, options }
 }
 
+test('abstract receipts separate delegated fetches, cached reads and actual refreshes', async t => {
+  const { requests } = fixture(t)
+  const run = { id: 'research', sources: [] as Source[], evidence: [] as ResearchEvidence[] }
+  function open(delegatedBy?: 'planner') {
+    const session = researchSession({
+      actor: 'planner', delegatedBy, runId: run.id, sources: run.sources, evidence: run.evidence,
+      signal: t.signal, onSource() {}, onActivity() {},
+    })
+    t.after(() => session.close())
+    return (name: string, args: Record<string, unknown>) => session.tools.find(t => t.name === name)!.execute(args)
+  }
+  const researcher = open('planner')
+  await researcher('search_web', { query: 'tide gauge' })
+  await researcher('fetch_source', { url })
+  const author = open()
+  await author('search_web', { query: 'tide gauge' })
+  await author('fetch_source', { url })
+  await author('fetch_source', { url, refresh: true })
+  assert.equal(requests.length, 4)
+  const receipts = await researchReceipts(run, t.signal)
+  assert.deepEqual(receipts.map(r => [r.tool, r.actor, r.delegatedBy, r.cached]), [
+    ['fetch_source', 'researcher', 'planner', undefined],
+    ['fetch_source', 'planner', undefined, true],
+    ['fetch_source', 'planner', undefined, undefined],
+  ])
+  assert.deepEqual(await researchReceipts(run, t.signal, receipts[1].sourceId), [receipts[1]])
+  run.sources.length = 0
+  assert.deepEqual(await researchReceipts(run, t.signal), [])
+})
+
+test('public technical expressions reach Crossref with their exact symbols', async t => {
+  const f = fixture(t)
+  const query = 'ＣＳＶ／ＪＳＯＮ, C++ std::map<K, V> x[i] % 2, σ ≤ 20%'
+  await f.search.execute({ query })
+  assert.equal(new URLSearchParams(f.requests[0].path!.split('?')[1]).get('query.bibliographic'), query)
+})
+
 test('only confirmed Crossref abstracts become sources and no search key is required', async t => {
   const f = fixture(t)
   const terms = 'tide gauge'
@@ -99,12 +139,25 @@ test('only confirmed Crossref abstracts become sources and no search key is requ
   assert.doesNotMatch(f.activity.join(' '), /tide gauge|never expose|private/)
 })
 
+test('a protected abstract has a safe terminal receipt and never replaces a verified source', async t => {
+  const f = fixture(t)
+  await f.search.execute({ query: 'tides' })
+  await f.fetch.execute({ url })
+  f.config.record = { ...work, abstract: 'Authorization: Bearer synthetic-example' }
+  const rejected = await f.fetch.execute({ url, refresh: true })
+  assert.equal(outcome(rejected)?.confirmed, true)
+  assert.match(JSON.stringify(rejected), /疑似凭据/)
+  assert.doesNotMatch(JSON.stringify([rejected, f.saved]), /synthetic-example/)
+  assert.equal(f.saved.length, 1)
+  assert.deepEqual(await f.fetch.execute({ url }), f.saved[0])
+})
+
 test('disablement, credential checks, and run-local DOI membership prevent unwanted requests', async t => {
   const f = fixture(t)
   process.env.HG_CUSTOMIZATION_RESEARCH = 'off'
   assert.deepEqual(researchTools(f.options), [])
   delete process.env.HG_CUSTOMIZATION_RESEARCH
-  for (const query of ['  ', 'Bearer secret-token-123456', 'api_key: sk_live_abc123def456', 'sk-fixture-1234567890', 'http://internal', 'a\nb'])
+  for (const query of ['  ', 'Authorization: Bearer secret-token-123456', 'api_key: sk_live_abc123def456', 'sk-fixture-1234567890', 'http://internal', 'a\nb'])
     assert.match(JSON.stringify(await f.search.execute({ query })), /error/)
   for (const target of [url, 'http://localhost', 'https://127.0.0.1', 'file:///x'])
     assert.match(JSON.stringify(await f.fetch.execute({ url: target })), /error/)

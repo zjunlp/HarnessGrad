@@ -27,9 +27,8 @@ function trial(recommendation: string): Run {
         access: [{ at: 1, revision: 'version', links: [], sections: ['private section'] }],
         calculations: [{ at: 1, revision: 'version', entries: [], code: 'private code', ok: true }],
         report: {
-          version: 2, revision: 'version', selection: 'adopt', recommendation, findings: [], limitations: [],
-          coverage: { cases: 1, inputs: 1, reserved: 0, reservedTotal: 0, unseen: 0, repeats: 0, pairs: 0,
-            missing: [], exceptions: [] },
+          version: 2, revision: 'version', findings: [{ area: 'batch', text: recommendation, links: [] }], limitations: [],
+          coverage: { cases: 1, inputs: 1, repeats: 0, pairs: 0, exceptions: [] },
         },
       },
     },
@@ -45,26 +44,40 @@ test('authorized plain advice is not censored for business filename overlap, whi
   const run = trial('仅在只读时采用。核对“本批数据”和 batch.csv。库存缺失时停止。保留复核。')
   const before = structuredClone(run)
   const result = project(run)
-  assert.equal(result?.report?.recommendation, '仅在只读时采用。核对“本批数据”和 batch.csv。库存缺失时停止。保留复核。')
+  assert.equal(result?.report?.findings[0].text, '仅在只读时采用。核对“本批数据”和 batch.csv。库存缺失时停止。保留复核。')
   assert.deepEqual(run, before)
   run.stage = 'validating'
   assert.equal(project(run), undefined)
 })
 
 test('credentials and secret tokens are withheld from released field advice while preserving clean findings', () => {
-  for (const risk of ['actorCredential', 'Bearer sk-fakevalue']) {
+  for (const risk of ['actorCredential', 'Authorization: Bearer sk-fakevalue']) {
     const result = project(trial('只读。查看 batch.csv 和 ' + risk + '。停止。'))
     assert.equal(result?.withheld, true, risk)
-    assert.equal(result?.report?.recommendation, '', risk)
+    assert.equal(result?.report?.findings[0].text, '', risk)
   }
   const run = trial('Use read only.')
   const report = run.acceptance!.field!.report!
-  report.withdrawn = 'Bearer sk-fakevalue'
   report.limitations = ['Manual review.', 'actorCredential']
-  report.findings = [{ area: 'reuse', text: 'Bearer sk-fakevalue', links: [] }]
+  report.findings.push({ area: 'reuse', text: 'Authorization: Bearer sk-fakevalue', links: [] })
   const result = project(run)
   assert.equal(result?.withheld, true)
-  assert.equal(result?.report?.withdrawn, '')
-  assert.equal(result?.report?.findings[0]?.text, '')
-  assert.deepEqual(result?.report?.limitations, ['Manual review.'])
+  assert.equal(result?.report?.findings[0]?.text, 'Use read only.')
+  assert.equal(result?.report?.limitations[0], 'Manual review.')
+  assert.match(result?.report?.limitations[1] ?? '', /凭据/)
+  assert.doesNotMatch(JSON.stringify(result), /actorCredential|sk-fakevalue/)
+})
+
+test('released activities preserve the conclusion and hide private operation details', () => {
+  const run = trial('Original recommendation')
+  run.conclusion = 'Original recommendation'
+  run.activities = [
+    { at: 1, role: 'candidate', text: '执行任务环境操作 private.invoke',
+      trace: { work: 'answer', tool: 'private.invoke', parentId: 'hidden' } },
+    { at: 2, role: 'service', text: run.conclusion },
+  ]
+  const visible = consoleSnapshot(run, runtime)
+  assert.equal(visible.activities[1]?.text, 'Original recommendation')
+  assert.doesNotMatch(JSON.stringify(visible.activities), /private.invoke/)
+  assert.equal(run.activities[0]?.trace?.tool, 'private.invoke')
 })

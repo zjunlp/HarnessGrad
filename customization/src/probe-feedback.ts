@@ -28,6 +28,7 @@ export function scopeFeedback(row: Comparison) {
 // cannot. Project verified locations, never the reviewer's prose or old answer.
 function address({ source, first, last }: Citation, solver = false) {
   const [group, ...path] = source.split('/')
+  if (group === 'expected' && path.length) return { source: group, first, last }
   if (['inputs', 'outputs'].includes(group) && path.length)
     return { source: solver ? source : group, first, last }
   if (['goal', 'reference', 'prompt', 'service', 'serviceChecks', 'outputNames', 'reply', 'expected'].includes(source))

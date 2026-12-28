@@ -15,7 +15,7 @@ test('discovery steps link the actual listing, inspection and pinned import', as
     goal: '客户：hidden-3751', goalAllowOutboundSearch: true,
     reference: 'csv',
     materialGroups: [{
-      id: 'development-inputs', label: 'Goal', purpose: 'development', releaseTiming: 'immediate',
+      id: 'development-inputs', label: 'Goal', purpose: 'development',
       mandatory: false, allowOutboundSearch: false, allowDistribution: false, caseCount: 0,
     }],
     activities: [],
@@ -110,13 +110,13 @@ test('no links with credentials, private locations, untrusted schemes, or sensit
     'https://example.org/fixture-key',
   ]) {
     const candidates = [
-      { name: 'CSV', url, description: 'Bearer secret-token-123456' },
+      { name: 'CSV', url, description: 'Authorization: Bearer secret-token-123456' },
       { name: 'fixture-key' },
       { name: 'b'.repeat(1024) + ' token=sk_live_abc123def456' },
       { name: 'sk-live-secret1234567890' },
       { name: 'private', error: 'failed' },
     ]
-    const result = stepItems('search_plugins', { query: 'password=P@ssw0rd!9988' }, { candidates }, 'fixture-key')
+    const result = stepItems('search_plugins', { query: 'password=fixture-key' }, { candidates }, 'fixture-key')
     assert.deepEqual(result, { total: 5, items: [{ title: 'CSV' }] })
   }
 })

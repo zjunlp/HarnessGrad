@@ -6,18 +6,21 @@ import { Socket } from 'node:net'
 import type { ChildProcess } from 'node:child_process'
 import type { Answer, Check, FileTask, TaskRoute, Verdict } from '../contract.ts'
 import type { ActorInput } from './actor.ts'
+import type { Finding } from './evaluation/types.ts'
 import { validName } from './environments/catalog.ts'
 import type { ComponentMount, TaskTools } from './environments/component.ts'
 import { compareFile, validateExpectedFile } from './file-content.ts'
 import { fileEvaluator, isBase64 } from './file-evaluator.ts'
-import { deliveryPaths, replyMode, trialDirectories } from './file-contract.ts'
+import { collectablePath } from './project-file-path.ts'
+import { deliveryInventory, deliveryPaths, openCollection, fileCoverage, fileEntry as own, fileInstructions, presenceOnlyIssue, replyMode, trialDirectories } from './file-contract.ts'
 import { privateContent } from './planner-data.ts'
 import { publicService, validateTaskService } from './service-contract.ts'
 
+const pathSource = readFileSync(new URL('./project-file-path.ts', import.meta.url))
 const runnerSource = readFileSync(new URL('./file-runner.ts', import.meta.url))
 const clientSource = readFileSync(new URL('./task-client.mjs', import.meta.url))
 // Host-side adapter input. Collection paths are private in a daily scenario.
-export type ActorFiles = Pick<FileTask, 'inputs' | 'encodings' | 'reply' | 'actorView'> & {
+export type ActorFiles = Pick<FileTask, 'inputs' | 'encodings' | 'reply' | 'actorView' | 'outputMode'> & {
   outputs: string[]
   service?: Pick<TaskRoute, 'method' | 'path'>[]
   browser?: { controls: number }
@@ -72,22 +75,22 @@ function validatePaths(paths: string[]) {
   }
 }
 
-function own<T>(map: Record<string, T> | undefined, path: string) {
-  return map && Object.hasOwn(map, path) ? map[path] : undefined
-}
-
 function validateFiles(files: ActorFiles, hasEnvironment: boolean) {
   if (files.actorView !== undefined && files.actorView !== 'daily' && files.actorView !== 'instructed')
     throw new FileValidationError('答题环境只支持日常请求或显式交付说明。')
+  if (files.outputMode !== undefined && files.outputMode !== 'open' && files.outputMode !== 'fixed')
+    throw new FileValidationError('请指定开放收件或固定交付路径。')
   if (!record(files.inputs) || !Array.isArray(files.outputs) ||
-      (!hasEnvironment && !files.outputs.length && !Object.keys(files.inputs).length))
+      (!hasEnvironment && !openCollection(files) && !files.outputs.length && !Object.keys(files.inputs).length))
     throw new FileValidationError('请提供至少一个输入文件或交付路径。')
   if (files.reply !== undefined && !['optional', 'required', 'forbidden'].includes(files.reply))
     throw new FileValidationError('请指定有效的正文要求。')
-  if (!files.outputs.length && replyMode(files) === 'forbidden')
+  if (!openCollection(files) && !files.outputs.length && replyMode(files) === 'forbidden')
     throw new FileValidationError('禁止提交正文时请指定交付文件。')
   const paths = [...Object.keys(files.inputs), ...files.outputs]
   validatePaths(paths)
+  if (openCollection(files) && files.outputs.some(path => !collectablePath(path)))
+    throw new FileValidationError('目标路径不在开放收件范围内。确有此命名要求时请用 outputMode=fixed。')
   if (files.encodings !== undefined) {
     const known = new Set(paths)
     if (!record(files.encodings) || Object.entries(files.encodings).some(([name, encoding]) =>
@@ -154,10 +157,12 @@ export function validateFileTask(task: FileTask): void {
   if (task.environmentRequirement !== undefined && (!task.environment || task.environmentRequirement !== 'integrity'))
     throw new FileValidationError('只有指定任务环境时可以明确要求验收环境完整性。')
   if (task.service !== undefined) validateTaskService(task.service)
-  validateFiles({ inputs: task.inputs, outputs: paths, encodings: task.encodings, reply: task.reply, actorView: task.actorView },
+  validateFiles({ inputs: task.inputs, outputs: paths, encodings: task.encodings, reply: task.reply, actorView: task.actorView, outputMode: task.outputMode },
     task.service !== undefined || task.environment !== undefined)
   if (Object.keys(task.outputs).some(path => !paths.includes(path)))
     throw new FileValidationError('参考文件必须对应已声明的交付路径。')
+  const conflict = presenceOnlyIssue(task)
+  if (conflict) throw new FileValidationError(conflict)
   if (task.evaluators !== undefined && (!record(task.evaluators) ||
       Object.keys(task.evaluators).some(name => !Object.hasOwn(task.outputs, name)))) {
     throw new FileValidationError('只能为有参考内容的交付文件指定比对方式。')
@@ -175,6 +180,7 @@ export function publicFiles(check: Check): ActorInput['files'] {
   return {
     inputs: { ...inputs },
     outputs: [...deliveryPaths(check.fileTask)],
+    ...(check.fileTask.outputMode && { outputMode: check.fileTask.outputMode }),
     ...(actorView && { actorView }),
     ...(reply && { reply }),
     ...(encodings && { encodings: { ...encodings } }),
@@ -188,16 +194,17 @@ export function publicFiles(check: Check): ActorInput['files'] {
 // collection metadata in a description of what the harness could see.
 export function visibleFiles(files?: ActorFiles) {
   if (!files) return
-  const { inputs, outputs, actorView, reply, encodings, service, browser } = files
+  const { inputs, actorView, encodings, service, browser } = files
   const daily = actorView === 'daily'
+  const hidePaths = daily || openCollection(files)
   const visible = encodings && Object.fromEntries(Object.entries(encodings)
-    .filter(([path]) => !daily || Object.hasOwn(inputs, path)))
+    .filter(([path]) => !hidePaths || Object.hasOwn(inputs, path)))
   return {
     inputs,
-    outputs: daily ? [] : outputs,
-    ...(actorView && { actorView }),
-    ...(!daily && reply && { reply }),
-    ...(visible && (!daily || Object.keys(visible).length) && { encodings: visible }),
+    outputs: fileInstructions(files).promptedPaths,
+    ...(daily && { actorView }),
+    ...(!daily && { reply: replyMode(files) }),
+    ...(visible && (!hidePaths || Object.keys(visible).length) && { encodings: visible }),
     ...(service && { service: service.map(({ method, path }) => ({ method, path })) }),
     ...(browser && { browser: { controls: browser.controls } }),
   }
@@ -211,10 +218,49 @@ export function submittedFileIssue(answer: FileSubmission, path: string, encodin
   if (answer.artifactEncodings && own(answer.artifactEncodings, path) !== encoding) return '文件编码不符。'
 }
 
+export function comparedArtifact(
+  files: FileTask, answer: FileSubmission, path: string, expectedEncoding?: 'base64',
+) {
+  const value = answer.artifacts![path]
+  const encodeText = expectedEncoding && openCollection(files) && !own(answer.artifactEncodings, path)
+  const issue = submittedFileIssue(answer, path, encodeText ? undefined : expectedEncoding)
+  return { issue, value: encodeText && !issue ? Buffer.from(value).toString('base64') : value }
+}
+
 export function replyIssue(task: FileTask, answer: FileSubmission) {
-  const mode = replyMode({ outputs: deliveryPaths(task), reply: task.reply })
+  const mode = replyMode(task)
   if (mode === 'required' && !answer.output.trim()) return '未提交要求的回答正文。'
   if (mode === 'forbidden' && answer.output.trim()) return '要求仅交付文件，但提交了回答正文。'
+}
+
+export function gradeDelivery(
+  task: FileTask, answer: FileSubmission, coverage: ReturnType<typeof fileCoverage>,
+): Pick<Finding, 'status' | 'reason' | 'outcome' | 'presenceOnly'> {
+  const { present, missing, extra } = deliveryInventory(task, answer)
+  const { unchecked, onlyPresence } = coverage
+  const open = openCollection(task)
+  const violations = [
+    replyIssue(task, answer),
+    open && (task.reply === 'forbidden' || missing.length) && !present.length && extra === 0 && '未提交任何文件。',
+    !open && missing.length && '缺少 ' + missing.length + ' 个文件「' + missing.join('」、「') + '」。',
+    !open && extra && '多交了 ' + extra + ' 个未要求的文件。',
+  ].filter(Boolean)
+  // A text answer can be checked without proving anything about an optional workspace.
+  const needsInventory = !open || coverage.paths.length || task.reply === 'forbidden'
+  const unavailable = needsInventory && extra === null ? '未取得有效的交付文件清单。' : ''
+  if (violations.length) return { status: 'fail', reason: violations.join('') + unavailable }
+  if (unavailable) return { status: 'uncertain', outcome: 'error', reason: unavailable }
+  if (open && (missing.length || (extra && needsInventory && !present.length)))
+    return { status: 'uncertain', reason: [
+      extra && '有 ' + extra + ' 项无法安全或完整收取。',
+      missing.length && '实际文件与核对路径「' + missing.join('」、「') + '」无法对应，尚未核实。',
+    ].filter(Boolean).join('') }
+  if (unchecked.length)
+    return { status: 'uncertain', reason: '已交付「' + present.join('」、「') +
+      '」。缺少内容判据，尚未核对「' + unchecked.join('」、「') + '」。' }
+  if (onlyPresence)
+    return { status: 'pass', presenceOnly: true, reason: '交付清单符合要求，按约定不单独核对文件内容。' }
+  return { status: 'pass', reason: '交付形式符合要求。' }
 }
 
 export function gradeFiles(check: Pick<Check, 'fileTask'>, answer: FileSubmission): Verdict {
@@ -225,49 +271,35 @@ export function gradeFiles(check: Pick<Check, 'fileTask'>, answer: FileSubmissio
     return { status: 'uncertain', reason: '期望文件或交付路径无效，请修正文件验收条件。' }
   }
   const { outputs, encodings, evaluators } = check.fileTask
-  const paths = deliveryPaths(check.fileTask)
-  const issue = replyIssue(check.fileTask, answer)
-  const actual = answer.artifacts ?? (paths.length ? undefined : {})
-  if (!record(actual)) return { status: 'fail', reason: '未收到可核对的交付文件。' }
-  const missing: string[] = []
+  const scope = fileCoverage(check.fileTask, Object.keys(outputs).map(path => ({ path })))
+  const delivery = gradeDelivery(check.fileTask, answer, scope)
+  const actual = answer.artifacts ?? {}
+  if (!record(actual)) return delivery
   const differences: string[] = []
-  // Count legacy answers which included extra files as well as the current
-  // sandbox report, which deliberately omits their names and contents.
-  const omitted = answer.extraArtifactCount === undefined ? 0 : answer.extraArtifactCount
-  if (!Number.isSafeInteger(omitted) || omitted < 0)
-    return { status: 'uncertain', reason: '交付记录中的额外文件计数无效，无法核对文件清单。' }
-  const extra = omitted + Object.keys(actual).filter((name) => !paths.includes(name)).length
   // Finish checking every declared output even if the file set is wrong.
   // Only requested paths may be named. Never read an unrequested artifact.
-  for (const name of paths) {
-    if (!Object.hasOwn(actual, name)) {
-      missing.push('「' + name + '」')
-      continue
-    }
-    if (!Object.hasOwn(outputs, name)) continue
+  for (const name of scope.checked) {
+    if (!Object.hasOwn(actual, name)) continue
     const expected = outputs[name]
     const encoding = own(encodings, name)
-    let difference = submittedFileIssue(answer, name, encoding)
-    if (!difference) {
-      const rule = fileEvaluator(name, own(evaluators, name), encoding)
-      difference = compareFile(name, expected, actual[name], rule)
-    }
+    const { issue, value } = comparedArtifact(check.fileTask, answer, name, encoding)
+    const difference = issue ?? compareFile(name, expected, value, fileEvaluator(name, own(evaluators, name), encoding))
     if (difference) differences.push('「' + name + '」' + difference)
   }
-  const total = paths.length
-  if (missing.length || extra || differences.length || issue) {
-    const passed = Object.keys(outputs).filter(name => Object.hasOwn(actual, name)).length - differences.length
-    const reasons = total ? [`要求交付 ${total} 个文件，${passed} 个符合要求。`] : []
-    if (issue) reasons.push(issue)
-    if (missing.length) reasons.push(`缺少 ${missing.length} 个文件${missing.join('、')}。`)
-    if (extra) reasons.push(`多交了 ${extra} 个未要求的文件。`)
+  const total = scope.paths.length
+  if (delivery.status === 'fail' || differences.length) {
+    const passed = scope.paths.filter(name => Object.hasOwn(actual, name) && !scope.unchecked.includes(name)).length - differences.length
+    const reasons = total ? [openCollection(check.fileTask)
+      ? `按 ${total} 个路径核对，${passed} 个符合要求。`
+      : `要求交付 ${total} 个文件，${passed} 个符合要求。`] : []
+    if (delivery.status !== 'pass') reasons.push(delivery.reason)
     return { status: 'fail', reason: reasons.concat(differences).join('') }
   }
-  if (!total || paths.some(path => !Object.hasOwn(outputs, path)))
-    return { status: 'uncertain', reason: '已核对交付形式，仍有内容缺少判据。' }
+  if (delivery.status === 'uncertain' || delivery.presenceOnly) return delivery
+  if (!total) return { status: 'uncertain', reason: '已核对交付形式，仍缺少内容判据。' }
   return {
     status: 'pass',
-    reason: '已核对全部 ' + total + ' 个文件，文件名和内容均符合要求。',
+    reason: '已核对全部 ' + total + ' 个文件的交付情况，' + scope.checked.length + ' 个文件内容符合要求。',
   }
 }
 
@@ -275,9 +307,11 @@ export function filePrompt(prompt: string, files?: ActorFiles): string {
   if (!files) return prompt
   const service = validatePublic(files, true)
   const daily = files.actorView === 'daily'
-  const binary = Object.keys(visibleFiles(files)?.encodings ?? {})
+  const open = openCollection(files)
+  const { promptedPaths, promptedReply } = fileInstructions(files)
+  const binary = Object.keys(visibleFiles(files)?.encodings ?? {}).filter(path => !open || Object.hasOwn(files.inputs, path))
   const inputs = Object.keys(files.inputs)
-  const hasFiles = daily || files.outputs.length > 0 || inputs.length > 0
+  const hasFiles = daily || open || files.outputs.length > 0 || inputs.length > 0
   return [
     prompt,
     '',
@@ -303,16 +337,16 @@ export function filePrompt(prompt: string, files?: ActorFiles): string {
       `工作目录为 ${trialDirectories.work}，以下路径均相对 ${trialDirectories.work}。`,
       '只读输入文件 ' + JSON.stringify(inputs),
     ] : []),
-    ...(!daily ? [files.outputs.length
-      ? '请仅生成以下' + (binary.length ? '' : ' UTF-8 ') + '文件 ' + JSON.stringify(files.outputs)
+    ...(!daily && !open ? [promptedPaths.length
+      ? '请仅生成以下' + (binary.length ? '' : ' UTF-8 ') + '文件 ' + JSON.stringify(promptedPaths)
       : '无需生成交付文件。'] : []),
     ...(binary.length ? [
       '这些路径使用原始二进制字节，请用脚本读写，不要向模型打印或回传文件内容 ' + JSON.stringify(binary),
-      daily ? '其他输入文件均为 UTF-8 文本。' : '其他文件均为 UTF-8 文本。',
+      daily || open ? '其他输入文件均为 UTF-8 文本。' : '其他文件均为 UTF-8 文本。',
     ] : []),
     (hasFiles ? '按需创建子目录。' : '') + `中间文件放到 ${trialDirectories.temporary}。`,
-    ...(!daily && replyMode(files) === 'required' ? ['请按题面要求提交回答正文。'] : []),
-    ...(!daily && replyMode(files) === 'forbidden' ? ['只交付文件，不提交回答正文。'] : []),
+    ...(promptedReply === 'required' ? ['请按题面要求提交回答正文。'] : []),
+    ...(promptedReply === 'forbidden' ? ['只交付文件，不提交回答正文。'] : []),
   ].join('\n')
 }
 
@@ -338,11 +372,13 @@ export async function stageInputFiles(root: string, files?: ActorFiles): Promise
   const socket = service && await checkedSocket(files.serviceSocket)
   const componentSocket = files.components && await checkedSocket(files.componentSocket)
   const runner = join(root, 'file-runner.ts')
+  const paths = join(root, 'project-file-path.ts')
   const names = Object.keys(files.inputs)
   const options = [
     '--ro-bind',
     runner,
     '/run/file-runner.ts',
+    '--ro-bind', paths, '/run/project-file-path.ts',
   ]
   const config = { flag: 'wx', mode: 0o400 }
   for (const { source, target, writable } of files.mounts ?? []) {
@@ -356,6 +392,7 @@ export async function stageInputFiles(root: string, files?: ActorFiles): Promise
     options.push(writable ? '--bind' : '--ro-bind', source, target)
   }
   await writeFile(runner, runnerSource, config)
+  await writeFile(paths, pathSource, config)
   if (socket || componentSocket) {
     const client = join(root, 'task-client.mjs')
     await writeFile(client, clientSource, config)
@@ -394,11 +431,11 @@ export function serveCollector(child: ChildProcess, files?: ActorFiles, hasInstr
   const inputs = Object.keys(files.inputs)
   if (hasInstructions) inputs.push('AGENTS.md')
   const outputs = [...files.outputs]
-  const binary = outputs.filter(path => own(files.encodings, path) === 'base64')
+  const binary = openCollection(files) ? [] : outputs.filter(path => own(files.encodings, path) === 'base64')
   channel.once('error', () => channel.destroy())
   channel.once('data', (ready: Buffer) => {
     if (ready.length !== 1 || ready[0] !== 1) return channel.destroy()
-    channel.end(JSON.stringify({ inputs, outputs, binary }))
+    channel.end(JSON.stringify({ inputs, outputs, binary, open: openCollection(files) }))
   })
 }
 
@@ -407,17 +444,49 @@ export function fileCommand(command: string[], files?: ActorFiles): string[] {
 }
 
 // Validate the sandbox protocol before data is persisted or sent to another model.
-export function artifactReport(files: ActorFiles, event: Record<string, unknown>) {
-  const { artifacts, extraArtifactCount } = event
+export function artifactReport(files: ActorFiles, event: Record<string, unknown>, key?: string) {
+  const { artifacts, extraArtifactCount, encoded = [] } = event
+  const open = openCollection(files)
+  if (!record(artifacts) || !Number.isSafeInteger(extraArtifactCount) ||
+      typeof extraArtifactCount !== 'number' || extraArtifactCount < 0 ||
+      !Array.isArray(encoded) || encoded.some(key => !open || typeof key !== 'string' || !Object.hasOwn(artifacts, key)))
+    return
   const expected = new Set(files.outputs)
-  if (!record(artifacts) || Object.entries(artifacts).some(([name, body]) =>
-      !expected.has(name) || !(own(files.encodings, name) ? isBase64(body) : text(body))) ||
-      typeof extraArtifactCount !== 'number' || !Number.isSafeInteger(extraArtifactCount) || extraArtifactCount < 0) {
-    return undefined
+  const detected = new Set(encoded)
+  const binary: string[] = []
+  const artifactOmissions: NonNullable<Answer['artifactOmissions']> = {}
+  let omitted = extraArtifactCount
+  if (open && (event.omissions !== undefined || omitted)) {
+    if (!record(event.omissions)) return
+    for (const [reason, count] of Object.entries(event.omissions)) {
+      if (!['path', 'type', 'read', 'size'].includes(reason) ||
+          typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1) return
+      artifactOmissions[reason as keyof typeof artifactOmissions] = count
+    }
+    if (Object.values(artifactOmissions).reduce((sum, count) => sum + count, 0) !== omitted) return
   }
-  const binary = Object.keys(artifacts).filter(path => own(files.encodings, path))
+  const kept: [string, string][] = []
+  for (const [name, body] of Object.entries(artifacts)) {
+    if (open ? !collectablePath(name) || Object.hasOwn(files.inputs, name) : !expected.has(name)) return
+    const bytes = open ? detected.has(name) : !!own(files.encodings, name)
+    if (bytes ? !isBase64(body) : !text(body)) return
+    if (open && (privateContent([name, body], key) || (bytes && privateBytes(body, key)))) {
+      artifactOmissions.private = (artifactOmissions.private ?? 0) + 1
+      omitted++
+      continue
+    }
+    if (bytes) binary.push(name)
+    kept.push([name, body])
+  }
   const artifactEncodings: Record<string, 'base64'> = Object.fromEntries(binary.map(path => [path, 'base64']))
-  return { artifacts, ...(binary.length && { artifactEncodings }), ...(extraArtifactCount && { extraArtifactCount }) }
+  return {
+    artifacts: Object.fromEntries(kept), ...(binary.length && { artifactEncodings }),
+    ...(omitted && { extraArtifactCount: omitted }), ...(open && omitted && { artifactOmissions }),
+  }
+}
+
+export function privateBytes(body: string, key?: string) {
+  return privateContent(Buffer.from(body, 'base64').toString('utf8').replaceAll('\0', ''), key)
 }
 
 // Encoded artifacts must pass the same credential/reasoning check as text.
@@ -426,5 +495,5 @@ export function privateArtifacts(report: ReturnType<typeof artifactReport>, key:
   if (!report) return false
   if (privateContent(report.artifacts, key)) return true
   return Object.keys(report.artifactEncodings ?? {}).some(name =>
-    privateContent(Buffer.from(report.artifacts[name], 'base64').toString('utf8').replaceAll('\0', ''), key))
+    privateBytes(report.artifacts[name], key))
 }

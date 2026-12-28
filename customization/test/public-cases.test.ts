@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
+import { defineExtension } from '@earendil-works/pi-durable'
 import type { Comparison, Run } from '../contract.ts'
 import { example, type Runtime } from '../src/config.ts'
 import { probeExample } from '../src/dependency-probe.ts'
@@ -10,12 +11,16 @@ import { runWorkspace } from '../src/environments/index.ts'
 import { evaluateAnswers, prepareGrading } from '../src/evaluation/engine.ts'
 import { digest, execution, matchingAnswer } from '../src/execution.ts'
 import { assemble } from '../src/field/observations.ts'
+import { publicCitations } from '../src/field/recompute.ts'
+import { reviewChannel } from '../src/cooperation-review.ts'
+import { piThinking } from '../src/thinking.ts'
 import { publicScriptInputs } from '../src/field/script-input.ts'
+import { prepareProbe } from '../src/prepare-probe.ts'
 import { publicObserver } from '../src/public-observation.ts'
 import { Records } from '../src/records.ts'
 import { publicFiles } from '../src/file-task.ts'
 import { boundExample, publicMeasurements, publicReviewData } from '../src/public-evidence.ts'
-import { restoreTrialOrder } from '../src/public-plan.ts'
+import { restoreTrialOrder } from '../src/trial-order.ts'
 import { publicTrialSubmission } from '../src/trial-files.ts'
 import { trialOutcomes } from '../src/trial-outcomes.ts'
 
@@ -26,9 +31,9 @@ const runtime: Runtime = {
     harnesses: [{ id: 'codex', versions: ['fixture'] }] },
 }
 
-async function fixture(t: TestContext) {
-  const root = await mkdtemp(join(tmpdir(), 'hg-public-cases-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+async function fixture(t: TestContext, records?: Records) {
+  const root = records?.environmentRoot ?? await mkdtemp(join(tmpdir(), 'hg-public-cases-'))
+  if (!records) t.after(() => rm(root, { recursive: true, force: true }))
   const skills = [{ name: 'demo', summary: 'convert', markdown: 'Convert the input.' }]
   const run: Run = {
     id: 'public', mode: 'offline', title: 'case', stage: 'comparing', createdAt: 1, updatedAt: 1,
@@ -39,7 +44,7 @@ async function fixture(t: TestContext) {
   // contracts differ, so neither a prompt nor an answer digest identifies a case.
   const rows: Comparison[] = [1, 2, 3].map(n => ({
     kind: 'development', source: 'user', candidateOnly: true,
-    publicCase: { id: 'case-' + n, example: n, revision: 1, round: 0 },
+    publicCase: { id: 'case-' + n, example: n, revision: 1 },
     check: { label: 'case', prompt: 'convert', expected: '', purpose: 'test', match: 'exact',
       fileTask: { inputs: { 'in.txt': 'public input' }, outputs: { 'out.txt': 'reference-' + n } } },
   }))
@@ -63,20 +68,90 @@ async function fixture(t: TestContext) {
   return { root, run, rows, row, item }
 }
 
-test('ungraded observations preserve a later public browser constraint without consulting hidden modes', async t => {
+test('peer reads and recomputation bind to the requested candidate and issued case as selection changes', async t => {
+  const records = new Records(':memory:')
+  t.after(() => records.close())
+  const { run, item } = await fixture(t, records)
+  const other = [{ name: 'demo', summary: 'different', markdown: 'This is a different version.' }]
+  run.attempts!.push({ reason: 'other', changes: [], skills: other, comparisons: [] })
+  run.selectedAttempt = 2
+  run.skills = other
+  records.put(run)
+  const calls: number[] = []
+  const channel = reviewChannel({
+    run, records, directory: records.cooperationRoot, log() {},
+    async runTrial(input) {
+      calls.push(input.candidate)
+      return { prompt: input.spec.prompt }
+    },
+  }, model.apiKey, model.model, defineExtension({ name: 'meter' }), piThinking('default'), undefined, new Set(), t.signal)
+  t.after(() => channel.close())
+  let requestId = ''
+  const api = {
+    conversationId: 1, taskId: 'review',
+    async readSignal() {},
+    async commit(fn: Function) {
+      return fn({
+        doc: async () => ({ conversationId: 2, run: { inputs: [1] } }),
+        conversation: async () => ({ id: 2 }),
+        submission: async () => ({ type: 'input', status: 'placed', requestId }),
+      })
+    },
+    async conversation() {
+      return { async submit(input: { requestId: string }) { requestId = input.requestId; return { id: 3 } } }
+    },
+  }
+  const ask = (args: object) => (channel.ask.execute as Function)(args, api, {})
+  let index = 0
+  const invoke = (name: string, args: object, callId = 'call-' + ++index) =>
+    (channel.reviewer.tools!.find(tool => tool.name === name)!.execute as Function)(args, { ...api, callId }, {})
+  const request = { candidate: 1, examples: [3], question: '核查第三项。' }
+  assert.equal((await ask({ ...request, examples: [2] })).isError, true)
+  assert.equal((await ask(request)).kind, 'sleep')
+  assert.equal((await ask({ ...request, examples: [1] })).isError, true)
+  const read = await invoke('read_review_material', { execution: item.id })
+  assert.equal(read.isError, false)
+  assert.equal(JSON.parse(JSON.parse(read.output[0].text).text).answer.output, 'submitted')
+  const resolve = publicCitations(run, records, 1)
+  for (const key of ['E3C', 'E3C1', 'case-3', 'case-3:C', item.id])
+    assert.equal(resolve(key)?.ticket.id, item.id, key)
+  for (const key of ['E2C', 'E3C2', 'case-3:O']) assert.equal(resolve(key), undefined, key)
+  assert.equal(publicCitations(run, records, 2)(item.id), undefined)
+  const rejected = await invoke('recompute_records', { candidate: 2, cites: [item.id], code: 'print(1)' })
+  assert.match(rejected.output[0].text, /有效版本号/)
+  const trial = { prompt: '另一个输入', observeOnly: true }
+  assert.equal((await invoke('run_review_trial', { ...trial, candidate: 2 })).isError, true)
+  const response = await invoke('run_review_trial', trial, 'measure')
+  assert.equal(response.isError, false, response.output[0].text)
+  assert.deepEqual(await invoke('run_review_trial', trial, 'measure'), response)
+  assert.deepEqual(calls, [1])
+  run.attempts![0].skills[0].markdown += ' changed'
+  assert.equal((await invoke('read_review_material', {})).isError, true)
+  assert.equal((await invoke('run_review_trial', trial)).isError, true)
+  assert.deepEqual(calls, [1])
+})
+
+test('a later browser probe does not silently supply or constrain unrelated public observations', async t => {
   const { run } = await fixture(t)
   const records = new Records(':memory:')
   t.after(() => records.close())
   const service = { routes: [{ method: 'GET' as const, path: '/item', response: 'ok' }] }
   const check = run.comparisons![1].check
   check.fileTask!.service = { ...service, browser: { title: 'Inspect' } }
-  const observe = publicObserver(run, records, 'offline-fixture', true, async () => { throw new Error('dispatched') })
+  const dispatch = publicObserver(run, records, async () => { throw new Error('dispatched') })
+  const observe = async (args: Record<string, unknown>) => {
+    const prepared = await prepareProbe(run, args, {
+      fallback: 'delegate', read: () => undefined, records, apiKey: 'offline-fixture',
+    })
+    assert.equal(prepared.mode, 'observe')
+    return dispatch(prepared, 0, [])
+  }
   const args = { prompt: 'different public observation', observeOnly: true }
-  await assert.rejects(observe(args, 0, []), /模拟 service/)
-  await assert.rejects(observe({ ...args, service }, 0, []), /模拟服务/)
-  assert.equal(run.publicObservations, undefined)
+  await assert.rejects(observe(args), /dispatched/)
+  await assert.rejects(observe({ ...args, service }), /dispatched/)
   run.comparisons![1].kind = 'validation'
-  await assert.rejects(observe(args, 0, []), /dispatched/)
+  await assert.rejects(observe(args), /dispatched/)
+  await assert.rejects(observe({ ...args, candidate: 1 }), /观察对象/)
 })
 
 test('public outcomes separate fresh timings, trace coverage and grade on the same execution', async t => {
@@ -91,6 +166,25 @@ test('public outcomes separate fresh timings, trace coverage and grade on the sa
   item.status = 'reused'
   assert.equal(outcome().timeSource, 'reused')
   assert.equal(outcome().traceCapture, 'unavailable')
+})
+
+test('outcomes recheck the measured row even when the roster itself remains authorized', async t => {
+  const { run, row, item } = await fixture(t)
+  const records = new Records(':memory:')
+  t.after(() => records.close())
+  row.materialGroupId = 'measured'
+  run.materialGroups = [{
+    id: 'measured', label: 'measured', purpose: 'development',
+    mandatory: false, allowOutboundSearch: false, allowDistribution: false, caseCount: 1,
+  }]
+  records.put(run)
+  assert.equal(publicMeasurements(run, 1, records)[0].execution, item.id)
+  const live = structuredClone(run)
+  live.materialGroups![0].revokedAt = 3
+  records.put(live)
+  assert.equal(run.comparisons![1].materialGroupId, undefined)
+  assert.deepEqual(publicMeasurements(run, 1, records), [])
+  assert.deepEqual(trialOutcomes(run, { records }), [])
 })
 
 test('public script inputs, probes and answer lookup retain the issued example after selection', async t => {
@@ -140,7 +234,6 @@ test('candidate, revision, case, side and execution must all identify the same s
   assert.equal(matchingAnswer(item, wrong, row.candidate), false)
   for (const change of [
     (r: Run) => { r.conversation = { revision: 2, messages: [] } },
-    (r: Run) => { r.comparisons![1].publicCase!.round++ },
     (r: Run) => { r.attempts![0].comparisons![2].publicCase!.id = 'other' },
     (r: Run) => { r.attempts![0].skills[0].markdown += ' changed' },
     (r: Run) => { r.executionHistory![0].publicTrial!.candidate = 2 },

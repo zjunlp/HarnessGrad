@@ -21,7 +21,7 @@ function analysis(signal = AbortSignal.timeout(10_000)) {
   const context = {
     signal, onActivity: (text: string) => activities.push(text),
     reference: '样本,数值\n甲,8\n乙,12\n', trial: '前缀',
-    validation: 'private-acceptance-case', apiKey: 'private-credential',
+    acceptance: 'private-acceptance-case', apiKey: 'private-credential',
   }
   return { tool: analysisTool(context), activities }
 }
@@ -35,6 +35,9 @@ test('accepts only code, stops before spawn on cancellation, and fails closed wi
   for (const args of [{ code: ' ' }, { code: 10 }, { code: 'print(1)', trial: 'private-override' }]) {
     assert.equal((await tool.execute(args) as { ok: boolean }).ok, false)
   }
+  const denied = await tool.execute({ code: 'x="Authorization: Bearer synthetic-value"' })
+  assert.partialDeepStrictEqual(denied, { ok: false, dispatched: false })
+  assert.doesNotMatch(JSON.stringify(denied), /synthetic-value/)
   assert.equal(activities.length, 0)
   const args = { code: 'print("private-output")' }
   await assert.rejects(analysis(AbortSignal.abort()).tool.execute(args), { name: 'AbortError' })
@@ -53,7 +56,7 @@ test('only public strings reach Python, each call gets fresh scratch, and activi
 from pathlib import Path
 assert not any(Path(p).exists() for p in ('/home', '/proc', '/mnt', '/run', '/etc', '${host}'))
 assert 'HG_PRIVATE_SENTINEL' not in os.environ
-assert 'validation' not in globals() and 'apiKey' not in globals()
+assert 'acceptance' not in globals() and 'apiKey' not in globals()
 assert not any('site-packages' in p or 'dist-packages' in p for p in sys.path)
 Path('${host}').mkdir()
 Path('${host}/sandbox-only').write_text('temporary')

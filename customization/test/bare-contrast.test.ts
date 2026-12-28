@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import type { Run } from '../contract.ts'
 import { api } from '../src/api.ts'
+import { commissionProgress } from '../src/case-obligations.ts'
 import { defaultBaseline } from '../src/baseline.ts'
 import { componentDigest } from '../src/components.ts'
 import { example, type Runtime } from '../src/config.ts'
@@ -18,8 +19,6 @@ import { Workflow, type Engines } from '../src/workflow.ts'
 const runs = '/api/customization/runs'
 const input = {
   policy: 'specified' as const, goal: '按当前规则处理工单。', trial: 'public', expected: 'legacy', exact: true,
-  validation: { prompt: 'private-before', expected: 'legacy', exact: true },
-  validationPurpose: 'user_only' as const,
 }
 
 async function fixture(t: TestContext, keepBaseline = false) {
@@ -59,7 +58,7 @@ async function fixture(t: TestContext, keepBaseline = false) {
         return JSON.parse(output)
       }
       try {
-        const { baselineId, policy } = session.context as Run
+        const { baselineId, deliveryReview } = session.context as Run
         assert.doesNotMatch(JSON.stringify(session.context), /private-/)
         const reason = '核实旧规则对分流的影响。'
         if (!baselineId) {
@@ -67,18 +66,15 @@ async function fixture(t: TestContext, keepBaseline = false) {
             { name: 'router', description: '工单分流', body: '使用旧版业务规则。', summary: '旧规则' },
           ] })
           assert.equal(draft.candidate, 1)
-          await call('prepare_trial', {})
+          await call('prepare_trial', { baseline: true })
           await call('check_candidate', { candidate: 1 })
           assert.match((await call('compare_variant', { candidate: 1, bare: true, reason })).error, /起始版/)
         } else {
-          const first = await call('prepare_trial', policy === 'independent' ? { plan: {
-            rationale: '通过同一输入核对候选变化。',
-            items: [{ capability: '处理工单', purpose: '工单分流', evidence: '核对分流结果', category: 'routine', method: 'paired', count: 1 }],
-          } } : {})
+          const first = await call('prepare_trial', { baseline: true })
           assert.equal(first.original.output, 'legacy')
-          const control = { candidate: 0, name: 'router', reason }
-          assert.match((await call('compare_without', control)).error, /bare=true/)
-          const change = await call('compare_without', { ...control, bare: true })
+          const control = { candidate: 0, remove: ['router'], reason }
+          assert.match((await call('compare_variant', control)).error, /bare=true/)
+          const change = await call('compare_variant', { ...control, bare: true })
           assert.equal(change.versionKind, 'bare')
           assert.equal(change.candidate, 1)
           assert.equal(change.answer.output, 'current')
@@ -92,7 +88,7 @@ async function fixture(t: TestContext, keepBaseline = false) {
         }
         const keep = baselineId && keepBaseline
         await call('finish', { candidate: keep ? 0 : 1, reason,
-          ...(policy === 'specified' && { recommendation: keep ? 'no_selection' : 'adopt' }) })
+          ...(!deliveryReview && { recommendation: keep ? 'no_selection' : 'adopt' }) })
         assert.ok(session.isDone())
       } catch (cause) {
         error = cause
@@ -120,7 +116,7 @@ async function fixture(t: TestContext, keepBaseline = false) {
   }
   const parent = await completed(flow.start(input))
   assert.equal(parent.stage, 'ready', parent.error)
-  assert.equal(records.select(parent)?.id, parent.id)
+  assert.equal(records.select({ ...parent, selectionReview: records.selectionReview(parent) })?.id, parent.id)
   checks.length = calls.length = 0
   return { parent, flow, records, app, completed, calls, checks, engines }
 }
@@ -130,8 +126,6 @@ test('bare is a numbered, measured and assessed candidate with a separate explic
   const originalZip = records.archive(parent.id)
   const run = await completed(flow.start({
     ...input, parentId: parent.id, baselineId: parent.id, expected: 'current',
-    validation: { prompt: 'private-after', expected: 'current', exact: true },
-    validationPurpose: 'user_only',
   }))
   assert.equal(run.stage, 'unchanged', run.error)
   assert.equal(run.versionKind, 'bare')
@@ -141,9 +135,9 @@ test('bare is a numbered, measured and assessed candidate with a separate explic
   assert.equal(run.contrasts![0].report.changes[0].action, 'remove')
   assert.equal(run.assessment?.fulfillment, 'met')
   assert.equal(run.assessment?.baseline, 'unmet')
-  assert.equal(run.assessment?.next?.action, 'finish')
-  assert.equal(run.decision, 'adopt')
-  assert.deepEqual(calls.sort(), ['private-after/current', 'public/current', 'public/legacy'])
+  assert.equal(run.nextAction?.action, 'finish')
+  assert.equal(run.selectionRationale?.decision, 'adopt')
+  assert.deepEqual(calls.sort(), ['public/current', 'public/legacy'])
   assert.deepEqual(checks, [])
   for (const ticket of run.executionHistory!) {
     assert.equal(ticket.components, digest(ticket.side === 'original' ? parent.skills!.map(componentDigest) : []))
@@ -156,7 +150,8 @@ test('bare is a numbered, measured and assessed candidate with a separate explic
   assert.equal(records.projectSelection(parent.id)?.id, parent.id)
   assert.deepEqual(records.selectionReceipts(run.id), [])
   assert.equal((await activate(run.id, { bare: true })).statusCode, 409)
-  const response = await activate(run.id, { bare: true, expectedSelection: parent.id })
+  const response = await activate(run.id, { bare: true, expectedSelection: parent.id,
+    expectedReview: (await app.inject(runs + '/' + run.id)).json().selectionReview.fingerprint })
   assert.equal(response.statusCode, 200, response.body)
   const selected: Run = response.json()
   assert.equal(selected.projectSelection?.id, run.id)
@@ -168,7 +163,7 @@ test('bare is a numbered, measured and assessed candidate with a separate explic
   assert.equal(receipt.previous, parent.id)
   assert.equal(receipt.selected, run.id)
   assert.ok(receipt.bare)
-  assert.equal((await activate(parent.id, { expectedSelection: run.id })).json().id, parent.id)
+  assert.equal((await activate(parent.id, { expectedSelection: run.id, expectedReview: records.selectionReview(parent)?.fingerprint })).json().id, parent.id)
   assert.deepEqual(records.selectionReceipts(run.id), [receipt])
   assert.deepEqual(records.archive(parent.id), originalZip)
 })
@@ -176,7 +171,7 @@ test('bare is a numbered, measured and assessed candidate with a separate explic
 test('finishing with zero after a bare trial still retains the original verified package', nativeFixture('codex'), async t => {
   const { flow, parent, records, completed, app } = await fixture(t, true)
   const run = await completed(flow.start({
-    ...input, parentId: parent.id, baselineId: parent.id, expected: 'current', validation: undefined,
+    ...input, parentId: parent.id, baselineId: parent.id, expected: 'current',
   }))
   assert.equal(run.stage, 'unchanged', run.error)
   assert.equal(run.versionKind, 'baseline')
@@ -184,10 +179,13 @@ test('finishing with zero after a bare trial still retains the original verified
   assert.equal(run.selectedAttempt, undefined)
   assert.equal(run.skills, undefined)
   assert.equal(run.comparisons![0].candidate, undefined)
-  const result = await app.inject({ method: 'POST', url: runs + '/' + run.id + '/activate' })
+  const review = (await app.inject(runs + '/' + run.id)).json().selectionReview
+  const result = await app.inject({ method: 'POST', url: runs + '/' + run.id + '/activate',
+    payload: { expectedReview: review.fingerprint, expectedSelection: parent.id } })
   assert.equal(result.statusCode, 200, result.body)
   assert.equal(result.json().id, parent.id)
-  assert.equal(records.selectionReceipts(run.id)[0].selected, parent.id)
+  assert.deepEqual(records.selectionReceipts(run.id), [])
+  assert.equal(records.selectionReceipts(parent.id).length, 1)
   assert.equal(records.projectSelection(parent.id)?.bare, false)
 })
 
@@ -230,8 +228,6 @@ test('independent review keeps the bare subject and its paired answers through a
   }
   const paused = await completed(flow.start({
     ...input, policy: 'independent', deliveryReview: true, expected: 'current', parentId: parent.id, baselineId: parent.id,
-    validation: { prompt: 'private-after', expected: 'current', exact: true },
-    validationPurpose: 'user_only',
   }))
   if (failure) throw failure
   assert.equal(paused.stage, 'paused', paused.error)
@@ -245,9 +241,8 @@ test('independent review keeps the bare subject and its paired answers through a
   assert.equal(resumed.acceptance?.status, 'completed')
   assert.equal(resumed.assessment?.scope, 'single')
   assert.equal(resumed.assessment?.paired, 1)
-  assert.equal(resumed.decision, 'no_selection')
   assert.equal(reviewed, 1)
-  assert.deepEqual(calls.sort(), ['private-after/current', 'public/current', 'public/legacy'])
+  assert.deepEqual(calls.sort(), ['public/current', 'public/legacy'])
   assert.deepEqual(checks, [])
 })
 
@@ -267,8 +262,9 @@ test('standalone bare replays keep the parent installed on the control side and 
     assert.equal(replay.stage, 'unchanged', replay.error)
     assert.equal(replay.versionKind, 'bare')
     assert.equal(replay.selectedAttempt, 1)
-    assert.equal(replay.decision, 'no_selection')
-    assert.equal(replay.assessment?.fulfillment, 'notAssessed')
+    const progress = commissionProgress(replay)
+    assert.partialDeepStrictEqual(progress.requirements[0], { answered: 2, missing: 0, passed: 1, failed: 1 })
+    assert.equal(replay.assessment?.fulfillment, 'unmet')
     const [memory] = recallProject(parent, records, { runId: replay.id }).records
     assert.equal(memory.versionKind, 'bare')
     assert.equal(memory.replay, undefined)
@@ -277,9 +273,11 @@ test('standalone bare replays keep the parent installed on the control side and 
     assert.deepEqual(replay.comparisons?.map(row => row.kind), ['ablation'])
     for (const check of replay.contrasts![0].report.checks) {
       assert.equal(check.outcome, 'loss')
-      assert.equal(check.repeats?.loss, iteration === 1 ? undefined : 2)
+      assert.ok(!('repeats' in check))
     }
-    assert.equal(calls.length, iteration * 2)
+    assert.deepEqual(calls.splice(0).sort(), ['public/current', 'public/legacy'])
+    assert.deepEqual(replay.executionHistory?.map(t => t.scope + '/' + t.side).sort(),
+      ['ablation/candidate', 'ablation/original'])
     assert.deepEqual(checks, [])
     assert.equal(records.archive(replay.id), undefined)
     assert.equal(records.projectSelection(parent.id)?.id, parent.id)

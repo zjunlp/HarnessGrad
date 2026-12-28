@@ -5,7 +5,8 @@ import { text } from 'node:stream/consumers'
 import { test, type TestContext } from 'node:test'
 import type { Answer, Check, FileTask } from '../contract.ts'
 import { runActor } from '../src/actor.ts'
-import { submissionWorkspace } from '../src/file-contract.ts'
+import { effectiveFileTask, hasFileReference, submissionWorkspace } from '../src/file-contract.ts'
+import { boundMethods } from '../src/evaluation/bindings.ts'
 import { answerCommands } from '../src/answer-commands.ts'
 import { taskInput } from '../src/execution.ts'
 import { artifactReport, filePrompt, gradeFiles, publicFiles, validateFileTask, visibleFiles } from '../src/file-task.ts'
@@ -26,6 +27,23 @@ function answer(artifacts?: Answer['artifacts']): Answer {
   return { output: '已完成全部文件', durationMs: 0, skillRead: null, artifacts }
 }
 
+test('equivalent declarations produce the same instructions and file checks without changing the source', () => {
+  const input = { inputs: { data: 'row' }, outputs: {} }
+  const target = { ...input, outputs: { report: 'row' } }
+  for (const task of [target, { ...target, actorView: 'daily' as const }, input]) {
+    const raw = { ...check, fileTask: task }
+    const declared = { ...check, fileTask: effectiveFileTask(task)! }
+    assert.equal(filePrompt(check.prompt, publicFiles(raw)), filePrompt(check.prompt, publicFiles(declared)))
+    assert.equal(taskInput(raw), taskInput(declared))
+    assert.deepEqual(boundMethods(raw), boundMethods(declared))
+    assert.equal(Object.hasOwn(task, 'reply'), false)
+  }
+  assert.equal(effectiveFileTask(input)?.outputMode, 'open')
+  assert.equal(effectiveFileTask(input)?.reply, 'required')
+  assert.equal(effectiveFileTask({ ...input, outputMode: 'open' })?.reply, 'optional')
+  assert.notEqual(taskInput({ ...check, fileTask: input }), taskInput({ ...check, fileTask: { ...input, outputMode: 'open' } }))
+})
+
 test('only public inputs and output names go to the actor', () => {
   const files = publicFiles(check)!
   assert.deepEqual(files, { inputs: fileTask.inputs, outputs: Object.keys(fileTask.outputs) })
@@ -35,6 +53,20 @@ test('only public inputs and output names go to the actor', () => {
   assert.doesNotMatch(JSON.stringify([files, prompt]), /private-|1\.20e1/)
   assert.equal(publicFiles({ ...check, fileTask: undefined }), undefined)
   assert.equal(filePrompt(check.prompt), check.prompt)
+})
+
+test('presence-only paths are private, declared and disjoint from even empty file references', () => {
+  const files = { inputs: {}, outputs: {}, deliverables: ['log'] }
+  const request = { ...check, fileTask: files }
+  const scoped = { ...check, fileTask: { ...files, presenceOnly: ['log'] } }
+  assert.equal(hasFileReference(files), false)
+  assert.equal(hasFileReference(scoped.fileTask), true)
+  assert.equal(taskInput(request), taskInput(scoped))
+  assert.deepEqual(publicFiles(request), publicFiles(scoped))
+  assert.equal(gradeFiles(scoped, answer({ log: '' })).status, 'pass')
+  for (const presenceOnly of [['unknown'], ['log', 'log']])
+    assert.throws(() => validateFileTask({ ...files, presenceOnly }), /presenceOnly/)
+  assert.throws(() => validateFileTask({ ...scoped.fileTask, outputs: { log: '' } }), /presenceOnly/)
 })
 
 test('the author sees exact collection paths before execution without duplicating reference data', () => {
@@ -61,8 +93,8 @@ test('the author sees exact collection paths before execution without duplicatin
   for (const path of before.collect) assert.ok(instructed.includes(path))
   assert.doesNotMatch(instructed, /private-/)
   assert.notEqual(taskInput(dailyCase), taskInput(instructedCase))
-  const regraded = { ...task, outputs: { 'sub/out.txt': 'different private reference' } }
-  assert.equal(taskInput(dailyCase), taskInput({ ...dailyCase, fileTask: regraded }))
+  const changedReference = { ...task, outputs: { 'sub/out.txt': 'different private reference' } }
+  assert.equal(taskInput(dailyCase), taskInput({ ...dailyCase, fileTask: changedReference }))
 })
 
 test('a daily request reveals public inputs but no implicit file or reply contract', () => {
@@ -106,8 +138,9 @@ test('paths, names, file types and valid reference formats are checked before mo
 
 test('the delivered set and file contents determine the verdict, without quoting hidden values', () => {
   assert.equal(gradeFiles(check, answer(fileTask.outputs)).status, 'pass')
+  assert.equal(gradeFiles(check, answer()).status, 'uncertain')
   for (const artifacts of [
-    undefined, {}, { ...fileTask.outputs, extra: 'unrequested' },
+    {}, { ...fileTask.outputs, extra: 'unrequested' },
     { ...fileTask.outputs, '数据/total.csv': 'id,n\n1,12\n' },
     { ...fileTask.outputs, 'output/report.json': '{"value":"12","id":"001"}' },
     { ...fileTask.outputs, '说明.txt': '完成' },
@@ -252,4 +285,26 @@ test('native output collection rejects unsafe file types, invalid UTF-8 and spar
     const { run } = await fixture(t, 'import os\n' + script)
     await assert.rejects(run(), /无法回收交付文件/)
   }
+})
+
+test('only agreed names are mandatory and an absent receipt cannot establish a missing file', () => {
+  const daily = { inputs: {}, outputs: { 'reference.txt': 'record' }, actorView: 'daily' as const }
+  const other = answer({ 'batch/results.txt': 'record' })
+  assert.equal(gradeFiles({ fileTask: daily }, other).status, 'uncertain')
+  assert.equal(gradeFiles({ fileTask: daily }, answer()).status, 'uncertain')
+  assert.equal(gradeFiles({ fileTask: daily }, answer({})).status, 'fail')
+  assert.equal(gradeFiles({ fileTask: { ...daily, outputMode: 'fixed' } }, other).status, 'fail')
+  assert.equal(gradeFiles({ fileTask: daily }, answer({ 'reference.txt': 'wrong' })).status, 'fail')
+  assert.equal(gradeFiles({ fileTask: daily }, answer({ 'reference.txt': 'record' })).status, 'pass')
+})
+
+test('open file checks compare the received bytes even when the text resembles Base64', () => {
+  const task: FileTask = {
+    inputs: {}, outputMode: 'open', outputs: { data: 'YWJj' }, encodings: { data: 'base64' },
+  }
+  assert.equal(gradeFiles({ fileTask: task }, answer({ data: 'abc' })).status, 'pass')
+  assert.equal(gradeFiles({ fileTask: task }, answer({ data: 'YWJj' })).status, 'fail')
+  const config = { inputs: {}, outputs: { 'package.json': '{}' } }
+  assert.throws(() => validateFileTask({ ...config, outputMode: 'open' }), /fixed/)
+  validateFileTask({ ...config, outputMode: 'fixed' })
 })

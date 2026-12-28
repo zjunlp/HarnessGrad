@@ -18,7 +18,7 @@ function label(value: unknown) {
   if (
     typeof value !== 'string' ||
     !value.isWellFormed() ||
-    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|\bbearer\s+\S+/iu.test(value) ||
+    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value) ||
     sensitiveAttachment('metadata', value)
   )
     return

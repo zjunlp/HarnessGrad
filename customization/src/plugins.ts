@@ -22,9 +22,7 @@ export const projectPluginFields = {
   name: { type: 'string', pattern: slug.source, description: '用小写英文字母、数字和单个短横线分隔的名称，如 station-log。' },
   version: { type: 'string', pattern: release.source, description: '三段数字版本，如 1.0.0。' },
 }
-const sensitive =
-  /(?:https?|file):|hg-(?:private|project)[-/]|(?:token|api[_-]?key|password|authorization|secret)\s*[:=：]|bearer\s+\S/i
-const keys = ['HG_CUSTOMIZATION_API_KEY', 'HG_CUSTOMIZATION_ACTOR_API_KEY', 'HG_CUSTOMIZATION_SEARCH_API_KEY']
+const sensitive = /(?:https?|file):|hg-(?:private|project)[-/]/i
 
 export function validatePlugin(value: unknown): asserts value is PluginSource {
   const p = value as PluginSource
@@ -50,7 +48,7 @@ export function validatePlugin(value: unknown): asserts value is PluginSource {
     throw new Error('请核对插件来源、名称、版本、清单类型和未适配能力。')
   if (
     [p.id, p.name, p.version, ...(p.gaps ?? [])].some((label) => sensitive.test(label)) ||
-    keys.some((key) => privateContent(p, process.env[key]))
+    privateContent(p)
   )
     throw new Error('请移除插件来源中疑似敏感的内容。')
 }

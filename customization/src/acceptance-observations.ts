@@ -47,7 +47,7 @@ export function evidencePreview(checked: Record<string, unknown>) {
   const item = checked.evidence as ResearchEvidence | undefined
   if (item?.kind !== 'document' && item?.kind !== 'passage') return checked
   const { sha256: _hash, receipt: _receipt, excerpt, ...evidence } = item
-  const { status, scope, changed, notice } = checked
+  const { status, scope, changed, notice, researchFindings } = checked
   const originals = checked.originals as { accessedAt?: number }[]
   const value = typeof checked.text === 'string' ? checked.text : excerpt
   const bytes = Buffer.from(value)
@@ -60,6 +60,7 @@ export function evidencePreview(checked: Record<string, unknown>) {
     scope,
     changed,
     notice,
+    ...(Array.isArray(researchFindings) && { researchFindings }),
     accessedAt: originals[0]?.accessedAt,
     ...(item.kind === 'document'
       ? { evidence: { ...evidence, excerpt: text, ...(clipped && { excerptTruncated: true }) } }

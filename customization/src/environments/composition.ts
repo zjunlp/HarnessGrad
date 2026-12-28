@@ -177,7 +177,11 @@ export async function withComponents(
     for (const { id, type, open, verifies = 'unspecified' } of plan.components) {
       attempt.signal?.throwIfAborted()
       const { root, projectId, attemptId, operationId, signal, version } = attempt
-      const beforeWrite = () => {
+      const beforeWrite = (claim?: () => void) => {
+        signal?.throwIfAborted()
+        if (attempt.canWrite?.() === false)
+          throw new ComponentInputError('当前未获准执行写入。', { effect: 'blocked', reason: 'policy_denied' })
+        claim?.()
         const n = ++writes
         session.record('business-write-' + n, { component: id })
         return () => { session.record('business-rejected-' + n, { component: id }) }

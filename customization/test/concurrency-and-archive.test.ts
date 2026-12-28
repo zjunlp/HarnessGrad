@@ -1,7 +1,7 @@
 import { demoSkill, makeRuntime, makeEngines, passingDeliveryReport, tempDir } from './workflow-fixture.ts'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { join, resolve } from 'node:path'
@@ -422,13 +422,11 @@ test('a storage outage stops dispatching queued work', async (t) => {
   assert.equal(records.get(runB.id)?.stage, 'queued', 'run B must remain queued when storage failure halts wake()')
 })
 
-test('operations survive a client disconnect and can be cancelled explicitly', async (t) => {
+test('a live run survives SSE reconnection and can be cancelled explicitly', async (t) => {
   const dir = tempDir(t, 'hg-ops-sse-')
   const records = new Records(join(dir, 'runs.sqlite'))
   const runtime = makeRuntime()
 
-  let gradeGate: PromiseWithResolvers<void> | undefined
-  let verifyGate: PromiseWithResolvers<void> | undefined
   const runStarted = Promise.withResolvers<void>()
   const engines = makeEngines({
     session: async ({ signal }) => {
@@ -437,205 +435,21 @@ test('operations survive a client disconnect and can be cancelled explicitly', a
         signal.addEventListener('abort', () => reject(signal.reason), { once: true })
       })
     },
-    grade: async ({ outputs, check, signal }) => {
-      if (gradeGate) {
-        await new Promise<void>((resolve, reject) => {
-          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
-          gradeGate!.promise.then(resolve, reject)
-        })
-      }
-      return outputs.map((o) => ({ status: o === check.expected ? 'pass' : 'fail', reason: 'checked' }))
-    },
-    actors: {
-      codex: {
-        answer: async ({ prompt, skills, signal }) => {
-          if (verifyGate) {
-            await new Promise<void>((resolve, reject) => {
-              signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
-              verifyGate!.promise.then(resolve, reject)
-            })
-          }
-          return {
-            output: skills?.length ? prompt + ' OK' : 'OLD',
-            skillRead: Boolean(skills?.length),
-          }
-        },
-        verify: Object.assign(async () => {}, { verifyRemoved: async () => {} }),
-      },
-    },
   })
   const flow = new Workflow(runtime, records, engines)
   const app = api(flow)
   t.after(async () => {
-    gradeGate?.resolve()
-    verifyGate?.resolve()
     await app.close()
     await flow.close()
     records.close()
   })
 
-  const regradeCheck = { label: 'c1', purpose: 'p', prompt: 'hello', expected: 'hello OK', match: 'exact' as const }
-  const regradeRow: Comparison = {
-    kind: 'development',
-    source: 'user',
-    caseId: 'case-op-1',
-    publicCase: publicRef(1),
-    check: regradeCheck,
-    original: { output: 'OLD', durationMs: 1, skillRead: false },
-    candidate: { output: 'hello OK', durationMs: 1, skillRead: true },
-  }
-  const opRun: Run = {
-    id: 'op-run',
-    projectId: 'op-proj',
-    title: 'Op Run',
-    goal: 'Test operations and SSE',
-    mode: 'offline',
-    stage: 'unchanged',
-    harness: 'codex',
-    harnessVersion: '1.0.0',
-    actor: runtime.actor.model,
-    planner: runtime.planner.model,
-    createdAt: 1,
-    updatedAt: 2,
-    activities: [],
-    comparisons: [regradeRow],
-    materialGroups: [
-      {
-        id: 'validation-cases',
-        label: 'Validation',
-        purpose: 'user_only',
-        releaseTiming: 'explicit_user_share',
-        mandatory: false,
-        allowOutboundSearch: false,
-        allowDistribution: false,
-        caseCount: 1,
-      },
-    ],
-  }
-  records.enqueue(undefined, () => opRun, undefined, [
-    {
-      id: 'uv-op-1',
-      groupId: 'validation-cases',
-      index: 1,
-      mandatory: false,
-      case: { prompt: 'uv-check', expected: 'OLD', exact: true },
-    },
-  ])
-  records.put(opRun)
-
-  // Start a live run, a manual regrade, a scoped regrade, and a user-verification concurrently.
   const activeRun = flow.start({ goal: 'live-run-for-ops', policy: 'trial', trial: 't' })
   await runStarted.promise
 
   await app.listen({ port: 0, host: '127.0.0.1' })
   const address = app.server.address()
   assert.ok(address && typeof address !== 'string')
-
-  gradeGate = Promise.withResolvers()
-  verifyGate = Promise.withResolvers()
-
-  const regradeOpId = randomUUID()
-  const regradeInflight = app.inject({
-    method: 'POST',
-    url: `/api/customization/runs/${opRun.id}/regrade`,
-    payload: {
-      operationId: regradeOpId,
-      comparison: 1,
-      reason: 'list manual regrade op',
-      scoring: { criteria: [{ id: 'm0', kind: 'model', requirement: 'check', expected: 'hello OK' }] },
-    },
-  })
-  const uvInflight = app.inject({
-    method: 'POST',
-    url: `/api/customization/runs/${opRun.id}/user-verification`,
-  })
-
-  const disconnectOpId = randomUUID()
-  const clientReq = httpRequest({
-    hostname: '127.0.0.1',
-    port: address.port,
-    path: `/api/customization/runs/${opRun.id}/regrade-scoped`,
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-  })
-  clientReq.on('error', () => {})
-  clientReq.end(
-    JSON.stringify({
-      operationId: disconnectOpId,
-      comparisons: [1],
-      reason: 'disconnect resilience',
-      scoring: { criteria: [{ id: 'm1', kind: 'model', requirement: 'check', expected: 'hello OK' }] },
-    }),
-  )
-
-  const listed = await waitFor(
-    async () =>
-      (await app.inject('/api/customization/operations')).json().operations as {
-        operationId: string
-        kind: string
-        runId: string
-        status: string
-      }[],
-    (ops) =>
-      ops.some((o) => o.operationId === activeRun.id && o.kind === 'run') &&
-      ops.some((o) => o.operationId === regradeOpId && o.kind === 'regrade') &&
-      ops.some((o) => o.operationId === disconnectOpId && o.kind === 'regrade-scoped') &&
-      ops.some((o) => o.operationId === `user-verification:${opRun.id}` && o.kind === 'user-verification'),
-  )
-  assert.ok(listed.some((o) => o.operationId === activeRun.id && o.kind === 'run'))
-  assert.ok(listed.some((o) => o.operationId === regradeOpId && o.kind === 'regrade'))
-  assert.ok(listed.some((o) => o.operationId === disconnectOpId && o.kind === 'regrade-scoped'))
-  assert.ok(listed.some((o) => o.operationId === `user-verification:${opRun.id}` && o.kind === 'user-verification'))
-
-  // Destroy client socket and verify regrade-scoped keeps running and finishes cleanly.
-  clientReq.destroy()
-  await new Promise((r) => setTimeout(r, 30))
-  const afterDisconnect = (await app.inject('/api/customization/operations')).json().operations as {
-    operationId: string
-    status: string
-  }[]
-  assert.ok(
-    afterDisconnect.some((o) => o.operationId === disconnectOpId && o.status === 'running'),
-    'client disconnect must not abort active server operation',
-  )
-  gradeGate.resolve()
-  verifyGate.resolve()
-  const [regradeRes, uvRes] = await Promise.all([regradeInflight, uvInflight])
-  assert.equal(regradeRes.statusCode, 200)
-  assert.equal(uvRes.statusCode, 200)
-
-  const polled = await waitFor(
-    () => app.inject(`/api/customization/runs/${opRun.id}/regrade-scoped/${disconnectOpId}`),
-    (res) => res.statusCode === 200,
-  )
-  assert.equal(polled.statusCode, 200, 'server operation completes cleanly after client disconnect')
-  await waitFor(
-    async () => (await app.inject('/api/customization/operations')).json().operations as { operationId: string }[],
-    (ops) => !ops.some((o) => o.operationId === disconnectOpId),
-  )
-
-  gradeGate = Promise.withResolvers()
-  const cancelOpId = randomUUID()
-  const inflight = app.inject({
-    method: 'POST',
-    url: `/api/customization/runs/${opRun.id}/regrade-scoped`,
-    payload: {
-      operationId: cancelOpId,
-      comparisons: [1],
-      reason: 'explicit cancel check',
-      scoring: { criteria: [{ id: 'm2', kind: 'model', requirement: 'updated check', expected: 'hello OK' }] },
-    },
-  })
-  await waitFor(
-    async () => (await app.inject('/api/customization/operations')).json().operations as { operationId: string }[],
-    (ops) => ops.some((o) => o.operationId === cancelOpId),
-  )
-  const cancelRes = await app.inject({ method: 'POST', url: `/api/customization/operations/${cancelOpId}/cancel` })
-  assert.equal(cancelRes.statusCode, 200, cancelRes.body)
-  assert.equal(cancelRes.json().operation.status, 'cancelling')
-  await inflight
-  gradeGate = undefined
-  verifyGate = undefined
 
   const sse1 = openSse(address.port, `/api/customization/runs/${activeRun.id}/events?delta=1&keepAlive=1`)
   t.after(() => sse1.close())
@@ -661,10 +475,11 @@ test('operations survive a client disconnect and can be cancelled explicitly', a
   await new Promise((r) => setTimeout(r, 40))
   const opsAfterSseDrop = (await app.inject('/api/customization/operations')).json().operations as {
     operationId: string
+    kind: string
     status: string
   }[]
   assert.ok(
-    opsAfterSseDrop.some((o) => o.operationId === activeRun.id && o.status === 'running'),
+    opsAfterSseDrop.some((o) => o.operationId === activeRun.id && o.kind === 'run' && o.status === 'running'),
     'SSE client disconnect must not abort active run',
   )
 
@@ -687,11 +502,15 @@ test('operations survive a client disconnect and can be cancelled explicitly', a
   )
   sse2.close()
 
+  const lookup = '/api/customization/operations/' + activeRun.id
+  assert.equal((await app.inject(lookup)).json().operation.status, 'running')
   // Explicitly cancel the active run through POST /api/customization/operations/:id/cancel.
   const cancelRunRes = await app.inject({ method: 'POST', url: `/api/customization/operations/${activeRun.id}/cancel` })
   assert.equal(cancelRunRes.statusCode, 200, cancelRunRes.body)
   assert.equal(cancelRunRes.json().operation.status, 'cancelling')
   assert.equal(records.get(activeRun.id)?.stage, 'cancelled')
+  assert.equal((await app.inject(lookup)).statusCode, 404)
+  assert.deepEqual((await app.inject('/api/customization/operations')).json().operations, [])
 })
 
 test('backup rejects dangling references and restores verified records as read only', async (t) => {
@@ -816,33 +635,6 @@ test('backup rejects dangling references and restores verified records as read o
     sqlFix.close()
   }
 
-  {
-    const sql = new DatabaseSync(dbPath)
-    const danglingShare = [
-      {
-        id: 'share-missing-orig',
-        sourceRunId: 'bak-parent',
-        groupId: 'group-a',
-        caseId: 'case-1',
-        sharedAt: 10,
-        sharedBy: 'user',
-        includeResult: false,
-        case: { prompt: 'p' },
-        originalAvailable: true,
-      },
-    ]
-    sql.prepare("UPDATE runs SET data = json_set(data, '$.sharedUserMaterials', json(?)) WHERE id=?").run(JSON.stringify(danglingShare), 'bak-ready')
-    sql.close()
-    const bad = spawnSync(process.execPath, [backupScript, 'create', join(bakRoot, 'bad-shared-orig')], {
-      env,
-      encoding: 'utf8',
-    })
-    assert.notEqual(bad.status, 0, 'backup must reject missing shared_user_originals record')
-    const sqlFix = new DatabaseSync(dbPath)
-    sqlFix.prepare("UPDATE runs SET data = json_remove(data, '$.sharedUserMaterials') WHERE id=?").run('bak-ready')
-    sqlFix.close()
-  }
-
   const goodSnap = join(bakRoot, 'good-snap')
   const restoredDir = join(bakRoot, 'restored')
   assert.equal(spawnSync(process.execPath, [backupScript, 'create', goodSnap], { env, encoding: 'utf8' }).status, 0)
@@ -868,16 +660,25 @@ test('backup rejects dangling references and restores verified records as read o
   assert.equal(restoredQueued?.stage, 'queued', 'snapshot restore must preserve original stage untouched')
   assert.equal(restoredQueued?.restoreContinuity?.mode, 'snapshot')
   assert.equal(restoredQueued?.restoreContinuity?.archived, true)
-  assert.equal(restoredQueued?.restoreContinuity?.unverifiedIndependence, true)
   assert.deepEqual(snapDb.queuedIds(), [], 'pending_runs must be emptied on snapshot restore')
 
+  const controls = '/api/customization/runs/bak-ready/controls'
+  for (const payload of [
+    { action: 'block_publication', reason: 'test' },
+    { action: 'restrict_outbound', outboundPolicy: { remoteModel: false } },
+  ]) {
+    const response = await snapApp.inject({ method: 'POST', url: controls, payload })
+    assert.equal(response.statusCode, 200, response.body)
+  }
+  assert.equal(snapDb.get('bak-ready')?.publicationBlocked?.reason, 'test')
+  assert.equal(snapDb.get('bak-ready')?.outboundPolicy?.remoteModel, false)
   for (const req of [
     { method: 'POST' as const, url: '/api/customization/runs/bak-queued/resume', payload: {} },
     { method: 'POST' as const, url: '/api/customization/runs/bak-queued/pause', payload: {} },
     {
       method: 'POST' as const,
       url: '/api/customization/runs/bak-ready/controls',
-      payload: { action: 'block_publication', reason: 'test' },
+      payload: { action: 'restrict_outbound', outboundPolicy: { remoteModel: true }, allowWiden: true },
     },
     {
       method: 'POST' as const,

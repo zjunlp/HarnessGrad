@@ -5,7 +5,7 @@ import { digest, executionVersion, publicTrialBinding, taskInput } from '../src/
 import { issuePublicCase } from '../src/public-cases.ts'
 
 export function publicRef(example = 1) {
-  return { id: 'case-' + example, example, revision: 1, round: 0 }
+  return { id: 'case-' + example, example, revision: 1 }
 }
 
 export function bindTrial(run: Run, row: Comparison, item: Execution, candidate = item.side === 'original' ? 0 : 1) {

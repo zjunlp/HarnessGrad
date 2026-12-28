@@ -1,3 +1,5 @@
+import { RunFileUnavailable, visibleRunFiles } from './run-files.ts'
+import { fileFrame } from './file-values.ts'
 import { createHash } from 'node:crypto'
 import { registerWorkbench } from './workbench.ts'
 import { registerTryouts } from './tryout.ts'
@@ -9,31 +11,36 @@ import { deploymentProfiles } from './delivery-attempt.ts'
 import { inspectZip } from './deploy.ts'
 import { ACTOR_WIRES, HARNESSES } from './harness.ts'
 import { variantFields } from './contrast.ts'
+import { recommendationAuthor } from './review-policy.ts'
 import Fastify from 'fastify'
 import { isDeepStrictEqual } from 'node:util'
 import { isStorageError, StorageUnavailableError, terminal } from './records.ts'
 import { RequestError, type Workflow } from './workflow.ts'
-import type { Activity, ManualRegrade, Run, StartRequest } from '../contract.ts'
-import { priorGrade } from './evaluation/regrade.ts'
+import type { Activity, Run, StartRequest } from '../contract.ts'
 
 import { registerSettings } from './settings-api.ts'
 import type { Settings } from './settings.ts'
 import { registerRegistry } from './registry.ts'
 import { registerKnowledge } from './knowledge.ts'
 import { searchSkills } from './catalog.ts'
+import { researchScope } from './clean-research.ts'
+import { agentSources } from './discovery-tools.ts'
+import { wheelHosts } from './wheel-source.ts'
 import { openResearchFile } from './research.ts'
 import { researchFindings } from './research-findings.ts'
-import { comparisonSnapshot, consoleSnapshot, deliverySnapshot as buildDeliverySnapshot } from './console-snapshot.ts'
-import { canSelfDownload, effectiveOutboundPolicy } from './controls.ts'
-import { readSharedOriginal, type SharedOriginalReadArgs } from './public-evidence.ts'
-import { manifestResults } from './delivery-field.ts'
+import { canReadResearch, publicResearch } from './public-research.ts'
+import { researchWorkspace } from './research-workspace.ts'
+import { consoleExecutionVisibility, consoleSnapshot, deliverySnapshot } from './console-snapshot.ts'
+import { verifiedTrialSnapshot } from './public-execution-evidence.ts'
+import { canSelfDownload, effectiveOutboundPolicy, isMaterialGroupRevokedLive } from './controls.ts'
 import { installedEvaluation } from './deployment-comparison.ts'
-import { computeOperationPermissions, projectRunOpinions } from './opinions.ts'
-import type { OpinionRevision, OutboundPolicy } from './material-groups.ts'
+import { computeOperationPermissions, isTextCredentialSafe } from './opinions.ts'
+import type { UserOpinionInput, OutboundPolicy } from './material-groups.ts'
 import { formats } from './store-schema.ts'
 
 // The same strict plan parser validates requests from the HTTP API and Workflow callers.
 const scoringSchema = { type: 'object' }
+const presenceOnly = { type: 'array', items: { type: 'string' }, uniqueItems: true }
 const files = { type: 'object', default: {}, additionalProperties: { type: 'string' } }
 const fileTask = {
   type: 'object',
@@ -41,12 +48,14 @@ const fileTask = {
   additionalProperties: false,
   properties: {
     actorView: { enum: ['daily', 'instructed'] },
+    outputMode: { enum: ['open', 'fixed'] },
     inputs: files,
     outputs: files,
     service: serviceSchema,
     environment: { type: 'string', pattern: '^[a-z][a-z0-9_-]*$' },
     environmentRequirement: { enum: ['integrity'] },
     deliverables: { type: 'array', items: { type: 'string' } },
+    presenceOnly,
     reply: { enum: ['required', 'optional', 'forbidden'] },
     encodings: { type: 'object', additionalProperties: { enum: ['base64'] } },
     evaluators: {
@@ -65,13 +74,20 @@ const fileTask = {
     },
   },
 }
+const trialMode = { enum: ['observe', 'grade'] }
+const trialSide = { enum: ['selected', 'original', 'candidate', 'both'] }
+const trialRepeats = { type: 'integer', minimum: 0 }
 const acceptanceCase = {
   type: 'object',
   additionalProperties: false,
   required: ['prompt'],
-  anyOf: ['expected', 'fileTask', 'scoring', 'reuseScoring'].map((field) => ({ required: [field] })),
   properties: {
+    id: { type: 'string', minLength: 1 },
     fileTask,
+    mode: trialMode,
+    side: trialSide,
+    repeats: trialRepeats,
+    mandatory: { type: 'boolean' },
     prompt: { type: 'string' },
     expected: { type: 'string' },
     exact: { type: 'boolean' },
@@ -93,30 +109,20 @@ export function api(flow: Workflow, settings?: Settings) {
   })
   const root = '/api/customization'
   const records = flow.records
-  // Delivery-only view of Records that omits isolated user_only verification records
-  // so exported delivery reports and ZIP scope headers never leak user_only outcomes.
-  const deliveryRecords = new Proxy(records, {
-    get(target, prop) {
-      if (prop === 'userVerificationReport') return () => undefined
-      if (prop === 'userVerificationCases') return () => []
-      const value = Reflect.get(target, prop, target)
-      return typeof value === 'function' ? value.bind(target) : value
-    },
-  })
-  const deliverySnapshot = (run: Run) => {
-    const { userVerification: _uv, ...clean } = run
-    return buildDeliverySnapshot(clean, flow.runtime, deliveryRecords)
-  }
   const snapshot = (run: Run) => {
     const selected = records.projectSelection(run.projectId ?? run.id)
-    const visible = { ...consoleSnapshot(run, flow.runtime, records), ...(selected && { projectSelection: selected }) }
+    const visible = visibleRunFiles({ ...consoleSnapshot(run, flow.runtime, records), ...(selected && { projectSelection: selected }) })
+    if (flow.runtime.planner) visible.researchScope = researchScope(run, records, flow.runtime.planner)
+    if (run.outboundPolicy) visible.outboundPolicy = effectiveOutboundPolicy(run, records)
     if (run.stage !== 'ready' && run.stage !== 'unchanged') return visible
+    const review = records.selectionReview(run, flow.runtime)
+    if (review) visible.selectionReview = review
     const selections = records.selectionReceipts(run.id)
     if (selections.length) visible.selectionReceipts = selections
-    const manualRegrades = records.manualRegrades(run)
-    return manualRegrades.length ? { ...visible, manualRegrades } : visible
+    return visible
   }
   app.setErrorHandler((err, _req, reply) => {
+    if (err instanceof RunFileUnavailable) return reply.code(409).send({ message: err.message })
     if (err instanceof StorageUnavailableError || isStorageError(err)) {
       return reply.code(503).send({
         code: 'storage_unavailable',
@@ -144,6 +150,8 @@ export function api(flow: Workflow, settings?: Settings) {
       browser: publicTaskBrowserStatus(),
       environments: taskEnvironments(),
       search,
+      researchProviders: agentSources(records).enabled,
+      dependencyHosts: wheelHosts(),
       outboundPolicy: effectiveOutboundPolicy(run, records),
       viewMeta: records.currentViewMeta(),
       formatVersion: formats.runs,
@@ -151,6 +159,7 @@ export function api(flow: Workflow, settings?: Settings) {
       ...(storageErrors.length && { storageErrors }),
       timeoutMs: flow.runtime.timeoutMs,
       catalog: searchSkills('', run?.projectId ?? run?.id, {
+        records,
         includeHistory: req.query.includeHistory === '1',
       }),
     }
@@ -161,19 +170,32 @@ export function api(flow: Workflow, settings?: Settings) {
     properties: {
       remoteModel: { type: 'boolean' },
       toolNetwork: { type: 'boolean' },
+      research: { type: 'boolean' },
       hostedSearch: { type: 'boolean' },
     },
   }
   const materialGroupSchema = {
     type: 'object',
-    required: ['id', 'purpose'],
+    required: ['purpose'],
     additionalProperties: false,
     properties: {
       id: { type: 'string', minLength: 1 },
       label: { type: 'string' },
-      purpose: { enum: ['development', 'user_only'] },
+      purpose: { const: 'development' },
       mandatory: { type: 'boolean' },
       allowOutboundSearch: { type: 'boolean' },
+      searchInputs: {
+        type: 'array', items: {
+          type: 'object', required: ['field'], additionalProperties: false,
+          properties: {
+            field: { enum: ['dailyRequest', 'reference', 'trial', 'expected', 'scoring', 'input', 'output', 'service'] },
+            caseId: { type: 'string', minLength: 1 },
+            caseIndex: { type: 'integer', minimum: 0 },
+            file: { type: 'string', minLength: 1 },
+            range: { type: 'array', minItems: 2, maxItems: 2, items: { type: 'integer', minimum: 0 } },
+          },
+        },
+      },
       allowDistribution: { type: 'boolean' },
       cases: { type: 'array', items: acceptanceCase },
     },
@@ -228,34 +250,44 @@ export function api(flow: Workflow, settings?: Settings) {
       schema: {
         body: {
           type: 'object',
-          required: ['goal'],
           additionalProperties: false,
           properties: {
             operationId: { type: 'string', format: 'uuid' },
             policy: { enum: ['trial', 'specified', 'repair', 'independent'] },
+            recommendationRequest: { enum: ['none', 'optional', 'required'] },
+            repairTargetCaseId: { type: 'string', minLength: 1 },
+            trialMode,
+            trialSide,
+            trialRepeats,
             deliveryReview: { type: 'boolean' },
+            installationTrials: { type: 'array', items: {
+              type: 'object', additionalProperties: false,
+              properties: { caseId: { type: 'string', minLength: 1 }, samples: { type: 'integer', minimum: 1 } },
+            } },
+            trialOnly: { type: 'boolean' },
             goalAllowOutboundSearch: { type: 'boolean' },
+            research: { enum: ['off', 'selected', 'all'] },
             baselineId: { type: ['string', 'null'], minLength: 1 },
             pruneUnusedTools: { type: 'boolean' },
             harness: { enum: HARNESSES },
             actorWireApi: { enum: ACTOR_WIRES },
             fileTask,
             goal: { type: 'string' },
+            answer: { type: 'string', minLength: 1 },
+            trialId: { type: 'string', minLength: 1 },
+            trialMandatory: { type: 'boolean' },
             reference: { type: 'string' },
             expected: { type: 'string' },
             exact: { type: 'boolean' },
             scoring: scoringSchema,
             reuseScoring: { type: 'boolean' },
-            validation: acceptanceCase,
-            additionalValidations: { type: 'array', items: acceptanceCase },
-            validationPurpose: { enum: ['development', 'user_only'] },
             materialGroups: { type: 'array', items: materialGroupSchema },
             outboundPolicy: outboundPolicySchema,
             harnessVersion: { type: 'string', minLength: 1 },
             variant: { type: 'object', additionalProperties: false, properties: variantFields },
             omitSkill: { type: 'string', minLength: 1 },
             trial: { type: 'string' },
-            dailyRequest: { type: 'string', minLength: 1 },
+            dailyRequest: { type: 'string' },
             parentId: { type: 'string', minLength: 1 },
             reuseSkill: { type: 'boolean' },
           },
@@ -279,113 +311,6 @@ export function api(flow: Workflow, settings?: Settings) {
     get busy() { return workbenches.busy || tryouts.busy },
   })
   app.get<ById>(route, async (req) => snapshot(get(req.params.id)))
-  // Rebuild both the first response and any later replay from the same
-  // sealed comparison and public receipt. No copied scripts or answer blobs.
-  function regradeResponse(run: Run, manualRegrade: ManualRegrade) {
-    const row = run.comparisons![manualRegrade.comparison - 1]!
-    const { grading, originalVerdict, candidateVerdict, reason, at } = manualRegrade
-    const revision = { ...priorGrade(row, reason), at, status: 'applied' as const, version: grading.version }
-    const repetitions = row.repetitions?.map((rep, idx) => {
-      const regradedRep = manualRegrade.repetitions?.find((item) => item.repeat === idx + 1)
-      return regradedRep
-        ? {
-            ...rep,
-            grading,
-            ...(regradedRep.originalVerdict && { originalVerdict: regradedRep.originalVerdict }),
-            ...(regradedRep.candidateVerdict && { candidateVerdict: regradedRep.candidateVerdict }),
-          }
-        : rep
-    })
-    const report = comparisonSnapshot(
-      {
-        ...row,
-        grading,
-        originalVerdict,
-        candidateVerdict,
-        ...(repetitions && { repetitions }),
-        revisions: [...(row.revisions ?? []), revision],
-      },
-      true,
-    )
-    return { ...report, manualRegrade }
-  }
-  app.get<{ Params: { id: string; operationId: string } }>(
-    route + '/regrade/:operationId',
-    async (req, reply) => {
-      reply.header('Cache-Control', 'no-store')
-      const run = get(req.params.id)
-      const receipt = flow.regradeReceipt(run, req.params.operationId)
-      if (!receipt) throw new RequestError(404, '未找到该次复评请求。')
-      return regradeResponse(run, receipt)
-    },
-  )
-  app.post<ById & { Body: Parameters<Workflow['regrade']>[1] }>(
-    route + '/regrade',
-    {
-      schema: {
-        body: {
-          type: 'object',
-          required: ['comparison', 'reason', 'scoring'],
-          additionalProperties: false,
-          properties: {
-            operationId: { type: 'string', format: 'uuid' },
-            comparison: { type: 'integer', minimum: 1 },
-            reason: { type: 'string', minLength: 1 },
-            scoring: scoringSchema,
-          },
-        },
-      },
-    },
-    async (req, reply) => {
-      reply.header('Cache-Control', 'no-store')
-      const run = get(req.params.id)
-      const receipt = await flow.regrade(run, req.body)
-      return regradeResponse(run, receipt)
-    },
-  )
-  app.get<{ Params: { id: string; operationId: string } }>(
-    route + '/regrade-scoped/:operationId',
-    async (req, reply) => {
-      reply.header('Cache-Control', 'no-store')
-      const run = get(req.params.id)
-      const receipt = flow.scopedRegradeReceipt(run, req.params.operationId)
-      if (!receipt) throw new RequestError(404, '未找到该次范围重判请求。')
-      return { ...receipt, run: snapshot(run) }
-    },
-  )
-  app.post<
-    ById & {
-      Body: {
-        operationId?: string
-        comparisons: number[]
-        reason: string
-        scoring: import('./evaluation/types.ts').ScoringPlan
-      }
-    }
-  >(
-    route + '/regrade-scoped',
-    {
-      schema: {
-        body: {
-          type: 'object',
-          required: ['comparisons', 'reason', 'scoring'],
-          additionalProperties: false,
-          properties: {
-            operationId: { type: 'string', format: 'uuid' },
-            comparisons: { type: 'array', minItems: 1, items: { type: 'integer', minimum: 1 } },
-            reason: { type: 'string', minLength: 1 },
-            scoring: scoringSchema,
-          },
-        },
-      },
-    },
-    async (req, reply) => {
-      reply.header('Cache-Control', 'no-store')
-      const run = get(req.params.id)
-      const result = await flow.regradeScoped(run, req.body)
-      return { ...result, run: snapshot(get(req.params.id)) }
-    },
-  )
   app.post<ById & { Body: Required<Pick<StartRequest, 'variant'>> }>(
     route + '/preview-variant',
     {
@@ -400,7 +325,7 @@ export function api(flow: Workflow, settings?: Settings) {
     },
     async (req) => flow.previewVariant(get(req.params.id), req.body.variant),
   )
-  app.post<ById & { Body?: { bare?: boolean; expectedSelection?: string | null; expectedArchiveSha256?: string } }>(
+  app.post<ById & { Body?: { bare?: boolean; expectedSelection?: string | null; expectedArchiveSha256?: string; expectedReview?: string } }>(
     route + '/activate',
     async (req, reply) => {
       const run = get(req.params.id)
@@ -412,13 +337,18 @@ export function api(flow: Workflow, settings?: Settings) {
       const selected = records.selectChecked(run, {
         expectedSelection: req.body?.expectedSelection,
         expectedArchiveSha256: req.body?.expectedArchiveSha256,
-      })
-      if (!selected) throw new RequestError(409, '当前版本未完成，无法选用')
+        expectedReview: req.body?.expectedReview,
+      }, flow.runtime)
+      if (!selected) {
+        const permission = computeOperationPermissions(get(run.id), records).selectForProject
+        throw new RequestError(409, permission.reason ?? '选用目标已变化，请刷新后重试。')
+      }
       if ('conflict' in selected) {
         return reply.code(409).send({
           message: selected.reason,
           conflict: true,
           currentSelection: selected.currentSelection,
+          selectionReview: records.selectionReview(get(run.id), flow.runtime),
           targetId: selected.targetId,
           ...(selected.targetArchiveSha256 && { targetArchiveSha256: selected.targetArchiveSha256 }),
           viewMeta: records.currentViewMeta(),
@@ -427,14 +357,12 @@ export function api(flow: Workflow, settings?: Settings) {
       return snapshot(selected)
     },
   )
-  // Direct per-run controls: outbound tightening, material revocation,
-  // explicit selective sharing of user_only verification cases, and publication block.
   app.post<
     ById & {
       Body:
         | { action: 'restrict_outbound'; outboundPolicy?: Partial<OutboundPolicy>; allowWiden?: boolean }
+        | { action: 'withdraw_message'; messageId: string }
         | { action: 'revoke_material'; groupId?: string; reason?: string }
-        | { action: 'share_user_cases'; caseIds?: string[]; includeResult?: boolean; note?: string }
         | { action: 'block_publication'; reason?: string }
     }
   >(
@@ -446,14 +374,12 @@ export function api(flow: Workflow, settings?: Settings) {
           required: ['action'],
           additionalProperties: false,
           properties: {
-            action: { enum: ['restrict_outbound', 'revoke_material', 'share_user_cases', 'block_publication'] },
+            action: { enum: ['restrict_outbound', 'withdraw_message', 'revoke_material', 'block_publication'] },
             outboundPolicy: outboundPolicySchema,
             allowWiden: { type: 'boolean' },
             groupId: { type: 'string' },
-            caseIds: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
-            includeResult: { type: 'boolean' },
+            messageId: { type: 'string', minLength: 1 },
             reason: { type: 'string' },
-            note: { type: 'string' },
           },
         },
       },
@@ -463,37 +389,20 @@ export function api(flow: Workflow, settings?: Settings) {
       return snapshot(flow.updateRunControls(req.params.id, req.body))
     },
   )
-  app.post<
-    ById & {
-      Body: {
-        author: OpinionRevision['author']
-        supersedes?: string
-        rebuts?: string
-        area?: OpinionRevision['area']
-        target?: OpinionRevision['target']
-        action?: OpinionRevision['action']
-        condition?: string
-        basis: string
-        decision?: OpinionRevision['decision']
-        evidenceRefs?: OpinionRevision['evidenceRefs']
-        originalRefs?: OpinionRevision['originalRefs']
-        limitations?: string[]
-        trigger?: OpinionRevision['trigger']
-      }
-    }
-  >(
+  app.post<ById & { Body: UserOpinionInput }>(
     route + '/opinions',
     {
       schema: {
         body: {
           type: 'object',
-          required: ['author', 'basis'],
+          required: ['basis'],
           additionalProperties: false,
           properties: {
-            author: { enum: ['planner', 'reviewer', 'user', 'service'] },
+            operationId: { type: 'string', format: 'uuid' },
+            author: { const: 'user' },
+            audience: { enum: ['private', 'shared'] },
             supersedes: { type: 'string', minLength: 1 },
             rebuts: { type: 'string', minLength: 1 },
-            area: { enum: ['batch', 'reuse', 'replacement', 'permission', 'selection', 'note'] },
             target: {
               type: 'object',
               required: ['kind'],
@@ -505,10 +414,8 @@ export function api(flow: Workflow, settings?: Settings) {
                 sides: { type: 'array', minItems: 1, items: { enum: ['candidate', 'original'] } },
               },
             },
-            action: { enum: ['trial', 'use', 'avoid', 'replace', 'retain', 'split', 'defer'] },
             condition: { type: 'string' },
             basis: { type: 'string', minLength: 1 },
-            decision: { enum: ['adopt', 'keep', 'alternatives', 'no_selection', 'clarify'] },
             evidenceRefs: {
               type: 'array',
               items: {
@@ -517,12 +424,14 @@ export function api(flow: Workflow, settings?: Settings) {
                 properties: {
                   caseId: { type: 'string', minLength: 1 },
                   comparison: { type: 'integer', minimum: 1 },
+                  candidate: { type: 'integer', minimum: 1 },
                   side: { enum: ['original', 'candidate'] },
                   repeat: { type: 'integer', minimum: 1 },
                   executionId: { type: 'string', minLength: 1 },
                   sourceRunId: { type: 'string', minLength: 1 },
                   criteriaVersion: { type: 'string', minLength: 1 },
                   evaluationVersion: { type: 'string', minLength: 1 },
+                  criterion: { type: 'string', minLength: 1, description: '仅依赖所引答卷的该判项编号，省略时引用整份答卷。' },
                   observation: { type: 'string' },
                 },
               },
@@ -542,7 +451,6 @@ export function api(flow: Workflow, settings?: Settings) {
               },
             },
             limitations: { type: 'array', items: { type: 'string' } },
-            trigger: { enum: ['supplement', 'regrade', 'user_verification', 'manual_review', 'correction', 'rebuttal'] },
           },
         },
       },
@@ -553,86 +461,7 @@ export function api(flow: Workflow, settings?: Settings) {
       return { revision, run: snapshot(get(req.params.id)) }
     },
   )
-  const validSharedParts = new Set<NonNullable<SharedOriginalReadArgs['part']>>([
-    'summary',
-    'output',
-    'baseline_output',
-    'artifact',
-    'baseline_artifact',
-    'case',
-    'verdict',
-  ])
-  app.get<{
-    Params: { id: string; shareId: string }
-    Querystring: { part?: string; path?: string; offset?: string; length?: string }
-  }>(route + '/shared-materials/:shareId', async (req, reply) => {
-    reply.header('Cache-Control', 'no-store')
-    const { part, path, offset: rawOffset, length: rawLength } = req.query
-    if (
-      part !== undefined &&
-      (typeof part !== 'string' || !validSharedParts.has(part as NonNullable<SharedOriginalReadArgs['part']>))
-    ) {
-      throw new RequestError(
-        400,
-        'part 参数无效，仅支持 summary、output、baseline_output、artifact、baseline_artifact、case 或 verdict。',
-      )
-    }
-    if (path !== undefined && typeof path !== 'string') {
-      throw new RequestError(400, 'path 参数无效。')
-    }
-    let offset: number | undefined
-    if (rawOffset !== undefined) {
-      if (typeof rawOffset !== 'string' || !/^\d+$/.test(rawOffset) || !Number.isSafeInteger(Number(rawOffset))) {
-        throw new RequestError(400, 'offset 参数必须为非负整数。')
-      }
-      offset = Number(rawOffset)
-    }
-    let length: number | undefined
-    if (rawLength !== undefined) {
-      if (
-        typeof rawLength !== 'string' ||
-        !/^\d+$/.test(rawLength) ||
-        !Number.isSafeInteger(Number(rawLength)) ||
-        Number(rawLength) < 1
-      ) {
-        throw new RequestError(400, 'length 参数必须为正整数。')
-      }
-      length = Number(rawLength)
-    }
-    const args: SharedOriginalReadArgs = {
-      shareId: req.params.shareId,
-      ...(part !== undefined && { part: part as NonNullable<SharedOriginalReadArgs['part']> }),
-      ...(path !== undefined && { path }),
-      ...(offset !== undefined && { offset }),
-      ...(length !== undefined && { length }),
-    }
-    const res = readSharedOriginal(get(req.params.id), records, args, flow.runtime.planner.apiKey)
-    if (!res.ok) throw new RequestError(res.statusCode, res.error)
-    return { ...res.data, viewMeta: records.currentViewMeta() }
-  })
-  app.get<ById>(route + '/user-verification', async (req, reply) => {
-    reply.header('Cache-Control', 'no-store')
-    const run = get(req.params.id)
-    const userCases = records.userVerificationCases(run.id)
-    return {
-      report: records.userVerificationReport(run.id) ?? null,
-      caseCount: userCases.length,
-      cases: userCases.map((entry) => ({
-        id: entry.id,
-        groupId: entry.groupId,
-        index: entry.index,
-        mandatory: entry.mandatory,
-        prompt: entry.case.prompt,
-      })),
-      viewMeta: records.currentViewMeta(),
-    }
-  })
-  app.post<ById>(route + '/user-verification', async (req, reply) => {
-    reply.header('Cache-Control', 'no-store')
-    const report = await flow.runUserVerification(req.params.id)
-    return { report, run: snapshot(get(req.params.id)) }
-  })
-  app.post<ById & { Body: { operationId: string; text: string; allowOutboundSearch?: boolean; resolvesClarification?: boolean } }>(
+  app.post<ById & { Body: { operationId: string; text: string; allowOutboundSearch?: boolean; resolvesClarification?: boolean; questionId?: string } }>(
     route + '/messages',
     {
       schema: {
@@ -645,6 +474,7 @@ export function api(flow: Workflow, settings?: Settings) {
             text: { type: 'string', minLength: 1 },
             allowOutboundSearch: { type: 'boolean' },
             resolvesClarification: { type: 'boolean' },
+            questionId: { type: 'string', minLength: 1 },
           },
         },
       },
@@ -666,6 +496,7 @@ export function api(flow: Workflow, settings?: Settings) {
       if (item?.kind !== 'passage') throw new RequestError(404, '未找到已保存的正文片段')
       const { inspect } = researchFindings({
         runId: run.id,
+        canRead: canReadResearch(run, records),
         sources: run.sources ?? [],
         evidence: [item],
         signal: req.signal,
@@ -676,15 +507,54 @@ export function api(flow: Workflow, settings?: Settings) {
       return reply.header('Cache-Control', 'no-store').send({ text: checked.text })
     },
   )
+  app.get<{ Params: { id: string; execution: string }; Querystring: { path?: string } }>(
+    route + '/executions/:execution/file',
+    async (req, reply) => {
+      const { id, execution } = req.params
+      const run = get(id)
+      const saved = !consoleExecutionVisibility(run, records).sealed.has(execution)
+        ? verifiedTrialSnapshot(run, records, execution) : undefined
+      const entry = saved?.summary.manifest.find(file =>
+        file.source === 'artifact' && file.kind === 'file' && file.path === req.query.path)
+      if (!entry?.sha256 || !saved) throw new RequestError(404, '本次执行没有可取回的对应原件。')
+      const filename = entry.path.split('/').at(-1)!
+      return reply.type('application/octet-stream')
+        .header('Cache-Control', 'no-store')
+        .header('X-Content-Type-Options', 'nosniff')
+        .header('X-HarnessGrad-Auth-Generation', String(records.currentViewMeta().authGeneration))
+        .header('X-HarnessGrad-Delivery-Format', 'artifact')
+        .header('X-HarnessGrad-SHA256', entry.sha256)
+        .header('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(filename).replaceAll("'", '%27'))
+        .send(saved.files[entry.path])
+    },
+  )
+  app.get<{ Params: { id: string; evidenceId: string; outputId: string } }>(
+    route + '/research-outputs/:evidenceId/:outputId',
+    async (req, reply) => {
+      const { id, evidenceId, outputId } = req.params
+      const run = get(id)
+      const item = run.evidence?.find(e => e.id === evidenceId && e.kind === 'analysis')
+      const canRead = canReadResearch(run, records)
+      const file = item && canRead(item) &&
+        researchWorkspace({ runId: run.id, evidence: [item], canRead }).select([outputId])?.[0]
+      if (!file || file.evidenceId !== evidenceId) throw new RequestError(404, '已保存的计算输出不可用')
+      return reply.type('application/octet-stream')
+        .header('Cache-Control', 'no-store')
+        .header('X-Content-Type-Options', 'nosniff')
+        .header('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(file.name).replaceAll("'", '%27'))
+        .send(Buffer.from(file.content, file.encoding))
+    },
+  )
   app.get<{ Params: { id: string; sourceId: string } }>(route + '/sources/:sourceId', async (req, reply) => {
     const run = get(req.params.id)
-    const src = run.sources?.find((item) => item.id === req.params.sourceId)
+    const src = publicResearch(run, records).sources.find((item) => item.id === req.params.sourceId)
     if (!src?.filename) throw new RequestError(404, '未找到已下载的资料')
     const file = await openResearchFile(run.id, src).catch(() => {
       throw new RequestError(404, '资料文件不可用')
     })
     return reply
       .type('application/octet-stream')
+      .header('Cache-Control', 'no-store')
       .header('X-Content-Type-Options', 'nosniff')
       .header(
         'Content-Disposition',
@@ -693,50 +563,43 @@ export function api(flow: Workflow, settings?: Settings) {
       .send(file)
   })
   app.post<ById>(route + '/cancel', async (req) => snapshot(await flow.cancel(req.params.id)))
-  app.post<ById & { Body: Parameters<Workflow['verifyComponents']>[1] }>(
-    route + '/delivery-checks',
-    {
-      schema: { body: {
-        type: 'object', required: ['archiveSha256', 'probes'], additionalProperties: false,
-        properties: {
-          archiveSha256: { type: 'string', pattern: '^[a-f0-9]{64}$' },
-          probes: { type: 'array', minItems: 1, items: { type: 'object' } },
-        },
-      } },
-    },
-    async (req, reply) => {
-      reply.header('Cache-Control', 'no-store')
-      return await flow.verifyComponents(get(req.params.id), req.body)
-    },
-  )
   app.get<ById & { Querystring: { format?: string } }>(route + '/download', async (req, reply) => {
     const run = get(req.params.id)
     const format = req.query.format ?? 'lightweight'
-    const deliveryVisible = deliverySnapshot(run)
+    const deliveryVisible = format === 'report' ? snapshot(run) : deliverySnapshot(run, flow.runtime, records)
     const viewMeta = records.currentViewMeta()
     reply.header('X-HarnessGrad-View-Source', viewMeta.source)
     reply.header('X-HarnessGrad-View-Seq', String(viewMeta.sequence))
     reply.header('X-HarnessGrad-Auth-Generation', String(viewMeta.authGeneration))
     reply.header('X-HarnessGrad-Delivery-Format', format)
-    const selfDownload = canSelfDownload(run, deliveryRecords)
-    const operationPermissions = computeOperationPermissions(run, deliveryRecords)
-    const opinionProjection = projectRunOpinions(run, deliveryRecords, flow.runtime, { reader: 'delivery' })
-    const activeOpinions = opinionProjection.opinions
-      .filter((op) => op.validity === 'valid' && (op.action || op.decision))
+    const selfDownload = canSelfDownload(run, records)
+    const { operationPermissions, opinions = [] } = deliveryVisible
+    const signedOpinions = opinions
+      .filter(op => !op.withheld && (op.action || op.decision || op.assessment || op.rebuts || op.supersedes))
       .map((op) => ({
         id: op.id,
         author: op.author,
         purpose: op.purpose,
+        at: op.at,
+        supersedes: op.supersedes, supersededBy: op.supersededBy,
+        rebuts: op.rebuts, rebuttedBy: op.rebuttedBy,
+        ...(op.target && { target: op.target }),
+        ...(op.assessment && { assessment: op.assessment }),
+        ...(op.notices?.length && { notices: op.notices }),
         ...(op.action && { action: op.action }),
         ...(op.decision && { decision: op.decision }),
         ...(op.condition && { condition: op.condition }),
       }))
-    const mergedLimitations = [...new Set([...(deliveryVisible.limitations ?? []), ...opinionProjection.limitations])]
+    const expanded = format === 'environment' || format === 'standalone'
+    const mergedLimitations = [...new Set([
+      ...(expanded ? ['新增文件仅核对完整性，启动器和目标机环境未实测。意见和安装记录仅针对原受测版本。'] : []),
+      ...(deliveryVisible.limitations ?? []),
+    ])]
     const encodeScope = (limitations: string[], includeDetails = true) =>
       encodeURIComponent(
         JSON.stringify({
-          decision: opinionProjection.decision ?? deliveryVisible.decision ?? null,
-          restricted: !operationPermissions.selfDownload.allowed || Boolean(deliveryVisible.delivery?.supplementRestriction),
+          ...(expanded && { verification: 'integrity-only', lightweightSha256: run.delivery?.archiveSha256 }),
+          restricted: !operationPermissions.selfDownload.allowed,
           ...(includeDetails && {
             operationPermissions: {
               isolatedUse: operationPermissions.isolatedUse.allowed,
@@ -745,9 +608,8 @@ export function api(flow: Workflow, settings?: Settings) {
               selectForProject: operationPermissions.selectForProject.allowed,
               shareProject: operationPermissions.shareProject.allowed,
               releasePublic: operationPermissions.releasePublic.allowed,
-              regrade: operationPermissions.regrade.allowed,
             },
-            ...(activeOpinions.length && { opinions: activeOpinions }),
+            ...(signedOpinions.length && { opinions: signedOpinions }),
           }),
           limitations,
         }),
@@ -763,68 +625,90 @@ export function api(flow: Workflow, settings?: Settings) {
         ? compactScope
         : encodeScope(['共有 ' + mergedLimitations.length + ' 条限制，请下载本版 JSON 交付报告查看完整内容。'], false),
     )
-    const report = run.delivery?.report
+    const report = deliveryVisible.delivery?.report
     if (format === 'report') {
       // Plan §6.3: Read-only delivery/assessment report is available for ALL completed runs
       // (ready AND unchanged, including bare, no-package, publicationBlocked, snapshot-archived),
-      // carrying unified delivery-projected opinions (strictly excluding user_only) and live permissions.
+      // carrying the same personal opinions and live permissions as the run detail.
       if (!operationPermissions.reportDownload.allowed) {
         throw new RequestError(409, operationPermissions.reportDownload.reason ?? '运行尚未结束，暂不能导出只读报告。')
       }
-      const supplements = run.stage === 'ready' && run.delivery?.archiveSha256
-        ? records.deliverySupplements(run.id, run.delivery.archiveSha256) : []
       const storedSummary = deliveryVisible.delivery?.assessment && 'checked' in deliveryVisible.delivery.assessment
         ? deliveryVisible.delivery.assessment : undefined
-      let fieldResults: ReturnType<typeof manifestResults> | undefined
-      if (storedSummary?.fieldResults) {
-        try {
-          fieldResults = manifestResults(
-            storedSummary.fieldResults,
-            storedSummary.decision,
-            storedSummary.checked,
-            storedSummary.passed,
-          )
-        } catch {
-          // Keep report available even if stored summary cannot be projected.
-        }
-      }
-      const evaluation = installedEvaluation(run, flow.runtime, undefined, deliveryRecords)
+      const evaluation = installedEvaluation(run, flow.runtime, records)
       const deliverySummary = deliveryVisible.delivery
         ? (() => {
-            const { trial: _trial, trials: _trials, history: _history, ...meta } = deliveryVisible.delivery
-            return meta
+            const { trial: _trial, trials: _trials, history, ...meta } = deliveryVisible.delivery
+            return {
+              ...meta,
+              // Keep the source of reused grades and historical counterevidence
+              // resolvable without including prompts, answer bodies or checks.
+              ...(history?.length && { history: history.map(attempt => ({
+                candidate: attempt.candidate, status: attempt.status, archiveSha256: attempt.archiveSha256,
+                environmentSha256: attempt.environmentSha256,
+                install: attempt.install, smoke: attempt.smoke, remove: attempt.remove,
+                business: attempt.business, trialLinks: attempt.trialLinks,
+              })) }),
+            }
           })()
         : undefined
-      const deliveryDisputes =
-        deliveryVisible.acceptance && 'field' in deliveryVisible.acceptance
-          ? deliveryVisible.acceptance.field?.report?.disputes
-          : undefined
+      const field = deliveryVisible.acceptance && 'field' in deliveryVisible.acceptance
+        ? deliveryVisible.acceptance.field?.report : undefined
+      // Export the released case index, without scenario text or input files.
+      const evidence = deliveryVisible.evidenceReport
+      const shareGoal = !isMaterialGroupRevokedLive(run, 'development-inputs', records) &&
+        isTextCredentialSafe(deliveryVisible.goal, flow.runtime)
       const payload = JSON.stringify({
         ...(report && report),
         runId: run.id,
         stage: run.stage,
+        ...(shareGoal && { goal: deliveryVisible.goal }),
+        harness: deliveryVisible.harness, actor: deliveryVisible.actor, actorThinkingLevel: deliveryVisible.actorThinkingLevel,
+        commissionProgress: deliveryVisible.commissionProgress,
+        interpretation: deliveryVisible.interpretation,
+        interpretationHistory: deliveryVisible.interpretationHistory,
+        candidates: deliveryVisible.attempts?.map(({ id, versionKind }, index) => ({ candidate: index + 1, id, versionKind })),
+        executions: deliveryVisible.executionHistory?.map(({ id, side, scope, version, status, at, endedAt, durationMs,
+          failureOrigin, retryOf, reusedFrom, trialSubmission, grading }) => ({
+          id, side, scope, version, status, at, endedAt, durationMs, failureOrigin, retryOf, reusedFrom, trialSubmission, grading,
+        })),
+        nextAction: deliveryVisible.nextAction,
+        ...(deliveryVisible.stoppedWithoutTarget && { stoppedWithoutTarget: true }),
         ...(run.versionKind && { versionKind: run.versionKind }),
+        ...(run.baselineId && { baselineId: run.baselineId }),
+        ...(run.selectedAttempt !== undefined && { selectedAttempt: run.selectedAttempt }),
+        deliveryReview: Boolean(deliveryVisible.deliveryReview),
+        recommendationRequest: deliveryVisible.recommendationRequest,
+        ...(deliveryVisible.recommendationRequest !== 'none' && { recommendationAuthor: recommendationAuthor(deliveryVisible) }),
+        trialId: deliveryVisible.trialId,
+        trialMandatory: deliveryVisible.trialMandatory,
+        trialSide: deliveryVisible.trialSide,
+        trialMode: deliveryVisible.trialMode,
+        trialRepeats: deliveryVisible.trialRepeats,
+        ...(run.repairTargetCaseId && { repairTargetCaseId: run.repairTargetCaseId }),
+        ...(field && { observations: field.observations, recordedTools: field.recordedTools }),
+        ...(deliveryVisible.diagnosticObservations && { diagnosticObservations: deliveryVisible.diagnosticObservations }),
+        ...(deliveryVisible.postHocAssessments && { postHocAssessments: deliveryVisible.postHocAssessments }),
         ...(run.delivery?.archiveSha256 && { archiveSha256: run.delivery.archiveSha256 }),
         ...(deliverySummary && { delivery: deliverySummary }),
-        decision: opinionProjection.decision ?? deliveryVisible.decision,
-        opinions: opinionProjection.opinions,
-        ...(opinionProjection.choices && { choices: opinionProjection.choices }),
-        ...(deliveryDisputes?.length && { disputes: deliveryDisputes }),
+        ...(deliveryVisible.installationTrials && { installationTrials: deliveryVisible.installationTrials }),
+        opinions,
+        ...(field?.disputes?.length && { disputes: field.disputes }),
+        ...(evidence && { evidenceReport: {
+          ...evidence,
+          scenarios: evidence.scenarios.map(({ scenario, tested, scored }) =>
+            ({ id: scenario.id, version: scenario.version, tested, scored })),
+          ...(field && { coverage: field.coverage }),
+        } }),
         operationPermissions,
         ...(deliveryVisible.conclusion && { conclusion: deliveryVisible.conclusion }),
         ...(deliveryVisible.assessment && { assessment: deliveryVisible.assessment }),
         ...(storedSummary && { checked: storedSummary.checked, passed: storedSummary.passed }),
-        ...(fieldResults && { fieldResults }),
         ...(evaluation && { evaluation }),
         limitations: mergedLimitations,
         ...(deliveryVisible.publicationBlocked && { publicationBlocked: deliveryVisible.publicationBlocked }),
         ...(deliveryVisible.restoreContinuity && { restoreContinuity: deliveryVisible.restoreContinuity }),
-        ...(deliveryVisible.opinionRevisions?.length && { opinionRevisions: deliveryVisible.opinionRevisions }),
         ...(deliveryVisible.delivery?.trialLinks && { trialLinks: deliveryVisible.delivery.trialLinks }),
-        ...(supplements.length && { supplements }),
-        ...(deliveryVisible.delivery?.supplementRestriction && {
-          supplementRestriction: deliveryVisible.delivery.supplementRestriction,
-        }),
       })
       const reportSha256 = createHash('sha256').update(payload, 'utf8').digest('hex')
       return reply
@@ -837,10 +721,7 @@ export function api(flow: Workflow, settings?: Settings) {
     if (format !== 'lightweight' && format !== 'environment' && format !== 'standalone')
       throw new RequestError(400, '未知交付形式。')
     if (!selfDownload.allowed) throw new RequestError(409, selfDownload.reason)
-    if (deliveryVisible.delivery?.supplementRestriction) {
-      throw new RequestError(409, deliveryVisible.delivery.supplementRestriction.reason)
-    }
-    const bytes = run.stage === 'ready' && records.archive(run.id)
+    const bytes = run.stage === 'ready' && records.archive(run.id, run.delivery?.archiveSha256)
     if (!bytes)
       throw new RequestError(
         409,
@@ -850,14 +731,15 @@ export function api(flow: Workflow, settings?: Settings) {
     if (format !== 'lightweight') {
       if (!report) throw new RequestError(409, '缺少交付报告，请重新验装。')
       try {
-        const { skills, harness, harnessVersion, profiles } = inspectZip(bytes)
+        const bundle = inspectZip(bytes)
+        const { harness, harnessVersion, profiles } = bundle
         if (!harness || !harnessVersion || harness !== report.target.harness ||
             harnessVersion !== report.target.version) throw new Error()
         const required = deploymentProfiles(run)
         if (required.size !== profiles.length || profiles.some(profile =>
           !required.has(profile.id) || run.taskEnvironments?.[profile.id] !== profile.digest)) throw new Error()
         const bin = flow.runtime.binaries?.[harness].get(harnessVersion)
-        const result = expandedArchive(bytes, skills, report, format, bin)
+        const result = expandedArchive(bundle, report, format, bin)
         return reply.type('application/zip')
           .header('Content-Disposition', `attachment; filename="${run.skill!.name}-${format}.zip"`)
           .header('X-HarnessGrad-SHA256', result.sha256).send(Buffer.from(result.bytes))
@@ -872,8 +754,9 @@ export function api(flow: Workflow, settings?: Settings) {
       .header('Content-Disposition', `attachment; filename="${run.skill!.name}.zip"`)
       .send(bytes)
   })
-  app.get<ById & { Querystring: { delta?: string; keepAlive?: string } }>(route + '/events', async (req, reply) => {
+  app.get<ById & { Querystring: { delta?: string; keepAlive?: string; files?: string } }>(route + '/events', async (req, reply) => {
     const initial = get(req.params.id)
+    const serialize = req.query.files === '1' ? fileFrame : JSON.stringify
     const delta = req.query.delta === '1'
     const keepAlive = req.query.keepAlive === '1'
     const rawLastEventId = req.headers['last-event-id']
@@ -892,7 +775,7 @@ export function api(flow: Workflow, settings?: Settings) {
       if (res.destroyed || res.writableEnded) return
       const eventId = viewSeq ?? records.currentViewMeta().sequence
       try {
-        res.write(`id: ${eventId}\ndata: ${JSON.stringify(frame)}\n\n`)
+        res.write(`id: ${eventId}\ndata: ${serialize(frame)}\n\n`)
       } catch {
         /* Ignore write failure on already-closed socket */
       }

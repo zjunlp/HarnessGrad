@@ -2,13 +2,19 @@
 // fresh in-process simulation. It has no access to assessment cases, chat
 // files, operator-registered environments or a live business system.
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
-import { basename } from 'node:path'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, join } from 'node:path'
 import type { FastifyInstance } from 'fastify'
 import type { Run } from '../contract.ts'
+import type { ActorInput } from './actor.ts'
 import { answerAdapters } from './answer-adapters.ts'
 import type { Runtime } from './config.ts'
-import { deliveryProblem, launchErrors, LaunchError, preflight } from './delivery-launch.ts'
-import { canCallModelDestination, canRunIsolatedUse, effectiveOutboundPolicy } from './controls.ts'
+import { deliveryProblem, launchErrors, LaunchError, preflight, prepareInstallation } from './delivery-launch.ts'
+import { DependencyEnvironmentError } from './dependency-runtime.ts'
+import { managedProject } from './deploy.ts'
+import { installedProject } from './deploy-files.ts'
+import { canCallModelDestination, canRunIsolatedUse, effectiveComponentOutbound } from './controls.ts'
 import type { Records } from './records.ts'
 import { sha256 } from './environments/store.ts'
 import { publicTaskBrowserStatus } from './environments/task-browser.ts'
@@ -44,15 +50,17 @@ function prepare({ run, runtime, archive, records }: Delivery) {
   const code = deliveryProblem(liveRun, runtime, 'tryout', records)
   if (code) throw new LaunchError(code)
   try {
-    const { bundle, harness, bin, launcher, dependencySha256 } = preflight(liveRun, runtime, archive(), 'tryout')
+    const { bundle, verifyRuntime, harness, bin, launcher, dependencySha256 } = preflight(liveRun, runtime, archive(), 'tryout')
     const model = answerModel(liveRun, runtime)
-    if (!canCallModelDestination(model.baseUrl, effectiveOutboundPolicy(liveRun, records)).allowed)
+    if (!canCallModelDestination(model.baseUrl, effectiveComponentOutbound(liveRun, records)).allowed)
       throw new LaunchError('outbound_blocked')
     const checkOutbound = () => {
-      const fresh = records?.get(run.id) ?? liveRun
+      const fresh = records ? records.get(run.id) : liveRun
+      if (fresh?.stage !== 'ready' || fresh.delivery?.archiveSha256 !== bundle.sha256 ||
+          fresh.delivery.report?.archiveSha256 !== bundle.sha256) throw new LaunchError('changed')
       const isolated = canRunIsolatedUse(fresh, records)
       if (!isolated.allowed) throw new TryoutPolicyError(isolated.reason)
-      const dest = canCallModelDestination(model.baseUrl, effectiveOutboundPolicy(fresh, records))
+      const dest = canCallModelDestination(model.baseUrl, effectiveComponentOutbound(fresh, records))
       if (!dest.allowed) throw new TryoutPolicyError(dest.reason)
     }
     const harnessVersion = liveRun.harnessVersion
@@ -60,9 +68,8 @@ function prepare({ run, runtime, archive, records }: Delivery) {
       bundle.sha256, harness, harnessVersion, runtime.launchers?.[harness].get(harnessVersion)?.sha256,
       model.baseUrl, model.model, model.wireApi, model.thinkingLevel,
     ]))
-    return { version, harness, checkOutbound, actor: {
-      model, harnessVersion, harnessBin: bin, launcher, dependencySha256, skills: bundle.skills,
-    } }
+    return { version, harness, checkOutbound, bundle, verifyRuntime, dependencySha256,
+      actor: { model, harnessVersion, harnessBin: bin, launcher } }
   } catch (error) {
     throw error instanceof LaunchError ? error : new LaunchError('changed')
   }
@@ -78,7 +85,8 @@ type Active = {
 
 function failure(error: unknown, signal: AbortSignal) {
   if (signal.aborted) return signal.reason?.name === 'TimeoutError' ? '试用超时，请检查服务的超时设置。' : '试用已中断。'
-  if (error instanceof TryoutPolicyError) return error.message
+  if (error instanceof TryoutPolicyError || error instanceof LaunchError) return error.message
+  if (error instanceof DependencyEnvironmentError) return launchErrors.no_dependencies
   if (error instanceof ActorUnavailable)
     return '无法启动模拟环境或访问答题模型，请检查本机底座、临时目录、隔离环境和模型设置。'
   return '未取得完整、安全的试用结果，请检查本机环境、答题模型和任务设置。'
@@ -151,9 +159,9 @@ export class Tryouts {
       delivered: id, bare: randomUUID(), condition: sha256(JSON.stringify([setup.version, input])),
       model: setup.actor.model.model, harnessVersion: setup.actor.harnessVersion,
     } : undefined
-    this.store.begin(projectId, id, data.prompt, browser, data.outputs, {
+    this.store.begin(projectId, id, data.prompt, browser, input.files.outputs, {
       standalone: !input.service, pair,
-      pathsShown: !!data.outputs.length && data.shareOutputPaths !== false,
+      pathsShown: !!input.files.outputs.length && data.shareOutputPaths !== false,
     })
     this.active.set(projectId, current)
     current.done = this.run(projectId, current, setup, input, runtime.timeoutMs, pair)
@@ -180,18 +188,28 @@ export class Tryouts {
   private async execute(projectId: string, current: Active, id: string, signal: AbortSignal,
     setup: ReturnType<typeof prepare>, input: ReturnType<typeof tryoutInput>, pair?: TryoutPair) {
     const start = performance.now()
-    const { harness } = setup
-    const actor = id === pair?.bare ? { ...setup.actor, skills: undefined, dependencySha256: undefined } : setup.actor
+    const { harness, bundle, actor, checkOutbound } = setup
     const version = pair ? pairVersion(pair, id) : setup.version
     let pending: Promise<unknown> | undefined
+    let project: string | undefined
     try {
-      setup.checkOutbound()
+      checkOutbound()
+      let deployed: Pick<ActorInput, typeof installedProject | 'skills' | 'dependencySha256'> | undefined
+      if (id !== pair?.bare) {
+        await prepareInstallation(bundle, signal, checkOutbound)
+        project = mkdtempSync(join(tmpdir(), 'hg-tryout-project-'))
+        const { runtime } = managedProject(bundle, project, 'install', checkOutbound)
+        deployed = { [installedProject]: runtime, skills: bundle.skills, dependencySha256: setup.dependencySha256 }
+      }
       const { receipt } = await runWorkspace({
         root: this.store.root, projectId, operationId: id, attemptId: id, version, signal, ...input,
       }, async view => {
+        signal.throwIfAborted()
+        checkOutbound()
+        if (setup.verifyRuntime() !== actor.launcher) throw new LaunchError('changed')
         const answer = answerAdapters[harness].answer({
-          ...actor, ...view, signal,
-          beforeSend: setup.checkOutbound,
+          ...actor, ...deployed, ...view, signal,
+          beforeSend: checkOutbound,
           onActivity(text) {
             if (!privateContent(text, actor.model.apiKey)) current.activity = text
           },
@@ -199,8 +217,8 @@ export class Tryouts {
         pending = answer
         // No shell command, tool result, credential or provider diagnostic
         // belongs in the user-facing simulation's journal.
-        const { output, artifacts, artifactEncodings, extraArtifactCount, skillRead, usage } = await answer
-        return { output, artifacts, artifactEncodings, extraArtifactCount, skillRead, usage }
+        const { output, artifacts, artifactEncodings, extraArtifactCount, artifactOmissions, skillRead, usage } = await answer
+        return { output, artifacts, artifactEncodings, extraArtifactCount, artifactOmissions, skillRead, usage }
       })
       signal.throwIfAborted()
       this.store.complete(projectId, id, receipt, Math.round(performance.now() - start))
@@ -210,6 +228,8 @@ export class Tryouts {
       await pending?.catch(() => {})
       const interrupted = signal.aborted && signal.reason?.name !== 'TimeoutError'
       this.store.fail(projectId, id, interrupted ? 'interrupted' : 'failed', failure(error, signal), Math.round(performance.now() - start))
+    } finally {
+      if (project) rmSync(project, { recursive: true, force: true })
     }
   }
 

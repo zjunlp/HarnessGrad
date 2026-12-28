@@ -5,21 +5,30 @@ export type ProjectMessage = {
   runId: string
   text: string
   createdAt: number
+  originRunId?: string
+  previousReplies?: { reply: string; repliedAt?: number; influencedDecision?: string }[]
   // Strictly monotonic order per run for admission and closing cutoff.
   sequence?: number
   // Explicit user selection permitting this message as an outbound research clue (Plan §4.1).
   allowOutboundSearch?: boolean
   // Whether this message answers a pending clarification question when stage === 'waiting' (Plan §6.1).
   resolvesClarification?: boolean
+  questionId?: string
   inReplyTo?: string
   // Arrived after closing cutoff was frozen; preserved as follow-up without altering this version.
   afterClosingCutoff?: boolean
   state: 'received' | 'read' | 'applied' | 'answered'
   deliveredAt?: number
   repliedAt?: number
+  processedAt?: number
+  processingStepId?: string
+  withdrawnAt?: number
+  // Derived for the user from the current delivery and run state.
+  pendingReason?: string
   influencedDecision?: string
   reply?: string
-  checkCriteria?: boolean
+  // A request to revise survives a pause before the worker reaches waiting.
+  requestedRevisionIn?: string
   revision?: number
   // Direct delivery tracking to the active Pi session.
   delivery?: 'delivered'
@@ -44,12 +53,24 @@ export interface EnvironmentReceipt {
   cleanupPending: boolean
 }
 
+// A host-issued resolution. No cache paths or arbitrary URLs from archives.
+export interface WheelSet {
+  requests: string[]
+  platform: string
+  interpreter: string
+  source: 'wheelhouse' | 'pypi'
+  pins: string[]
+  sha256: string
+}
+
 export interface DependencyLock {
   format: number
-  python: { entry: string; version: string; sha256: string }
+  python?: { entry: string; version: string; sha256: string }
+  node?: { version: string; sha256: string }
   components: {
     name: string
     entries: string[]
+    wheels?: WheelSet
     packages: { name: string; version: string; sha256: string }[]
   }[]
   sha256: string
@@ -75,6 +96,9 @@ export interface TrialEvidence {
   }
   manifest: TrialFileEntry[]
   missing: string[]
+  open?: true
+  collectionUnavailable?: true
+  artifactOmissions?: Answer['artifactOmissions']
   extraArtifactCount?: number
   service?: Pick<ServiceEvidence, 'calls' | 'state'> & {
     browser?: { actions: ({ action: 'observe' } | { action: 'click'; button: number; label: string; call: number })[] }
@@ -97,11 +121,13 @@ export type Execution = {
   status: 'running' | 'completed' | 'failed' | 'interrupted' | 'reused'
   at: number
   endedAt?: number
+  // Scheduler time included in the answer digest, outside the workspace seal.
+  durationMs?: number
   reason?: string
-  scope: 'development' | 'validation' | 'regression' | 'ablation' | 'installation' | 'user_verification'
+  scope: 'development' | 'validation' | 'regression' | 'ablation' | 'installation'
   // Provenance for new public cases. Kept separate from the actor input
   // and the execution cache key, which may be shared across trials.
-  publicTrial?: { candidate: number; binding: string }
+  publicTrial?: { candidate: number; binding: string; repeat?: number }
   revision: number
   input: string
   environment: string

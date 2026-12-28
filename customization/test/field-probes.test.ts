@@ -7,27 +7,27 @@ import type { Answer, Check, Comparison, FileTask, Run } from '../contract.ts'
 import type { Runner } from '../src/acceptance-contract.ts'
 import { addConditions, workspace } from '../src/acceptance-evidence.ts'
 import { acceptanceResources } from '../src/acceptance-resources.ts'
+import { isUngradedTrial } from '../src/assessment-score.ts'
 import { grade } from '../src/checks.ts'
-import { readCrossCase } from '../src/case-rules.ts'
 import { designTool } from '../src/designer.ts'
 import { evaluateAnswers, prepareGrading, type GradingContext } from '../src/evaluation/engine.ts'
-import { normalizeSubmittedScoring } from '../src/evaluation/authoring.ts'
 import { scoringFileReferences, ScoringReferenceIssue } from '../src/evaluation/file-references.ts'
 import { bindScoring, controlMethods, readScoring } from '../src/evaluation/plan.ts'
 import { probes } from '../src/field/probes.ts'
 import { publicFiles, visibleFiles } from '../src/file-task.ts'
 import { type DecisionInput, SubmissionIssue } from '../src/planner.ts'
 import { Records } from '../src/records.ts'
+import { acceptedProbe } from '../src/field/probe-target.ts'
 import { repeatTargets } from '../src/repeat-plan.ts'
 import { createTask, reviewTask } from '../src/task-review.ts'
-import { trials } from '../src/trials.ts'
+import { replayable, trials } from '../src/trials.ts'
 
 const unavailable = async () => assert.fail('unexpected model or network call')
 const manual = { purpose: '保留换行', prompt: '取编号 0192。', match: 'exact', expected: '0192\r\n' }
 
 // Real task preparation and grading, with synthetic decision submissions and
 // an in-process answer adapter. No external model, browser or services.
-function setup(t: TestContext, fileTask?: FileTask, candidate = 1, validation?: Run['validation']) {
+function setup(t: TestContext, fileTask?: FileTask, candidate = 1) {
   const dir = mkdtempSync(join(tmpdir(), 'field-probe-'))
   const records = new Records(join(dir, 'records.sqlite'))
   t.after(() => {
@@ -39,9 +39,9 @@ function setup(t: TestContext, fileTask?: FileTask, candidate = 1, validation?: 
   }
   const run: Run = {
     id: 'local', title: 'test', createdAt: 0, updatedAt: 0, phase: 'evaluation', stage: 'validating',
-    policy: 'independent', deliveryReview: true, mode: 'offline', planner: 'fixture', actor: 'fixture', harnessVersion: '1', activities: [],
+    deliveryReview: true, mode: 'offline', planner: 'fixture', actor: 'fixture', harnessVersion: '1', activities: [],
     selectedAttempt: candidate, goal: '保留前导零，输出逐字一致。', reference: '独立核对资料\nprivate-reference',
-    trial: first.prompt, validation, fileTask,
+    trial: first.prompt, fileTask,
     comparisons: [{ kind: 'development', source: 'user', check: first }],
   }
   const space = workspace(run)
@@ -95,9 +95,134 @@ function setup(t: TestContext, fileTask?: FileTask, candidate = 1, validation?: 
   return { run, runner, space, call, decisions, answered, replies, logs, candidateAnswer, tasks, records }
 }
 
+test('primary and additional user cases preserve the task when delegation is needed, or stay ungraded in preview', async t => {
+  const files: FileTask = {
+    inputs: { 'input.txt': '0192' }, outputs: {}, deliverables: ['report.txt', 'log.txt'],
+    presenceOnly: ['log.txt'], reply: 'optional', actorView: 'daily',
+  }
+  const { run, tasks, decisions, replies } = setup(t, files)
+  const attachment: FileTask = { inputs: { 'code.txt': '0042' }, outputs: {} }
+  run.developmentCases = [{ id: 'extra', groupId: 'development-inputs', case: { prompt: '复述编号', fileTask: attachment } }]
+  run.trialMode = run.developmentCases[0].case.mode = 'observe'
+  const preview = await tasks.trial()
+  const included = new Set(run.developmentCases)
+  const [extra] = await tasks.developmentExtras(included)
+  assert.deepEqual([preview.sample?.scored, extra.sample?.scored], [false, false])
+  assert.deepEqual(extra.check.fileTask, attachment)
+  assert.equal(replayable(preview), undefined)
+  assert.equal(replayable(extra), undefined)
+  assert.ok(isUngradedTrial(preview))
+  assert.equal(decisions.length, 0)
+
+  run.trialMode = run.developmentCases[0].case.mode = 'grade'
+  replies.submit_file_outputs = () => ({ outputs: { 'report.txt': '0192' } })
+  const main = await tasks.trial()
+  assert.equal(main.sample?.delegated, true)
+  assert.equal(main.check.prompt, run.trial)
+  assert.deepEqual(main.check.fileTask, { ...files, outputs: { 'report.txt': '0192' } })
+  assert.deepEqual(run.fileTask?.outputs, {})
+  assert.match(String(run.criteria), /仅核对是否交付 log.txt/)
+  replies.submit_file_outputs = () => ({ expected: '0042', match: 'exact' })
+  const [graded] = await tasks.developmentExtras(included)
+  assert.equal(graded.sample?.delegated, true)
+  assert.equal(isUngradedTrial(graded), false)
+  assert.ok(replayable(graded))
+  assert.deepEqual(graded.check.fileTask?.inputs, attachment.inputs)
+  assert.equal(graded.check.scoring?.criteria[0]?.kind, 'text')
+  assert.deepEqual(decisions.map(item => item.tool.name), ['submit_file_outputs', 'submit_file_outputs'])
+
+  run.fileTask = { ...files, presenceOnly: files.deliverables }
+  const inventory = await tasks.trial()
+  assert.equal(inventory.sample?.delegated, undefined)
+  assert.deepEqual(run.criteria, ['仅核对是否交付 report.txt、log.txt'])
+  assert.equal(decisions.length, 2)
+})
+
+test('pure text probes reject optional replies before execution, while attachments support them', async t => {
+  const { run, call, answered, decisions, candidateAnswer } = setup(t)
+  const request = { prompt: '确认结果', expected: 'ok', exact: true, reply: 'optional' }
+  assert.match(String((await call(request)).error), /reply=optional/)
+  assert.match(String((await call({ prompt: request.prompt, fileTask: { reply: 'optional' }, observeOnly: true })).error), /reply=optional/)
+  assert.deepEqual(answered, [])
+  assert.deepEqual(decisions, [])
+  candidateAnswer.output = ''
+  const result = await call({ ...request, inputs: { 'input.txt': '说明' } })
+  assert.partialDeepStrictEqual(result, { scope: { reply: 'optional' } })
+  const row = run.comparisons![Number(result.comparison) - 1]
+  assert.equal(row.candidateVerdict?.findings?.find(f => f.id === 'Q1')?.outcome, 'not_applicable')
+})
+
+test('file probes bind reply and presence scope consistently across envelopes, batches and retries', async t => {
+  const { run, call, answered, decisions, candidateAnswer } = setup(t)
+  const outputs = { 'report.txt': '' }
+  const deliverables = ['report.txt', 'log.txt']
+  const presenceOnly = ['log.txt']
+  const fileTask = { outputs, deliverables, presenceOnly, reply: 'optional' }
+  const request = { prompt: '交付空报告和日志。', expected: '已完成', exact: true }
+  candidateAnswer.output = ''
+  candidateAnswer.artifacts = { ...outputs, 'log.txt': 'log' }
+
+  assert.match(String((await call({ ...request, outputs, deliverables })).error), /reply/)
+  assert.match(String((await call({ ...request, fileTask, outputs })).error), /outputs/)
+  assert.match(String((await call({ ...request, ...fileTask, presenceOnly: ['report.txt'] })).error), /presenceOnly/)
+  assert.deepEqual(answered, [])
+  const first = await call({ ...request, fileTask })
+  assert.partialDeepStrictEqual(first, {
+    candidate: 'pass', scope: { mode: 'direct', reply: 'optional', deliverables, presenceOnly, unchecked: [] },
+  })
+  assert.equal(run.comparisons![1].candidateVerdict?.findings?.find(item => item.id === 'Q1')?.outcome, 'not_applicable')
+  assert.deepEqual(await call({ ...request, ...fileTask }), first)
+  assert.match(String((await call({ ...request, ...fileTask, presenceOnly: [] })).error), /presenceOnly/)
+  assert.deepEqual(answered, ['candidate'])
+
+  const batch = await call({ cases: [
+    { ...request, prompt: '另交一份报告且回答。', ...fileTask, reply: 'required' },
+    { prompt: '另交一份报告和日志。', fileTask: { deliverables, outputs } },
+    { prompt: '只核对两份文件是否齐全。', deliverables, presenceOnly: deliverables },
+  ] })
+  assert.partialDeepStrictEqual(batch, {
+    completed: 3, results: [
+      { candidate: 'fail', scope: { reply: 'required' } },
+      { candidate: 'uncertain', scope: { unchecked: ['log.txt'] } },
+      { candidate: 'pass', scope: { presenceOnly: deliverables, unchecked: [] } },
+    ],
+  })
+  assert.equal(answered.length, 4)
+  assert.deepEqual(decisions, [])
+})
+
+test('condition association alone does not bind a direct proof, and other criteria stay active', async t => {
+  const { run, call, space, candidateAnswer } = setup(t)
+  addConditions(run, space, [{
+    requirement: run.goal, scope: 'required', kind: 'behavior', description: '保留前导零', method: '比对正文',
+  }])
+  const conditionIds = ['C1']
+  const associated = await call({ ...manual, conditionIds })
+  assert.deepEqual(associated.boundConditionIds, [])
+  const result = await call({
+    prompt: '取编号 051。', conditionIds, scoring: { criteria: [
+      { id: 'digits', kind: 'text', expected: candidateAnswer.output, requirement: 'C1' },
+      { id: 'layout', kind: 'text', expected: '051', requirement: '检查额外排版要求' },
+    ] },
+  })
+  assert.partialDeepStrictEqual(result, { candidate: 'fail', boundConditionIds: conditionIds })
+  assert.equal(run.comparisons![2].candidateVerdict?.findings?.find(f => f.id === 'digits')?.status, 'pass')
+})
+
+test('delegated criteria are sealed together with the submitted provenance', async t => {
+  const { call, run, replies, candidateAnswer } = setup(t)
+  replies.submit_task = () => ({ check: {
+    label: '派生', purpose: '保留换行',
+    scoring: { criteria: [{ id: 'digits', kind: 'text', requirement: '编号', expected: candidateAnswer.output }] },
+  } })
+  const request = { purpose: '补测', prompt: '保留编号和换行。', provenance: { source: 'agent' }, doubts: ['格式'] }
+  const result = await call(request)
+  assert.equal(result.candidate, 'pass', String(result.error))
+  assert.partialDeepStrictEqual(run.comparisons![1].check, { provenance: request.provenance, doubts: request.doubts })
+})
+
 test('one new probe survives parallel retries and adds only the missing baseline or cumulative repeats', async t => {
   const { run, call, space, decisions, answered, logs } = setup(t)
-  assert.equal(space.casePlan, undefined)
   assert.deepEqual(space.conditions, [])
   const [first, again] = await Promise.all([call(manual), call(manual)])
   assert.deepEqual(first, again)
@@ -125,24 +250,20 @@ test('one new probe survives parallel retries and adds only the missing baseline
 })
 
 test('the engine can design the input, resume an interrupted derivation or derive a hand-written prompt', async t => {
-  const { call, run, decisions, replies, candidateAnswer, space } = setup(t, undefined, 1,
-    { prompt: 'reserved-question', expected: 'reserved-answer' })
+  const { call, run, decisions, replies, candidateAnswer, space } = setup(t)
   space.field = {}
-  run.comparisons!.push({ kind: 'validation', source: 'user', reservedIndex: 1,
-    check: { ...run.comparisons![0].check, ...run.validation } })
   const task = replies.submit_task
   replies.submit_task = () => { throw new SubmissionIssue('推导中断') }
   const args = { purpose: '两位数', baseline: true }
   assert.ok((await call(args)).error)
-  assert.equal(run.comparisons!.length, 2)
+  assert.equal(run.comparisons!.length, 1)
   replies.submit_task = task
   candidateAnswer.output = '10'
-  assert.partialDeepStrictEqual(await call(args), { comparison: 3, original: 'fail', candidate: 'pass' })
-  assert.deepEqual(decisions.map(r => r.tool.name), ['submit_input', 'submit_task', 'submit_task', 'submit_task_review'])
-  assert.doesNotMatch(JSON.stringify(decisions[0].context), /private-|reserved-|expected/)
-  assert.doesNotMatch(JSON.stringify(decisions.map(d => d.context)), /reserved-/)
+  assert.partialDeepStrictEqual(await call({ ...args, fileTask: { outputs: {} } }), { comparison: 2, original: 'fail', candidate: 'pass', scope: { mode: 'delegated' } })
+  assert.deepEqual(decisions.map(r => r.tool.name), ['submit_input', 'submit_task', 'submit_task'])
+  assert.doesNotMatch(JSON.stringify(decisions[0].context), /private-|expected/)
   assert.partialDeepStrictEqual(await call({ purpose: '新输入', prompt: '查编号 10。', baseline: false }),
-    { comparison: 4, original: 'unmeasured' })
+    { comparison: 3, original: 'unmeasured' })
   assert.equal(decisions.filter(d => d.tool.name === 'submit_input').length, 1)
   assert.equal(run.comparisons!.at(-1)?.check.prompt, '查编号 10。')
 })
@@ -201,18 +322,11 @@ test('reference files remain private and the built-in grading applies the declar
   }
   const { run, call, candidateAnswer, space, replies } = setup(t, fileTask)
   run.goal = 'out.json 按 JSON 比较，绝对容差为 0.1。其他文件逐字一致。'
-  run.protocol = {
-    scenario: 'unknown', basis: 'inferred', information: '多文件核对', requirements: [],
-    crossCase: readCrossCase([{ source: 'goal', quote: run.goal, check: {
-      kind: 'file', path: 'out.json', evaluator: fileTask.evaluators!['out.json'],
-    } }], run.goal),
-  }
-  const ruleApplications = [{ id: 'X1', status: 'applicable' }]
-  replies.submit_file_review = () => ({ issues: [], ruleApplications })
+  replies.submit_file_review = () => ({ issues: [] })
   const inputs = { 'data.csv': 'id,n\n02,4\r\n', 'rate.txt': '2' }
   const outputs = { 'out.json': '{"price":8}', 'note.txt': ' 新值\n' }
   candidateAnswer.artifacts = { 'out.json': '{"price":8.01}', 'note.txt': '漏掉空格' }
-  const args = { purpose: '多文件核对', prompt: '汇总价格。', inputs, outputs, ruleApplications }
+  const args = { purpose: '多文件核对', prompt: '汇总价格。', inputs, outputs, evaluators: fileTask.evaluators }
   assert.partialDeepStrictEqual(await call(args), { comparison: 2, candidate: 'fail' })
   const row = run.comparisons![1]
   assert.deepEqual(publicFiles(row.check), { inputs, outputs: Object.keys(outputs) })
@@ -238,6 +352,9 @@ test('a daily probe records earlier project use of the entire file set without s
     const result = await call({ ...probe, outputs: candidateAnswer.artifacts, inputs: { 'template.txt': 'guide', 'input.csv': id } })
     assert.equal(result.candidate, 'pass', String(result.error))
     assert.equal(run.comparisons!.at(-1)?.priorFileUse, prior)
+    assert.deepEqual(run.comparisons!.at(-1)?.priorInputUse, {
+      'template.txt': 'development', ...(prior && { 'input.csv': prior }),
+    })
   }
 })
 
@@ -247,18 +364,12 @@ test('a restricted browser trial cannot become a direct request or lose a user c
   const service = { browser, routes: [{ ...get, response: '10', expect: 'required' as const }] }
   const { run, call, answered, replies } = setup(t, { inputs: {}, outputs: {}, service })
   run.goal = '每次必须通过网页查库存。'
-  run.protocol = {
-    scenario: 'given', basis: 'inferred', information: '网页', requirements: [],
-    crossCase: readCrossCase([{ source: 'goal', quote: run.goal, check: { kind: 'operation', expect: 'required' } }], run.goal),
-  }
-  const ruleApplications = [{ id: 'X1', status: 'applicable', targets: [{ method: get.method, path: get.path }] }]
-  replies.submit_file_review = () => ({ issues: [], ruleApplications })
-  const args = { purpose: '查询不同仓库', prompt: '查看库存', inputs: {}, outputs: {}, deliverables: [], reply: 'optional', ruleApplications }
+  replies.submit_file_review = () => ({ issues: [] })
+  const args = { purpose: '查询不同仓库', prompt: '查看库存', inputs: {}, outputs: {}, deliverables: [], reply: 'optional' }
   assert.ok((await call(args)).error)
   assert.ok((await call({ ...args, service: { routes: [{ ...get, label: undefined }] } })).error)
-  assert.ok((await call({ ...args, service: { browser, routes: [{ ...get, expect: 'forbidden' }] } })).error)
   assert.ok((await call({ ...args, service: { browser, routes: [{ ...get, path: 'https://example.invalid' }] } })).error)
-  const result = await call({ ...args, service: { browser, routes: [get] } })
+  const result = await call({ ...args, service: { browser, routes: [{ ...get, expect: 'required' }] } })
   assert.partialDeepStrictEqual(result, { comparison: 2, candidate: 'uncertain' })
   const row = run.comparisons![1]
   assert.deepEqual(visibleFiles(publicFiles(row.check)), { inputs: {}, outputs: [], reply: 'optional', browser: { controls: 1 } })
@@ -270,7 +381,7 @@ test('a restricted browser trial cannot become a direct request or lose a user c
 test('reject credentials and malformed probe fields without leaking secrets', async t => {
   const { run, call, answered, decisions } = setup(t)
   for (const patch of [
-    { prompt: 'Bearer sk-secret-token' },
+    { prompt: 'Authorization: Bearer sk-secret-token' },
     { purpose: 'offline-private-key' }, { environment: 'outside' }, { candidateOnly: false },
     { inputFiles: ['private'] }, { review: { status: 'accept' } },
   ]) {
@@ -283,7 +394,7 @@ test('reject credentials and malformed probe fields without leaking secrets', as
   assert.deepEqual(answered, [])
 })
 
-test('unaccepted, withdrawn, stale and sealed submissions never dispatch an answer', async t => {
+test('unaccepted, stale and sealed submissions never dispatch an answer', async t => {
   const { run, runner, answered, call, space } = setup(t)
   const original = runner.checkIndependent!
   runner.checkIndependent = async args => {
@@ -302,9 +413,6 @@ test('unaccepted, withdrawn, stale and sealed submissions never dispatch an answ
   space.status = 'running'
   runner.checkIndependent = original
   assert.equal((await call(manual)).comparison, 2)
-  const row = run.comparisons![1]
-  row.reassessment = { outcome: 'invalid', reason: '撤销' }
-  assert.ok((await call({ comparison: 2, total: 1, reason: '波动' }, 'repeat_probe')).error)
   run.selectedAttempt = 2
   assert.ok((await call({ purpose: '另一输入' })).error)
   assert.deepEqual(answered, ['candidate'])
@@ -316,6 +424,16 @@ test('an interruption after registration keeps the reviewed probe for recovery',
   runner.execute = async () => { throw new Error('offline interruption') }
   await assert.rejects(call(manual), /offline interruption/)
   assert.equal(run.comparisons?.length, 2)
+  const recovered = structuredClone(run)
+  const interrupted = recovered.comparisons![1]
+  assert.ok(acceptedProbe(recovered, interrupted))
+  // A case locator alone must never authorize recovery.
+  delete interrupted.sample!.committedAt
+  interrupted.source = 'history'
+  interrupted.observeOnly = true
+  assert.equal(acceptedProbe(recovered, interrupted), false)
+  interrupted.executionIds = { original: 'unverified' }
+  assert.equal(acceptedProbe(recovered, interrupted), false)
   runner.execute = execute
   assert.partialDeepStrictEqual(await call(manual), { comparison: 2, selected: 'original', original: 'fail' })
   assert.ok((await call({ comparison: 2 }, 'compare_probe')).error)
@@ -325,36 +443,25 @@ test('an interruption after registration keeps the reviewed probe for recovery',
 
 test('observeOnly requires a new synthetic input without an oracle, protected material or alternate environment', async t => {
   const { run, call, decisions, answered } = setup(t)
-  run.validation = {
-    prompt: 'reserved-question', expected: 'reserved-answer',
-    fileTask: { inputs: { 'item.txt': 'private-input' }, outputs: {}, service: {
-      browser: { title: 'reserved-title', intro: 'reserved-intro' },
-      routes: [{ method: 'GET', path: '/private', response: 'reserved-body', label: 'reserved-label' }],
-    } },
-  }
-  run.comparisons!.push({
-    kind: 'validation', source: 'user', reservedIndex: 1,
-    check: { prompt: run.validation.prompt, expected: 'reserved-answer', label: 'held out', purpose: 'test', match: 'exact' },
-    candidate: { output: 'reserved-writeup', artifacts: { 'note.txt': 'reserved-artifact' }, skillRead: null, durationMs: 0 },
-  })
   const probe = { purpose: 'Check ambiguity', prompt: 'Choose red or blue.', observeOnly: true }
   for (const patch of [
-    { observeOnly: 'true' }, { prompt: undefined }, { expected: 'choice' }, { outputs: {} }, { match: 'exact' },
+    { observeOnly: 'true' }, { prompt: undefined }, { expected: 'choice' }, { outputs: { 'report.txt': '' } }, { match: 'exact' },
+    { fileTask: { deliverables: ['report.txt'], presenceOnly: ['report.txt'] } },
+    { outputs: null }, { outputs: [] }, { evaluators: [] }, { service: {} }, { expected: 4 },
     { prompt: run.trial }, { inputs: { 'AGENTS.md': 'rules' } },
     { inputs: { 'data': 'x' }, deliverables: ['../out'] },
     { inputs: {}, service: { routes: [{ method: 'GET', path: '/stock', response: 'ok', expect: 'required' }] } },
-    { prompt: 'Read Bearer sk-secret-token' },
+    { prompt: 'Read Authorization: Bearer sk-secret-token' },
   ]) {
     const result = await call({ ...probe, ...patch })
     assert.ok(result.error, JSON.stringify(patch))
-    assert.doesNotMatch(JSON.stringify(result), /private-|reserved-/)
+    assert.doesNotMatch(JSON.stringify(result), /private-|sk-secret-token/)
   }
-  run.fileTask = { environment: 'registered', inputs: {}, outputs: {} }
-  assert.ok((await call(probe)).error)
+  assert.ok((await call({ ...probe, fileTask: { environment: 'changed' } })).error)
   assert.equal(run.acceptance!.cases.length, 0)
   assert.equal(decisions.length, 0)
   assert.deepEqual(answered, [])
-  assert.equal(run.comparisons!.length, 2)
+  assert.equal(run.comparisons!.length, 1)
 })
 
 test('an observation preserves a daily collection contract and needs a real receipt to claim measurement', async t => {
@@ -362,7 +469,8 @@ test('an observation preserves a daily collection contract and needs a real rece
     inputs: { 'id.txt': 'public example' }, outputs: { 'report.txt': 'private sample' }, reply: 'required',
   })
   const prompt = run.dailyRequest = 'Summarize this.'
-  const input = { prompt, purpose: 'Observe a variant', inputs: { 'id.txt': 'new sample' }, observeOnly: true }
+  const input = { prompt, purpose: 'Observe a variant', inputs: { 'id.txt': 'new sample' },
+    deliverables: ['report.txt'], reply: 'required', observeOnly: true }
   let dispatches = 0
   runner.execute = async row => {
     dispatches++
@@ -374,7 +482,8 @@ test('an observation preserves a daily collection contract and needs a real rece
     row.candidate = { durationMs: 1, output: 'no receipt', skillRead: true }
     row.candidateVerdict = { status: 'uncertain', ungraded: true, reason: 'no receipt' }
   }
-  const result = await Promise.all([call(input), call({ ...input, purpose: 'New reason' })])
+  const result = await Promise.all([call(input), call({ ...input, purpose: 'New reason', outputs: {}, outputFileIds: [] })])
+  assert.partialDeepStrictEqual(result[0], { scope: { mode: 'observe', reply: 'required', methods: [] } })
   assert.deepEqual(result[0], result[1])
   assert.equal(result[0].candidate, 'unmeasured')
   assert.equal(dispatches, 1)
@@ -385,7 +494,7 @@ test('an observation preserves a daily collection contract and needs a real rece
   assert.equal(dispatches, 1)
 })
 
-test('run_probe resolves workspace file IDs, native JSON scoring references, cross-case file rules and scoring errors', async t => {
+test('run_probe resolves workspace file IDs, native JSON scoring references, explicit file rules and scoring errors', async t => {
   const outputs = {
     'events.csv': 'site,index\nPRIVATE15,2',
     'stations.csv': 'site,count\nPRIVATE15,15',
@@ -400,18 +509,10 @@ test('run_probe resolves workspace file IDs, native JSON scoring references, cro
   }
   const { run, space, call, candidateAnswer, answered, replies } = setup(t, fileTask)
   run.goal = '交付两张按站号排序的表。events.csv 以 site 为主键，stations.csv 绝对容差 0.1。'
-  const rules = readCrossCase(
-    Object.entries(fileTask.evaluators!).map(([path, evaluator]) => ({
-      source: 'goal', quote: run.goal, check: { kind: 'file', path, evaluator },
-    })),
-    run.goal,
-  )
-  run.protocol = { scenario: 'given', basis: 'explicit', information: run.goal, requirements: [], crossCase: rules }
   addConditions(run, space, [
     { scope: 'required', kind: 'behavior', requirement: '交付两张按站号排序的表', method: '按字段比较', description: '站号排序' },
   ])
-  const ruleApplications = rules.map(({ id }) => ({ id, status: 'applicable' }))
-  replies.submit_file_review = () => ({ issues: [], ruleApplications })
+  replies.submit_file_review = () => ({ issues: [] })
 
   const resources = acceptanceResources({
     run, space, request: { signal: t.signal, model: { model: 'fixture', apiKey: 'offline-private-key', baseUrl: '' } }, log() {},
@@ -429,7 +530,7 @@ test('run_probe resolves workspace file IDs, native JSON scoring references, cro
   }))
   const base = {
     purpose: '不同站点', prompt: '生成两表', conditionIds: ['C1'],
-    inputFileIds: [windId], outputFileIds: [eventId, stationId], deliverables: Object.keys(outputs), ruleApplications,
+    inputFileIds: [windId], outputFileIds: [eventId, stationId], deliverables: Object.keys(outputs), evaluators: fileTask.evaluators,
     scoring: { criteria },
   }
 
@@ -453,7 +554,7 @@ test('run_probe resolves workspace file IDs, native JSON scoring references, cro
   assert.ok((await call(badControl)).error)
   assert.deepEqual(answered, [])
 
-  // Valid cross-case file rules + workspace file IDs + scoring inherit key/tolerance without mutating run.fileTask.
+  // Declared file rules + workspace file IDs + scoring inherit key/tolerance without mutating run.fileTask.
   candidateAnswer.artifacts = outputs
   const ok = await call(structuredClone(base))
   assert.equal(ok.candidate, 'pass', String(ok.error))
@@ -469,7 +570,7 @@ test('run_probe resolves workspace file IDs, native JSON scoring references, cro
   changed.scoring.criteria[0].expected += '\n'
   assert.match(String((await call(changed)).error), /scoring/)
 
-  // Native JSON array criteria supply inherited file references without mutating the submitted plan.
+  // JSON array source strings supply inherited file references without mutating the submitted plan.
   const jsonPaths = ['picks.json', 'exceptions.json']
   const jsonFileTask: FileTask = {
     inputs: {}, outputs: {}, deliverables: jsonPaths,
@@ -477,11 +578,11 @@ test('run_probe resolves workspace file IDs, native JSON scoring references, cro
   }
   const rawJsonScoring = {
     criteria: jsonPaths.map((path, i) => ({
-      id: 'R' + i, kind: 'json', requirement: 'C1', path, expected: i ? [] : [{ code: '01', value: 4 }],
+      id: 'R' + i, kind: 'json', requirement: 'C1', path, expected: i ? '[]' : '[{"code":"01","value":4}]',
     })),
   }
   const rawSnapshot = structuredClone(rawJsonScoring)
-  const resolvedJson = scoringFileReferences(jsonFileTask, readScoring(normalizeSubmittedScoring(rawJsonScoring)))
+  const resolvedJson = scoringFileReferences(jsonFileTask, readScoring(rawJsonScoring))
   assert.deepEqual(rawJsonScoring, rawSnapshot)
   assert.deepEqual(jsonFileTask.outputs, {})
   assert.deepEqual(resolvedJson.files.outputs, { 'picks.json': '[{"code":"01","value":4}]', 'exceptions.json': '[]' })
@@ -511,6 +612,6 @@ test('run_probe resolves workspace file IDs, native JSON scoring references, cro
   space.resources!.files.find(f => f.id === eventId)!.content = 'tampered'
   assert.ok((await call({
     purpose: '篡改文件', prompt: '篡改后提交', conditionIds: ['C1'],
-    inputFileIds: [windId], outputFileIds: [eventId, stationId], ruleApplications,
+    inputFileIds: [windId], outputFileIds: [eventId, stationId],
   })).error)
 })

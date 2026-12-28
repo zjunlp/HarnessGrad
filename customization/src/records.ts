@@ -1,3 +1,4 @@
+import { ifFilesAvailable, readSnapshot, runFilesSchema, snapshotFiles } from './run-files.ts'
 import { interruptTrialJobs } from './trial-control.ts'
 import {
   projectSchema,
@@ -18,23 +19,19 @@ import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { isDeepStrictEqual } from 'node:util'
-import type { DeliverySupplement } from './delivery-contract.ts'
+import type { LicenseReview } from './component-license.ts'
 import type { DiscoverySettings } from './discovery-contract.ts'
-import type { Activity, Comparison, ManualRegrade, Run, RunSummary, Stage, FileTask, Skill } from '../contract.ts'
-import type {
-  OutboundPolicy,
-  RestoreContinuity,
-  SharedUserOriginalRecord,
-  UserVerificationCaseRecord,
-  UserVerificationReport,
-  ViewMeta,
-} from './material-groups.ts'
+import type { Activity, Run, RunSummary, Stage, FileTask, Skill } from '../contract.ts'
+import type { OutboundPolicy, RestoreContinuity, ViewMeta } from './material-groups.ts'
 import type { ProjectMessage } from './project-contract.ts'
-import { inputMaterials } from './field/input-history.ts'
+import { PriorMaterials, storedInputKeys } from './field/input-history.ts'
+import { deferredFileHash } from './file-values.ts'
 import { inputDigest } from './file-content.ts'
-import { failedInstallationChecks } from './delivery-report.ts'
-import { mergeProjectMessage } from './conversation.ts'
-import { canSelectForProject, isSnapshotArchived } from './controls.ts'
+import { inbox, maxMessageSequence, mergeProjectMessage } from './conversation.ts'
+import { isSnapshotArchived } from './controls.ts'
+import { selectionTarget } from './selection-target.ts'
+import { selectionReview } from './selection-review.ts'
+import type { Runtime } from './config.ts'
 
 export class StaleEpochError extends Error {
   constructor(message = '执行者代次已更新，旧执行者不能修改当前决定。') {
@@ -105,18 +102,6 @@ export function isStorageError(err: unknown): boolean {
   return false
 }
 
-export type ScopedRegradeRequestStatus = 'started' | 'completed' | 'failed' | 'unknown'
-
-export interface ScopedRegradeRequestRecord<T = unknown> {
-  operationId: string
-  runId: string
-  digest: string
-  status: ScopedRegradeRequestStatus
-  result?: T
-  error?: string
-  updatedAt: number
-}
-
 function mergeLiveControlFields(incoming: Run, existing: Run): Run {
   const merged: Run = { ...incoming }
   if (
@@ -129,21 +114,15 @@ function mergeLiveControlFields(incoming: Run, existing: Run): Run {
   if (existing.restoreContinuity) {
     merged.restoreContinuity = structuredClone(existing.restoreContinuity)
   }
-  const revGen = Math.max(existing.revocationGeneration ?? 0, merged.revocationGeneration ?? 0)
-  if (revGen > 0) merged.revocationGeneration = revGen
   if (existing.opinionRevisions?.length) {
     const byId = new Map(existing.opinionRevisions.map((item) => [item.id, structuredClone(item)]))
     for (const item of merged.opinionRevisions ?? []) {
       if (!byId.has(item.id)) byId.set(item.id, structuredClone(item))
     }
     merged.opinionRevisions = [...byId.values()]
-  }
-  if (
-    existing.regradeSuspension &&
-    (!merged.regradeSuspension ||
-      (existing.regradeSuspension.at ?? 0) >= (merged.regradeSuspension.at ?? 0))
-  ) {
-    merged.regradeSuspension = structuredClone(existing.regradeSuspension)
+    if (existing.opinionOperationDigests) merged.opinionOperationDigests = {
+      ...merged.opinionOperationDigests, ...existing.opinionOperationDigests,
+    }
   }
   if (existing.materialGroups?.length) {
     if (!merged.materialGroups?.length) {
@@ -155,7 +134,6 @@ function mergeLiveControlFields(incoming: Run, existing: Run): Run {
         seen.add(group.id)
         const live = existingById.get(group.id)
         if (!live) return structuredClone(group)
-        const shared = [...new Set([...(live.sharedCaseIds ?? []), ...(group.sharedCaseIds ?? [])])]
         const revoked = live.revokedAt !== undefined || group.revokedAt !== undefined
         const useLiveRevocation =
           live.revokedAt !== undefined &&
@@ -163,8 +141,9 @@ function mergeLiveControlFields(incoming: Run, existing: Run): Run {
         return {
           ...structuredClone(group),
           allowOutboundSearch: revoked ? false : group.allowOutboundSearch && live.allowOutboundSearch,
+          ...(group.searchInputs && { searchInputs: revoked ? undefined : group.searchInputs.filter(item =>
+            live.allowOutboundSearch || live.searchInputs?.some(entry => isDeepStrictEqual(item, entry))) }),
           allowDistribution: revoked ? false : group.allowDistribution && live.allowDistribution,
-          ...(shared.length ? { sharedCaseIds: shared } : {}),
           ...(useLiveRevocation
             ? {
                 revokedAt: live.revokedAt,
@@ -191,27 +170,6 @@ function mergeLiveControlFields(incoming: Run, existing: Run): Run {
   ) {
     merged.materialReceipt = structuredClone(existing.materialReceipt)
   }
-  if (existing.sharedUserMaterials?.length) {
-    const byId = new Map(existing.sharedUserMaterials.map((item) => [item.id, structuredClone(item)]))
-    for (const item of merged.sharedUserMaterials ?? []) {
-      if (!byId.has(item.id)) byId.set(item.id, structuredClone(item))
-    }
-    merged.sharedUserMaterials = [...byId.values()]
-  }
-  if (existing.developmentCases?.length) {
-    const existingShared = existing.developmentCases.filter((item) => item.sharedFromUserVerification)
-    if (existingShared.length) {
-      const list = merged.developmentCases ? merged.developmentCases.map((item) => structuredClone(item)) : []
-      const seenIds = new Set(list.map((item) => item.id))
-      for (const item of existingShared) {
-        if (!seenIds.has(item.id)) {
-          list.push(structuredClone(item))
-          seenIds.add(item.id)
-        }
-      }
-      merged.developmentCases = list
-    }
-  }
   if (existing.outboundPolicy) {
     if (!merged.outboundPolicy) {
       merged.outboundPolicy = structuredClone(existing.outboundPolicy)
@@ -228,6 +186,7 @@ function mergeLiveControlFields(incoming: Run, existing: Run): Run {
         merged.outboundPolicy = {
           remoteModel: existing.outboundPolicy.remoteModel && merged.outboundPolicy.remoteModel,
           toolNetwork: existing.outboundPolicy.toolNetwork && merged.outboundPolicy.toolNetwork,
+          research: existing.outboundPolicy.research !== false && merged.outboundPolicy.research !== false,
           hostedSearch: existing.outboundPolicy.hostedSearch && merged.outboundPolicy.hostedSearch,
           updatedAt: liveTs,
           updatedBy:
@@ -241,10 +200,7 @@ function mergeLiveControlFields(incoming: Run, existing: Run): Run {
   if (existing.conversation || merged.conversation) {
     const cur = existing.conversation
     const inc = merged.conversation
-    const cutoff =
-      cur?.closingCutoffSequence !== undefined && inc?.closingCutoffSequence !== undefined
-        ? Math.min(cur.closingCutoffSequence, inc.closingCutoffSequence)
-        : cur?.closingCutoffSequence ?? inc?.closingCutoffSequence
+    const cutoff = cur?.closingCutoffSequence ?? inc?.closingCutoffSequence
     const byId = new Map<string, ProjectMessage>()
     const order: string[] = []
     for (const msg of cur?.messages ?? []) {
@@ -270,6 +226,11 @@ function mergeLiveControlFields(incoming: Run, existing: Run): Run {
       ...(cutoff !== undefined && { closingCutoffSequence: cutoff }),
       messages,
     }
+    // Check the latest admissions in the same transaction as the first lock.
+    // An older worker must not classify unseen messages as post-cutoff mail.
+    if (cur?.closingCutoffSequence === undefined && cutoff !== undefined &&
+        (maxMessageSequence(merged) !== cutoff || inbox(merged).length))
+      throw new StaleEpochError('有未处理的新来信，未提交过期的锁定决定。')
   }
   return merged
 }
@@ -291,31 +252,6 @@ export function terminal(stage: Stage) {
     stage === 'unchanged' ||
     stage === 'failed'
   )
-}
-
-// Attach a manual report to one published pair of answers, never to a new
-// measurement that happens to occupy the same position in a restored run.
-// Hash only immutable sealed comparison inputs and answers so scoped regrading
-// of the same sealed answers preserves previously saved manual regrade receipts.
-function publicDigest(run: Run, comparison: number) {
-  if (run.stage !== 'ready' && run.stage !== 'unchanged') return
-  const row = run.comparisons?.[comparison - 1]
-  if (row?.kind !== 'development') return
-  const sealed = {
-    kind: row.kind,
-    source: row.source,
-    publicCase: row.publicCase,
-    executionIds: row.executionIds,
-    check: {
-      prompt: row.check.prompt,
-      expected: row.check.expected,
-      match: row.check.match,
-      fileTask: row.check.fileTask,
-    },
-    original: row.original,
-    candidate: row.candidate,
-  }
-  return createHash('sha256').update(JSON.stringify(sealed)).digest('hex')
 }
 
 // One transaction publishes both the visible snapshot and the tested ZIP.
@@ -344,6 +280,7 @@ export class Records {
       CREATE TABLE IF NOT EXISTS runs(
         id TEXT PRIMARY KEY, data TEXT NOT NULL, archive BLOB, execution_epoch INTEGER NOT NULL DEFAULT 0
       ) STRICT;
+      ${runFilesSchema}
       CREATE TABLE IF NOT EXISTS selections(
         project TEXT PRIMARY KEY, selected TEXT NOT NULL REFERENCES runs(id)
       ) STRICT;
@@ -369,6 +306,10 @@ export class Records {
       CREATE TABLE discovery_settings(
         id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL
       ) STRICT;
+      CREATE TABLE component_licenses(
+        id INTEGER PRIMARY KEY, component TEXT NOT NULL, data TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX component_license_history ON component_licenses(component,id);
       CREATE TABLE run_components(
         run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
         catalog_id TEXT NOT NULL, skill TEXT NOT NULL,
@@ -379,63 +320,20 @@ export class Records {
         position INTEGER NOT NULL, data TEXT NOT NULL,
         PRIMARY KEY (run_id, position)
       ) STRICT;
-      CREATE TABLE IF NOT EXISTS manual_regrades(
-        id INTEGER PRIMARY KEY,
-        run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-        comparison INTEGER NOT NULL CHECK(comparison > 0),
-        digest TEXT NOT NULL, data TEXT NOT NULL
-      ) STRICT;
-      CREATE INDEX IF NOT EXISTS manual_regrades_run ON manual_regrades(run_id, id);
       CREATE TABLE delivery_archives(
         run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
         sha256 TEXT NOT NULL
       ) STRICT;
       ${projectSchema}
-      CREATE TABLE IF NOT EXISTS manual_regrade_requests(
-        operation_id TEXT PRIMARY KEY,
-        run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-        comparison INTEGER NOT NULL CHECK(comparison > 0),
-        row_digest TEXT NOT NULL, input_digest TEXT NOT NULL, started_at INTEGER NOT NULL,
-        state TEXT NOT NULL CHECK(state IN ('started','completed','unknown','failed')),
-        receipt INTEGER UNIQUE REFERENCES manual_regrades(id),
-        CHECK((state='completed') = (receipt IS NOT NULL))
-      ) STRICT;
       ${plannerSchema}
-      CREATE TABLE IF NOT EXISTS delivery_supplements(
-        id INTEGER PRIMARY KEY,
-        run_id TEXT NOT NULL REFERENCES delivery_archives(run_id) ON DELETE CASCADE,
-        sha256 TEXT NOT NULL, data TEXT NOT NULL
-      ) STRICT;
-      CREATE INDEX IF NOT EXISTS delivery_supplements_run ON delivery_supplements(run_id,sha256,id);
       CREATE TABLE IF NOT EXISTS selection_receipts(
         id INTEGER PRIMARY KEY, at INTEGER NOT NULL,
         requested TEXT NOT NULL REFERENCES runs(id), previous TEXT REFERENCES runs(id),
-        selected TEXT NOT NULL REFERENCES runs(id), bare INTEGER NOT NULL CHECK(bare IN (0,1))
+        selected TEXT NOT NULL REFERENCES runs(id), bare INTEGER NOT NULL CHECK(bare IN (0,1)),
+        archive_sha256 TEXT, review_digest TEXT NOT NULL
       ) STRICT;
       CREATE INDEX IF NOT EXISTS selections_requested ON selection_receipts(requested);
       CREATE INDEX IF NOT EXISTS selections_selected ON selection_receipts(selected);
-      CREATE TABLE IF NOT EXISTS user_verification_cases(
-        run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-        case_id TEXT NOT NULL,
-        group_id TEXT NOT NULL,
-        position INTEGER NOT NULL,
-        mandatory INTEGER NOT NULL CHECK(mandatory IN (0,1)),
-        data TEXT NOT NULL,
-        PRIMARY KEY (run_id, case_id)
-      ) STRICT;
-      CREATE TABLE IF NOT EXISTS user_verification_results(
-        run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
-        data TEXT NOT NULL
-      ) STRICT;
-      CREATE TABLE IF NOT EXISTS user_verification_executions(
-        run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-        case_id TEXT NOT NULL,
-        side TEXT NOT NULL,
-        target_key TEXT NOT NULL,
-        execution_id TEXT NOT NULL,
-        data TEXT NOT NULL,
-        PRIMARY KEY (run_id, case_id, side, target_key)
-      ) STRICT;
       CREATE TABLE IF NOT EXISTS service_controls(
         id INTEGER PRIMARY KEY CHECK(id=1),
         data TEXT NOT NULL
@@ -443,24 +341,6 @@ export class Records {
       CREATE TABLE IF NOT EXISTS restore_state(
         id INTEGER PRIMARY KEY CHECK(id=1),
         data TEXT NOT NULL
-      ) STRICT;
-      CREATE TABLE IF NOT EXISTS shared_user_originals(
-        share_id TEXT PRIMARY KEY,
-        run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-        source_run_id TEXT NOT NULL,
-        group_id TEXT NOT NULL,
-        case_id TEXT NOT NULL,
-        data TEXT NOT NULL
-      ) STRICT;
-      CREATE TABLE IF NOT EXISTS scoped_regrade_requests(
-        operation_id TEXT PRIMARY KEY,
-        run_id TEXT NOT NULL,
-        digest TEXT NOT NULL,
-        status TEXT NOT NULL,
-        result TEXT,
-        error TEXT,
-        updated_at INTEGER NOT NULL,
-        FOREIGN KEY(run_id) REFERENCES runs(id) ON DELETE CASCADE
       ) STRICT;
       `)
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;')
@@ -518,7 +398,6 @@ export class Records {
         }
         stopClock(run, run.updatedAt)
         run.stage = 'failed'
-        delete run.decision
         delete run.conclusion
         run.error = '服务重启中断了本次定制，已保留完成的步骤。请重新提交。'
         run.updatedAt = Date.now()
@@ -620,92 +499,6 @@ export class Records {
     })
     this.notifyAuthChange()
   }
-  saveUserVerificationCases(runId: string, cases: UserVerificationCaseRecord[]) {
-    if (!cases.length) return
-    this.wrapStorage(() => {
-      const insert = this.db.prepare(
-        'INSERT OR REPLACE INTO user_verification_cases(run_id, case_id, group_id, position, mandatory, data) VALUES(?,?,?,?,?,?)',
-      )
-      this.db.exec('BEGIN IMMEDIATE')
-      try {
-        for (const item of cases) {
-          insert.run(runId, item.id, item.groupId, item.index, Number(item.mandatory), JSON.stringify(item))
-        }
-        this.db.exec('COMMIT')
-      } catch (error) {
-        this.rollbackQuietly()
-        throw error
-      }
-    })
-  }
-  userVerificationCases(runId: string): UserVerificationCaseRecord[] {
-    return this.wrapStorage(() =>
-      this.db
-        .prepare('SELECT data FROM user_verification_cases WHERE run_id=? ORDER BY position')
-        .all(runId)
-        .map((row) => JSON.parse(String(row.data)) as UserVerificationCaseRecord),
-    )
-  }
-  saveUserVerificationReport(runId: string, report: UserVerificationReport) {
-    this.wrapStorage(() => {
-      this.db
-        .prepare('INSERT OR REPLACE INTO user_verification_results(run_id, data) VALUES(?, ?)')
-        .run(runId, JSON.stringify(report))
-    })
-    this.postCommitNotify(runId)
-  }
-  userVerificationReport(runId: string): UserVerificationReport | undefined {
-    return this.wrapStorage(() => {
-      const row = this.db.prepare('SELECT data FROM user_verification_results WHERE run_id=?').get(runId)
-      return row ? (JSON.parse(String(row.data)) as UserVerificationReport) : undefined
-    })
-  }
-  userVerificationExecution(
-    runId: string,
-    caseId: string,
-    side: 'original' | 'candidate',
-    targetKey: string,
-  ): import('./project-contract.ts').Execution | undefined {
-    return this.wrapStorage(() => {
-      const row = this.db
-        .prepare('SELECT data FROM user_verification_executions WHERE run_id=? AND case_id=? AND side=? AND target_key=?')
-        .get(runId, caseId, side, targetKey)
-      return row ? (JSON.parse(String(row.data)) as import('./project-contract.ts').Execution) : undefined
-    })
-  }
-  saveUserVerificationExecution(
-    runId: string,
-    caseId: string,
-    side: 'original' | 'candidate',
-    targetKey: string,
-    ticket: import('./project-contract.ts').Execution,
-  ) {
-    this.wrapStorage(() => {
-      this.db
-        .prepare(
-          'INSERT OR REPLACE INTO user_verification_executions(run_id, case_id, side, target_key, execution_id, data) VALUES(?,?,?,?,?,?)',
-        )
-        .run(runId, caseId, side, targetKey, ticket.id, JSON.stringify(ticket))
-    })
-  }
-  saveSharedOriginal(record: SharedUserOriginalRecord, runId = record.sourceRunId): void {
-    this.wrapStorage(() => {
-      this.db
-        .prepare(
-          `INSERT OR REPLACE INTO shared_user_originals(share_id, run_id, source_run_id, group_id, case_id, data)
-           VALUES(?, ?, ?, ?, ?, ?)`,
-        )
-        .run(record.shareId, runId, record.sourceRunId, record.groupId, record.caseId, JSON.stringify(record))
-    })
-  }
-  sharedOriginal(shareId: string): SharedUserOriginalRecord | undefined {
-    return this.wrapStorage(() => {
-      const row = this.db
-        .prepare('SELECT data FROM shared_user_originals WHERE share_id=?')
-        .get(shareId)
-      return row ? (JSON.parse(String(row.data)) as SharedUserOriginalRecord) : undefined
-    })
-  }
   executionEpoch(id: string): number {
     return this.wrapStorage(() => {
       const row = this.db.prepare('SELECT execution_epoch FROM runs WHERE id=?').get(id)
@@ -776,7 +569,6 @@ export class Records {
     operation: { id: string; digest: string } | undefined,
     prepare: () => Run,
     handoff?: Run,
-    userCases?: UserVerificationCaseRecord[] | (() => UserVerificationCaseRecord[]),
   ) {
     return this.wrapStorage(() => {
       this.db.exec('BEGIN IMMEDIATE')
@@ -799,31 +591,26 @@ export class Records {
         if (handoff) {
           // Link the old question and its reply to one new run in the same
           // transaction as enqueue. A competing reply cannot enqueue a sibling.
-          const { activities, executionHistory: _history, userVerification: _uv, viewMeta: _vm, ...parent } = handoff
+          const { activities, executionHistory: _history, viewMeta: _vm, ...parent } = handoff
+          const packed = snapshotFiles(this.db, parent)
           const linked = this.db
             .prepare(
               `UPDATE runs SET data=? WHERE id=?
             AND json_extract(data, '$.conversation.nextRunId') IS NULL AND archive IS NULL`,
             )
-            .run(JSON.stringify(parent), parent.id)
+            .run(packed.json, parent.id)
           if (!linked.changes) throw new Error('这项需求已有后续版本。')
+          packed.commit()
           saveExecutions(this.db, handoff)
           handoffStamped = this.appendActivities(parent.id, activities)
         }
-        const { activities, executionHistory: _history, userVerification: _uv, viewMeta: _vm, ...data } = run
-        this.db.prepare('INSERT INTO runs(id, data, execution_epoch) VALUES (?, ?, 0)').run(run.id, JSON.stringify(data))
+        const { activities, executionHistory: _history, viewMeta: _vm, ...data } = run
+        const packed = snapshotFiles(this.db, data)
+        this.db.prepare('INSERT INTO runs(id, data, execution_epoch) VALUES (?, ?, 0)').run(run.id, packed.json)
+        packed.commit()
         saveRequirements(this.db, run)
         saveExecutions(this.db, run)
         runStamped = this.appendActivities(run.id, activities)
-        const resolvedCases = typeof userCases === 'function' ? userCases() : userCases
-        if (resolvedCases?.length) {
-          const insertCase = this.db.prepare(
-            'INSERT INTO user_verification_cases(run_id, case_id, group_id, position, mandatory, data) VALUES(?,?,?,?,?,?)',
-          )
-          for (const item of resolvedCases) {
-            insertCase.run(run.id, item.id, item.groupId, item.index, Number(item.mandatory), JSON.stringify(item))
-          }
-        }
         if (operation) {
           this.db
             .prepare('INSERT INTO start_requests(operation_id, digest, run_id) VALUES (?, ?, ?)')
@@ -900,10 +687,11 @@ export class Records {
   // caller checked. Never overwrite a newer attempt or its completed ZIP.
   claimResume(run: Run, stage: Stage, updatedAt: number) {
     if (run.stage !== 'queued' || (stage !== 'paused' && stage !== 'failed')) return false
-    const { activities, executionHistory: _history, userVerification: _uv, viewMeta: _vm, ...data } = run
+    const { activities, executionHistory: _history, viewMeta: _vm, ...data } = run
     const stamped = this.wrapStorage(() => {
       this.db.exec('BEGIN IMMEDIATE')
       try {
+        const packed = snapshotFiles(this.db, data)
         const result = this.db
           .prepare(
             `UPDATE runs SET
@@ -914,7 +702,8 @@ export class Records {
                AND COALESCE(json_extract(data, '$.restoreContinuity.mode'), '') != 'snapshot'
                AND COALESCE(json_extract(data, '$.restoreContinuity.archived'), 0) != 1`,
           )
-          .run(JSON.stringify(data), run.id, stage, updatedAt)
+          .run(packed.json, run.id, stage, updatedAt)
+        if (result.changes) packed.commit()
         const pending = result.changes ? this.appendActivities(run.id, activities) : undefined
         this.db.exec('COMMIT')
         return pending
@@ -959,7 +748,7 @@ export class Records {
       }
     })
   }
-  list(): RunSummary[] {
+  list(ids?: readonly string[]): RunSummary[] {
     return this.wrapStorage(() =>
       this.db
         .prepare(
@@ -972,13 +761,15 @@ export class Records {
         json_extract(data, '$.conversation.nextRunId') AS nextRunId,
         data->>'title' AS title, data->>'parentId' AS parentId, data->>'stage' AS stage, data->>'mode' AS mode,
         data->>'versionKind' AS versionKind,
+        data->>'stoppedWithoutTarget' AS stoppedWithoutTarget,
         data->>'createdAt' AS createdAt, data->>'updatedAt' AS updatedAt
-        FROM runs ORDER BY rowid DESC`,
+        FROM runs ${ids ? 'WHERE id IN (SELECT value FROM json_each(?))' : ''} ORDER BY rowid DESC`,
         )
-        .all()
-        .map(({ revision, nextRunId, actorWireApi, versionKind, ...row }) => ({
+        .all(...(ids ? [JSON.stringify(ids)] : []))
+        .map(({ revision, nextRunId, actorWireApi, versionKind, stoppedWithoutTarget, ...row }) => ({
           ...row,
           ...(versionKind && { versionKind }),
+          ...(stoppedWithoutTarget && { stoppedWithoutTarget: true }),
           ...(actorWireApi && { actorWireApi }),
           active: !!row.active,
           ...(revision && { revision }),
@@ -995,7 +786,25 @@ export class Records {
         )
         .get(id, projectId ?? null, projectId ?? null)
       if (row) {
-        const saved: Run = JSON.parse(row.data as string)
+        const saved = readSnapshot(this.db, id, row.data)
+        // A carried message still belongs to its original sender and run.
+        // Resolve only direct references, without loading ancestral run payloads.
+        const origins = new Map<string, Map<string, number>>()
+        for (const message of saved.conversation?.messages ?? []) {
+          const origin = message.originRunId ?? message.runId
+          if (!origin || origin === id || message.withdrawnAt !== undefined) continue
+          let withdrawn = origins.get(origin)
+          if (!withdrawn) {
+            const rows = this.db.prepare(`SELECT m.value->>'id' AS message_id, m.value->>'withdrawnAt' AS at
+              FROM runs r, json_each(r.data,'$.conversation.messages') m
+              WHERE r.id=? AND coalesce(r.data->>'projectId',r.id)=? AND m.value->>'runId'=r.id
+                AND m.value->>'withdrawnAt' IS NOT NULL`).all(origin, saved.projectId ?? id)
+            withdrawn = new Map(rows.map(row => [String(row.message_id), Number(row.at)]))
+            origins.set(origin, withdrawn)
+          }
+          const at = withdrawn.get(message.id)
+          if (at !== undefined) message.withdrawnAt = at
+        }
         const executionHistory = executions(this.db, id)
         return {
           ...saved,
@@ -1008,209 +817,37 @@ export class Records {
       }
     })
   }
-  // Commit the intent before entering any grader. A started operation with
-  // no live owner is ambiguous after a crash and must never be reclaimed.
-  beginRegrade(run: Run, comparison: number, operationId: string, inputDigest: string) {
-    const row = publicDigest(run, comparison)
-    if (!row) throw new Error('该项复评没有可核对的原始记录。')
-    return this.wrapStorage(() =>
-      !!this.db
-        .prepare(
-          `
-        INSERT INTO manual_regrade_requests
-          (operation_id,run_id,comparison,row_digest,input_digest,started_at,state)
-        VALUES(?,?,?,?,?,?,'started') ON CONFLICT(operation_id) DO NOTHING
-      `,
-        )
-        .run(operationId, run.id, comparison, row, inputDigest, Date.now()).changes,
-    )
-  }
-  regradeRequest(run: Run, operationId: string, inputDigest?: string) {
-    return this.wrapStorage(() => {
-      const row = this.db
-        .prepare(
-          `
-        SELECT q.run_id,q.comparison,q.row_digest,q.input_digest,q.state,q.receipt,r.data
-        FROM manual_regrade_requests q LEFT JOIN manual_regrades r ON
-          r.id=q.receipt AND r.run_id=q.run_id AND r.comparison=q.comparison AND r.digest=q.row_digest
-        WHERE q.operation_id=?
-      `,
-        )
-        .get(operationId)
-      if (!row) return
-      const comparison = Number(row.comparison)
-      if (row.run_id !== run.id && inputDigest === undefined) return
-      if (
-        row.run_id !== run.id ||
-        row.row_digest !== publicDigest(run, comparison) ||
-        (inputDigest !== undefined && inputDigest !== row.input_digest)
-      )
-        return 'conflict'
-      if (row.state === 'started' || row.state === 'failed') return row.state
-      if (row.state !== 'completed' || typeof row.data !== 'string') return 'unknown'
-      const report: ManualRegrade = { ...JSON.parse(row.data), id: Number(row.receipt), comparison }
-      return report
-    })
-  }
-  stopRegrade(operationId: string, state: 'failed' | 'unknown') {
-    this.wrapStorage(() => {
-      this.db
-        .prepare("UPDATE manual_regrade_requests SET state=? WHERE operation_id=? AND state='started'")
-        .run(state, operationId)
-    })
-  }
-  // Durable intent & receipt persistence for scoped shared-criterion regrade requests.
-  beginScopedRegrade(opId: string, runId: string, digestValue: string): boolean {
-    return this.wrapStorage(() =>
-      Boolean(
-        this.db
-          .prepare(
-            `INSERT INTO scoped_regrade_requests(operation_id, run_id, digest, status, result, error, updated_at)
-             VALUES(?, ?, ?, 'started', NULL, NULL, ?)
-             ON CONFLICT(operation_id) DO NOTHING`,
-          )
-          .run(opId.toLowerCase(), runId, digestValue, Date.now()).changes,
-      ),
-    )
-  }
-  finishScopedRegrade(
-    opId: string,
-    status: Exclude<ScopedRegradeRequestStatus, 'started'>,
-    result?: unknown,
-    error?: string,
-  ): void {
-    this.wrapStorage(() => {
-      this.db
-        .prepare(
-          `UPDATE scoped_regrade_requests
-           SET status = ?, result = ?, error = ?, updated_at = ?
-           WHERE operation_id = ? AND status = 'started'`,
-        )
-        .run(
-          status,
-          result !== undefined ? JSON.stringify(result) : null,
-          error ?? null,
-          Date.now(),
-          opId.toLowerCase(),
-        )
-    })
-  }
-  scopedRegradeRequest<T = unknown>(opId: string): ScopedRegradeRequestRecord<T> | undefined {
-    return this.wrapStorage(() => {
-      const row = this.db
-        .prepare(
-          'SELECT operation_id, run_id, digest, status, result, error, updated_at FROM scoped_regrade_requests WHERE operation_id = ?',
-        )
-        .get(opId.toLowerCase())
-      if (!row) return undefined
-      return {
-        operationId: String(row.operation_id),
-        runId: String(row.run_id),
-        digest: String(row.digest),
-        status: String(row.status) as ScopedRegradeRequestStatus,
-        ...(typeof row.result === 'string' && { result: JSON.parse(row.result) as T }),
-        ...(typeof row.error === 'string' && { error: row.error }),
-        updatedAt: Number(row.updated_at),
-      }
-    })
-  }
-  // Only the public API attaches these reports. Normal reads for recovery,
-  // future comparisons, acceptance and delivery always see the original run.
-  saveRegrade(
-    run: Run,
-    comparison: number,
-    reason: string,
-    report: Comparison,
-    operationId: string,
-  ): ManualRegrade {
-    const digest = publicDigest(run, comparison)
-    if (!digest || report.kind !== 'development' || report.grading?.status !== 'validated')
-      throw new Error('无法保存该项复评。')
-    const baseRow = run.comparisons![comparison - 1]
-    const caseId = report.caseId ?? baseRow?.caseId ?? baseRow?.publicCase?.id
-    const repetitions = report.repetitions?.length
-      ? report.repetitions.map((rep, idx) => ({
-          repeat: idx + 1,
-          ...(rep.originalVerdict && { originalVerdict: rep.originalVerdict }),
-          ...(rep.candidateVerdict && { candidateVerdict: rep.candidateVerdict }),
-        }))
-      : undefined
-    const data = {
-      operationId,
-      ...(caseId && { caseId }),
-      at: Date.now(),
-      reason,
-      priorVersion: baseRow?.grading?.version,
-      grading: report.grading,
-      originalVerdict: report.originalVerdict,
-      candidateVerdict: report.candidateVerdict,
-      ...(repetitions && { repetitions }),
-    }
-    const saved = this.wrapStorage(() => {
-      this.db.exec('BEGIN IMMEDIATE')
-      try {
-        const original = this.get(run.id)
-        if (!original || publicDigest(original, comparison) !== digest) throw new Error('原始答卷已变更。')
-        const { lastInsertRowid } = this.db
-          .prepare('INSERT INTO manual_regrades(run_id, comparison, digest, data) VALUES (?, ?, ?, ?)')
-          .run(run.id, comparison, digest, JSON.stringify(data))
-        const result = this.db
-          .prepare(
-            `
-          UPDATE manual_regrade_requests SET state='completed',receipt=?
-          WHERE operation_id=? AND state='started' AND run_id=? AND comparison=? AND row_digest=?
-        `,
-          )
-          .run(lastInsertRowid, operationId, run.id, comparison, digest)
-        if (!result.changes) throw new Error('复评请求已失效。')
-        this.db.exec('COMMIT')
-        return { ...data, id: Number(lastInsertRowid), comparison }
-      } catch (error) {
-        this.rollbackQuietly()
-        throw error
-      }
-    })
-    this.postCommitNotify(run.id)
-    return saved
-  }
-  manualRegrades(run: Run): ManualRegrade[] {
-    return this.wrapStorage(() => {
-      const reports: ManualRegrade[] = []
-      const checks = new Map<number, string | undefined>()
-      const rows = this.db.prepare('SELECT * FROM manual_regrades WHERE run_id=? ORDER BY id').iterate(run.id)
-      for (const row of rows) {
-        const comparison = Number(row.comparison)
-        if (!checks.has(comparison)) checks.set(comparison, publicDigest(run, comparison))
-        if (checks.get(comparison) !== row.digest) continue
-        const data = JSON.parse(String(row.data))
-        reports.push({ ...data, id: Number(row.id), comparison })
-      }
-      return reports
-    })
-  }
   selectionReceipts(id: string): NonNullable<Run['selectionReceipts']> {
     return this.wrapStorage(() =>
       this.db.prepare(`SELECT * FROM selection_receipts WHERE requested=? OR selected=? ORDER BY id`)
         .all(id, id).map(row => ({
           id: Number(row.id), at: Number(row.at), requested: String(row.requested),
+          ...(row.archive_sha256 !== null && { archiveSha256: String(row.archive_sha256) }),
           previous: row.previous === null ? null : String(row.previous), selected: String(row.selected), bare: !!row.bare,
         })),
     )
   }
+  selectionReview(run: Run, runtime?: Runtime) {
+    const target = selectionTarget(run, this)
+    if (!target.allowed) return
+    const current = this.projectSelection(run.projectId ?? run.id)?.id ?? null
+    return selectionReview(run, target, current, this, runtime)
+  }
   select(run: Run): Run | undefined {
-    const result = this.selectChecked(run)
+    const result = this.selectChecked(run, { expectedReview: run.selectionReview?.fingerprint })
     if (!result || 'conflict' in result) return undefined
     return result
   }
   selectChecked(
     run: Run,
-    options?: { expectedSelection?: string | null; expectedArchiveSha256?: string },
+    options?: { expectedSelection?: string | null; expectedArchiveSha256?: string; expectedReview?: string },
+    runtime?: Runtime,
   ): Run | SelectionConflict | undefined {
     // Check the bytes, permissions, and current project selection under the same lock.
     const selected = this.wrapStorage(() => {
       this.db.exec('BEGIN IMMEDIATE')
       try {
-        const outcome = this.selectVerified(run, options)
+        const outcome = this.selectVerified(run, options, runtime)
         this.db.exec('COMMIT')
         return outcome
       } catch (error) {
@@ -1218,50 +855,49 @@ export class Records {
         throw error
       }
     })
-    if (selected && !('conflict' in selected)) {
+    if (!selected || 'conflict' in selected) return selected
+    if (selected.changed) {
       this.nextViewMeta()
-      this.safeEmitRun(selected.id)
-      if (selected.id !== run.id) this.safeEmitRun(run.id)
+      this.safeEmitRun(selected.version.id)
+      if (selected.version.id !== run.id) this.safeEmitRun(run.id)
     }
-    return selected
+    return selected.version
   }
   private selectVerified(
     request: Run,
-    options?: { expectedSelection?: string | null; expectedArchiveSha256?: string },
-  ): Run | SelectionConflict | undefined {
+    options?: { expectedSelection?: string | null; expectedArchiveSha256?: string; expectedReview?: string },
+    runtime?: Runtime,
+  ): { version: Run; changed: boolean } | SelectionConflict | undefined {
     const project = request.projectId ?? request.id
     const run = this.get(request.id, project)
     if (!run || run.stage !== request.stage || run.versionKind !== request.versionKind ||
         run.selectedAttempt !== request.selectedAttempt || run.baselineId !== request.baselineId) return
-    // Keeping an installed baseline refers to its existing tested bundle.
-    // An explicitly tested bare candidate has its own identity and no ZIP.
-    const bare = run.versionKind === 'bare'
-    if (bare) {
-      const attempt = run.attempts?.[(run.selectedAttempt ?? 0) - 1]
-      if (run.stage !== 'unchanged' || run.skills?.length !== 0 || run.skill ||
-          attempt?.versionKind !== 'bare' || attempt.skills.length || !attempt.lineage?.removed.length) return
-    } else if (run.stage === 'unchanged' && (run.versionKind === 'bundle' || run.selectedAttempt)) return
-    const baseline = !bare && run.stage === 'unchanged' && run.baselineId !== undefined
-    const selected = baseline ? this.get(run.baselineId!) : run
-    if (!selected || (selected.projectId ?? selected.id) !== project) return undefined
+    const target = selectionTarget(run, this)
     const currentRow = this.db.prepare('SELECT selected FROM selections WHERE project=?').get(project)
     const currentSelection = currentRow ? String(currentRow.selected) : null
-    const runGate = canSelectForProject(run, this)
-    const selectedGate = selected.id === run.id ? runGate : canSelectForProject(selected, this)
-    if (!runGate.allowed || !selectedGate.allowed) {
+    if (!target.allowed) {
+      if (!target.selected) return
       return {
         conflict: true,
-        reason: !runGate.allowed ? runGate.reason : (!selectedGate.allowed ? selectedGate.reason : '当前版本存在生效限制，已阻止选用。'),
+        reason: target.reason,
         currentSelection,
-        targetId: selected.id,
-        targetArchiveSha256: selected.delivery?.archiveSha256,
+        targetId: target.selected.id,
+        targetArchiveSha256: target.selected.delivery?.archiveSha256,
       }
     }
-    if (
-      (baseline || selected.stage !== 'unchanged') &&
-      (selected.stage !== 'ready' || !selected.restored || !this.archive(selected.id))
-    )
-      return undefined
+    const { selected, bare } = target
+    // A lost reply can be retried while this same choice is current. Verify
+    // the original facts again, including changes to the target's constraints.
+    if (currentSelection === selected.id && options?.expectedReview) {
+      const last = this.db.prepare('SELECT * FROM selection_receipts WHERE selected=? ORDER BY id DESC LIMIT 1').get(selected.id)
+      if (last?.requested === request.id && last.review_digest === options.expectedReview &&
+          (options.expectedSelection === undefined || options.expectedSelection === last.previous) &&
+          (options.expectedArchiveSha256 === undefined || options.expectedArchiveSha256 === selected.delivery?.archiveSha256)) {
+        const prior = last.previous === null ? null : String(last.previous)
+        if (selectionReview(run, target, prior, this, runtime).fingerprint === options.expectedReview)
+          return { version: selected, changed: false }
+      }
+    }
     if (options?.expectedSelection !== undefined && currentSelection !== options.expectedSelection) {
       return {
         conflict: true,
@@ -1289,67 +925,65 @@ export class Records {
         targetArchiveSha256: selected.delivery?.archiveSha256,
       }
     }
-    this.db.prepare(`INSERT INTO selection_receipts(at,requested,previous,selected,bare)
-      VALUES(?,?,(SELECT selected FROM selections WHERE project=?),?,?)`)
-      .run(Date.now(), run.id, project, selected.id, Number(selected.stage === 'unchanged'))
+    const review = selectionReview(run, target, currentSelection, this, runtime)
+    if (!options?.expectedReview || options.expectedReview !== review.fingerprint) {
+      return {
+        conflict: true,
+        reason: '请核对当前选用、受测版本和可见限制，再按最新 selectionReview.fingerprint 选用。',
+        currentSelection, targetId: selected.id, targetArchiveSha256: review.archiveSha256,
+      }
+    }
+    if (currentSelection === selected.id) return { version: selected, changed: false }
+    this.db.prepare(`INSERT INTO selection_receipts(at,requested,previous,selected,bare,archive_sha256,review_digest)
+      VALUES(?,?,?,?,?,?,?)`)
+      .run(Date.now(), run.id, currentSelection, selected.id, Number(bare), review.archiveSha256 ?? null, options.expectedReview)
     this.db
       .prepare(
         'INSERT INTO selections VALUES(?,?) ON CONFLICT(project) DO UPDATE SET selected=excluded.selected',
       )
       .run(project, selected.id)
-    return this.get(selected.id)!
+    return { version: this.get(selected.id)!, changed: true }
   }
   usedForDevelopment(projectId: string, prompt: string, files?: FileTask) {
     // A job can expose its initial trial before recording a comparison.
     const key = caseKey(prompt, files)
-    for (const { prompt: prior, files } of this.developmentInputs(projectId))
-      if (typeof prior === 'string' && caseKey(prior, parseFiles(files)) === key) return true
+    for (const row of this.developmentInputs(projectId))
+      if (row.prompt === prompt && matchesPrior(key, prompt, files, parseFiles(this.db, row.id, row.files))) return true
     return false
   }
   private developmentInputs(projectId: string, except: string | null = null) {
     return this.db
       .prepare(
-        `WITH project AS (SELECT data FROM runs WHERE coalesce(data->>'projectId',id)=? AND id IS NOT ?),
+        `WITH project AS (SELECT id, data FROM runs WHERE coalesce(data->>'projectId',id)=? AND id IS NOT ?),
           cases AS (
-            SELECT c.value AS row FROM project p,json_each(p.data,'$.comparisons') c
-            UNION ALL SELECT c.value FROM project p,json_each(p.data,'$.unmeasuredProbes') c
-            UNION ALL SELECT c.value FROM project p,json_each(p.data,'$.publicObservations') c
-            UNION ALL SELECT c.value FROM project p,json_each(p.data,'$.rounds') r,json_each(r.value,'$.comparisons') c
+            SELECT p.id, c.value AS row FROM project p,json_each(p.data,'$.comparisons') c
+            UNION ALL SELECT p.id, c.value FROM project p,json_each(p.data,'$.unmeasuredProbes') c
+            UNION ALL SELECT p.id, c.value FROM project p,json_each(p.data,'$.publicObservations') c
           )
-          SELECT data->>'trial' AS prompt,data->'fileTask' AS files FROM project
-          UNION ALL SELECT row->'check'->>'prompt',row->'check'->'fileTask' FROM cases
+          SELECT id, data->>'trial' AS prompt,data->'fileTask' AS files FROM project
+          UNION ALL SELECT p.id, c.value->'case'->>'prompt',c.value->'case'->'fileTask'
+            FROM project p,json_each(p.data,'$.developmentCases') c
+            WHERE c.value->>'id' IN (SELECT value FROM json_each(p.data,'$.developmentInputIds'))
+          UNION ALL SELECT id, row->'check'->>'prompt',row->'check'->'fileTask' FROM cases
             WHERE row->>'kind'='development'`,
       )
       .iterate(projectId, except)
   }
-  // Never block legitimate independent development observations using held-out
-  // or user-only materials (Plan Section 5.3 & 7.1). Independence is assessed
-  // honestly at verification time from actual provenance and exposure records.
-  reservedForObservation(_projectId: string, _prompt: string, _files?: FileTask, _includeReusedFiles = true) {
-    return false
-  }
   previouslyChecked(projectId: string, prompt: string, files?: FileTask) {
     const key = caseKey(prompt, files)
     for (const row of this.reviewedInputs(projectId))
-      if (typeof row.prompt === 'string' && caseKey(row.prompt, parseFiles(row.files)) === key) return true
+      if (row.prompt === prompt && matchesPrior(key, prompt, files, parseFiles(this.db, row.id, row.files))) return true
     return false
   }
   private reviewedInputs(projectId: string, except: string | null = null) {
-    // A failed independent round may have informed the choice of a later
-    // candidate. Preserve that exposure when the final comparisons change.
     // A sealed answer stays in the workspace. Its duration is committed only
     // after the corresponding actor has submitted, including a 0 ms response.
     return this.db
       .prepare(
-        `WITH project AS (SELECT data FROM runs WHERE coalesce(data->>'projectId',id)=? AND id IS NOT ?),
-         phases AS (
-           SELECT data FROM project
-           UNION ALL
-           SELECT round.value FROM project, json_each(project.data,'$.rounds') AS round
-         )
-         SELECT c.value->'check'->>'prompt' AS prompt, c.value->'check'->'fileTask' AS files
-         FROM phases, json_each(phases.data,'$.comparisons') AS c
-         WHERE c.value->>'kind'='validation'
+        `SELECT r.id, c.value->'check'->>'prompt' AS prompt, c.value->'check'->'fileTask' AS files
+         FROM runs r, json_each(r.data,'$.comparisons') AS c
+         WHERE coalesce(r.data->>'projectId',r.id)=? AND r.id IS NOT ?
+         AND c.value->>'kind'='validation'
          AND (c.value->>'original' IS NOT NULL OR c.value->>'candidate' IS NOT NULL
            OR c.value->>'originalVerdict' IS NOT NULL OR c.value->>'candidateVerdict' IS NOT NULL
            OR c.value->>'$.seal.durations.original' IS NOT NULL OR c.value->>'$.seal.durations.candidate' IS NOT NULL)`,
@@ -1359,29 +993,24 @@ export class Records {
   // Freeze a classification at reservation. Later work in the same project
   // must not rewrite older reports or expose the earlier file contents.
   priorMaterials(projectId: string, except: string) {
-    const prior = new Map<string, 'development' | 'review'>()
-    for (const row of this.reviewedInputs(projectId, except)) {
-      const id = inputMaterials(parseFiles(row.files))
-      if (id) prior.set(id, 'review')
-    }
-    for (const row of this.developmentInputs(projectId, except)) {
-      const id = inputMaterials(parseFiles(row.files))
-      if (id) prior.set(id, 'development')
-    }
+    const prior = new PriorMaterials()
+    for (const row of this.reviewedInputs(projectId, except))
+      prior.remember(parseFiles(this.db, row.id, row.files), 'review')
+    for (const row of this.developmentInputs(projectId, except))
+      prior.remember(parseFiles(this.db, row.id, row.files), 'development')
     return prior
   }
-  // A handoff may already have reached the author before a run was paused
-  // or cancelled. Limit reads to this project's runs with explicit handoffs.
-  *reviewHistory(run: Run) {
-    const rows = this.db.prepare(
-      `SELECT id FROM runs WHERE coalesce(data->>'projectId',id)=? AND id<>?
-       AND EXISTS (SELECT 1 FROM json_each(data,'$.rounds') AS r
-                   WHERE json_array_length(r.value,'$.acceptance.revision') > 0)`,
-    ).iterate(run.projectId ?? run.id, run.id)
-    for (const row of rows) {
-      const prior = this.get(String(row.id))
-      if (prior) yield prior
-    }
+  componentLicense(component: string): LicenseReview | undefined {
+    return this.wrapStorage(() => {
+      const row = this.db.prepare('SELECT data FROM component_licenses WHERE component=? ORDER BY id DESC LIMIT 1').get(component)
+      return row && JSON.parse(String(row.data))
+    })
+  }
+  recordComponentLicense(component: string, review: LicenseReview) {
+    this.wrapStorage(() => {
+      this.db.prepare('INSERT INTO component_licenses(component,data) VALUES(?,?)').run(component, JSON.stringify(review))
+    })
+    this.notifyAuthChange()
   }
   discoverySettings(): DiscoverySettings | undefined {
     return this.wrapStorage(() => {
@@ -1443,48 +1072,6 @@ export class Records {
       return skill
     })
   }
-  // Replays can only match another replay of the same parent. Keep unrelated
-  // runs (including large file submissions) out of the JS heap.
-  replayHistory(run: Run): Run[] {
-    const parentId = run.parentId
-    if (!parentId) return []
-    return this.wrapStorage(() => {
-      const rows = this.db
-        .prepare(
-          `SELECT id, data FROM runs WHERE coalesce(data->>'projectId',id)=? AND id<>?
-          AND data->>'parentId'=? AND data->>'reuseSkill'=1
-          AND (data->>'stage'='ready' OR (data->>'stage'='unchanged' AND data->>'versionKind'='bare'))`,
-        )
-        .all(run.projectId ?? run.id, run.id, parentId)
-      return rows.map((row) => ({
-        ...JSON.parse(String(row.data)),
-        activities: this.activities(String(row.id)),
-      }))
-    })
-  }
-  projectHistory(run: Run): Run[] {
-    return this.wrapStorage(() => {
-      const rows = this.db
-        .prepare(
-          `SELECT id, data, EXISTS(SELECT 1 FROM selections WHERE selected=runs.id) AS active
-        FROM runs WHERE coalesce(data->>'projectId',id)=? AND id<>?
-        AND data->>'stage' IN ('ready','unchanged')`,
-        )
-        .all(run.projectId ?? run.id, run.id)
-      return rows.map((row) => {
-        // The run snapshot omits tickets. Historical search needs the original
-        // receipt behind a reused public answer, even across several revisions.
-        const history = executions(this.db, String(row.id))?.filter(t =>
-          t.scope === 'development' || t.scope === 'ablation' || t.scope === 'regression')
-        return {
-          ...JSON.parse(String(row.data)),
-          active: !!row.active,
-          activities: this.activities(String(row.id)),
-          ...(history?.length && { executionHistory: history }),
-        }
-      })
-    })
-  }
   archive(id: string, expectedSha256?: string): Buffer | undefined {
     return this.wrapStorage(() => {
       const row = this.db
@@ -1500,32 +1087,6 @@ export class Records {
       if (createHash('sha256').update(row.archive).digest('hex') === row.sha256) return Buffer.from(row.archive)
     })
   }
-  // Supplements are independent receipts. Never rewrite a ready run, attach
-  // a client-reported verdict, or publish measurements against a changed ZIP.
-  recordSupplement(id: string, entry: DeliverySupplement) {
-    this.wrapStorage(() => {
-      this.db.exec('BEGIN IMMEDIATE')
-      try {
-        if (entry.report.archiveSha256 !== entry.archiveSha256 || !this.archive(id, entry.archiveSha256))
-          throw new Error('补验包与原交付记录不一致。')
-        this.db.prepare('INSERT INTO delivery_supplements(run_id,sha256,data) VALUES(?,?,?)')
-          .run(id, entry.archiveSha256, JSON.stringify(entry))
-        this.db.exec('COMMIT')
-      } catch (error) {
-        this.rollbackQuietly()
-        throw error
-      }
-    })
-    this.postCommitNotify(id, failedInstallationChecks(entry.report).length > 0)
-  }
-  deliverySupplements(id: string, sha256: string): DeliverySupplement[] {
-    return this.wrapStorage(() =>
-      this.db.prepare(
-        `SELECT data FROM delivery_supplements s JOIN delivery_archives a USING(run_id,sha256)
-        WHERE run_id=? AND sha256=? ORDER BY s.id`,
-      ).all(id, sha256).map(row => JSON.parse(String(row.data)) as DeliverySupplement),
-    )
-  }
   private persistRunInTx(
     run: Run,
     archive?: Uint8Array,
@@ -1540,7 +1101,7 @@ export class Records {
     }
     let effectiveRun = run
     if (options?.workerWrite && existing) {
-      const existingRun = JSON.parse(String(existing.data)) as Run
+      const existingRun = readSnapshot(this.db, run.id, existing.data)
       if (
         existingRun.stage === 'cancelled' ||
         existingRun.stage === 'ready' ||
@@ -1554,7 +1115,6 @@ export class Records {
     const {
       activities: _effectiveActivities,
       executionHistory: _history,
-      userVerification: _uv,
       viewMeta: _vm,
       ...data
     } = effectiveRun
@@ -1568,13 +1128,14 @@ export class Records {
     const nextEpoch = existing
       ? currentEpoch + (options?.bumpEpoch ? 1 : 0)
       : (effectiveRun.executionEpoch ?? 0)
-    const persisted = { ...data, executionEpoch: nextEpoch }
+    const packed = snapshotFiles(this.db, { ...data, executionEpoch: nextEpoch })
     this.db
       .prepare(
         `INSERT INTO runs(id, data, archive, execution_epoch) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET
       data=excluded.data, archive=excluded.archive, execution_epoch=excluded.execution_epoch`,
       )
-      .run(run.id, JSON.stringify(persisted), archive ?? null, nextEpoch)
+      .run(run.id, packed.json, archive ?? null, nextEpoch)
+    packed.commit()
     if (digest && !stored) this.db.prepare('INSERT INTO delivery_archives VALUES(?,?)').run(run.id, digest)
     saveExecutions(this.db, run)
     const stamped = this.appendActivities(run.id, run.activities)
@@ -1662,13 +1223,37 @@ export class Records {
   }
 }
 
-function parseFiles(raw: unknown): FileTask | undefined {
-  return typeof raw === 'string' ? JSON.parse(raw) : undefined
+function parseFiles(db: DatabaseSync, id: unknown, raw: unknown): FileTask | undefined {
+  return typeof raw === 'string' ? readSnapshot<FileTask>(db, String(id), raw) : undefined
 }
+
+// Missing file bodies cannot erase a recorded exposure. Only an exact match
+// of paths, bytes and other input conditions counts. This never repairs a file.
+export function matchesPrior(key: string, prompt: string, current?: FileTask, prior?: FileTask) {
+  const known = ifFilesAvailable(() => caseKey(prompt, prior))
+  if (known !== undefined) return key === known
+  if (!current || !prior || Object.keys(current.inputs).length !== Object.keys(prior.inputs).length) return false
+  if (caseKey(prompt, { ...current, inputs: {} }) !== caseKey(prompt, { ...prior, inputs: {} })) return false
+  return Object.keys(prior.inputs).every(name => {
+    if (!Object.hasOwn(current.inputs, name)) return false
+    const body = ifFilesAvailable(() => prior.inputs[name])
+    if (body !== undefined) return inputDigest(body, prior.encodings?.[name]) === inputDigest(current.inputs[name], current.encodings?.[name])
+    const hash = deferredFileHash(prior.inputs, name)
+    return !!hash && storedInputKeys(current, name).includes((prior.encodings?.[name] ?? 'utf8') + ':' + hash)
+  })
+}
+
 // Identify the original input. A review decides whether different inputs
 // exercise the same behavior. Expected outputs never create a new case.
 export function caseKey(prompt: string, files?: FileTask) {
   return canonicalInputKey(prompt, files, { encodeInput: inputDigest, encodeService: digest })
+}
+
+export function recordActiveTime(run: Run, at: number) {
+  if (run.resumedAt !== undefined) {
+    run.elapsedMs = (run.elapsedMs ?? 0) + Math.max(0, at - run.resumedAt)
+    delete run.resumedAt
+  }
 }
 
 export function stopClock(run: Run, at: number) {
@@ -1676,9 +1261,7 @@ export function stopClock(run: Run, at: number) {
   // The durable terminal snapshot must not advertise a live execution.
   interruptOpenExecutions(run, at, '本轮执行已中断，未收到终态。再次执行前请先核实外部操作的结果。')
   interruptTrialJobs(run, at)
-  const start = run.resumedAt ?? (run.stage === 'queued' ? at : run.createdAt)
-  run.elapsedMs = (run.elapsedMs ?? 0) + Math.max(0, at - start)
-  delete run.resumedAt
+  recordActiveTime(run, at)
   delete run.deadlineAt
   for (const job of run.researchJobs ?? [])
     if (job.status === 'running') {

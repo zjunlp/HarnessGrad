@@ -9,11 +9,12 @@ import { runWorkspace } from '../src/environments/index.ts'
 import { digest, taskInput } from '../src/execution.ts'
 import { verifyAcceptance } from '../src/acceptance.ts'
 import { designChecks, grade } from '../src/checks.ts'
-import { exchangeDigest } from '../src/cooperation-text.ts'
+import { exchangeDigest, exchangeTarget } from '../src/cooperation-text.ts'
 import * as designer from '../src/designer.ts'
 import { evaluateAnswers, prepareGrading } from '../src/evaluation/engine.ts'
-import { regradeSavedComparison } from '../src/evaluation/regrade.ts'
 import { publicRecomputeTool } from '../src/field/recompute.ts'
+import { projectRunOpinions } from '../src/opinions.ts'
+import { reviewCommission } from '../src/public-evidence.ts'
 import { createFileProbe, fileExamples, reviewFileProbe } from '../src/file-probes.ts'
 import { currentKnowledgeGrants } from '../src/knowledge.ts'
 import { knowledgeStore } from '../src/knowledge-store.ts'
@@ -52,6 +53,29 @@ function baseRun(overrides: Partial<Run> = {}): Run {
     ...overrides,
   }
 }
+
+test('review scope follows the requested mode and live development obligations, not the order of probes', () => {
+  const run = baseRun({
+    trialId: 'example', trialMandatory: false,
+    materialGroups: ['required', 'optional', 'withdrawn'].map(id => ({
+      id, label: id, purpose: 'development',
+      mandatory: id !== 'optional', allowOutboundSearch: false, allowDistribution: false,
+      caseCount: 1, ...(id === 'withdrawn' && { revokedAt: 3 }),
+    })),
+    developmentCases: ['optional', 'withdrawn', 'required'].map(groupId => ({
+      id: groupId + '-case', groupId, case: { prompt: groupId, expected: groupId + '-answer', exact: true },
+    })),
+  })
+  for (const trialMode of ['grade', 'observe'] as const) {
+    const scope = reviewCommission({ ...run, trialMode })
+    assert.equal(scope.trialMode, trialMode)
+    assert.equal(scope.trialMandatory, false)
+    assert.deepEqual(scope.developmentMaterials?.map(m => [m.id, m.mandatory]), [
+      ['optional-case', false], ['required-case', true],
+    ])
+    assert.doesNotMatch(JSON.stringify(scope), /withdrawn/)
+  }
+})
 
 test('createDirectComparison and directProbe author text, file, scoring, and observeOnly trials without multi-model review chains', async (t) => {
   const records = new Records(':memory:')
@@ -144,7 +168,7 @@ test('createDirectComparison and directProbe author text, file, scoring, and obs
   )
 })
 
-test('beforeSend propagates across checks, task-review, file-probes, evaluation engine, and regrade', async (t) => {
+test('beforeSend propagates across checks, task-review, file-probes, and the evaluation engine', async (t) => {
   let calls = 0
   const beforeSend = () => {
     calls++
@@ -225,7 +249,7 @@ test('beforeSend propagates across checks, task-review, file-probes, evaluation 
     { model, signal: t.signal, goal: '保留编号', purpose: 'file', previous: fileExamples([sampleFileCheck]), beforeSend },
     async (req) => {
       req.beforeSend?.()
-      if (req.tool.name === 'submit_file_inputs') return { prompt: '处理新附件', inputs: { 'in.txt': '004' } }
+      if (req.tool.name === 'submit_file_inputs') return { prompt: '处理新附件', inputs: { 'in.txt': '004' }, deliverables: ['out.txt'] }
       return { expected: '', outputs: { 'out.txt': '004' } }
     },
   )
@@ -240,7 +264,7 @@ test('beforeSend propagates across checks, task-review, file-probes, evaluation 
   )
   assert.equal(calls, 8)
 
-  // 4. evaluation/engine.ts & evaluation/regrade.ts
+  // 4. evaluation/engine.ts
   const row: Comparison = {
     kind: 'development',
     source: 'user',
@@ -266,16 +290,6 @@ test('beforeSend propagates across checks, task-review, file-probes, evaluation 
   await prepareGrading(row, gradingCtx)
   ;[row.candidateVerdict] = await evaluateAnswers(row, ['candidate'], gradingCtx)
   assert.equal(calls, 9)
-
-  await regradeSavedComparison(
-    row,
-    {
-      reason: 'recheck with beforeSend',
-      scoring: { criteria: [{ id: 'c2', requirement: '保留前导零', kind: 'model', expected: '精确含 005' }] },
-    },
-    gradingCtx,
-  )
-  assert.equal(calls, 10)
 })
 
 test('reviewers can retrieve dialogue, counterexamples/disputes in scope, batch run_probe, and non-bouncing submit_assessment', async (t) => {
@@ -293,7 +307,6 @@ test('reviewers can retrieve dialogue, counterexamples/disputes in scope, batch 
         id: 'development-inputs',
         label: '研发主输入',
         purpose: 'development',
-        releaseTiming: 'immediate',
         mandatory: false,
         allowOutboundSearch: false,
         allowDistribution: false,
@@ -303,7 +316,6 @@ test('reviewers can retrieve dialogue, counterexamples/disputes in scope, batch 
         id: 'dialogue-group-2',
         label: '次轮讨论',
         purpose: 'development',
-        releaseTiming: 'immediate',
         mandatory: false,
         allowOutboundSearch: false,
         allowDistribution: false,
@@ -321,7 +333,7 @@ test('reviewers can retrieve dialogue, counterexamples/disputes in scope, batch 
       {
         kind: 'development',
         source: 'agent',
-        check: { label: '存疑样例', purpose: '检查边界', prompt: '0000', expected: '0000', match: 'exact' },
+        check: { label: '我主张采用', purpose: '我主张采用本版', prompt: '0000', expected: '0000', match: 'exact' },
         candidate: { output: '0000', durationMs: 5, skillRead: true },
         candidateVerdict: { status: 'uncertain', reason: '边界语义仍有分歧' },
       },
@@ -370,9 +382,18 @@ test('reviewers can retrieve dialogue, counterexamples/disputes in scope, batch 
     return { ...base, exchangeDigest: exchangeDigest(run, base) }
   }
   run.collaboration!.exchanges.push(
-    makeExchange('ex-1', '前导零边界讨论', '这里如何处理全零编号？', 'UNIQUE_DIALOGUE_PROSE_EX1_DO_NOT_PRESTUFF', [], 10),
+    makeExchange('ex-1', '建议保留我选择的版本', '这里如何处理全零编号？', 'UNIQUE_DIALOGUE_PROSE_EX1_DO_NOT_PRESTUFF', [], 10),
     makeExchange('ex-2', '次轮讨论', '次轮提问', 'UNIQUE_DIALOGUE_PROSE_EX2_REVOCABLE', [noteGrant], 12),
   )
+  run.attempts = [{ reason: '核对当前版', skills: run.skills!, changes: [] }]
+  const partial = {
+    id: 'ex-3', candidate: 1, revision: 1, question: '核对执行', requestedAt: 14, grants: [],
+    materialDigest: exchangeTarget(run, 1), responseGrants: [noteGrant], trialExecutions: ['trial-id'],
+  }
+  const stale = { ...partial, id: 'ex-4', materialDigest: exchangeTarget(run, 0) }
+  const unanswered = { ...partial, id: 'ex-5', trialExecutions: [] }
+  for (const item of [partial, stale, unanswered])
+    run.collaboration!.exchanges.push({ ...item, exchangeDigest: exchangeDigest(run, item) })
   records.put(run)
 
   const executedPrompts: string[] = []
@@ -414,9 +435,16 @@ test('reviewers can retrieve dialogue, counterexamples/disputes in scope, batch 
         const serializedCtx = JSON.stringify(ctx)
         assert.doesNotMatch(serializedCtx, /UNIQUE_DIALOGUE_PROSE_EX1_DO_NOT_PRESTUFF/)
         assert.doesNotMatch(serializedCtx, /UNIQUE_DIALOGUE_PROSE_EX2_REVOCABLE/)
+        assert.doesNotMatch(serializedCtx, /建议保留我选择的版本/)
+        assert.doesNotMatch(serializedCtx, /我主张采用/)
+        assert.equal(ctx.recommendationRequest, run.recommendationRequest)
+        assert.equal(ctx.trialMandatory, false)
+        assert.equal(ctx.expected, run.expected)
+        assert.equal(ctx.exact, true)
         assert.equal(ctx.developmentDialogue, undefined)
-        assert.equal(ctx.developmentDialogueCount, 2)
-        assert.equal(ctx.developmentDialogueIndex.length, 2)
+        assert.equal(ctx.developmentDialogueCount, 3)
+        assert.deepEqual(ctx.developmentDialogueIndex[2],
+          { id: 'ex-3', candidate: 1, executionCount: 1, replyMissing: true })
         assert.ok(Array.isArray(ctx.knownCounterexamples) && ctx.knownCounterexamples.length >= 1)
         assert.equal(ctx.knownCounterexamples[0].comparison, 1)
         assert.ok(Array.isArray(ctx.unresolvedDisputes) && ctx.unresolvedDisputes.length >= 1)
@@ -431,14 +459,27 @@ test('reviewers can retrieve dialogue, counterexamples/disputes in scope, batch 
 
         // Lazy dialogue reader returns authorized exchange on demand.
         const index = await call('read_development_dialogue', {})
-        assert.equal(index.count, 2)
+        assert.equal(index.count, 3)
+        assert.equal((await call('read_development_dialogue', { id: 'ex-4' })).dispatched, false)
+        const partial = await call('read_development_dialogue', { id: 'ex-3' })
+        assert.equal(partial.replyMissing, true)
+        assert.deepEqual(partial.trialExecutions, ['trial-id'])
+        assert.doesNotMatch(JSON.stringify(index), /建议保留我选择的版本/)
         const ex1 = await call('read_development_dialogue', { id: 'ex-1' })
+        assert.equal(ex1.focus, '建议保留我选择的版本')
         assert.equal(ex1.reply, 'UNIQUE_DIALOGUE_PROSE_EX1_DO_NOT_PRESTUFF')
 
         // Live revocation of the knowledge grant immediately blocks reading ex-2.
         kb.change(run, { id: note.id, version: note.version }, 'user')
         const revoked = await call('read_development_dialogue', { id: 'ex-2' })
         assert.ok(revoked.error)
+        assert.equal((await call('read_development_dialogue')).count, 1)
+        assert.equal((await call('read_development_dialogue', { id: 'ex-3' })).dispatched, false)
+        const revokedRef = await call('submit_assessment', {
+          findings: [{ area: 'batch', text: '对照执行', originalRefs: [{ kind: 'source', id: 'ex-3' }] }],
+          limitations: [],
+        })
+        assert.match(revokedRef.error, /研发对话/)
 
         // Batch run_probe executes multiple direct cases without invoking reviewTask.
         const batch = await call('run_probe', {
@@ -456,6 +497,8 @@ test('reviewers can retrieve dialogue, counterexamples/disputes in scope, batch 
         // Refresh state after batch run_probe, then submit_assessment with a reuse recommendation
         // on the non-daily probe: commits directly with honest daily-request limitation (no hard throw).
         const st = await call('acceptance_state', {})
+        assert.equal(st.comparisons.find((item: any) => item.index === 2).purpose, '我主张采用本版')
+        assert.equal(st.proofs.find((item: any) => item.comparison === 2).summary, '我主张采用')
         const batchCite = st.evidence.list.find((e: any) => e.side === 'candidate' && e.status === 'pass')?.cite
         assert.ok(batchCite)
         await call('submit_assessment', {
@@ -520,8 +563,11 @@ test('reviewers can retrieve dialogue, counterexamples/disputes in scope, batch 
   )
 
   assert.equal(run.acceptance?.status, 'completed')
-  // Daily request was uncommitted/untested on fresh inputs: recorded honestly in limitations instead of blocking.
-  assert.ok(run.acceptance?.field?.report?.limitations.some((l) => l.includes('日常')))
+  // The stored assessment is the reviewer’s own wording. Its source was withdrawn during the review.
+  assert.deepEqual(run.acceptance?.field?.report?.limitations, ['本次仅做部分核验，存在已知前导零反例。'])
+  const current = projectRunOpinions(run, records)
+  assert.equal(current.reviewUnavailable, true)
+  assert.ok(!current.limitations.includes(run.acceptance!.field!.report!.limitations[0]))
 })
 
 test('isRootDevelopmentRevoked withholds reference, trial, protocol, and dailyRequest from delivery review scope', async (t) => {
@@ -535,13 +581,13 @@ test('isRootDevelopmentRevoked withholds reference, trial, protocol, and dailyRe
   const run = baseRun({
     reference: 'SECRET_REVOKED_REFERENCE_TEXT',
     trial: 'SECRET_REVOKED_TRIAL_TEXT',
+    expected: 'SECRET_REVOKED_EXPECTED_TEXT',
     dailyRequest: 'SECRET_REVOKED_DAILY_REQUEST',
     materialGroups: [
       {
         id: 'development-inputs',
         label: '研发主输入',
         purpose: 'development',
-        releaseTiming: 'immediate',
         mandatory: false,
         allowOutboundSearch: false,
         allowDistribution: false,
@@ -563,6 +609,7 @@ test('isRootDevelopmentRevoked withholds reference, trial, protocol, and dailyRe
         const serialized = JSON.stringify(session.context)
         assert.doesNotMatch(serialized, /SECRET_REVOKED_REFERENCE_TEXT/)
         assert.doesNotMatch(serialized, /SECRET_REVOKED_TRIAL_TEXT/)
+        assert.doesNotMatch(serialized, /SECRET_REVOKED_EXPECTED_TEXT|trialMandatory/)
         assert.doesNotMatch(serialized, /SECRET_REVOKED_DAILY_REQUEST/)
         const call = async (name: string, args: Record<string, unknown> = {}) => {
           session.onModelActivity?.('started')
@@ -578,6 +625,74 @@ test('isRootDevelopmentRevoked withholds reference, trial, protocol, and dailyRe
   )
 })
 
+test('a delegated correction keeps its draft and precise issue only for the authorized reviewer', async t => {
+  const records = new Records(':memory:')
+  t.after(() => records.close())
+  const run = baseRun({
+    materialGroups: [{
+      id: 'examples', label: '先例', purpose: 'development', mandatory: false,
+      allowOutboundSearch: false, allowDistribution: false, caseCount: 1,
+    }],
+    comparisons: [{
+      kind: 'development', source: 'user', materialGroupId: 'examples',
+      check: { label: '先例', purpose: '保留编号', prompt: '查找 0079', expected: '0079', match: 'exact' },
+    }],
+  })
+  records.put(run)
+  const issue = {
+    dimension: 'answer', basis: '前导零不可省略', excerpt: '31', conflict: '编号应为 0031。',
+    locations: { basis: { source: 'reference', first: 1, last: 1 }, excerpt: { source: 'expected', first: 1, last: 1 } },
+  }
+  const input = { prompt: '核对订单 0031' }
+  let calls = 0
+  const runner = trials(run, undefined, records, {
+    actors: {}, designTool: designer.designTool, designChecks: forbidden, grade: forbidden, session: forbidden,
+    async createTask(request) {
+      if (calls++) {
+        assert.deepEqual(request.resumeInput, input)
+        assert.deepEqual(request.answerFocus, [{ dimension: 'answer', ...issue.locations }])
+      }
+      request.onInput?.(input)
+      return { label: '复核', purpose: request.purpose, prompt: input.prompt, expected: '31', match: 'exact' }
+    },
+    async reviewTask() {
+      return { status: 'revise', revise: 'answer', reason: '前导零处理错误', issues: [issue] }
+    },
+  }, { model, signal: t.signal }, () => {})
+  await verifyAcceptance({
+    run, records, request: { model, signal: t.signal }, environmentRoot: records.environmentRoot, log() {},
+    async session(session) {
+      const call = async (name: string, args: Record<string, unknown> = {}) => {
+        session.onModelActivity?.('started')
+        session.onModelActivity?.('completed')
+        return JSON.parse((await dispatchTool(session, { kind: 'tool', name, args })).output)
+      }
+      for (let i = 0; i < 2; i++) {
+        const failure = await call('run_probe', { reviewDraft: true, purpose: '独立核对' })
+        assert.match(failure.error ?? '', /前导零处理错误/)
+      }
+      assert.equal(calls, 2)
+      const state = await call('acceptance_state')
+      const { draftId } = state.pending[0]
+      assert.ok(draftId)
+      assert.deepEqual(state.drafts, [{ draftId, rejections: [1, 2] }])
+      const draft = await call('acceptance_state', { draftId, rejection: 1 })
+      assert.deepEqual(draft.issues, [issue])
+      assert.equal(draft.check.expected, '31')
+      assert.equal(draft.scored, false)
+      assert.equal(draft.reviewAttempt, undefined)
+      assert.equal(run.comparisons!.length, 1)
+      const revoked = structuredClone(run)
+      revoked.materialGroups![0].revokedAt = Date.now()
+      records.put(revoked)
+      assert.ok((await call('acceptance_state', { draftId })).error)
+      assert.doesNotMatch(JSON.stringify(await call('acceptance_state')), /0031|查找 0079/)
+      await call('submit_assessment', { findings: [], limitations: ['先例已撤权。'] })
+      assert.equal(session.isDone(), true)
+    },
+  }, { execute: forbidden, checkIndependent: runner.checkIndependent })
+})
+
 test('publicRecomputeTool validates citations, blocks revoked material groups and credentials, and exposes clean schema', async (t) => {
   const records = new Records(':memory:')
   t.after(() => records.close())
@@ -587,7 +702,6 @@ test('publicRecomputeTool validates citations, blocks revoked material groups an
         id: 'revoked-group',
         label: '已撤权案例组',
         purpose: 'development',
-        releaseTiming: 'immediate',
         mandatory: false,
         allowOutboundSearch: false,
         allowDistribution: false,

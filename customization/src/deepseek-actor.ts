@@ -24,7 +24,7 @@ const runner = [
   'exec /run/terminal/bash -c "${18}"',
 ].join('\n')
 
-async function configure(root: string, input: ActorInput, _instructions: string | undefined, skills: Skill[]) {
+async function configure(root: string, input: ActorInput, _instructions: string | undefined, skills: Skill[], mcp?: string) {
   const config = { tools: [...tools], servers: deepseekMcpServers(skills).map(server => server.prefix) }
   const overlay = [
     { id: 'sandbox', config: {
@@ -35,7 +35,7 @@ async function configure(root: string, input: ActorInput, _instructions: string 
   ]
   const settings = Object.entries(deepseekEnv).flatMap(([key, value]) => ['--setenv', key, value])
   for (const [file, content] of [
-    ['model.yml', deepseekPatch(input.model, skills)],
+    ['model.yml', deepseekPatch(input.model, mcp ? [] : skills)],
     ['policy.yml', JSON.stringify(overlay)],
     ['deepseek-policy.mjs', policy],
   ] as const) {
@@ -43,7 +43,9 @@ async function configure(root: string, input: ActorInput, _instructions: string 
     await writeFile(path, content, { flag: 'wx', mode: 0o400 })
     settings.push('--ro-bind', path, '/run/' + file)
   }
-  return { settings, argv: [...deepseekCommand, ...deepseekArgs('/run/model.yml', '/run/policy.yml')] }
+  const registry = mcp ? '/run/harnessgrad-mcp.yml' : undefined
+  if (mcp && registry) settings.push('--ro-bind', mcp, registry)
+  return { settings, argv: [...deepseekCommand, ...deepseekArgs('/run/model.yml', '/run/policy.yml', registry)] }
 }
 
 function expanded(skill: Skill, text: string) {

@@ -76,7 +76,7 @@ test('CLI observations execute the native Pi actor, reuse matching submissions a
       const last = input.findLast(item => item.type === 'function_call_output')
       assert.ok(last?.output)
       const result = JSON.parse(last.output)
-      assert.equal(result.error, undefined)
+      assert.equal(result.error, undefined, 'Planner turn ' + plannerCalls + ' ' + last.output.slice(0,350))
       if (plannerCalls === 2) assert.equal(result.candidate, 1)
       else {
         assert.equal(result.diagnosticOnly, true)
@@ -153,7 +153,6 @@ test('CLI observations execute the native Pi actor, reuse matching submissions a
     assert.equal(saved.comparisons?.length ?? 0, 0)
     assert.equal(saved.original, undefined)
     assert.equal(saved.candidate, undefined)
-    assert.equal(saved.trialPlan, undefined)
     assert.equal(saved.activities.some(a => a.trace?.work === 'grading'), false)
     assert.deepEqual(saved.steps?.filter(s => s.tool === 'add_probe').map(s => s.outcome), probes.map(() => 'done'))
   } finally {

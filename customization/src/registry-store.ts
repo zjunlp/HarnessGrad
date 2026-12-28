@@ -6,10 +6,12 @@ import { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
 import type { CatalogEntry, Skill, Origin } from '../contract.ts'
 import type { Imported } from './registry-source.ts'
-import { componentDigest, validateComponent, validateStoredComponent } from './components.ts'
-import { canSelfDownload, canShareOrRelease, type AuthorityRecords } from './controls.ts'
+import { componentDigest, validateStoredComponent } from './components.ts'
+import { canExportEntry, componentSources, sourceSharingIssue, type AuthorityRecords } from './controls.ts'
+import { importLicense, licenseIssue } from './component-license.ts'
+import { mergeListings } from './discovery-listings.ts'
 import { packageSnapshot } from './dependency-runtime.ts'
-import { availability, originalZip, verifyInventory } from './registry-inventory.ts'
+import { availability, originalZip, stagingStatus, verifyInventory } from './registry-inventory.ts'
 import type { RegistryEntry, ImportInput, RegistryDetail } from './registry-contract.ts'
 import { customizationHome } from './state-paths.ts'
 import { deliveryGroup } from './plugins.ts'
@@ -48,40 +50,96 @@ export function sourceRunIdOf(entry: StoredRegistryEntry): string | undefined {
   return entry.sourceRunId ?? (entry.kind === 'run' ? entry.source : undefined)
 }
 
+// Only the built-in, single-user project library is owner-local. An
+// externally configured library may be accessible to other operators.
+export function projectLibraryUse() {
+  return process.env.HG_CUSTOMIZATION_PROJECT_LIBRARY ? 'project' as const : 'self' as const
+}
+
+export function registryScope(scope: RegistryEntry['scope']) {
+  return scope === 'private' ? 'private' : projectLibraryUse() === 'self' ? 'download' : 'project'
+}
+
 export function checkEntrySourcePermission(
   entry: StoredRegistryEntry,
   records: AuthorityRecords | undefined,
-  targetScope?: 'private' | 'project' | 'public',
+  targetScope?: 'private' | 'download' | 'project' | 'public',
+  metadataOnly = false,
 ): { allowed: true } | { allowed: false; reason: string } {
-  const scope = targetScope ?? (entry.scope === 'project' ? 'project' : 'private')
+  const scope = targetScope ?? registryScope(entry.scope)
   if (
     scope !== 'private' &&
     (entry.trialOnly || entry.upstream?.trialOnly || entry.component?.derivedFrom?.trialOnly)
   ) {
-    return { allowed: false, reason: '该组件或其派生来源仅限隔离试用，禁止向项目成员共享或公开发布。' }
+    return { allowed: false, reason: '该组件或其派生来源仅限隔离试用，禁止下载、向项目成员共享或公开发布。' }
+  }
+  if (entry.licensePending) {
+    if (!entry.componentSha256) return { allowed: false, reason: '请核对组件摘要。' }
+    const reason = licenseIssue(portable(entry), entry.componentSha256, records,
+      scope === 'private' ? 'trial' : scope === 'download' ? 'self' : scope)
+    if (reason) return { allowed: false, reason }
+  }
+  if (scope === 'public' || scope === 'project') {
+    // Explicitly reviewed local work may supply its license on release.
+    // Do not let a catalog wrapper replace restrictions from a third party.
+    const source = entry.kind === 'github' || entry.kind === 'index' ? entry.source : undefined
+    const own = entry.licensePending ? undefined : { license: entry.license, source }
+    for (const grant of [own, entry.upstream, entry.component?.derivedFrom]) {
+      if (!grant || ('licensePending' in grant && grant.licensePending)) continue
+      if (scope === 'project' && 'id' in grant && reviewedLocalSource(grant, entry.projectId)) continue
+      const issue = sourceSharingIssue(grant, entry.name, scope)
+      if (issue) return { allowed: false, reason: issue }
+    }
+    if (entry.discovery?.signals?.license === 'CONFLICT')
+      return { allowed: false, reason: '该组件的来源许可存在冲突，暂不可分享或公开发布。' }
   }
   const runId = sourceRunIdOf(entry)
-  if (!runId || !records?.get) return { allowed: true }
-  const sourceRun = records.get(runId)
+  if (!runId && entry.kind !== 'run') return { allowed: true }
+  const sourceRun = runId && records?.get?.(runId)
   if (
     !sourceRun ||
+    sourceRun.id !== runId ||
     sourceRun.stage !== 'ready' ||
-    (records.archive && !records.archive(sourceRun.id, sourceRun.delivery?.archiveSha256))
+    !sourceRun.delivery?.archiveSha256 ||
+    (!metadataOnly && !records?.archive?.(sourceRun.id, sourceRun.delivery.archiveSha256))
   ) {
     return { allowed: false, reason: '无法核实来源版本或原包，已暂停该操作。' }
   }
-  const gate =
-    scope === 'private'
-      ? canSelfDownload(sourceRun, records)
-      : canShareOrRelease(sourceRun, records, scope)
-  if (!gate.allowed) return { allowed: false, reason: gate.reason }
-  return { allowed: true }
+  const use = scope === 'private' || scope === 'download' ? 'self' : scope
+  return canExportEntry(sourceRun, records, use, entry.componentSha256, metadataOnly)
 }
 
-function metadata(value: unknown): StoredRegistryEntry {
+type GitComponent = Pick<RegistryEntry, 'scope' | 'projectId' | 'source' | 'commit' | 'name' | 'subdir' | 'componentSha256' | 'discovery'>
+
+// Branch names distinguish update streams. Restrictions follow the verified
+// files at a particular commit, even if another stream imported them first.
+function gitEvidence(db: DatabaseSync, table: 'entries' | 'history', component: GitComponent) {
+  const { name, source, scope, projectId, commit, subdir, componentSha256 } = component
+  let known = component.discovery
+  if (!commit || !componentSha256) return known
+  const matches = db.prepare(`SELECT metadata->>'discovery' AS receipt FROM ${table}
+    WHERE name=? AND metadata->>'kind'='github' AND metadata->>'scope'=? AND metadata->>'projectId' IS ?
+      AND lower(metadata->>'source')=? AND metadata->>'commit'=? AND metadata->>'subdir' IS ?
+      AND metadata->>'componentSha256'=? AND metadata->>'discovery' IS NOT NULL
+    ORDER BY metadata->>'createdAt', key`)
+  for (const row of matches.iterate(name, scope, projectId ?? null, source.toLowerCase(), commit, subdir ?? null, componentSha256)) {
+    const prior = JSON.parse(row.receipt as string)
+    known = known ? mergeListings(known, prior) : prior
+  }
+  return known
+}
+
+function metadata(value: unknown, db?: DatabaseSync, table: 'entries' | 'history' = 'entries'): StoredRegistryEntry {
   const entry: StoredRegistryEntry = JSON.parse(value as string)
   if (!/^[a-f0-9]{24}$/.test(entry.sourceId)) throw new Error('组件缺少有效的来源编号。')
-  return entry
+  if (!db || entry.kind !== 'github') return entry
+  const discovery = gitEvidence(db, table, entry)
+  if (!discovery || isDeepStrictEqual(discovery.listings, entry.discovery?.listings)) return entry
+  const row = db.prepare(`SELECT skill FROM ${table} WHERE key=?`).get(entry.key)
+  if (!row) throw new Error('无法核对当前组件的来源声明。')
+  const skill = JSON.parse(row.skill as string) as Skill
+  const { license: _, trialOnly: _trial, licensePending: _pending, ...identity } = entry
+  return { ...identity, discovery, ...importLicense({ skill, discovery }, true) }
 }
 
 function portable(entry: RegistryEntry): Origin {
@@ -93,6 +151,8 @@ function portable(entry: RegistryEntry): Origin {
         entry.commit +
         (entry.subdir ? '/' + entry.subdir.split('/').map(encodeURIComponent).join('/') : '')
       : (entry.upstreamSource ?? 'library/' + id)
+  const upstreamVersion = entry.commit ?? entry.upstream?.upstreamVersion ??
+    entry.component?.derivedFrom?.upstreamVersion ?? entry.upstreamVersion
   const trialOnly = Boolean(
     entry.trialOnly || entry.upstream?.trialOnly || entry.component?.derivedFrom?.trialOnly,
   )
@@ -100,9 +160,10 @@ function portable(entry: RegistryEntry): Origin {
     id,
     version,
     source,
-    author,
-    license,
-    upstreamId: entry.upstream?.id,
+    ...(author !== undefined && { author }),
+    ...(license !== undefined && { license }),
+    ...(entry.upstream && { upstreamId: entry.upstream.id }),
+    ...(entry.licensePending && { licensePending: true, ...(upstreamVersion && { upstreamVersion }) }),
     ...(trialOnly && { trialOnly: true }),
   }
 }
@@ -166,10 +227,26 @@ export function registryId(id: string) {
   return /^hg-(?:private|project)(?:-[a-f0-9]{24})?\//.test(id)
 }
 
+// A previously reviewed local component may be edited and shared with the
+// same project. The catalog's own attribution is not an external license.
+// Match the recorded origin even after withdrawal of that earlier listing.
+function reviewedLocalSource(origin: Origin, projectId?: string) {
+  if (!projectId || origin.license || origin.licensePending || origin.trialOnly || origin.upstreamId ||
+      !registryId(origin.id) || origin.source !== 'library/' + origin.id) return false
+  return published(projectId, (db, scope, project) => {
+    if (scope !== 'project') return []
+    const row = db.prepare("SELECT metadata FROM entries WHERE id=? AND metadata->>'projectId'=?")
+      .get(origin.id, project)
+    if (!row) return []
+    const entry = metadata(row.metadata)
+    return entry.kind === 'local' && !entry.upstream && !entry.trialOnly && !entry.license && !entry.licensePending &&
+      entry.discovery?.signals?.license !== 'CONFLICT' && entry.version === origin.version ? [true] : []
+  }).length === 1
+}
+
 export type CatalogOptions = { includeHistory?: boolean; records?: AuthorityRecords }
 
 export function registryCatalog(projectId?: string, { includeHistory = false, records }: CatalogOptions = {}) {
-  const inspect = packageSnapshot()
   return published(projectId, (db, scope, project) => {
     // Only metadata is read. Distinct sources may offer the same Skill.
     const seen = new Set<string>()
@@ -178,13 +255,13 @@ export function registryCatalog(projectId?: string, { includeHistory = false, re
       .prepare('SELECT metadata FROM entries WHERE ' + live + ' ORDER BY name, revision DESC')
       .iterate(scope, project)
     for (const row of rows) {
-      const entry = metadata(row.metadata)
+      const entry = metadata(row.metadata, db)
       // A blocked release must not silently promote an older revision.
       const historical = seen.has(entry.sourceId)
       if (historical && !includeHistory) continue
       seen.add(entry.sourceId)
-      if (availability(entry, inspect).status !== 'ready') continue
-      if (records && !checkEntrySourcePermission(entry, records).allowed) continue
+      if (stagingStatus(entry).status !== 'ready') continue
+      if (!checkEntrySourcePermission(entry, records, undefined, true).allowed) continue
       const item = publicEntry(entry)
       if (historical) item.historical = true
       entries.push(item)
@@ -193,25 +270,65 @@ export function registryCatalog(projectId?: string, { includeHistory = false, re
   })
 }
 
+// The public origin deliberately omits internal run IDs. Bind a selected
+// registry version to its producing run before executing or packaging it.
+export function registryComponentSources(skills: Skill[], projectId: string, records: AuthorityRecords): ReturnType<typeof componentSources> {
+  return skills.flatMap(skill => {
+    const id = (skill.origin ?? skill.derivedFrom)?.id
+    if (!id || !registryId(id)) return []
+    const [entry] = published(projectId, (db, scope, project) => {
+      const row = db.prepare('SELECT metadata FROM entries WHERE id=? AND ' + live).get(id, scope, project)
+      return row ? [metadata(row.metadata, db)] : []
+    })
+    const digest = entry?.componentSha256
+    if (!entry || !digest || !isDeepStrictEqual(portable(entry), skill.origin ?? skill.derivedFrom))
+      throw new Error('无法核实所选组件的当前发布记录或组件摘要。')
+    if (skill.origin) {
+      // Assembly can fill empty dependency locks but cannot rename a
+      // requirement, make it optional, or change a publisher's pin.
+      const requires = skill.requires?.map(edge => {
+        const original = entry.component?.requires?.find(item => item.name === edge.name)
+        return original && !original.sha256 ? { ...edge, sha256: undefined } : edge
+      })
+      if (digest !== componentDigest({ ...skill, requires }))
+        throw new Error('所选组件与已发布的组件摘要不匹配。')
+    } else if (!skill.history?.some(revision => revision.sha256 === digest)) {
+      throw new Error('无法核实派生组件的原始版本。')
+    }
+    const permission = checkEntrySourcePermission(entry, records)
+    if (!permission.allowed) throw new Error(permission.reason)
+    const producerId = sourceRunIdOf(entry)
+    if (!producerId) return []
+    const source = records.get?.(producerId)
+    const original = (source?.skills ?? (source?.skill ? [source.skill] : [])).find(item => componentDigest(item) === digest)
+    const refs = source && original && componentSources([original], source)
+    if (!refs?.length) throw new Error('组件与已发布的来源版本不匹配。')
+    return refs.map(ref => ({ ...ref, selectedSha256: componentDigest(skill) }))
+  })
+}
+
 export function readPublished(id: string, projectId?: string, records?: AuthorityRecords): Skill | undefined {
-  return published<Skill>(projectId, (db, scope, project) => {
+  return publishedComponent(id, projectId, records)?.skill
+}
+
+export function publishedComponent(id: string, projectId?: string, records?: AuthorityRecords) {
+  return published<{ skill: Skill; entry: StoredRegistryEntry }>(projectId, (db, scope, project) => {
     const row = db
       .prepare('SELECT metadata,skill FROM entries WHERE id=? AND ' + live)
       .get(id, scope, project)
     if (!row) return []
-    const entry = metadata(row.metadata)
-    const status = availability(entry)
+    const entry = metadata(row.metadata, db)
+    const status = stagingStatus(entry)
     if (status.status !== 'ready') throw new Error(status.reasons.join(' '))
-    if (records) {
-      const perm = checkEntrySourcePermission(entry, records)
-      if (!perm.allowed) throw new Error(perm.reason)
-    }
+    const perm = checkEntrySourcePermission(entry, records)
+    if (!perm.allowed) throw new Error(perm.reason)
     const skill: Skill = JSON.parse(row.skill as string)
-    validateComponent(skill)
+    if (entry.kind === 'github') skill.origin = portable(entry)
+    validateStoredComponent(skill)
     if (entry.componentSha256 !== componentDigest(skill))
       throw new Error('已发布组件与审核时的内容摘要不一致。')
     if (skill.plugin) skill.pluginGroup = deliveryGroup(entry)
-    return [skill]
+    return [{ skill, entry }]
   })[0]
 }
 
@@ -257,7 +374,7 @@ export class Registry {
   }
 
   private localMetadata(value: unknown, records = this.records): StoredRegistryEntry {
-    const entry = metadata(value)
+    const entry = metadata(value, this.db, 'history')
     const row = this.db
       .prepare(
         'SELECT inventory,archive IS NOT NULL AS present FROM main.private_files WHERE key=? AND sourceId=?',
@@ -271,19 +388,18 @@ export class Registry {
     row?: { inventory?: unknown; present?: unknown },
     inspect = packageSnapshot(),
     records = this.records,
+    metadataOnly = false,
   ) {
     if (typeof row?.inventory === 'string') {
       entry.inventory = JSON.parse(row.inventory)
       if (row.present) entry.hasOriginals = true
     }
     entry.availability = availability(entry, inspect)
-    if (records) {
-      const perm = checkEntrySourcePermission(entry, records)
-      if (!perm.allowed) {
-        entry.availability = {
-          status: 'blocked',
-          reasons: [perm.reason, ...entry.availability.reasons],
-        }
+    const perm = checkEntrySourcePermission(entry, records, undefined, metadataOnly)
+    if (!perm.allowed) {
+      entry.availability = {
+        status: 'blocked',
+        reasons: [perm.reason, ...entry.availability.reasons],
       }
     }
     return entry
@@ -301,7 +417,7 @@ export class Registry {
           " ORDER BY metadata->>'createdAt' DESC, revision DESC",
       )
       .all(projectId ?? null)
-      .map((row) => this.describe(metadata(row.metadata), row, inspect, records))
+      .map((row) => this.describe(metadata(row.metadata, this.db, 'history'), row, inspect, records, true))
   }
 
   get(key: string, projectId?: string, records = this.records): RegistryDetail | undefined {
@@ -311,6 +427,7 @@ export class Registry {
     if (row) {
       const entry = this.localMetadata(row.metadata, records)
       const skill: Skill = JSON.parse(row.skill as string)
+      if (entry.kind === 'github') skill.origin = portable(entry)
       if (componentDigest(skill) !== entry.componentSha256)
         entry.availability = { status: 'blocked', reasons: ['组件与审核时的内容摘要不一致。'] }
       return { entry, skill }
@@ -356,7 +473,7 @@ export class Registry {
     if (scope === 'project' && !projectId) throw new Error('项目共享需要指定本次定制所属项目。')
     const created: string[] = []
     this.transaction(() => {
-      for (const { skill, archive, inventory, upstreamGroup, ...origin } of items) {
+      for (const { skill, archive, inventory, upstreamGroup, pluginChild: _child, ...origin } of items) {
         // An imported group can partition one delivery, never join another
         // publisher. Preserve the original namespace for ungrouped archives.
         const source = input.kind === 'github' ? origin.source.toLowerCase() : (sourceProject ?? origin.source)
@@ -391,32 +508,54 @@ export class Registry {
           history,
         }
         const sourceRunId = input.kind === 'run' ? input.source : undefined
-        const trialOnly = Boolean(
-          skill.origin?.trialOnly || derivedFrom?.trialOnly || origin.upstream?.trialOnly,
-        )
+        const series = sourceId({
+          ...origin, scope, projectId, name, kind: input.kind, plugin: skill.plugin, upstream: origin.upstream ?? derivedFrom,
+        }, sourceProject)
+        const prior = this.last(series, name, projectId)
+        // Updates read the repository directly. Keep known declarations for
+        // the same component and immutable release, never a different pin.
+        if (input.kind === 'github') {
+          origin.discovery = gitEvidence(this.db, 'history', { ...origin, name, scope, projectId, componentSha256 })
+        } else if (prior?.entry.discovery && origin.sha256 &&
+            prior.entry.commit === origin.commit && prior.entry.sha256 === origin.sha256 &&
+            prior.entry.upstreamVersion === origin.upstreamVersion) {
+          origin.discovery = origin.discovery
+            ? mergeListings(prior.entry.discovery, origin.discovery)
+            : prior.entry.discovery
+        }
+        // A folder or ZIP can contain third-party files. Use the same
+        // project attribution here and at publication. Completed runs
+        // have a live producing record.
+        const external = input.kind === 'github' || input.kind === 'index' || Boolean(origin.discovery) ||
+          (input.kind !== 'run' && [origin.upstream, skill.origin, derivedFrom].some(
+            source => source && !reviewedLocalSource(source, projectId),
+          ))
+        const grant = importLicense({ ...origin, skill }, external)
         const base = {
           ...origin,
+          ...grant,
           componentSha256,
           name,
           scope,
           kind: input.kind,
           projectId,
-          ...(trialOnly && { trialOnly: true as const }),
           ...(sourceRunId && { sourceRunId }),
           ...(skill.plugin && { plugin: skill.plugin, catalogGroup }),
         }
-        const series = sourceId({ ...base, upstream: origin.upstream ?? derivedFrom }, sourceProject)
-        const prior = this.last(series, name, projectId)
         if (prior?.skill.kind && prior.skill.kind !== 'skill' && kind === undefined)
           throw new Error('上游已移除组件声明，请核实类型并补充 component.json 后重新导入。')
         if (
           prior &&
           prior.entry.state !== 'withdrawn' &&
           sourceRunIdOf(prior.entry) === sourceRunId &&
-          Boolean(prior.entry.trialOnly) === trialOnly &&
+          prior.entry.commit === origin.commit &&
+          prior.entry.license === base.license &&
+          prior.entry.licensePending === grant.licensePending &&
+          prior.entry.trialOnly === grant.trialOnly &&
           prior.entry.catalogGroup === catalogGroup &&
           prior.entry.sha256 === origin.sha256 &&
           prior.entry.upstreamVersion === origin.upstreamVersion &&
+          isDeepStrictEqual(prior.entry.discovery?.listings, origin.discovery?.listings) &&
           isDeepStrictEqual(prior.entry.upstream, origin.upstream) &&
           isDeepStrictEqual(prior.entry.inventory, inventory) &&
           isDeepStrictEqual({ ...prior.skill, origin: undefined }, { ...skill, origin: undefined })
@@ -475,8 +614,9 @@ export class Registry {
       const { availability, hasOriginals, ...entry } = current.entry
       if (entry.state === 'withdrawn' || (state === 'published' && entry.state !== 'draft')) return
       if (state === 'published') {
-        if (availability?.status !== 'ready') return
-        validateComponent(current.skill)
+        if (stagingStatus(entry).status !== 'ready' || !checkEntrySourcePermission(entry, this.records).allowed ||
+            componentDigest(current.skill) !== entry.componentSha256) return
+        validateStoredComponent(current.skill)
       }
       if (entry.inventory)
         entry.inventory = {

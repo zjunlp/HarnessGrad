@@ -37,6 +37,8 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-search'
 import { attempts, prepare, failures, SubmissionIssue, SessionSubmissionError, type SessionInput } from './planner.ts'
 import { authorizedReview } from './knowledge.ts'
+import type { Exchange } from './cooperation-contract.ts'
+import { bindReviewContext, hasReviewEvidence } from './cooperation-text.ts'
 import { PlannerAccessChanged, plannerAccess } from './planner-tools.ts'
 import { modelEndpoint, openRelay, plannerWire } from './planner-relay.ts'
 import { modelJSON, privateContent } from './planner-data.ts'
@@ -55,10 +57,10 @@ import {
 } from './cooperation-review.ts'
 import {
   canCallModelDestination,
-  effectiveOutboundPolicy,
+  effectiveSessionOutbound,
   hasRestrictedSessionMaterial,
   hostedSearchPermitted,
-  isSharedMaterialRevoked,
+  sessionRevocations,
   isSnapshotArchived,
 } from './controls.ts'
 
@@ -112,7 +114,7 @@ function deliveredExchanges(entries: readonly EntryRecord[], messages: readonly 
       }
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue
       const rec = parsed as Record<string, unknown>
-      if (typeof rec.reply !== 'string') continue
+      if (typeof rec.reply !== 'string' && rec.replyMissing !== true) continue
       if (typeof rec.reviewId === 'string' && rec.reviewId) ids.add(rec.reviewId)
       if (typeof rec.discussion === 'string' && rec.discussion) ids.add(rec.discussion)
       if (typeof rec.exchangeId === 'string' && rec.exchangeId) ids.add(rec.exchangeId)
@@ -134,8 +136,7 @@ async function findPeerConversation(h: Harness, rootId: ConversationId): Promise
 const directions = [
   '你自主决定如何研究、试验、改进、按需提请验收和收尾。需要第二意见、实现或文件逐项核查、检验假设、排查退步或补充反例时，可随时用 request_review 向验收 Agent 提问（可附 focus/files/examples）。提问时机、次数以及是否采纳反馈均由你决定；验收 Agent 独立判断，也会自主查资料和运行对照，双方允许保留分歧，不以达成一致为交付条件。',
   '可用 read_public_evidence 查阅起始版或任意候选的共享原始材料和执行记录，用 read_review 查阅历史讨论。收到反馈后，你可继续改进重测、回复反驳、保留分歧或直接收尾。',
-  '普通用户消息将原样送达给你。如为背景补充、澄清或调整探索方向，用 reply_to_user 回应并在本轮继续；若明确要求改变受测底座、正式基线、比较任务或用户指定判据，用 request_revision 另开新版本。',
-  'finish 提交本次最终选定的对象（候选版本、裸底座或保留原版 0）与依据。若有明确委托的交付版独立复核，将在锁定交付对象后另行执行。调用 finish 时请单独提交。',
+  '请单独调用 finish 收尾。用 stop=true 和 reason 说明停止依据及未核实范围，可保留现有结果而不选版。用 candidate 和 reason 锁定候选版本、裸底座或起始版 0，按委托进行交付版独立复核。',
 ].join('\n')
 
 export async function collaborate(host: CollaborationHost, original: SessionInput) {
@@ -188,8 +189,7 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
   void fatal.promise.catch(() => {})
   let relay: Awaited<ReturnType<typeof openRelay>> | undefined
 
-  // Plan Section 4.2 & 7.1: enforce live authorization & outbound checks against live store state
-  // before EVERY outgoing model call, WITHOUT char-by-char reply delivery inspection.
+  // Recheck live authorization before every outbound model call.
   function checkAccess() {
     if (signal.aborted) {
       stop(signal.reason)
@@ -204,7 +204,7 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
       throw error
     }
     const liveRun = (run && host?.records?.get(run.id)) ?? run
-    const destPerm = canCallModelDestination(endpoint.href, effectiveOutboundPolicy(liveRun, host?.records))
+    const destPerm = canCallModelDestination(endpoint.href, effectiveSessionOutbound(liveRun, host?.records))
     if (!destPerm.allowed) {
       const err = new Error(destPerm.reason)
       stop(err)
@@ -262,7 +262,10 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
   }
   const usage = plannerUsage(wire)
   const reviewUsage = plannerUsage(wire)
+  const reviewMetrics: SessionInput['onMetrics'] = update =>
+    withActivity({ work: 'review' }, () => input.onMetrics?.(update))
   let transcript: ReturnType<typeof nativeTranscript> | undefined
+  let peerTranscript: ReturnType<typeof nativeTranscript> | undefined
   const meter = defineExtension({
     name: 'measure',
     hooks: [
@@ -333,39 +336,21 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
             if (api.conversationId !== ROOT_CONVERSATION_ID) {
               if (!channel || !selection || !h) return
               const placed = await activePlacedInputs((fn, c) => h!.commit(fn, c), api.conversationId, ctx)
-              const history = (body[key] as Record<string, unknown>[]) ?? []
-              if (placed.length === 1 && placed[0]!.requestId) {
-                const active = selection.exchanges.find(
-                  (x) => x.id === placed[0]!.requestId && channel.inThread(x),
-                )
-                if (active && channel.visible(active)) {
-                  const summary = channel.peerSummary(active)
-                  if (summary) {
-                    return {
-                      payload: {
-                        ...body,
-                        [key]: injectPeerSystemNote(
-                          history,
-                          '<live_review_summary>\n' + summary + '\n</live_review_summary>',
-                          wire,
-                        ),
-                      },
-                    }
-                  }
-                }
-              } else if (placed.length > 1) {
-                return {
-                  payload: {
-                    ...body,
-                    [key]: injectPeerSystemNote(
-                      history,
-                      '<live_review_warning>\n当前验收会话存在多条并行进行中的请求，执行归属不明确，禁止猜测或跨请求操作。\n</live_review_warning>',
-                      wire,
-                    ),
-                  },
-                }
+              const active = channel.resolveExchange(placed)
+              if (!active.ok) throw new Error(active.error)
+              const summary = channel.peerSummary(active.item)
+              if (!summary) throw new PlannerAccessChanged('受托版本或核查材料已变化，请重新发起核查。')
+              const messages = (body[key] as Record<string, unknown>[]) ?? []
+              return {
+                payload: {
+                  ...body,
+                  [key]: injectPeerSystemNote(
+                    peerTranscript?.restore(messages) ?? messages,
+                    '<live_review_summary>\n' + summary + '\n</live_review_summary>',
+                    wire,
+                  ),
+                },
               }
-              return
             }
             input.onModelActivity?.('started')
             const history = compactToolResults(body[key] as Record<string, unknown>[])
@@ -388,15 +373,19 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
             const complete = message.stopReason === 'stop' || message.stopReason === 'toolUse'
             const root = api.conversationId === ROOT_CONVERSATION_ID
             if (root) input.onModelActivity?.(complete ? 'completed' : 'failed')
-            const search = root && transcript?.finish()
-            if (search) input.onNativeSearch?.(search)
+            const search = (root ? transcript : peerTranscript)?.finish()
+            if (search) {
+              if (root) input.onNativeSearch?.(search)
+              else withActivity({ work: 'review' }, () => channel?.request.onNativeSearch(search))
+            }
             const report = (root ? usage : reviewUsage).finish()
-            if (!report) input.onMetrics?.({ missingUsage: 1 })
+            const onMetrics = root ? input.onMetrics : reviewMetrics
+            if (!report) onMetrics?.({ missingUsage: 1 })
             else {
               const { usage: tokens, ...cache } = report
               if (root) input.onUsage?.(tokens)
               else withActivity({ work: 'review' }, () => input.onUsage?.(tokens))
-              if (cache.cacheRead !== undefined || cache.cacheWrite !== undefined) input.onMetrics?.(cache)
+              if (cache.cacheRead !== undefined || cache.cacheWrite !== undefined) onMetrics?.(cache)
             }
             if (!root || mode.kind === 'probe') return
             if (message.stopReason === 'length') {
@@ -432,10 +421,11 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
       }),
     ],
   })
+  let activatePeer: () => Promise<void>
   const channel: ReturnType<typeof reviewChannel> | undefined =
     host &&
     reviewChannel(
-      host,
+      { ...host, request: host.request ?? original },
       model.apiKey,
       model.model,
       meter,
@@ -445,6 +435,8 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
       activeSignal,
       checkAccess,
       stop,
+      input.hostedSearch === true && hostedSearchPermitted(host.records?.get(host.run.id) ?? host.run, host.records),
+      () => activatePeer(),
     )
   checkAccess()
   const readers = channel ? [channel.read, channel.inspect] : []
@@ -466,6 +458,7 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
       prompt: prepared.prompt,
       finish: input.finish,
       checkpoint: input.checkpoint,
+      getMessages: input.getMessages,
     },
     sdk,
     single,
@@ -473,7 +466,8 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
     () => {
       if (calls !== 1) return result('请先读取本轮工具结果，再单独调用收尾工具。', true)
     },
-    (output) => (run ? linkPublicEvidence(run, output) : output),
+    (output) => (run ? linkPublicEvidence(run, output, host?.records) : output),
+    [...(authoring && channel?.ask ? [channel.ask.name] : []), ...readers.map((tool) => tool.name)],
   )
   const { actions, loadout } = runtime
   const ask = channel?.ask
@@ -489,53 +483,9 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
     hooks: [runtime.hooks],
     tools: [...actions, ...(authoring && requestReview ? [requestReview] : []), ...readers],
   })
-  const round = run ? run.rounds?.length ?? 0 : 0
-  if (authoring && selection) selection.author = { revision, round }
   if (host) await mkdir(host.directory, { mode: 0o700, recursive: true })
   checkAccess()
   const liveAtOpen = (run && host?.records?.get(run.id)) ?? run
-  // Plan §4.2: Include revocationGeneration, local revoked group IDs, and live cross-run
-  // revocations on upstream source runs in the Pi Durable SQLite key so revoking a directly
-  // read or shared material NEVER reopens an old SQLite transcript containing revoked text.
-  const isEntryRevoked = (entry: { sourceRunId?: string; groupId?: string; sourceGroupId?: string }) =>
-    isSharedMaterialRevoked(liveAtOpen, entry, host?.records) ||
-    (run !== undefined && run !== liveAtOpen && isSharedMaterialRevoked(run, entry, host?.records))
-  const revokedGroups = liveAtOpen
-    ? [
-        ...new Set(
-          [...(run?.materialGroups ?? []), ...(liveAtOpen.materialGroups ?? [])]
-            .filter((g) => g.revokedAt !== undefined)
-            .map((g) => g.id),
-        ),
-      ].sort()
-    : []
-  const revokedSharedMaterials = liveAtOpen
-    ? [
-        ...new Set(
-          [...(run?.sharedUserMaterials ?? []), ...(liveAtOpen.sharedUserMaterials ?? [])]
-            .filter((entry) => isEntryRevoked(entry))
-            .map((entry) => entry.id),
-        ),
-      ].sort()
-    : []
-  const revokedSharedDevCases = liveAtOpen
-    ? [
-        ...new Set(
-          [...(run?.developmentCases ?? []), ...(liveAtOpen.developmentCases ?? [])]
-            .filter(
-              (entry) =>
-                entry.sharedFromUserVerification &&
-                isEntryRevoked({
-                  groupId: entry.groupId,
-                  sourceRunId: entry.sharedFromUserVerification.sourceRunId,
-                  sourceGroupId: entry.sharedFromUserVerification.sourceGroupId,
-                }),
-            )
-            .map((entry) => entry.id),
-        ),
-      ].sort()
-    : []
-  const revocationGeneration = Math.max(run?.revocationGeneration ?? 0, liveAtOpen?.revocationGeneration ?? 0)
   const key =
     run &&
     hash(
@@ -543,12 +493,8 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
       JSON.stringify([
         run.id,
         revision,
-        round,
-        revocationGeneration,
         input.hostedSearch === true,
-        revokedGroups,
-        revokedSharedMaterials,
-        revokedSharedDevCases,
+        sessionRevocations(liveAtOpen ?? run, host?.records),
         run.modelRoute,
         model.model,
         wire,
@@ -556,19 +502,19 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
       ]),
     )
   const liveRestricted = hasRestrictedSessionMaterial(liveAtOpen, host?.records)
-  const liveSharedCount = (liveAtOpen?.sharedUserMaterials ?? []).length
-  const liveOutboundPolicy = effectiveOutboundPolicy(liveAtOpen, host?.records)
+  const liveOutboundPolicy = effectiveSessionOutbound(liveAtOpen, host?.records)
   const liveOutboundHash = hash(
     'sha256',
     JSON.stringify({
       remoteModel: liveOutboundPolicy.remoteModel,
       toolNetwork: liveOutboundPolicy.toolNetwork,
+      research: liveOutboundPolicy.research,
       hostedSearch: liveOutboundPolicy.hostedSearch,
     }),
   ).slice(0, 12)
   const liveConfigNote =
     host && run
-      ? `[协作会话实时权限：restricted=${liveRestricted}，sharedUserMaterials=${liveSharedCount}，outboundPolicy=${liveOutboundHash}]`
+      ? `[协作会话实时权限：restricted=${liveRestricted}，outboundPolicy=${liveOutboundHash}]`
       : undefined
   relay = await openRelay(
     model,
@@ -583,7 +529,6 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
             sdk,
             isDone: input.isDone,
             hostedSearch: input.hostedSearch === true && (!liveAtOpen || hostedSearchPermitted(liveAtOpen, host?.records)),
-            delivery: input.delivery,
             observeRequest,
             onAttempt: attempts(input),
           },
@@ -592,6 +537,7 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
   const sandbox = loadout.scriptable.length ? new CodemodeSandbox() : undefined
   const models = createModels()
   let peerRelay: typeof relay | undefined
+  let openingPeer: Promise<void> | undefined
   let h: Harness | undefined
   let unsubscribe: (() => void) | undefined
   signal.addEventListener('abort', onAbort, { once: true })
@@ -604,16 +550,28 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
       ...(sandbox ? [createCodemodeExtension({ sandbox, models: false })] : []),
     ]
     for (const ext of extensions) registry.install(ext)
-    if (channel) registry.install(channel.reviewer)
     const provider = 'customization'
-    if (channel)
-      peerRelay = await openRelay(model, endpoint, activeSignal, {
+    let peer: Conversation | undefined
+    // Opening the provider also opens a local relay and a research workspace.
+    // Only a valid new request or an unfinished submission should need either.
+    activatePeer = () => openingPeer ??= openPeer()
+    async function openPeer() {
+      checkAccess()
+      if (!channel) return
+      registry.install(channel.reviewer)
+      peerRelay = await openRelay(model, endpoint, channel.request.signal, {
         kind: 'session',
         sdk,
         isDone: input.isDone,
+        hostedSearch: channel.request.hostedSearch,
         observeRequest: checkAccess,
-        onAttempt: attempts(input),
+        onAttempt: attempts({ ...input, onMetrics: reviewMetrics }),
       })
+      checkAccess()
+      peerTranscript = peerRelay.hosted && nativeTranscript(peerRelay.hosted)
+      register('public-review', peerRelay, reviewUsage)
+      if (peer) await peer.configure(channel.peerAgent, context)
+    }
     const { source: _, ...profile } = relay.profile
     function register(provider: string, route: NonNullable<typeof relay>, counters: typeof usage) {
       const service = wire === 'openai-responses' ? openAIResponsesApi() : openAICompletionsApi()
@@ -638,6 +596,7 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
                 onProviderStreamEvent(event) {
                   counters.feed(event)
                   if (route === relay) transcript?.feed(event)
+                  else peerTranscript?.feed(event)
                   return options?.onProviderStreamEvent?.(event, model)
                 },
               })
@@ -647,14 +606,13 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
       )
     }
     register(provider, relay, usage)
-    if (peerRelay) register('public-review', peerRelay, reviewUsage)
     const reserveTokens = Math.min(16384, profile.maxTokens, Math.floor(profile.contextWindow / 2))
     const keepRecentTokens = Math.min(20000, Math.floor((profile.contextWindow - reserveTokens) / 2))
     h = await Harness.open(
       host ? await openNodeSqliteStorage(join(host.directory, key + '.sqlite')) : new MemoryStorage(),
       {
         registry,
-        models,
+        models: () => models,
         settings: {
           toolExecution: 'parallel',
           followUpMode: 'one-at-a-time',
@@ -701,16 +659,14 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
     let submittedPrompt = false
     if (host && channel && selection) {
       const { saveReply, visible, inThread, response, peerPrompt } = channel
-      const { log } = host
-      const peer = await findPeerConversation(h, root.id)
+      const { log, run: reviewRun } = host
+      peer = await findPeerConversation(h, root.id)
       if (peer) {
-        await peer.configure(channel.peerAgent, context)
-      }
-      if (authoring && peer) {
+        const peerId = peer.id
         for (const item of selection.exchanges) {
           if (!item.error || item.reply || !inThread(item) || !visible(item)) continue
           const entry = await h.commit(async (tx) => {
-            const source = await tx.submissionByRequest(peer.id, item.id)
+            const source = await tx.submissionByRequest(peerId, item.id)
             if (source?.status === 'done' && source.type === 'input') return tx.entry(AssistantEntry, source.answer)
           }, context)
           const text = entry?.model
@@ -726,13 +682,13 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
       for (const { record } of live.tasks)
         if (record.kind === CompactionTask.definition.name) await h.abortTask(record.id, context)
       const user = (content: string) => ({ role: 'user' as const, content, timestamp: Date.now() })
-      const history = selection.exchanges.filter((x) => x.reply && visible(x))
+      const history = () => selection.exchanges.filter(x => (x.reply || x.error) && hasReviewEvidence(x) && visible(x))
       requestId = attempt ? 'resume/' + attempt : 'start'
-      async function reopen(thread: Conversation, content: string | undefined, placed: boolean): Promise<boolean> {
+      async function reopen(thread: Conversation, content: string | undefined, placed: boolean, review?: Exchange): Promise<boolean> {
         const primary = thread.id === root.id
-        const deliveredItems = primary ? history : history.filter(inThread)
+        const deliveredItems = primary ? history() : history().filter(inThread)
         const received = deliveredItems.map((item) => {
-          if (primary) return user(response(item).output[0].text)
+          if (primary || !item.reply) return user(response(item).output[0].text)
           const end = endOfPage(item.reply!)
           return user(
             modelJSON({
@@ -744,7 +700,7 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
               ...(end < item.reply!.length && {
                 next: end,
                 read: 'read_review_material',
-                args: { reviewId: item.id, offset: end },
+                args: { reviewId: item.id, offset: end, digest: hash('sha256', item.reply!) },
               }),
             }),
           )
@@ -760,13 +716,14 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
           })
           return includePrompt
         }, context)
+        if (wrotePrompt && review && visible(review)) bindReviewContext(reviewRun, review, deliveredItems)
         if (placed)
           refresh.set(thread.id, async () => {
             const { entries, messages } = await thread.context(context)
             const pending: Message[] = []
             if (primary) {
               const delivered = deliveredExchanges(entries, messages)
-              for (const item of selection!.exchanges.filter((x) => x.reply && visible(x))) {
+              for (const item of history()) {
                 if (!delivered.has(item.id)) {
                   pending.push(user(response(item).output[0].text))
                   delivered.add(item.id)
@@ -797,32 +754,23 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
         if (reopenedWithPrompt) submittedPrompt = true
       }
       if (peer) {
-        const peerPlaced = live.submissions.filter(
-          (s) => s.conversationId === peer.id && s.type === 'input' && s.status === 'placed',
-        )
-        if (peerPlaced.length === 1) {
-          const activeRequestId = peerPlaced[0]!.requestId
-          const activeExchange = activeRequestId
-            ? selection.exchanges.find(
-                (item) => item.id === activeRequestId && inThread(item) && !item.reply && !item.error,
-              )
-            : undefined
-          if (activeExchange) {
-            if (authoring) log('reviewer', '正在恢复版本 ' + activeExchange.candidate + ' 的独立核查，沿用原提问。')
-            await reopen(peer, peerPrompt(activeExchange), true)
-          } else if (authoring) {
-            log(
-              'reviewer',
-              activeRequestId
-                ? '已暂停验收会话恢复：进行中的请求 ' + activeRequestId + ' 未匹配到有效未完成核查记录。'
-                : '已暂停验收会话恢复：进行中的请求缺少有效标识。',
-            )
-          }
-        } else if (peerPlaced.length === 0) {
-          await reopen(peer, undefined, false)
-        } else if (authoring) {
-          log('reviewer', '当前验收会话存在多条并行进行中的请求，恢复归属不明确，已暂停自动恢复。')
+        const peerId = peer.id
+        const pending = live.submissions.filter(s => s.conversationId === peerId && s.type === 'input' &&
+          (s.status === 'placed' || s.status === 'queued'))
+        // Validate restored submissions before creating the relay. A queued
+        // follow-up is separate from the single request owning this turn.
+        for (const queued of pending.filter(s => s.status === 'queued')) {
+          const request = channel.resolveExchange([queued])
+          if (!request.ok) throw new Error(request.error)
         }
+        const placed = pending.filter(s => s.status === 'placed')
+        const active = placed.length ? channel.resolveExchange(placed) : undefined
+        if (active && !active.ok) throw new Error(active.error)
+        if (pending.length) await activatePeer()
+        if (active) {
+          log('reviewer', '正在恢复版本 ' + active.item.candidate + ' 的独立核查，沿用原提问。')
+          await reopen(peer, peerPrompt(active.item), true, active.item)
+        } else await reopen(peer, undefined, false)
       }
     }
     if (!start) {
@@ -839,6 +787,9 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
       submittedPrompt = true
     }
     signal.throwIfAborted()
+    // Serialize admission to Pi, without waiting for a model turn to finish.
+    // Several messages may arrive while an earlier steer is still being saved.
+    let steering = Promise.resolve()
     unsubscribe = input.subscribeNotices?.((notice) => {
       if (activeSignal.aborted || input.isDone() || privateContent(notice, model.apiKey)) return
       if (notice.mode === 'followUp') {
@@ -862,17 +813,19 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
         promptNotices.add(notice.id)
         return
       }
-      void root
-        .submit(
+      steering = steering.then(async () => {
+        if (activeSignal.aborted || input.isDone()) return
+        await root.submit(
           { type: 'input', content: notice.text, requestId: 'notice/' + notice.id, whenBusy: 'steer' },
           context,
         )
-        .catch(stop)
+      }).catch(stop)
     })
     h.resume()
     const state = await Promise.race([start.wait(context), fatal.promise])
     if (failure) throw failure
     signal.throwIfAborted()
+    if (relay.protocolError) throw relay.protocolError
     if (mode.kind === 'probe') return
     if (!input.isDone()) {
       if (state.status === 'done') await Promise.race([root.waitForIdle(context), fatal.promise])
@@ -894,13 +847,15 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
     unsubscribe?.()
     signal.removeEventListener('abort', onAbort)
     try {
+      await openingPeer?.catch(() => {})
       await channel?.close()
       await h?.close(context)
     } finally {
       peerRelay?.close()
       relay?.close()
       await sandbox?.close()
-      if (!signal.aborted || signal.reason?.name === 'PauseError') await Promise.allSettled(runtime.flights)
+      if (!signal.aborted || signal.reason?.name === 'PauseError' || signal.reason instanceof PlannerAccessChanged)
+        await Promise.allSettled(runtime.flights)
     }
   }
 }

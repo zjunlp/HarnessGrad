@@ -5,18 +5,19 @@ import type { Model } from './config.ts'
 import type { SessionInput as BaseSession } from './session-tools.ts'
 import { modelJSON, privateContent } from './planner-data.ts'
 import { type RelayAttempt } from './planner-relay.ts'
+import { PlannerProtocolError, probeFunction } from './planner-model.ts'
 import type { ModelBody } from './native-search.ts'
 import type { NativeSearchEvent } from './native-events.ts'
 
 export type { AgentTool } from './session-tools.ts'
 export type { NativeSearchEvent } from './native-events.ts'
 export type SessionInput = BaseSession & {
+  getMessages?: () => import('./project-contract.ts').ProjectMessage[]
   // Host-only dependencies of restored review history and newly read discussion.
   // Never add these access stamps to the model context.
   reviewGrants?: Set<string>
   reviewAllowed?: (grants: Set<string>) => boolean
   beforeSend?: () => void
-  delivery?: import('./planner-delivery.ts').ToolDelivery
   hostedSearch?: boolean
   onNativeSearch?: (event: NativeSearchEvent) => void
 }
@@ -33,12 +34,15 @@ export type DecisionInput = {
   instructions: string
   context: unknown
   tool: { name: string; description: string; parameters: Record<string, unknown> }
+  // A decision with read-only aids may inspect its own materials before submitting.
+  aids?: import('./session-tools.ts').AgentTool[]
   beforeSend?: () => void
   onMetrics?: (update: Partial<PlannerMetrics>) => void
   onUsage?: (usage: DecisionUsage) => void
 }
 
 export type PlannerRequest = {
+  getMessages?: SessionInput['getMessages']
   tools: DecisionInput['tool'][]
   finish?: string
   checkpoint?: PlannerCheckpoint
@@ -120,6 +124,7 @@ export async function runSession(input: SessionInput) {
 
 async function submitOnce(input: DecisionInput, capture?: (body: ModelBody) => void) {
   const { runDurable } = await import('./cooperation.ts')
+  const { aids, ...request } = input
   let answer: Record<string, unknown> | undefined
   const beforeSend = capture
     ? input.beforeSend
@@ -128,9 +133,10 @@ async function submitOnce(input: DecisionInput, capture?: (body: ModelBody) => v
         input.beforeSend?.()
       }
   await runDurable({
-    ...input, beforeSend, finish: input.tool.name, isDone: () => !!answer,
-    tools: [{ ...input.tool, async execute(args) { answer = args } }],
-  }, capture ? { kind: 'probe', capture } : { kind: 'decision' })
+    ...request, beforeSend, finish: input.tool.name, isDone: () => !!answer,
+    hostedSearch: false,
+    tools: [...(aids ?? []), { ...input.tool, async execute(args) { answer = args } }],
+  }, capture ? { kind: 'probe', capture } : aids?.length ? { kind: 'session' } : { kind: 'decision' })
   return answer
 }
 
@@ -157,10 +163,13 @@ export async function buildPlannerProbe(model: Model, prompt: string, signal: Ab
     model, signal, context: prompt,
     instructions: 'Follow the user’s public connection test instructions.',
     tool: {
-      name: 'local_test_function', description: 'Check function calling without executing an action.',
+      name: probeFunction, description: 'Check function calling without executing an action.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
     },
   }, body => { observed = body })
   if (!observed) throw new Error(failures.startup)
+  const names = observed.tools?.map(tool => tool.name ?? (tool.function as { name?: string })?.name)
+  if (!names?.includes(probeFunction))
+    throw new PlannerProtocolError('tools')
   return observed
 }

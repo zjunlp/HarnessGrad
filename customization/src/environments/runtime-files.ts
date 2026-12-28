@@ -33,8 +33,7 @@ const sensitive = '运行时含有受保护内容，请重新准备仅供答题�
 
 export function publicText(value: string) {
   return !researchSecret(value) &&
-    !/\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[a-z0-9_-]{8,}/i.test(value) &&
-    !/(?:^|[\s"'=])(?:file:\/\/|\/(?:home|root|tmp|mnt|var|run|opt|srv|Users)\/)|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer\s+\S+|\b(?:api[_-]?key|access[_-]?token|password)["']?\s*[:=]\s*["']?[^\s"']+/i.test(value)
+    !/(?:^|[\s"'=])(?:file:\/\/|\/(?:home|root|tmp|mnt|var|run|opt|srv|Users)\/)/i.test(value)
 }
 
 // The archive verifier can check the same tree layout directly in memory.

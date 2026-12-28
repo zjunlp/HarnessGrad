@@ -1,6 +1,6 @@
 import type { ResearchEvidence, Run } from '../contract.ts'
 import { publicUrl } from './research-client.ts'
-import { plannerReceipt } from './research-evidence.ts'
+import { researchReceipt } from './research-evidence.ts'
 import { researchFindings } from './research-findings.ts'
 
 export type ResearchReceipt = Omit<NonNullable<ResearchEvidence['receipt']>, 'runId'> & {
@@ -20,8 +20,8 @@ function preview(value: string, limit: number) {
   return (head.isWellFormed() ? head : head.slice(0, -1)) + '…'
 }
 
-// Only actions witnessed by the authoring session qualify. Saved sources,
-// jobs, citations and the reviewer's own research cannot establish an action.
+// Keep the actual reader and commissioning role distinct. Saved sources,
+// jobs and citations alone cannot establish who read a passage.
 export async function researchReceipts(
   run: Pick<Run, 'id' | 'sources' | 'evidence'>,
   signal: AbortSignal,
@@ -32,8 +32,12 @@ export async function researchReceipts(
   const { inspect } = researchFindings({ runId, signal, sources, evidence })
   const results: ResearchReceipt[] = []
   for (const item of evidence) {
-    const receipt = plannerReceipt(item, runId)
-    const { kind, at, id, sourceId, offset, length, excerpt } = item
+    const receipt = researchReceipt(item, runId)
+    // A Crossref abstract has no file. Use the evidence ID as the lookup
+    // key without inventing a download ID. Computations are not web access.
+    const { kind, at, id, offset, length, excerpt } = item
+    if (kind === 'analysis') continue
+    const sourceId = kind === 'abstract' ? id : item.sourceId
     if (
       !receipt ||
       typeof sourceId !== 'string' ||
@@ -46,17 +50,21 @@ export async function researchReceipts(
       !Number.isSafeInteger(at)
     )
       continue
-    const file = sources.find((s) => s.id === sourceId)
-    if (!file?.accessedAt || !Number.isSafeInteger(file.accessedAt) || file.accessedAt < 0) continue
-    if (at < file.accessedAt || at > Date.now()) continue
-    if (kind === 'document' && at !== file.accessedAt) continue
-    if (
-      kind === 'passage' &&
-      !file.passages?.some((p) => p.offset === offset && p.length === length && p.excerpt === excerpt)
-    )
-      continue
-
-    const { url, title } = file
+    if (at < 0 || at > Date.now()) continue
+    let { url, title } = item
+    if (kind !== 'abstract') {
+      const file = sources.find((s) => s.id === sourceId)
+      if (!file?.accessedAt || !Number.isSafeInteger(file.accessedAt) || file.accessedAt < 0) continue
+      if (at < file.accessedAt || (kind === 'document' && at !== file.accessedAt)) continue
+      if (
+        kind === 'passage' &&
+        !file.passages?.some((p) => p.offset === offset && p.length === length && p.excerpt === excerpt)
+      )
+        continue
+      url = file.url
+      title = file.title
+    }
+    if (!url) continue
     try {
       if (publicUrl(url).href !== url) continue
     } catch {
@@ -68,8 +76,10 @@ export async function researchReceipts(
     if (checked.status !== 'available' || checked.evidence !== item) continue
     results.push({
       actor: receipt.actor,
+      ...(receipt.delegatedBy && { delegatedBy: receipt.delegatedBy }),
       phase: receipt.phase,
       tool: receipt.tool,
+      ...(receipt.cached && { cached: true }),
       status: receipt.status,
       at,
       sourceId,

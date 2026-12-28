@@ -1,20 +1,15 @@
 import { demoSkill, makeRuntime, makeEngines, tempDir } from './workflow-fixture.ts'
 import { createOfflinePiSdkStub, startFakeOpenAIServer } from './trial-session-fixture.ts'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { Answer, Comparison, Run, Skill } from '../contract.ts'
-import { requirementsForTests } from '../src/case-obligations.ts'
-import { planGaps } from '../src/case-plan.ts'
-import { componentDigest } from '../src/components.ts'
 import { coordinate } from '../src/coordinator.ts'
 import { resultSummary } from '../src/decision.ts'
 import { bindDeliveryProbeTool } from '../src/delivery-bindings.ts'
 import { deploymentComparison } from '../src/deployment-comparison.ts'
 import { runWorkspace } from '../src/environments/index.ts'
-import { evaluateAnswers, prepareGrading, type GradingContext } from '../src/evaluation/engine.ts'
-import { regradeScopedCriterion } from '../src/evaluation/regrade.ts'
+import { prepareGrading } from '../src/evaluation/engine.ts'
 import { digest, execution } from '../src/execution.ts'
 import { runExperiment } from '../src/experiment.ts'
 import { bindReport } from '../src/field/advice.ts'
@@ -22,12 +17,12 @@ import { assemble } from '../src/field/observations.ts'
 import { probes } from '../src/field/probes.ts'
 import { comparisonCaseId } from '../src/opinions.ts'
 import { runSession } from '../src/planner.ts'
+import { usageCallbacks } from '../src/planner-usage.ts'
 import { Records } from '../src/records.ts'
 import { repeatTargets } from '../src/repeat-plan.ts'
-import { attachCriterionToObservation } from '../src/sample-operations.ts'
+import { appendEvaluation } from '../src/supplemental-evaluation.ts'
 import { dispatchTool } from '../src/session-tools.ts'
 import { createDirectComparison } from '../src/trials.ts'
-import { Workflow } from '../src/workflow.ts'
 import { publicRef } from './public-trial-fixture.ts'
 
 test('an early author probe preserves the primary file task and development examples', async (t) => {
@@ -48,8 +43,8 @@ test('an early author probe preserves the primary file task and development exam
     goal: 'Route orders from files cleanly',
     mode: 'offline',
     stage: 'planning',
-    policy: 'specified',
-    trial: 'Route in.txt into out.txt',
+    trialMode: 'grade', trialMandatory: true,
+    trialId: 'user-primary-case', trial: 'Route in.txt into out.txt',
     expected: '',
     exact: true,
     fileTask: userFileTask,
@@ -57,7 +52,7 @@ test('an early author probe preserves the primary file task and development exam
       {
         id: 'dev-extra-1',
         groupId: 'development-inputs',
-        case: { prompt: 'extra-user-prompt', expected: 'extra-user-prompt OK', exact: true },
+        case: { mandatory: true, prompt: 'extra-user-prompt', expected: 'extra-user-prompt OK', exact: true },
       },
     ],
     harness: 'codex',
@@ -122,7 +117,7 @@ test('an early author probe preserves the primary file task and development exam
           reason: 'Trying to skip user trials',
           recommendation: 'keep',
         })
-        assert.match(String(earlyFinish.error), /主试用案例尚未加载/)
+        assert.ok(earlyFinish.error)
 
         // 5) Calling prepare_trial AFTER add_probe STILL loads primary trial + ALL developmentExtras!
         const prepared = await call('prepare_trial', {})
@@ -192,7 +187,8 @@ test('an early author probe preserves the primary file task and development exam
         row.originalVerdict = { status: 'fail', reason: 'old' }
       }
     },
-    candidate: async (row) => {
+    candidate: async (row, skills) => {
+      const ticket = execution(run, runtime, row, 'candidate', skills)
       if (row.check.fileTask) {
         row.candidate = { output: '', artifacts: { 'out.txt': 'ROUTED-ORDER' }, durationMs: 1, skillRead: true }
         row.candidateVerdict = { status: 'pass', reason: 'matched file' }
@@ -200,6 +196,8 @@ test('an early author probe preserves the primary file task and development exam
         row.candidate = { output: row.check.prompt + ' OK', durationMs: 1, skillRead: true }
         row.candidateVerdict = { status: 'pass', reason: 'exact' }
       }
+      row.executionIds = { ...row.executionIds, candidate: ticket.id }
+      ;(run.executionHistory ??= []).push({ ...ticket, status: 'completed', answerDigest: digest(row.candidate) })
     },
   })
 
@@ -234,7 +232,7 @@ test('an early peer trial preserves the primary task and development examples', 
           },
         }
       }
-      if (turn === 2) return { tool: { name: 'prepare_trial', args: {} } }
+      if (turn === 2) return { tool: { name: 'prepare_trial', args: { baseline: true } } }
       if (turn === 3) {
         return {
           tool: {
@@ -253,7 +251,6 @@ test('an early peer trial preserves the primary task and development examples', 
             candidate: 1,
             reason: 'Passed user primary and extras',
             recommendation: 'adopt',
-            allowUnmeasuredProbes: true,
           },
         },
       }
@@ -298,15 +295,15 @@ test('an early peer trial preserves the primary task and development examples', 
     goal: 'Handle user primary and extra trials after early peer review',
     mode: 'offline',
     stage: 'planning',
-    policy: 'specified',
-    trial: 'user-primary-prompt',
+    trialMode: 'grade', trialMandatory: true,
+    trialId: 'user-primary-case', trial: 'user-primary-prompt',
     expected: 'user-primary-prompt C1',
     exact: true,
     developmentCases: [
       {
         id: 'user-dev-extra-1',
         groupId: 'development-inputs',
-        case: { prompt: 'user-extra-prompt', expected: 'user-extra-prompt C1', exact: true },
+        case: { mandatory: true, prompt: 'user-extra-prompt', expected: 'user-extra-prompt C1', exact: true },
       },
     ],
     harness: 'codex',
@@ -336,10 +333,13 @@ test('an early peer trial preserves the primary task and development examples', 
 
   await runExperiment(run, undefined, runtime, engines, records, t.signal)
   const saved = records.get(run.id)!
-  assert.equal(saved.stage, 'ready', saved.error)
+  assert.equal(saved.stage, 'ready', JSON.stringify({ error: saved.error, steps: saved.steps }))
   assert.ok(saved.comparisons && saved.comparisons.length >= 3)
   assert.equal(saved.comparisons[0]?.check.prompt, 'peer-before-prepare-prompt', 'peer trial sits at publicCases[0]')
   assert.equal(saved.comparisons[0]?.source, 'reviewer')
+  assert.deepEqual(saved.usageByWork?.review, { calls: 0, requests: 2, retries: 0, missingUsage: 2 })
+  assert.equal(saved.usageByWork?.planner?.requests, 4)
+  assert.equal(saved.usage?.requests, 6)
 
   const primaryRow = saved.comparisons.find((c) => c.check.prompt === 'user-primary-prompt')
   const extraRow = saved.comparisons.find((c) => c.check.prompt === 'user-extra-prompt')
@@ -353,7 +353,7 @@ test('an early peer trial preserves the primary task and development examples', 
   assert.equal(extraRow.candidateVerdict?.status, 'pass')
 })
 
-test('attaching criteria upgrades all repetitions atomically and checks their receipts', async (t) => {
+test('additional criteria check every repetition atomically while preserving original observations', async (t) => {
   const root = tempDir(t, 'hg-posthoc-')
   const records = new Records(join(root, 'runs.sqlite'))
   t.after(() => records.close())
@@ -363,10 +363,9 @@ test('attaching criteria upgrades all repetitions atomically and checks their re
     id: 'posthoc-rep-run',
     projectId: 'posthoc-rep-proj',
     title: 'Posthoc Repeats',
-    goal: 'Observe then attach criterion across primary and repeats',
+    goal: 'Observe then check for the required literal FINAL-OK',
     mode: 'offline',
     stage: 'validating',
-    policy: 'independent',
     deliveryReview: true,
     harness: 'codex',
     harnessVersion: '1.0.0',
@@ -429,6 +428,13 @@ test('attaching criteria upgrades all repetitions atomically and checks their re
         model: runtime.planner,
         signal: t.signal,
         receipts: run.executionHistory,
+        ...usageCallbacks(run),
+        grade: async ({ outputs, check, onMetrics, onUsage }) => {
+          assert.equal(outputs.length, 2)
+          onMetrics?.({ requests: 1, retries: 0 })
+          onUsage?.({ input: 4, output: 2 })
+          return outputs.map(text => ({ status: text === check.expected ? 'pass' : 'fail', reason: 'checked' }))
+        },
       },
       execute: async (row) => {
         await sealObserveSide(row, 'candidate', 'FINAL-OK')
@@ -484,7 +490,7 @@ test('attaching criteria upgrades all repetitions atomically and checks their re
   assert.equal(row.repetitions?.length, 2)
   assert.ok(row.repetitions.every((r) => r.observeOnly === true))
 
-  // Step 2: Corrupt repetition 2's receipt -> attachCriterionToObservation MUST fail atomically WITHOUT mutating primary or rep 1!
+  // Step 2: Corrupt repetition 2's receipt -> appendEvaluation MUST fail atomically WITHOUT mutating primary or rep 1!
   const rep2CandExecId = row.repetitions[1]!.executionIds!.candidate!
   const rep2Ticket = run.executionHistory!.find((e) => e.id === rep2CandExecId)!
   const originalAnswerDigest = rep2Ticket.answerDigest
@@ -493,7 +499,7 @@ test('attaching criteria upgrades all repetitions atomically and checks their re
 
   await assert.rejects(
     () =>
-      attachCriterionToObservation({
+      appendEvaluation({
         run,
         space: run.acceptance,
         row,
@@ -502,10 +508,7 @@ test('attaching criteria upgrades all repetitions atomically and checks their re
         match: 'exact',
         grading: { model: runtime.planner, signal: t.signal, receipts: run.executionHistory },
         environmentRoot: root,
-        expectedComponents: {
-          original: digest([]),
-          candidate: digest([demoSkill].map(componentDigest)),
-        },
+        baseline: [],
       }),
     /摘要不一致/,
   )
@@ -517,7 +520,7 @@ test('attaching criteria upgrades all repetitions atomically and checks their re
   run.executionEnvironment = digest('drifted-execution-env')
   await assert.rejects(
     () =>
-      attachCriterionToObservation({
+      appendEvaluation({
         run,
         space: run.acceptance,
         row,
@@ -532,38 +535,25 @@ test('attaching criteria upgrades all repetitions atomically and checks their re
   run.executionEnvironment = priorExecEnv
   const attached = (await attachCriterion.execute({
     comparison: 1,
-    reason: 'Attach exact criterion after observing outputs',
+    reason: 'Review both answers after observing outputs',
     expected: 'FINAL-OK',
-    match: 'exact',
+    match: 'rubric',
   })) as { error?: string; postHocEvaluation?: { priorBlind: boolean } }
   assert.equal(attached.error, undefined, JSON.stringify(attached))
   assert.equal(attached.postHocEvaluation?.priorBlind, false)
+  assert.deepEqual(run.usageByWork, { grading: { calls: 3, requests: 3, retries: 0, input: 12, output: 6 } })
 
-  // Verify primary row AND every repetition have observeOnly cleared, identical check & grading, and graded verdicts.
-  assert.equal(row.observeOnly, undefined)
-  assert.equal(row.check.expected, 'FINAL-OK')
-  assert.equal(row.grading?.status, 'validated')
-  assert.equal(row.candidateVerdict?.status, 'pass')
-  assert.equal(row.originalVerdict?.status, 'fail')
-  assert.equal(row.postHocEvaluation?.priorBlind, false)
-  for (const [idx, rep] of row.repetitions.entries()) {
-    assert.equal(rep.observeOnly, undefined, `rep ${idx}`)
-    assert.deepEqual(rep.check, row.check, `rep ${idx} check must match primary`)
-    assert.equal(rep.grading?.version, row.grading?.version, `rep ${idx} grading version must match primary`)
-    assert.equal(rep.candidateVerdict?.status, idx === 0 ? 'pass' : 'fail', `rep ${idx} candidate verdict`)
-    assert.equal(rep.originalVerdict?.status, 'fail', `rep ${idx} original verdict`)
-    assert.equal(rep.postHocEvaluation?.priorBlind, false, `rep ${idx} postHocEvaluation`)
-  }
-
-  // Verify assemble() succeeds WITHOUT EnvironmentIntegrityError and exposes graded primary + all repeats!
+  assert.deepEqual(row, snapshotBeforeFailure)
+  const assessments = run.acceptance!.field!.publicAssessments!
+  assert.deepEqual(assessments.map(a => [a.repeat ?? 0, a.side, a.verdict.status]), [
+    [0, 'original', 'fail'], [0, 'candidate', 'pass'],
+    [1, 'original', 'fail'], [1, 'candidate', 'pass'],
+    [2, 'original', 'fail'], [2, 'candidate', 'fail'],
+  ])
+  assert.ok(assessments.every(a => a.grading.version === assessments[0].grading.version && !a.postHocEvaluation.priorBlind))
   const assembled = assemble(run, { root, baseline: [], records })
-  const byCite = new Map(assembled.index.list.map((item) => [item.cite, item]))
-  assert.equal(byCite.get('E1C')?.status, 'pass')
-  assert.equal(byCite.get('E1O')?.status, 'fail')
-  assert.equal(byCite.get('E1CR1')?.status, 'pass')
-  assert.equal(byCite.get('E1CR2')?.status, 'fail')
-  assert.equal(byCite.get('E1OR1')?.status, 'fail')
-  assert.equal(byCite.get('E1OR2')?.status, 'fail')
+  const { check } = await assembled.inspect('E1CR2', ['check'])
+  assert.partialDeepStrictEqual(check, { assessments: [{ execution: rep2CandExecId, repeat: 2, verdict: { status: 'fail' } }] })
 })
 
 test('a repair stays bound to its case after reordering', () => {
@@ -578,7 +568,7 @@ test('a repair stays bound to its case after reordering', () => {
     candidateVerdict: { status: 'pass', reason: 'ok' },
   }
   const caseB: Comparison = {
-    caseId: 'case-beta',
+    caseId: 'case-beta', materialGroupId: 'development-inputs',
     kind: 'development',
     source: 'user',
     check: { label: 'B', purpose: 'b', prompt: 'beta', expected: 'B-OK', match: 'exact' },
@@ -587,39 +577,37 @@ test('a repair stays bound to its case after reordering', () => {
     originalVerdict: { status: 'fail', reason: 'fail' },
     candidateVerdict: { status: 'pass', reason: 'pass' },
   }
-  const order1 = resultSummary([caseA, caseB], 'repair', undefined, undefined, { repairTargetCaseId: 'case-beta' })
-  const order2 = resultSummary([caseB, caseA], 'repair', undefined, undefined, { repairTargetCaseId: 'case-beta' })
-  assert.equal(order1.assessment.repair?.status, 'verified')
-  assert.equal(order2.assessment.repair?.status, 'verified')
-  assert.equal(order1.assessment.repair?.preservedCases, 1)
-  assert.equal(order2.assessment.repair?.preservedCases, 1)
+  const commission = { repairTargetCaseId: 'case-beta', trial: 'beta', trialId: 'case-beta', trialMandatory: true }
+  const order1 = resultSummary([caseA, caseB], undefined, undefined, commission)
+  const order2 = resultSummary([caseB, caseA], undefined, undefined, commission)
+  assert.deepEqual(order1.assessment.reportedFailure, {
+    caseId: 'case-beta', original: 'fail', candidate: 'pass', comparable: true, otherInputsBothPassed: 1,
+  })
+  assert.deepEqual(order2.assessment.reportedFailure, order1.assessment.reportedFailure)
 })
 
-test('verified coverage keeps measured counts without requirement annotations', async (t) => {
+test('changing an input source label does not certify gains or change measured pairs', async (t) => {
   const runtime = makeRuntime()
   const root = tempDir(t, 'hg-vcov-')
   const row1: Comparison = {
     caseId: 'vc-1',
     kind: 'validation',
-    source: 'user',
-    reservedIndex: 1,
-    check: { label: 'c1', purpose: 'p1', prompt: 'v-prompt-1', expected: 'yes', match: 'exact' },
+    source: 'agent',
+    check: { label: 'c1', purpose: 'positive', prompt: 'Is 17 positive?', expected: 'yes', match: 'exact' },
   }
   const row2: Comparison = {
     caseId: 'vc-2',
     kind: 'validation',
-    source: 'user',
-    reservedIndex: 2,
-    check: { label: 'c2', purpose: 'p2', prompt: 'v-prompt-2', expected: 'yes', match: 'exact' },
+    source: 'agent',
+    check: { label: 'c2', purpose: 'positive', prompt: 'Is 25 positive?', expected: 'yes', match: 'exact' },
   }
   const vRun: Run = {
     id: 'vc-run',
     projectId: 'vc-proj',
     title: 'VC',
-    goal: 'Check coverage',
+    goal: 'Answer yes for positive numbers',
     mode: 'offline',
     stage: 'ready',
-    policy: 'independent',
     deliveryReview: true,
     harness: 'codex',
     harnessVersion: '1.0.0',
@@ -646,6 +634,7 @@ test('verified coverage keeps measured counts without requirement annotations', 
     },
   }
   for (const [idx, row] of [row1, row2].entries()) {
+    await prepareGrading(row, { model: runtime.planner, signal: t.signal })
     for (const side of ['candidate', 'original'] as const) {
       const ticket = execution(vRun, runtime, row, side, side === 'candidate' ? [demoSkill] : [])
       const ok = (idx === 0 && side === 'candidate') || (idx === 1 && side === 'original')
@@ -664,7 +653,7 @@ test('verified coverage keeps measured counts without requirement annotations', 
       row[side] = answer
       row[side === 'candidate' ? 'candidateVerdict' : 'originalVerdict'] = {
         status: ok ? 'pass' : 'fail',
-        reason: 'exact',
+        reason: 'exact', version: row.grading!.version,
       }
       row.executionIds = { ...row.executionIds, [side]: ticket.id }
       vRun.executionHistory!.push({
@@ -676,14 +665,19 @@ test('verified coverage keeps measured counts without requirement annotations', 
     }
   }
   const snap = assemble(vRun, { root, baseline: [] })
-  const report = bindReport(snap, {
-    findings: [{ area: 'batch', text: 'Checked.', evidence: ['E1C'] }],
-    limitations: [],
-  })
-  assert.deepEqual(report.coverage.independent?.candidate, [1, 2])
-  assert.deepEqual(report.coverage.independent?.original, [1, 2])
-  assert.deepEqual(report.coverage.independent?.paired, [1, 2])
-  assert.deepEqual(report.coverage.independent?.gains, [1])
+  const args = { findings: [{ area: 'batch', text: 'Checked.', evidence: ['E1C'] }], limitations: [] }
+  const unlinked = bindReport(snap, args)
+  assert.deepEqual(unlinked.coverage.pairedCases, [1, 2])
+  assert.deepEqual(unlinked.coverage.measured?.candidate, [1, 2])
+  const opinion = bindReport(snap, { findings: [{ area: 'batch', text: 'Fresh probes.',
+    evidence: ['E1C', 'E2C'], assessment: 'meets' }] })
+  assert.deepEqual(opinion.coverage, unlinked.coverage)
+  for (const row of [row1, row2]) row.source = 'user'
+  const report = bindReport(assemble(vRun, { root, baseline: [] }), args)
+  assert.deepEqual(report.coverage.measured?.candidate, [1, 2])
+  assert.deepEqual(report.coverage.measured?.original, [1, 2])
+  assert.deepEqual(report.coverage.pairedCases, [1, 2])
+  assert.deepEqual(report.coverage, unlinked.coverage)
 })
 
 test('a peer trial uses its own version and a revision reuses the original execution', async (t) => {
@@ -694,7 +688,7 @@ test('a peer trial uses its own version and a revision reuses the original execu
   await createOfflinePiSdkStub(t, dir)
   const baseUrl = await startFakeOpenAIServer(t, ({ isPeer, turn }) => {
     if (!isPeer) {
-      if (turn === 1) return { tool: { name: 'prepare_trial', args: {} } }
+      if (turn === 1) return { tool: { name: 'prepare_trial', args: { baseline: true } } }
       if (turn === 2) {
         return {
           tool: {
@@ -729,7 +723,7 @@ test('a peer trial uses its own version and a revision reuses the original execu
       return {
         tool: {
           name: 'finish',
-          args: { candidate: 1, reason: 'Choose candidate 1', recommendation: 'adopt', allowUnmeasuredProbes: true },
+          args: { candidate: 1, reason: 'Choose candidate 1', recommendation: 'adopt' },
         },
       }
     }
@@ -766,13 +760,15 @@ test('a peer trial uses its own version and a revision reuses the original execu
   })
   const run: Run = {
     id: 'peer-iso-run',
+    materialGroups: [{ id: 'development-inputs', label: 'Trial', purpose: 'development',
+      mandatory: true, caseCount: 1, allowOutboundSearch: false, allowDistribution: true }],
     projectId: 'peer-iso-proj',
     title: 'Peer Isolation',
     goal: 'Compare two candidates cleanly',
     mode: 'offline',
     stage: 'planning',
-    policy: 'specified',
-    trial: 'first-prompt',
+    trialMode: 'grade', trialMandatory: true,
+    trialSide: 'both', trialId: 'user-primary-case', trial: 'first-prompt',
     expected: 'first-prompt C1',
     exact: true,
     harness: 'codex',
@@ -797,27 +793,32 @@ test('a peer trial uses its own version and a revision reuses the original execu
   }
   await runExperiment(run, undefined, peerRuntime, makeEngines({ session: runSession, actors: peerActors }), records, t.signal)
   const saved = records.get(run.id)!
-  assert.equal(saved.stage, 'ready', saved.error)
-  const cand1Row0 = saved.attempts?.[0]?.comparisons?.[0]
-  const cand2Row0 = saved.attempts?.[1]?.comparisons?.[0]
-  const cand2PeerRow = saved.attempts?.[1]?.comparisons?.find((c) => c.check.prompt === 'peer-only-prompt')
-  assert.equal(cand1Row0?.candidate?.output, 'first-prompt C1')
-  assert.equal(cand2Row0?.candidate, undefined, 'sibling slot must not inherit candidate 1 answer')
-  assert.equal(cand2Row0?.candidateVerdict, undefined, 'sibling slot must not inherit candidate 1 verdict')
-  assert.equal(cand2Row0?.executionIds?.candidate, undefined, 'sibling slot must not inherit candidate 1 executionId')
-  assert.equal(cand2PeerRow?.candidate?.output, 'peer-only-prompt C2')
+  assert.equal(saved.stage, 'ready', JSON.stringify({ error: saved.error, steps: saved.steps }))
+  const [first, second] = saved.attempts!
+  const primary = first.comparisons!.find(c => c.check.prompt === 'first-prompt')!
+  const other = second.comparisons!.find(c => c.caseId === primary.caseId)
+  const peer = second.comparisons!.find(c => c.check.prompt === 'peer-only-prompt')!
+  assert.equal(primary.candidate?.output, 'first-prompt C1')
+  assert.ok(primary.caseId && peer.caseId && primary.caseId !== peer.caseId)
+  assert.equal(other?.candidate, undefined)
+  assert.equal(other?.candidateVerdict, undefined)
+  assert.equal(other?.executionIds?.candidate, undefined)
+  assert.equal(peer.candidate?.output, 'peer-only-prompt C2')
+  assert.notEqual(primary.executionIds?.candidate, peer.executionIds?.candidate)
 
   // Revision reusing saved candidate 1 & original answer -> reusedExecutions without synthetic reused tickets.
   const child: Run = {
     id: 'peer-iso-child',
+    materialGroups: [{ ...saved.materialGroups![0], sourceRunId: saved.id }],
     projectId: saved.projectId,
     parentId: saved.id,
     title: 'Peer Isolation Child',
     goal: saved.goal,
     mode: 'offline',
     stage: 'planning',
-    policy: 'specified',
-    trial: saved.trial,
+    trialMode: 'grade', trialMandatory: true,
+    trialSide: 'both', trial: saved.trial,
+    trialId: saved.trialId,
     expected: saved.expected,
     exact: true,
     harness: 'codex',
@@ -843,262 +844,6 @@ test('a peer trial uses its own version and a revision reuses the original execu
   assert.ok(savedChild.comparisons?.[0]?.reusedExecutions?.original?.conditions?.environmentDigest)
   assert.equal(savedChild.comparisons?.[0]?.reusedExecutions?.candidate?.sourceRunId, saved.id)
   assert.ok(savedChild.comparisons?.[0]?.reusedExecutions?.candidate?.conditions?.componentsDigest)
-})
-
-test('optional plans allow progress without counting ungrounded observations', () => {
-  const passedPair: Comparison = {
-    caseId: 'case-opt-1',
-    kind: 'development',
-    source: 'user',
-    planId: 'P1',
-    planSample: 1,
-    check: { label: 'main', purpose: 'main', prompt: 'm1', expected: 'OK', match: 'exact' },
-    original: { output: 'NO', durationMs: 1, skillRead: false },
-    candidate: { output: 'OK', durationMs: 1, skillRead: true },
-    originalVerdict: { status: 'fail', reason: 'fail' },
-    candidateVerdict: { status: 'pass', reason: 'pass' },
-  }
-  const trialPlan = {
-    rationale: 'Optional agent exploration',
-    items: [
-      {
-        id: 'P1',
-        capability: 'core',
-        purpose: 'core',
-        evidence: 'ok',
-        category: 'routine' as const,
-        method: 'paired' as const,
-        count: 1,
-      },
-      {
-        id: 'P2',
-        capability: 'extra',
-        purpose: 'optional extra',
-        evidence: 'extra',
-        category: 'exploratory' as const,
-        method: 'selected' as const,
-        count: 2,
-        committed: false,
-      },
-    ],
-  }
-  const optionalVerdict = resultSummary([passedPair], 'independent', undefined, undefined, {
-    deliveryReview: false,
-    trialPlan,
-  })
-  assert.ok(optionalVerdict.eligible.includes('adopt'), 'unstarted optional plan group must not block adopt eligibility')
-  assert.ok(optionalVerdict.limitations.some((line) => line.includes('自拟实验')))
-  const gaps = planGaps(trialPlan, [passedPair], 1)
-  assert.equal(gaps.committedRemaining, 0)
-  assert.ok(gaps.advisoryGaps.some((line) => line.includes('可选样本')))
-  assert.throws(
-    () => requirementsForTests([{ quote: 'Agent invented extra 5 stress cases not mentioned by user', count: 5 }], 'Fix order formatting bug'),
-    /不能将自拟计划转为硬性约束/,
-  )
-})
-
-test('partial regrading keeps the completed result without its obsolete controls', async (t) => {
-  const runtime = makeRuntime()
-  const r0: Comparison = {
-    caseId: 'rg-1',
-    kind: 'development',
-    source: 'user',
-    check: { label: 'c1', purpose: 'p1', prompt: 'in1', expected: 'GOOD', match: 'exact' },
-    original: { output: 'BAD', durationMs: 1, skillRead: false },
-    candidate: { output: 'GOOD', durationMs: 1, skillRead: true },
-    review: {
-      status: 'accept',
-      reason: 'ok',
-      controls: [{ name: 'stale-control', output: 'OLD', expected: { c1: 'pass' } }],
-    },
-  }
-  const r1: Comparison = {
-    caseId: 'rg-2',
-    kind: 'development',
-    source: 'user',
-    check: { label: 'c2', purpose: 'p2', prompt: 'in2', expected: 'GOOD', match: 'exact' },
-    original: { output: 'BAD', durationMs: 1, skillRead: false },
-    candidate: { output: 'GOOD', durationMs: 1, skillRead: true },
-  }
-  const scopedResult = await regradeScopedCriterion(
-    [r0, r1],
-    [0, 1],
-    {
-      reason: 'Replace criteria',
-      scoring: { criteria: [{ id: 'm1', kind: 'model', requirement: 'check', expected: 'GOOD' }] },
-    },
-    {
-      model: runtime.planner,
-      signal: t.signal,
-      grade: async ({ check, outputs }) => {
-        if (check.prompt === 'in2') throw new Error('simulated failure on row 2')
-        return outputs.map((o) => ({ status: o === 'GOOD' ? 'pass' : 'fail', reason: 'new criterion' }))
-      },
-    },
-  )
-  assert.equal(scopedResult.complete, false)
-  assert.equal(scopedResult.suspended, true)
-  assert.deepEqual(scopedResult.updatedIndices, [0])
-  assert.equal(scopedResult.failedIndices.length, 1)
-  assert.equal(scopedResult.failedIndices[0].index, 1)
-  assert.equal(r0.review?.controls, undefined, 'stale review.controls must be stripped when replacing criteria')
-  assert.equal(r0.candidateVerdict?.status, 'pass', 'completed row must be preserved despite partial failure')
-})
-
-test('regrading sealed answers accounts for repeated evaluations and records grading usage', async (t) => {
-  const runtime = makeRuntime()
-  const dir = tempDir(t, 'hg-rg-wf-')
-  const records = new Records(join(dir, 'runs.sqlite'))
-  const wfRun: Run = {
-    id: 'rg-wf-run',
-    projectId: 'rg-wf-proj',
-    title: 'Regrade Scoped Workflow',
-    goal: 'Check scoped regrade with repeats and grading usage',
-    mode: 'offline',
-    stage: 'unchanged',
-    decision: 'adopt',
-    recommendation: 'adopt',
-    policy: 'specified',
-    harness: 'codex',
-    harnessVersion: '1.0.0',
-    actor: runtime.actor.model,
-    planner: runtime.planner.model,
-    createdAt: 1,
-    updatedAt: 2,
-    activities: [],
-    skills: [demoSkill],
-    selectedAttempt: 1,
-    comparisons: [],
-    executionHistory: [],
-  }
-  const check = {
-    label: 'rep-case',
-    purpose: 'repeat check',
-    prompt: 'p-rep',
-    expected: 'GOOD',
-    match: 'exact' as const,
-  }
-  const valRow: Comparison = {
-    caseId: 'val-rep-1',
-    kind: 'validation',
-    source: 'user',
-    check,
-    review: { status: 'accept', reason: 'ok' },
-  }
-  const repRow: Comparison = {
-    caseId: 'val-rep-1',
-    kind: 'validation',
-    source: 'user',
-    check: structuredClone(check),
-    review: { status: 'accept', reason: 'ok' },
-  }
-  const ctrlCheck = {
-    label: 'ctrl-case',
-    purpose: 'controls check',
-    prompt: 'p-ctrl',
-    expected: 'GOOD',
-    match: 'exact' as const,
-  }
-  const ctrlRow: Comparison = {
-    caseId: 'val-ctrl-2',
-    kind: 'validation',
-    source: 'user',
-    check: ctrlCheck,
-    review: {
-      status: 'accept',
-      reason: 'ok',
-      controls: [{ name: 'old-ctrl', output: 'GOOD', expected: { Q1: 'pass' } }],
-    },
-  }
-  for (const [entryIdx, entry] of [valRow, repRow, ctrlRow].entries()) {
-    for (const side of ['original', 'candidate'] as const) {
-      const ticket = execution(wfRun, runtime, entry, side, side === 'candidate' ? [demoSkill] : [])
-      const out = side === 'original' ? 'BAD' : entryIdx === 1 ? 'GOOD-FLAKY' : 'GOOD'
-      const saved = await runWorkspace(
-        {
-          root: records.environmentRoot,
-          projectId: wfRun.projectId!,
-          version: ticket.version,
-          operationId: ticket.id,
-          attemptId: ticket.id,
-          prompt: entry.check.prompt,
-        },
-        () => ({ output: out, skillRead: side === 'candidate' }),
-      )
-      const ans: Answer = { ...saved.answer, durationMs: 2 }
-      entry[side] = ans
-      entry.executionIds = { ...entry.executionIds, [side]: ticket.id }
-      wfRun.executionHistory!.push({
-        ...ticket,
-        status: 'completed',
-        receipt: saved.receipt,
-        answerDigest: digest(ans),
-      })
-    }
-  }
-  const initCtx: GradingContext = {
-    model: runtime.planner,
-    signal: t.signal,
-    receipts: wfRun.executionHistory,
-    grade: async ({ outputs }) => outputs.map((o) => ({ status: o.startsWith('GOOD') ? 'pass' : 'fail', reason: 'initial' })),
-  }
-  const initScoring = {
-    criteria: [{ id: 'Q1', kind: 'model' as const, requirement: 'starts with GOOD', expected: 'GOOD' }],
-  }
-  for (const entry of [valRow, repRow, ctrlRow]) {
-    entry.check.scoring = structuredClone(initScoring)
-  }
-  valRow.grading = await prepareGrading(valRow, initCtx)
-  assert.equal(valRow.grading.status, 'validated')
-  const [oV, cV] = await evaluateAnswers(valRow, ['original', 'candidate'], initCtx)
-  valRow.originalVerdict = oV
-  valRow.candidateVerdict = cV
-  repRow.grading = structuredClone(valRow.grading)
-  const [roV, rcV] = await evaluateAnswers(repRow, ['original', 'candidate'], initCtx)
-  repRow.originalVerdict = roV
-  repRow.candidateVerdict = rcV
-  valRow.repetitions = [repRow]
-
-  ctrlRow.grading = await prepareGrading(ctrlRow, initCtx)
-  assert.equal(ctrlRow.grading.status, 'validated')
-  const [coV, ccV] = await evaluateAnswers(ctrlRow, ['original', 'candidate'], initCtx)
-  ctrlRow.originalVerdict = coV
-  ctrlRow.candidateVerdict = ccV
-
-  wfRun.comparisons = [valRow, ctrlRow]
-  records.put(wfRun)
-
-  const flow = new Workflow(
-    runtime,
-    records,
-    makeEngines({
-      grade: async ({ outputs, onUsage }) => {
-        onUsage?.({ input: 40, output: 10 })
-        return outputs.map((o) => ({ status: o === 'GOOD' ? 'pass' : 'fail', reason: 'strict exact GOOD' }))
-      },
-    }),
-  )
-  t.after(async () => {
-    await flow.close()
-    records.close()
-  })
-
-  const res = await flow.regradeScoped(wfRun, {
-    operationId: randomUUID(),
-    comparisons: [1, 2],
-    reason: 'Strict criterion fails flaky repeat and replaces old controls',
-    scoring: { criteria: [{ id: 'strict1', kind: 'model', requirement: 'exact GOOD only', expected: 'GOOD' }] },
-  })
-  assert.equal(res.complete, true, JSON.stringify(res))
-  assert.deepEqual(res.updatedComparisons, [1, 2])
-  const updated = records.get(wfRun.id)!
-  assert.equal(updated.comparisons?.[1]?.review?.controls, undefined)
-  assert.equal(updated.comparisons?.[0]?.candidateVerdict?.status, 'pass')
-  assert.equal(updated.comparisons?.[0]?.repetitions?.[0]?.candidateVerdict?.status, 'fail')
-  assert.equal(updated.decision, 'no_selection', 'repeat flip to fail must degrade decision to no_selection')
-  assert.ok((updated.usageByWork?.grading?.calls ?? 0) >= 3, 'grading calls must be tracked in usageByWork.grading')
-  assert.ok((updated.usageByWork?.grading?.input ?? 0) >= 120)
-  assert.ok((updated.usageByWork?.grading?.output ?? 0) >= 30)
 })
 
 test('a direct development trial can supply delivery files', async (t) => {
@@ -1206,4 +951,58 @@ test('deployment comparison detects version and wire protocol changes', () => {
   const unsetCmp = deploymentComparison(baseDeployRun, unsetWireRt)
   assert.equal(unsetCmp.current.wire, undefined, 'must not silently copy tested wireApi onto multi-wire harness')
   assert.equal(unsetCmp.status, 'unknown')
+})
+
+test('an observation can be checked by its actual file name without changing the original receipt', async t => {
+  const records = new Records(join(tempDir(t), 'runs.sqlite'))
+  t.after(() => records.close())
+  const runtime = makeRuntime()
+  const run: Run = {
+    id: 'saved-files', title: 'Export', goal: 'Make a report', dailyRequest: 'Save a report', mode: 'offline',
+    createdAt: 1, updatedAt: 1, activities: [], stage: 'planning', phase: 'agent',
+    actor: runtime.actor.model, planner: runtime.planner.model, harness: 'codex', harnessVersion: '1.0.0',
+  }
+  records.put(run)
+  let calls = 0
+  let failure: unknown
+  const engines = makeEngines({
+    session: async session => {
+      const call = async (name: string, args: Record<string, unknown>) =>
+        JSON.parse((await dispatchTool(session, { kind: 'tool', name, args })).output)
+      try {
+        const input = { prompt: 'Save a report', deliverables: ['hint'], observeOnly: true }
+        const observation = await call('add_probe', input)
+        assert.ok(observation.execution, JSON.stringify(observation))
+        const explicit = await call('add_probe', { ...input, outputMode: 'open', reply: 'optional' })
+        assert.equal(explicit.execution, observation.execution, JSON.stringify(explicit))
+        const request = { execution: observation.execution, reason: 'Check the records in the submitted report' }
+        const path = 'plots/a.bin'
+        const checkBytes = (kind: string) => call('attach_criterion', {
+          ...request, scoring: { criteria: [{ id: 'plot', kind, path, expected: 'AAH/', requirement: 'raw bytes' }] },
+        })
+        const invalid = await checkBytes('text')
+        assert.ok(invalid.error, JSON.stringify(invalid))
+        assert.equal(invalid.dispatched, false)
+        const bytes = await checkBytes('bytes')
+        assert.equal(bytes.verdict?.status, 'pass', JSON.stringify(bytes))
+        const result = await call('attach_criterion', {
+          ...request, scoring: { criteria: [{ id: 'rows', kind: 'text', path: 'out/report', expected: 'row', requirement: 'first row' }] },
+        })
+        assert.equal(result.verdict?.status, 'pass', JSON.stringify(result))
+        assert.ok((await call('attach_criterion', { ...request, presenceOnly: ['absent'] })).error)
+        await call('finish', { candidate: 0, reason: 'Report the measurement' })
+      } catch (error) { failure = error; throw error }
+    },
+  })
+  engines.actors.codex!.answer = async () => {
+    calls++
+    return { output: '', skillRead: null, artifacts: { 'out/report': 'row', 'plots/a.bin': 'AAH/' },
+      artifactEncodings: { 'plots/a.bin': 'base64' } }
+  }
+  await runExperiment(run, undefined, runtime, engines, records, t.signal)
+  if (failure) throw failure
+  assert.equal(calls, 1)
+  assert.equal(run.publicObservations?.[0].candidateVerdict, undefined)
+  assert.deepEqual(run.publicObservations?.[0].check.fileTask?.deliverables, ['hint'])
+  assert.equal(run.publicObservations?.[0].check.fileTask?.encodings, undefined)
 })

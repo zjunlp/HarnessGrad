@@ -1,6 +1,6 @@
 import type { ControlScratch } from './src/evaluation/control-contract.ts'
 import type { ActorWire, Harness } from './src/harness.ts'
-import type { ScoringPlan, FindingDetails, GradingRecord, GradeRevision, Control } from './src/evaluation/types.ts'
+import type { ScoringPlan, FindingDetails, GradingRecord, Control } from './src/evaluation/types.ts'
 import type { StepDetails } from './src/step-contract.ts'
 import type { ThinkingLevel } from './src/thinking.ts'
 import type { AcceptanceSpace } from './src/acceptance-contract.ts'
@@ -129,13 +129,17 @@ export interface TaskReport {
 }
 export interface FileTask {
   actorView?: 'daily' | 'instructed'
+  // The storage and comparison rule is independent of what the actor was told.
+  outputMode?: 'open' | 'fixed'
   environment?: string
   // Only the requester may make integrity itself a target of acceptance.
   environmentRequirement?: 'integrity'
   service?: TaskService
   // Daily requests keep collection paths private. Reference content is always evaluator-only.
-  // Older tasks implicitly declare exactly the reference paths.
+  // If omitted, the reference paths form the delivery list.
   deliverables?: string[]
+  // Grading scope only. These paths need no individual content check.
+  presenceOnly?: string[]
   reply?: 'optional' | 'required' | 'forbidden'
   evaluators?: Record<string, FileEvaluator>
   encodings?: Record<string, 'base64'>
@@ -151,12 +155,36 @@ export interface ResearchFinding {
   evidenceId?: string
   supersedes?: string
 }
+export type AnalysisOutput = {
+  id: string
+  name: string
+  bytes: number
+  sha256: string
+  encoding?: 'base64'
+  stdout?: true
+}
+export type DevelopmentFileSource = { groupId: string; caseId?: string }
+export type AnalysisInputs = {
+  developmentFiles?: DevelopmentFileSource[]
+  materialRanges?: import('./src/material-groups.ts').SearchInput[]
+  materials: ('reference' | 'trial')[]
+  sourceIds: string[]
+  fileIds?: string[]
+}
 export interface ResearchEvidence {
+  developmentFiles?: DevelopmentFileSource[]
+  materialRanges?: AnalysisInputs['materialRanges']
+  fileIds?: string[]
+  outputs?: AnalysisOutput[]
+  packages?: import('./src/project-contract.ts').DependencyLock
+  materials?: AnalysisInputs['materials']
   receipt?: {
     runId: string
-    actor: 'planner'
-    phase: 'agent'
-    tool: 'download_source' | 'read_source'
+    actor: 'planner' | 'reviewer' | 'researcher'
+    delegatedBy?: 'planner' | 'reviewer'
+    phase: 'agent' | 'review'
+    tool: 'download_source' | 'read_source' | 'fetch_source' | 'analyze_python'
+    cached?: true
     status: 'succeeded'
   }
   id: string
@@ -186,7 +214,7 @@ export interface ResearchAccess {
   reason?: string
   retryAt?: number
   route: 'direct' | 'proxy'
-  stage: 'configuration' | 'dns' | 'connect' | 'redirect' | 'http' | 'encoding' | 'format' | 'quota' | 'transfer' | 'storage' | 'complete' | 'cancelled'
+  stage: 'configuration' | 'dns' | 'connect' | 'redirect' | 'http' | 'encoding' | 'format' | 'quota' | 'transfer' | 'storage' | 'sensitive' | 'complete' | 'cancelled'
   httpStatus?: number
   redirects?: { host: string; status: number }[]
   at: number
@@ -230,6 +258,9 @@ export interface Status {
   browser?: { available: boolean; reason?: string }
   timeoutMs?: number
   search?: SearchStatus
+  researchProviders?: string[]
+  dependencyHosts?: string[]
+  outboundPolicy?: import('./src/material-groups.ts').OutboundPolicy
   harnesses: { id: Harness; versions: string[]; wireApis?: ActorWire[] }[]
   mode: 'live' | 'offline'
   planner: string
@@ -247,6 +278,8 @@ export type Work = 'planner' | 'authoring' | 'review' | 'acceptance' | 'answer' 
 export interface FileGradingScope {
   declaredFiles: number
   filesWithCriteria: number
+  presenceOnly: number
+  uncheckedFiles: number
   reply: NonNullable<FileTask['reply']>
   replyContent: 'none' | 'ifSubmitted' | 'criterion'
   script: boolean
@@ -261,7 +294,6 @@ export interface ActivityTrace {
   operationId?: string
   parentId?: string
   stepId?: string
-  round?: number
   candidate?: number
   caseNo?: number
   tool?: string
@@ -282,6 +314,9 @@ export interface Activity {
   model?: { phase: 'started' } | { phase: 'completed' | 'failed'; durationMs: number }
 }
 export interface Origin {
+  // A catalog can give an upstream release its own local version.
+  upstreamVersion?: string
+  licensePending?: true
   trialOnly?: true
   upstreamId?: string
   id: string
@@ -302,6 +337,13 @@ export interface CatalogEntry extends Origin {
   tags?: string[]
 }
 export interface Component extends ComponentFields {
+  // Host-only. These requirement hashes were supplied by assembly. Publisher
+  // pins stay part of the original reviewed release.
+  resolvedRequirements?: string[]
+  // Host-issued pin of the interpreter and actual files for this component.
+  // The portable package carries their full lock in the manifest instead.
+  dependencyPin?: string
+  wheels?: import('./src/project-contract.ts').WheelSet
   name: string
   markdown: string
   summary: string
@@ -330,6 +372,8 @@ export interface Answer {
   }[]
   artifactEncodings?: Record<string, 'base64'>
   extraArtifactCount?: number
+  /** Counts only. Omitted paths may themselves contain protected information. */
+  artifactOmissions?: Partial<Record<'path' | 'type' | 'read' | 'size' | 'private', number>>
   artifacts?: Record<string, string>
   output: string
   skillRead: boolean | null
@@ -340,6 +384,8 @@ export interface Answer {
 // Older records retain their original local IDs. New references are scoped
 // to the project and identify the cited requirement independently of R1/C1.
 export interface RequirementLink {
+  // When present, user text and goal-line coordinates refer to this message.
+  messageId?: string
   requirementId?: string
   requirementVersion?: string
   authorityQuote?: string
@@ -348,8 +394,8 @@ export interface RequirementLink {
   authorityLines?: { first: number; last: number }
 }
 export interface EvaluationProtocol {
+  interpretationVersion?: number
   dailyRequest?: string
-  crossCase?: import('./src/case-rules.ts').CrossCaseRule[]
   scenario: 'given' | 'retained' | 'mixed' | 'unknown'
   basis: 'explicit' | 'inferred'
   scenarioEvidence?: { source: 'goal' | 'reference'; quote: string }
@@ -362,7 +408,12 @@ export interface EvaluationProtocol {
   })[]
 }
 export interface Check {
-  ruleApplications?: import('./src/case-rules.ts').RuleApplication[]
+  // References describe origin and use. Only the resolved actor input participates in case identity.
+  trialMaterials?: {
+    evidenceIds?: string[]
+    criterionEvidence?: { criterion: string; evidenceIds: string[] }[]
+    files?: { id: string; name: string; use: 'input' | 'output' | 'expected'; evidenceId?: string; developmentFiles?: DevelopmentFileSource[] }[]
+  }
   scenarioVersion?: string
   // A case reviewer can bind a user criterion to an acceptance condition.
   // The model still grades the user's original wording.
@@ -377,7 +428,6 @@ export interface Check {
   doubts?: string[]
   protocol?: EvaluationProtocol
   requirements?: string[]
-  requestedMatch?: 'exact' | 'rubric'
   fileTask?: FileTask
   label: string
   prompt: string
@@ -387,6 +437,8 @@ export interface Check {
 }
 type GradeEvidence = { source: 'answer' | 'expected'; lines: number[] }
 export interface Verdict {
+  // Read-time projection only. The recorded grade remains unchanged.
+  disputed?: true
   binding?: import('./src/evaluation/types.ts').GradeEvidenceBinding
   /** Set when a verified verdict was explicitly reused from an earlier execution with matching output and criteria. */
   reusedFrom?: {
@@ -402,6 +454,7 @@ export interface Verdict {
   initialFindings?: Verdict['findings']
   evidence?: GradeEvidence
   findings?: (FindingDetails & {
+    disputed?: true
     evidence?: GradeEvidence
     requirement: string
     status: 'pass' | 'fail' | 'uncertain'
@@ -420,10 +473,9 @@ export type ScopeLimit = {
   requirement?: number
 }
 export interface TaskReview {
-  ruleApplications?: import('./src/case-rules.ts').RuleApplication[]
   scopeLimits?: ScopeLimit[]
   // Incomplete supplementary controls, never evidence of a passing check.
-  pendingEvidence?: { code: string; path: string; riskId?: string }[]
+  pendingEvidence?: { code: string; path: string }[]
   // Private input witnesses, indexed against the immutable task materials.
   origins?: import('./src/acceptance-contract.ts').RequirementOrigin[]
   sourceEvidenceIds?: string[]
@@ -441,12 +493,12 @@ export interface Comparison {
   caseId?: string
   // Issued once when adding a public trial. The example is its original
   // one-based slot, even after selection sets unmeasured rows aside.
-  publicCase?: { id: string; example: number; revision: number; round: number }
+  publicCase?: { id: string; example: number; revision: number }
   /** Approved reuse references citing original execution & match conditions without minting a new execution. */
   reusedExecutions?: Partial<Record<'original' | 'candidate', import('./src/material-groups.ts').ExecutionReuseRef>>
   // Private synthetic execution without an answer key or a grading decision.
   observeOnly?: true
-  // Structured provenance separating input source, plan relationship, and scoring mode.
+  // Structured provenance separating input source and scoring mode.
   sample?: import('./src/material-groups.ts').SampleProvenance
   // Set when criteria are attached post-hoc to an earlier observeOnly execution.
   postHocEvaluation?: import('./src/material-groups.ts').PostHocEvaluationRecord
@@ -456,11 +508,12 @@ export interface Comparison {
   sourceRunId?: string
   // Exchange ID when created by the acceptance agent during autonomous collaboration.
   reviewExchangeId?: string
-  reservedIndex?: number
-  // What was known in other runs of this project when this task was reserved.
+  // What was known in other runs of this project when this task was registered.
   priorFileUse?: 'development' | 'review'
-  planId?: string
-  planSample?: number
+  // Exposure of individual inputs at reservation, indexed by this task's paths.
+  priorInputUse?: Record<string, 'development' | 'review'>
+  // Additional delivery measurements never change the public trial they refer to.
+  historyOf?: string
   // Repeated executions share an input slot, never a receipt or a sample count.
   repetitions?: Comparison[]
   // Private evaluator requests are cumulative and idempotent across restarts.
@@ -469,20 +522,6 @@ export interface Comparison {
   originalOnly?: boolean
   executionIds?: Partial<Record<'original' | 'candidate', string>>
   grading?: GradingRecord
-  revisions?: GradeRevision[]
-  reassessment?: {
-    original?: Verdict
-    candidate?: Verdict
-    outcome: 'confirmed' | 'invalid' | 'unresolved'
-    reason: string
-    affected?: string[]
-    priorMeasurements?: number
-    // An attempted replacement disagreed with an author's fixed examples.
-    // Only affected criterion IDs, never examples or independent controls.
-    authorControlConflicts?: string[]
-    pendingRuling?: boolean
-    pendingGrade?: boolean
-  }
   review?: TaskReview
   kind: 'development' | 'validation' | 'regression' | 'ablation'
   source: 'user' | 'agent' | 'reviewer' | 'history'
@@ -494,6 +533,10 @@ export interface Comparison {
   error?: string
 }
 export interface Attempt {
+  /** A proposal that has not reached a runnable combination yet. */
+  preparationError?: string
+  /** Target machine requirements and any clean project preflight for this combination. */
+  prerequisites?: string[]
   /** Stable attempt identity assigned on registration. */
   id?: string
   // An explicitly tested empty installation is a candidate in its own right.
@@ -524,8 +567,10 @@ export interface Attempt {
   verdict?: Verdict
 }
 export interface RunSummary {
-  // Older records omit the kind. Only a positive candidate can be 'bare'.
+  // Fixed target only. A draft, even one with trial results, is not a selection.
   versionKind?: 'baseline' | 'bare' | 'bundle'
+  // Explicit author stop. A selected baseline (candidate 0) is a real target.
+  stoppedWithoutTarget?: boolean
   actorWireApi?: ActorWire
   revision?: number
   nextRunId?: string
@@ -541,7 +586,14 @@ export interface RunSummary {
   stage: Stage
   mode: Status['mode']
 }
+export type TrialMode = 'observe' | 'grade'
+export type TrialSide = 'selected' | 'original' | 'candidate' | 'both'
 export interface AcceptanceCase {
+  mode?: TrialMode
+  side?: TrialSide
+  // Additional answers after the first, on each requested side.
+  repeats?: number
+  mandatory?: boolean
   id?: string
   hasScoring?: true
   reuseScoring?: boolean
@@ -552,54 +604,57 @@ export interface AcceptanceCase {
   exact?: boolean
 }
 export type EvaluationPolicy = 'trial' | 'specified' | 'repair' | 'independent'
-export interface ReviewRound {
-  next?: 'author' | 'final'
-  // A failed delivery belongs to the version that was actually reinstalled.
-  delivery?: import('./src/delivery-contract.ts').Delivery
-  coverage?: RequirementCoverage[]
-  acceptance?: AcceptanceSpace
-  candidate: number
-  comparisons: Comparison[]
-  feedback: string
-  at: number
-}
 export interface Inputs {
+  // Opt in to reading material limited to internal trials. No portable delivery.
+  trialOnly?: boolean
   dailyRequest?: string
   actorWireApi?: ActorWire
   hasScoring?: true
   reuseScoring?: boolean
   scoring?: ScoringPlan
+  // The shortcut is retained for editing. The workflow resolves it on intake.
   policy?: EvaluationPolicy
+  recommendationRequest?: 'none' | 'optional' | 'required'
+  repairTargetCaseId?: string
+  trialMode?: TrialMode
+  trialSide?: TrialSide
+  trialRepeats?: number
   // Explicit commission of an independent delivery-version review after selection (Plan §5.2).
   deliveryReview?: boolean
+  // The primary trial may omit caseId. An explicit empty list rules out additional answers.
+  installationTrials?: { caseId?: string; samples?: number }[]
   // Explicit per-field outbound search authorization for the goal independently of attachments/examples (Plan §4.1).
   goalAllowOutboundSearch?: boolean
-  // Explicit purpose for validation/additionalValidations (defaults to 'user_only' per Section 4.1).
-  validationPurpose?: import('./src/material-groups.ts').MaterialPurpose
-  // Per-group material declarations allowing mixed development and user_only groups.
   materialGroups?: import('./src/material-groups.ts').MaterialGroupInput[]
-  // Explicit outbound destination authorizations (remoteModel, toolNetwork, hostedSearch).
+  // Explicit outbound destination authorizations (remoteModel, toolNetwork, research, hostedSearch).
   outboundPolicy?: Partial<import('./src/material-groups.ts').OutboundPolicy>
   // string = explicit baseline run ID; null = explicit bare (no baseline); undefined = auto-resolve on continuation.
   baselineId?: string | null
-  pruneUnusedTools?: boolean
   harness?: Harness
   fileTask?: FileTask
   goal: string
+  trialId?: string
+  trialMandatory?: boolean
   trial?: string
   expected?: string
   exact?: boolean
   reference?: string
-  validation?: AcceptanceCase
-  additionalValidations?: AcceptanceCase[]
   harnessVersion?: string
   parentId?: string
   reuseSkill?: boolean
-  // Omit one component of a previous combination while keeping everything else fixed.
-  omitSkill?: string
   variant?: Variant
 }
-export type StartRequest = Inputs & { operationId?: string }
+// A continuation sends the user's operation. Only the stored commission requires a goal.
+export type StartRequest = Omit<Inputs, 'goal'> & {
+  goal?: string
+  // Convenience input. Normalized to variant before the operation is registered.
+  omitSkill?: string
+  pruneUnusedTools?: boolean
+  operationId?: string
+  answer?: string
+  // One-time selection of the development originals in this commission.
+  research?: 'off' | 'selected' | 'all'
+}
 // Public development only. Results stay on the original task and receipt.
 export interface TrialJob {
   cursor?: number
@@ -623,58 +678,100 @@ export interface AgentStep extends StepDetails {
   detail?: string
   result?: string
 }
-// Separate, user-requested evaluations. These never enter the adoption decision.
-export interface ManualRegrade {
-  operationId?: string
-  id: number
-  comparison: number
-  caseId?: string
-  at: number
-  reason: string
-  priorVersion?: string
-  grading: GradingRecord
-  originalVerdict?: Verdict
-  candidateVerdict?: Verdict
-  repetitions?: { repeat: number; originalVerdict?: Verdict; candidateVerdict?: Verdict }[]
-}
 export type PlannerMetrics = {
   requests: number
   requestBytes: number
   retries: number
   failures: number
-  cacheRead: number
-  cacheWrite: number
+  cacheRead?: number
+  cacheWrite?: number
   missingUsage: number
   corrections: number
   compactions: number
   compactionFailures: number
 }
 
-// One isolated answer for development. Never a plan slot or a graded comparison.
+export interface CustomizationUsage {
+  calls: number // Provider replies with complete usage reports.
+  input?: number
+  output?: number
+  requests?: number // Actual upstream attempts, including retries.
+  retries?: number
+  missingUsage?: number
+}
+
+// One isolated answer for development. Later readings do not turn it into
+// a commissioned example, an independent score, or a new answer.
 export type PublicObservation = Comparison & {
   kind: 'development'
   source: 'agent'
   observeOnly: true
   candidateNo: number
   revision: number
+  repeatOf?: { execution: string; ordinal: number }
+}
+
+// Read-time links to authorized development attempts. These are not scores,
+// new executions, or citations made by either author.
+export interface DiagnosticObservation {
+  candidate: number
+  side: 'original' | 'candidate'
+  observation?: number
+  executionId: string
+  at: number
+  status: import('./src/project-contract.ts').Execution['status']
+  recovered?: true
+  repeatOf?: PublicObservation['repeatOf']
+  postHoc?: { request: string; status: Verdict['status'] }[]
+  firstAttempt?: string
+  firstScored?: string
+}
+
+export interface SelectionReview {
+  targetId: string
+  previous: string | null
+  bare: boolean
+  candidate: number
+  harness: NonNullable<Run['harness']>
+  harnessVersion: string
+  archiveSha256?: string
+  technical?: {
+    target: import('./src/delivery-contract.ts').DeliveryReport['target']
+    checks: Record<'build' | 'install' | 'remove' | 'terminal' | 'permissions', import('./src/delivery-contract.ts').DeliveryCheck['status']>
+    entries: { component: string; entry: string; kind: string; invocation?: string; permissions: string; tool: string }[]
+  }
+  advice: { runId: string; opinions: import('./src/material-groups.ts').ProjectedOpinion[] }[]
+  limitations: string[]
+  fingerprint: string
 }
 
 export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersion' | 'materialGroups' | 'outboundPolicy' | 'baselineId'> {
   baselineId?: string
-  // A clarification may append internal text to the goal. Only the original goal was authorized.
+  // The resolved project default never grants permission to use an archived version.
+  explicitBaseline?: boolean
+  // The prior submission whose original goal and grant were retained.
   researchGoalRunId?: string
+  // Live projection for the user. Never used as a grant.
+  researchScope?: {
+    mode: 'off' | 'direct' | 'isolated' | 'unavailable'
+    clues: string[]
+    channels: string[]
+    reason?: string
+  }
+  // Console-only JSON pointers to missing or invalid file values. Never empty-file substitutes.
+  unavailableFiles?: string[]
   // Server-generated monotonic view sequence & source for cross-client consistency.
   viewMeta?: import('./src/material-groups.ts').ViewMeta
   // Monotonic executor generation incremented on every claim/resume/takeover.
   executionEpoch?: number
-  // Effective per-group material purposes and revocation/sharing state.
+  // Effective permissions and revocations for development materials.
   materialGroups?: import('./src/material-groups.ts').MaterialGroupPolicy[]
   // Explicit receipt detailing effective material purposes and recipients.
   materialReceipt?: import('./src/material-groups.ts').MaterialReceipt
   // Explicit development-purpose material cases (shared with author and reviewer).
   developmentCases?: import('./src/material-groups.ts').DevelopmentCaseRecord[]
-  // Explicitly user-shared items from isolated user_only verification (with provenance).
-  sharedUserMaterials?: import('./src/material-groups.ts').SharedUserMaterialRecord[]
+  /** Supplemental cases supplied to a development session, even if it stopped before trials. */
+  developmentInputIds?: string[]
   // When continuing from a prior reviewed version without commissioning a new delivery review.
   priorDeliveryReview?: {
     runId: string
@@ -684,43 +781,27 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   }
   // Active outbound destination policy (tightenable live without whole-settings write lock).
   outboundPolicy?: import('./src/material-groups.ts').OutboundPolicy
-  // Partial shared-criterion regrade suspension state (Section 5.1).
-  regradeSuspension?: {
-    at: number
-    reason: string
-    affectedComparisons: number[]
-    failedComparisons: { comparison: number; reason: string }[]
-    gaps: string[]
-  }
-  // Set when direct user control, revocation, or supplement blocks public export/release.
-  publicationBlocked?: { at: number; reason: string; by: 'user' | 'revocation' | 'supplement' }
-  // Timestamp when the target bundle was packaged; shares after this never taint the original bundle (Plan §5.3).
-  packagedAt?: number
+  // Set when direct user control or revocation blocks public export/release.
+  publicationBlocked?: { at: number; reason: string; by: 'user' | 'revocation' }
   // True when the run was scoped to internal-trial-only (no downloadable self-use bundle, Plan §4.3).
   trialOnly?: boolean
+  // Internal references only. Never exported in a portable manifest.
+  reusedComponentSources?: { sourceRunId: string; archiveSha256?: string; componentSha256: string; selectedSha256?: string }[]
   // Monotonic per-session ledger of directly ingested controlled material IDs (Plan §4.2).
   sessionReadMaterials?: string[]
   // Monotonic flag once a session ingests non-outbound-authorized material; never loosens on edits/switches.
   sessionOutboundTainted?: boolean
-  // Monotonic counter bumped when a revocation stops a session so restarted Pi DBs never replay revoked context.
-  revocationGeneration?: number
   // Attributable post-publication opinion revisions (never overwriting historical reports).
   opinionRevisions?: import('./src/material-groups.ts').OpinionRevision[]
+  opinionOperationDigests?: Record<string, string>
   // Present when restored from a point-in-time snapshot requiring reconciliation.
   restoreContinuity?: import('./src/material-groups.ts').RestoreContinuity
-  // User-only verification report (projected exclusively to authorized user, never to development/delivery).
-  userVerification?: import('./src/material-groups.ts').UserVerificationReport
-  // Preserved original development opinion when user-only verification constrains the user-facing view.
-  developmentOpinion?: {
-    decision?: Run['decision']
-    conclusion?: string
-    fulfillment?: import('./src/decision-contract.ts').Assessment['fulfillment']
-    recommendation?: import('./src/decision-contract.ts').Assessment['recommendation']
-  }
   // Read-time selection. baselineId always describes the actual comparison.
   selectionRestriction?: string
+  selectionReview?: SelectionReview
   projectSelection?: Pick<RunSummary, 'id' | 'harness' | 'harnessVersion'> & { bare: boolean }
   selectionReceipts?: {
+    archiveSha256?: string
     id: number
     at: number
     requested: string
@@ -736,24 +817,21 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   usageScenarios?: import('./src/evidence-report-contract.ts').UsageScenario[]
   // Derived only for the released Console view, never used as input to a decision.
   evidenceReport?: import('./src/evidence-report-contract.ts').EvidenceReport
-  // Chosen public comparison, never an index into private evaluator inputs.
-  repairTarget?: number
-  repairTargetCaseId?: string
   // Stable caseId of the user's primary trial task (independent of publicCases array order).
   primaryCaseId?: string
   /** Projected signed opinions with live per-opinion validity derived from current facts. */
   opinions?: import('./src/material-groups.ts').ProjectedOpinion[]
   /** Projected per-operation permissions from controls.ts matching execution gates. */
   operationPermissions?: import('./src/material-groups.ts').OperationPermissions
-  recommendation?: import('./src/decision-contract.ts').Selection
-  trialPlan?: import('./src/case-plan-contract.ts').CasePlan
+  // Read-only count of the active commission at the requested version.
+  repeatReadings?: import('./src/repeat-evidence.ts').RepeatReading[]
+  commissionProgress?: import('./src/case-obligations.ts').CommissionProgress
   responseDigest?: string
   conversation?: import('./src/project-contract.ts').Conversation
   executionHistory?: import('./src/project-contract.ts').Execution[]
   assessment?: import('./src/decision-contract.ts').Assessment
-  manualRegrades?: ManualRegrade[]
-  interpretationRevisions?: import('./src/task-interpretation.ts').InterpretationRevision[]
-  serviceRechecks?: import('./src/task-interpretation.ts').ServiceRecheck[]
+  interpretation?: import('./src/commission-requirements.ts').Interpretation
+  interpretationHistory?: import('./src/commission-requirements.ts').Interpretation[]
   rejectedGrading?: GradingRecord
   protocol?: EvaluationProtocol
   pluginSearches?: import('./src/discovery-contract.ts').SearchHistory
@@ -763,6 +841,7 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
     source?: string
     license?: string
     trialOnly?: boolean
+    licensePending?: boolean
     catalogId: string
     version: string
     subdir: string
@@ -773,8 +852,11 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   diagnosticProbes?: DiagnosticProbe[]
   coverage?: RequirementCoverage[]
   findings?: ResearchFinding[]
-  rounds?: ReviewRound[]
   deliveryProbes?: import('./src/delivery-contract.ts').DeliveryProbeBinding[]
+  installationSelection?: {
+    candidate: number
+    trials: { caseId: string; publicId: string; samples: number }[]
+  }
   delivery?: import('./src/delivery-contract.ts').Delivery
   planner: string
   actor: string
@@ -810,26 +892,72 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   phase?: 'agent' | 'evaluation' | 'packaging'
   probeDraft?: { purpose: string } & IndependentDraft
   publicObservations?: PublicObservation[]
+  diagnosticObservations?: DiagnosticObservation[]
+  // Released, authorized evaluation links. No private criteria or answers.
+  postHocAssessments?: {
+    request: string
+    execution: string
+    sourceRunId: string
+    side: 'original' | 'candidate'
+    candidate: number
+    repeat?: number
+    caseId?: string
+    priorVersion?: string
+    criteriaVersion: string
+    evaluationVersion?: string
+    status: Verdict['status']
+    author: 'planner' | 'reviewer'
+    at: number
+  }[]
+  // Supplementary judgments stay bound to one receipt, outside formal comparisons.
+  observationAssessments?: {
+    request: string
+    execution: string
+    sourceRunId: string
+    side: 'original' | 'candidate'
+    candidate: number
+    caseId?: string
+    repeat?: number
+    priorVersion?: string
+    criteria: Pick<Check, 'expected' | 'match' | 'scoring' | 'trialMaterials'> & {
+      presenceOnly?: string[]
+      serviceChecks?: ReturnType<typeof import('./src/service-contract.ts').serviceChecks>
+    }
+    grading: GradingRecord
+    verdict: Verdict
+    postHocEvaluation: NonNullable<Comparison['postHocEvaluation']>
+  }[]
   unmeasuredProbes?: (Comparison & { caseNo?: number })[]
-  pendingSelection?: number
+  stopReason?: string
+  stopReasonGrants?: string[]
   // The author's reason for locking this version. A draft's motivation
   // belongs to its attempt and can differ from the later trial decision.
-  selectionRationale?: { revision: number; round: number; candidate: number; reason: string; reasonGrants?: string[]; authorDigest?: string }
+  selectionRationale?: {
+    at?: number
+    decision?: import('./src/decision-contract.ts').Selection
+    evidenceRefs?: import('./src/material-groups.ts').OpinionEvidenceRef[]
+    revision: number
+    candidate: number
+    reason: string
+    reasonGrants?: string[]
+  }
   resumable?: boolean
   elapsedMs?: number
   resumedAt?: number
   deadlineAt?: number
+  /** The author's working draft, independent of any trial target or final choice. */
+  editingAttempt?: number
   selectedAttempt?: number
   attempts?: Attempt[]
   question?: string
+  questionId?: string
   replyMode?: 'message' | 'revision'
-  /** recommend/review are historical records. Pending questions have no selection. */
-  decision?: import('./src/decision-contract.ts').Selection | 'recommend' | 'review' | 'clarify'
   nextAction?: import('./src/decision-contract.ts').NextAction
   conclusion?: string
   limitations?: string[]
   plannerMetrics?: PlannerMetrics
-  usage?: { calls: number; input: number; output: number }
-  actorUsage?: AnswerUsage & { attempts: number; reportedAttempts: number }
+  usage?: CustomizationUsage
+  actorUsage?: Pick<AnswerUsage, 'requests' | 'reportedRequests'> &
+    Partial<Pick<AnswerUsage, 'input' | 'output'>> & { attempts: number; reportedAttempts: number }
   usageByWork?: Partial<Record<Work, NonNullable<Run['usage']>>>
 }

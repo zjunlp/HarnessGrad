@@ -230,9 +230,9 @@ Start with the tasks you want a harness to perform. You can develop reusable com
 
 <p align="center"><a href=".github/assets/showcase/ocean.gif"><img src=".github/assets/showcase/ocean.gif" alt="Ocean Harness assembles research evidence and returns a sourced answer" width="800"></a></p>
 
-Describe the behavior you want, give examples and choose Codex, Pi, OpenCode or DeepSeek Harness as the answering harness. The customization agent uses Pi to run trials, investigate failures and try different combinations of plugins. It can also keep the starting version. [How customization works](docs/customization/README.md#what-a-run-means)
+Choose Codex, Pi, OpenCode or DeepSeek Harness as the answering harness and describe the work you want it to do. Examples are optional. The customization agent uses Pi to run trials, investigate failures and try plugins. It can also report the results without making a new version. [How customization works](docs/customization/README.md#what-a-run-means)
 
-Use separate acceptance checks for examples you want to keep out of plugin development. Inspect the [evidence behind the recommendation](docs/customization/evidence.md) and the [installation checks for the project ZIP](docs/customization/delivery.md).
+To get a second opinion on a fixed version, request an independent review. Inspect the [actual answers, counterexamples and advice](docs/customization/evidence.md) and the [installation checks for a project ZIP](docs/customization/delivery.md). You decide which version to use.
 
 <a id="customize-installation"></a>
 

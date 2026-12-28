@@ -26,13 +26,6 @@ import { reply, type Call } from './responses-fixture.ts'
 const goal = '按书店规则分流，补寄用 E4，自取用 L2，只输出代码，逐字一致，无额外空白和换行。'
 const trial = '按书店规则分流：申请补寄。'
 const holdout = '按书店规则分流：顾客周五自取。'
-const publicPlan = {
-  rationale: '用用户提供的一条请求对照两版，先检查常见业务。',
-  items: [{
-    capability: '按书店规则分流', purpose: '处理补寄请求。', evidence: '逐字比较输出代码和空白字符。',
-    category: 'routine', method: 'paired', count: 1,
-  }],
-}
 const skill = {
   name: 'shop-route',
   description: '为书店售后请求选择内部处理代码。',
@@ -65,9 +58,8 @@ function plan(body: Payload, mcp: boolean): Call | string {
   assert.ok(outputs.length < 5, JSON.stringify(outputs.at(-1)))
   if (body.tools.some((t) => t.name === 'prepare_trial')) {
     assert.ok(!JSON.stringify(body).includes(holdout))
-    if (!outputs.length) return { name: 'prepare_trial', args: { plan: publicPlan } }
+    if (!outputs.length) return { name: 'prepare_trial', args: { baseline: true } }
     if (outputs.length === 1) {
-      assert.equal(outputs[0].planId, 'P1')
       assert.equal(outputs[0].verdict.status, 'fail')
       return {
         name: 'propose_candidate',
@@ -79,11 +71,11 @@ function plan(body: Payload, mcp: boolean): Call | string {
       }
     }
     assert.equal(outputs[1].verdict.status, 'pass')
-    return { name: 'finish', args: { candidate: outputs[1].candidate, reason: '候选通过公开案例。' } }
+    return { name: 'finish', args: { candidate: outputs[1].candidate, recommendation: 'adopt', reason: '候选通过公开案例。' } }
   }
   assert.ok(body.tools.some((t) => t.name === 'submit_assessment'), JSON.stringify(body.tools.map(t => t.name)))
   if (!outputs.length) return {
-    name: 'add_conditions',
+    name: 'record_assessment',
     args: { conditions: [{
       requirement: goal, scope: 'required', kind: 'behavior', description: '按处理方式输出代码。', method: '核对另一种业务类型。',
     }] },
@@ -93,7 +85,7 @@ function plan(body: Payload, mcp: boolean): Call | string {
     name: 'run_probe',
     args: {
       conditionIds: ['C1'], baseline: true, purpose: '检查自取分支。',
-      prompt: holdout, expected: 'L2', match: 'exact',
+      prompt: holdout, scoring: { criteria: [{ id: 'code', kind: 'text', requirement: 'C1', expected: 'L2' }] },
     },
   }
   const cites = ['E2C', 'E2O']
@@ -109,8 +101,6 @@ function plan(body: Payload, mcp: boolean): Call | string {
     args: {
       findings: [{ area: 'replacement', action: 'replace', text: '两项业务分流均有实测改善。', evidence: cites }],
       limitations: [],
-      requirementEvidence: [{ cite: 'E2C', requirement: goal, source: 'prompt', fact: holdout, independent: true,
-        basis: '自取和补寄对应不同代码，候选版按自取输出 L2。', provenance: '验收方独立设计，作者只接触补寄输入。' }],
       results: [{ id: 'C1', status: 'passed', proofIds: [proof.id], reason: '自取代码正确。' }],
     },
   }
@@ -461,6 +451,7 @@ function exercise(harness: Harness, mode: 'skill' | 'mcp' | 'inventory' | 'brows
       const response = await app.inject({
         method: 'POST', url,
         payload: {
+          ...(audit !== 'fail' && { installationTrials: [{}] }),
           ...(inventory ?? { goal, trial, expected: 'E4', exact: true, policy: 'independent', deliveryReview: true }),
           harness, harnessVersion: version,
         },
@@ -493,7 +484,7 @@ function exercise(harness: Harness, mode: 'skill' | 'mcp' | 'inventory' | 'brows
         assert.equal(trial.candidateOnly, true)
         assert.equal(trial.original, undefined)
         assert.equal(run.delivery?.install, 'pass')
-        assert.equal(run.delivery?.smoke, failed ? 'uncertain' : 'pass')
+        assert.equal(run.delivery?.smoke, failed ? undefined : 'pass')
         assert.equal(run.delivery?.remove, 'pass')
         if (failed) assert.equal(run.delivery.trial, undefined)
         else assert.notEqual(trial.executionIds?.candidate, run.delivery.trial?.executionIds?.candidate)
@@ -536,7 +527,7 @@ function exercise(harness: Harness, mode: 'skill' | 'mcp' | 'inventory' | 'brows
       const planner = calls.filter(name => !['answer', 'exec_command', 'read', 'skill', 'mcp'].includes(name))
       assert.deepEqual(planner, [
         'prepare_trial', 'propose_candidate', 'finish',
-        'add_conditions', 'run_probe', 'inspect_records', 'acceptance_state', 'submit_assessment',
+        'record_assessment', 'run_probe', 'inspect_records', 'acceptance_state', 'submit_assessment',
       ])
       assert.equal(run.plannerMetrics?.requests, planner.length)
       assert.equal(run.plannerMetrics?.failures, 0)
@@ -545,11 +536,9 @@ function exercise(harness: Harness, mode: 'skill' | 'mcp' | 'inventory' | 'brows
       assert.equal(run.actorThinkingLevel, 'max')
       // Correct task answers support the original assessment. Even three
       // successful MCP calls lack an independent check of the tool output.
-      assert.equal(run.delivery?.assessment?.decision, 'adopt')
-      assert.equal(run.decision, mcp ? 'no_selection' : 'adopt')
-      assert.equal(run.delivery?.status, mcp ? 'unverified' : 'ready')
+      assert.equal(run.selectionRationale?.decision, 'adopt')
+      assert.equal(run.delivery?.status, 'ready')
       assert.equal(run.acceptance?.status, 'completed')
-      assert.deepEqual(run.trialPlan?.items, [{ id: 'P1', planVersion: 1, ...publicPlan.items[0] }])
       assert.deepEqual(run.comparisons?.map(row => row.kind), ['development', 'validation'])
       const condition = run.acceptance.conditions[0]
       assert.equal(condition.status, 'passed')
@@ -561,17 +550,17 @@ function exercise(harness: Harness, mode: 'skill' | 'mcp' | 'inventory' | 'brows
       for (const row of run.comparisons!) {
         assert.equal(row.originalVerdict?.status, 'fail')
         assert.equal(row.candidateVerdict?.status, 'pass')
-        assert.equal(row.candidate?.skillRead, true)
+        assert.equal(row.candidate?.skillRead, !mcp)
       }
       assert.equal(run.delivery?.install, 'pass')
       assert.equal(run.delivery?.smoke, 'pass')
-      assert.equal(run.delivery?.trial?.candidate?.skillRead, true)
+      assert.equal(run.delivery?.trial?.candidate?.skillRead, !mcp)
       assert.equal(run.delivery?.remove, 'pass')
       const report = run.delivery?.report
       assert.ok(report)
       assert.equal(report.task.status, 'pass')
-      assert.equal(report.terminal.status, 'pass')
-      assert.equal(report.permissions.status, 'pass')
+      assert.equal(report.terminal.status, 'not-applicable')
+      assert.equal(report.permissions.status, mcp ? 'pass' : 'not-applicable')
       assert.equal(report.tools.status, mcp ? 'uncertain' : 'not-applicable')
       assert.equal(report.entries.length, mcp ? 1 : 0)
       assert.ok(run.downloadUrl)
@@ -588,6 +577,7 @@ function exercise(harness: Harness, mode: 'skill' | 'mcp' | 'inventory' | 'brows
         assert.equal(entry.kind, 'mcp')
         assert.equal(entry.component, skill.name)
         assert.equal(entry.permissions.status, 'pass')
+        assert.equal(entry.invocation?.status, 'pass')
         assert.equal(entry.tool.status, 'uncertain')
         assert.match(entry.tool.detail, /调用成功/)
         assert.equal(report.tools.status, 'uncertain')

@@ -1,8 +1,19 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { PlannerMetrics } from '../contract.ts'
-import { plannerUsage } from '../src/planner-usage.ts'
+import { plannerUsage, usageCallbacks, type UsageTotals } from '../src/planner-usage.ts'
 import { requestDecision, type DecisionInput, type DecisionUsage } from '../src/planner.ts'
+
+test('usage summaries distinguish an unreported cache counter from a reported zero', () => {
+  const totals: UsageTotals = {}
+  const { onMetrics, onUsage } = usageCallbacks(totals, 'grading')
+  onMetrics({ requests: 1 })
+  onUsage({ input: 20, output: 10 })
+  assert.equal(totals.plannerMetrics?.cacheRead, undefined)
+  onMetrics({ cacheRead: 0 })
+  assert.equal(totals.plannerMetrics?.cacheRead, 0)
+  assert.equal(totals.plannerMetrics?.cacheWrite, undefined)
+})
 
 test('Chat usage counts one complete report per turn and never guesses missing fields', () => {
   const meter = plannerUsage('openai-completions')

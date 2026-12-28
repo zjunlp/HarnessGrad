@@ -50,10 +50,10 @@ function repository(component: TaskComponentReport) {
   }
 }
 
-export function observedEnvironment(report: TaskReport, includeChanges: boolean) {
+export function observedEnvironment(report: TaskReport) {
   return publicTaskReport(report, { review: true }).components.map((component, i) => ({
     ...component,
-    ...(includeChanges && component.type === 'repository' && { repository: repository(report.components[i]) }),
+    ...(component.type === 'repository' && { repository: repository(report.components[i]) }),
   }))
 }
 
@@ -76,16 +76,4 @@ export function restoredChecks(report: TaskReport | undefined) {
       files: { total: files, executed: files, failed: fileFailures } }]
   })
   return rows?.length ? { restoredChecks: rows } : {}
-}
-
-// Keep actual tool events, authorized readings and submissions in the first
-// look. Component grades, checker counts and verdict-dependent metrics wait
-// for disclosure, just like the overall grade.
-export function beforeGrading(components: ReturnType<typeof observedEnvironment>) {
-  return components.map(({ status, reason, checks, measurements, verifies, ...facts }) => {
-    const readings = Object.entries(measurements ?? {}).filter(([key]) =>
-      (facts.type === 'web' && ['requests', 'blocked'].includes(key)) ||
-      (facts.type === 'simulation' && ['steps', 'limit', 'batches', 'nonzeroSteps', 'ended'].includes(key)))
-    return { ...facts, ...(readings.length && { measurements: Object.fromEntries(readings) }) }
-  })
 }

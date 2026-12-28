@@ -1,8 +1,10 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import type { Run } from '../contract.ts'
 import { analysisTool } from './analysis-tool.ts'
 import type { MethodFailure, MethodReceipt } from './knowledge-contract.ts'
 import { KnowledgeError, type knowledgeStore } from './knowledge-store.ts'
+import { publicText } from './knowledge-filter.ts'
+import { startEffect } from './tool-operations.ts'
 
 export type MethodHost = Pick<Parameters<typeof analysisTool>[0], 'signal' | 'onActivity'>
 export type MethodTrial = { trial: string; expected: string; reference?: string }
@@ -26,6 +28,7 @@ export async function useMethod(
 ) {
   const item = store.ready(run, id, version, !!test)
   if (!item.script) {
+    startEffect()
     store.finish(run, id, version)
     return { id, version, ok: true, result: 'referenced' }
   }
@@ -37,13 +40,8 @@ export async function useMethod(
     throw new KnowledgeError(403, '研发基础材料已被撤权，已阻止将其传入方法脚本。')
   const trial = (test ? test.trial : rootRevoked ? '' : run.trial) ?? ''
   const reference = (test ? test.reference : rootRevoked ? '' : run.reference) ?? ''
-  function publicInputs() {
-    const visible = store.projectText(run)
-    if ([trial, reference, test?.expected].some((field) => field && !visible(field)))
-      throw new KnowledgeError(400, '方法只能使用公开、安全的输入。')
-    return visible
-  }
-  publicInputs()
+  if ([trial, reference, test?.expected].some(field => field && !publicText(field)))
+    throw new KnowledgeError(400, '方法只能使用公开、安全的输入。')
 
   // No credentials, expected values, evaluation objects, downloaded files or
   // mutable directories are passed to the stored program. Use the same sandbox
@@ -59,6 +57,7 @@ export async function useMethod(
     reference,
   })
   let output: { ok: boolean; stdout?: string; stderr?: string }
+  startEffect()
   try {
     output = await sandbox.execute({ code: item.script }) as typeof output
   } catch {
@@ -69,11 +68,10 @@ export async function useMethod(
     output = { ok: false }
   }
   host.signal.throwIfAborted()
-  const visible = publicInputs()
   const stdout = output.stdout ?? ''
   if (!output.ok) failure ??= 'execution'
   else if (!test && store.rootRevoked(run)) failure = 'withheld'
-  else if (stdout.trim() && !visible(stdout)) failure = 'withheld'
+  else if (stdout.trim() && !publicText(stdout)) failure = 'withheld'
   const result =
     failure
       ? 'error'
@@ -82,9 +80,6 @@ export async function useMethod(
         : stdout === test.expected || stdout === test.expected + '\n'
           ? 'pass'
           : 'mismatch'
-  const fingerprint = createHash('sha256')
-    .update(JSON.stringify([trial, reference, test?.expected]))
-    .digest('hex')
   // Use an opaque identifier. Never expose a digest of a guessable example,
   // a traceback, a partial result or the contents of the diagnostic stream.
   const receipt: MethodReceipt = {
@@ -93,7 +88,7 @@ export async function useMethod(
     ...(failure === 'output_limit' && { truncated: true }),
     ...(!failure && output.stderr?.trim() && { warning: true }),
   }
-  store.finish(run, id, version, { operation: test ? 'test' : 'apply', result, fingerprint, receipt }, generation)
+  store.finish(run, id, version, { operation: test ? 'test' : 'apply', result, receipt }, generation)
   if (failure) return { id, version, ...receipt, ok: false, result, error: errors[failure] }
   return {
     id, version, ...receipt,

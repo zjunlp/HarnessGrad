@@ -11,9 +11,9 @@ export const deepseekEnv = {
   DSH_ACTOR_KEY: 'local-bridge',
 }
 
-export function deepseekArgs(patchPath: string, extraPatch?: string) {
+export function deepseekArgs(patchPath: string, ...extra: (string | undefined)[]) {
   return [
-    '--patch', patchPath, ...(extraPatch ? ['--patch', extraPatch] : []),
+    '--patch', patchPath, ...extra.flatMap(path => path ? ['--patch', path] : []),
     '--profile', 'headless', '--json', '--permission-mode', 'workspace-write', '--approval-policy', 'never',
   ]
 }

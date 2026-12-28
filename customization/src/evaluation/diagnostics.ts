@@ -1,7 +1,6 @@
 import type { Run } from '../../contract.ts'
 import type { AcceptanceSpace } from '../acceptance-contract.ts'
 import type { EvaluationDiagnostic, EvaluationMethod } from '../acceptance-resources-contract.ts'
-import { validateRiskControl } from '../acceptance-risks.ts'
 import { sameCheck } from '../evidence-overlap.ts'
 import { digest } from '../execution.ts'
 import { SubmissionIssue } from '../planner.ts'
@@ -11,7 +10,7 @@ import { controlProgress } from './control-progress.ts'
 import { currentGrading, diagnosticControls, type GradingContext } from './engine.ts'
 import { probeGrader } from './library.ts'
 import { readControls } from './plan.ts'
-import { supplementalControls } from './risk-controls.ts'
+import { supplementalControls } from './file-contrasts.ts'
 import type { Control } from './types.ts'
 
 type Args = Record<string, unknown>
@@ -47,7 +46,6 @@ export function diagnostics({ run, space, ctx, owned, unsafe, log, environmentRo
     const verdict = side === 'candidate' ? row?.candidateVerdict : row?.originalVerdict
     const verify = () => {
       ctx.signal.throwIfAborted()
-      const ruling = parent?.reassessment
       if (
         !owned() ||
         space.status !== 'running' ||
@@ -59,12 +57,10 @@ export function diagnostics({ run, space, ctx, owned, unsafe, log, environmentRo
         row !== target() ||
         row.error ||
         (repeat &&
-          (row.reassessment ||
-            !sameCheck(parent, row) ||
+          (!sameCheck(parent, row) ||
             !currentGrading(parent, ctx) ||
             row.kind !== parent.kind ||
             row.executionIds?.[side] === parent.executionIds?.[side])) ||
-        (ruling && (ruling.outcome !== 'confirmed' || ruling.pendingGrade || ruling.pendingRuling)) ||
         row.grading?.version !== version ||
         verdict?.version !== version ||
         verdict !== (side === 'candidate' ? row.candidateVerdict : row.originalVerdict) ||
@@ -95,7 +91,7 @@ export function diagnostics({ run, space, ctx, owned, unsafe, log, environmentRo
       args.gradingVersion,
       args.repeat,
     )
-    const outcomes = await probeGrader(method, row.check, answer, ctx.signal)
+    const outcomes = await probeGrader(method, row.check, answer, ctx.signal, args.criteria)
     verify()
     const result = outcomes.some((m) => m.outcome === 'error') ? 'error' : 'completed'
     const replay = {
@@ -113,29 +109,19 @@ export function diagnostics({ run, space, ctx, owned, unsafe, log, environmentRo
 
   async function controls(args: Args) {
     const { comparison, version, row, binding, verify } = selected(args.comparison, args.version)
-    const { riskId, derivation, supportsHypothesis } = args
+    const { derivation } = args
+    if (derivation !== undefined && !text(derivation)) throw new CheckIssue('请说明对照的具体依据。')
     let tests: Control[]
     let link = {}
-    if (args.changes !== undefined || riskId !== undefined) {
-      const risk = space.risks?.find(r => r.id === riskId)
-      if ((riskId !== undefined && (!risk || !text(derivation))) ||
-          (derivation !== undefined && !text(derivation)) ||
-          (supportsHypothesis !== undefined && (!risk || typeof supportsHypothesis !== 'boolean')))
-        throw new CheckIssue('请使用已登记的风险编号，说明本题具体推导。是否支持假设用布尔值说明。')
-      const result = supplementalControls(row.check, args, risk)
-      if (risk) validateRiskControl(space, row, risk.id, result.pair.criterion)
+    if ([args.changes, args.positive, args.negative, args.criterion].some(v => v !== undefined)) {
+      const result = supplementalControls(row.check, args)
       tests = result.controls
-      link = {
-        ...result.pair, ...(risk && { riskId: risk.id }), ...(derivation && { derivation }),
-        ...(supportsHypothesis !== undefined && { supportsHypothesis }),
-      }
+      link = result.pair
     } else {
-      if ([args.criterion, args.positive, args.negative, derivation, supportsHypothesis].some(v => v !== undefined))
-        throw new CheckIssue('关联已有风险时请提供编号、判项、推导和正反用例的一基序号。')
       tests = readControls(args.tests)
       if (!tests.length) throw new SubmissionIssue('请提交至少一份模拟交付。')
     }
-    const request = { comparison, version, tests, ...link }
+    const request = { comparison, version, tests, ...link, ...(derivation && { derivation }) }
     // Preserve both materialized samples for verification. When an edit was
     // submitted, return only the observations, without echoing both files.
     const report = ({ tests, ...diagnostic }: EvaluationDiagnostic) => structuredClone({
@@ -146,7 +132,7 @@ export function diagnostics({ run, space, ctx, owned, unsafe, log, environmentRo
     )
     if (saved) return report(saved)
     const progress = controlProgress(state, {
-      run: run.id, space: space.id, candidate: space.candidate, comparison, version, binding, riskId,
+      run: run.id, space: space.id, candidate: space.candidate, comparison, version, binding,
     }, verify, log)
     const checks = await diagnosticControls(row, tests, ctx, progress)
     verify()

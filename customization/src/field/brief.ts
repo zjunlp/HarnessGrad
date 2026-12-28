@@ -8,7 +8,7 @@ export function brief(report: Report) {
   const { scope, revision, summary, missing, unpaired, pairs, withoutControl } = report
   const trials = report.evidence.map(t => ({
     id: t.id, side: t.subject === scope.subject ? 'selected' : 'reference',
-    scenario: t.scenario, family: t.family, source: t.source, unseen: t.eligibleAsUnseen,
+    scenario: t.scenario, family: t.family, source: t.source, seenInDevelopment: t.seenInDevelopment, disclosed: t.disclosed,
     ...(t.fileReuse && { fileReuse: t.fileReuse }),
     questions: t.findings.map(f => ({
       check: f.check, contextOnly: f.contextOnly, state: f.state, exclusions: f.excluded, adverseReports: f.counter,

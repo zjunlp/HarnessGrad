@@ -181,7 +181,7 @@ test('out-of-scope edits, links and sensitive changes never export file bytes', 
     (dir: string) => writeFileSync(join(dir, 'app.js'), 'outside'),
     (dir: string) => symlinkSync('/etc/passwd', join(dir, 'src/new')),
     (dir: string) => linkSync(join(dir, 'index.html'), join(dir, 'src/new')),
-    (dir: string) => writeFileSync(join(dir, 'src/token.js'), 'api_key = "fixture-credential"'),
+    (dir: string) => writeFileSync(join(dir, 'src/token.js'), 'api_key = "sk-fixture-credential"'),
     (dir: string) => writeFileSync(join(dir, 'src/new'), config.source),
   ]
   for (const edit of edits) {

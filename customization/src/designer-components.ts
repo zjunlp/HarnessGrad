@@ -1,8 +1,10 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { CatalogEntry, Harness, Skill } from '../contract.ts'
+import { skillPackages } from './dependency-runtime.ts'
+import { detectDependencies, hasDependencies } from './import-dependencies.ts'
 import { isNodeHelper } from './bundle-files.ts'
-import { inspectPackages, packageProblems } from './dependency-runtime.ts'
 import { componentKinds, type ComponentFields, type ComponentRequirement } from './component-contract.ts'
-import { assembleComponents, componentDigest, DependencySelectionError } from './components.ts'
+import { assembleProposal, componentDigest, DependencySelectionError, sourceComponentDigest } from './components.ts'
 import { componentHarness, supportsHarness } from './component-selection.ts'
 import { HARNESSES, harnessName, isHarness } from './harness.ts'
 import { mcpServerId } from './mcp-id.ts'
@@ -47,7 +49,7 @@ export const componentSchema = {
   runtime: {
     type: 'object',
     additionalProperties: false,
-    description: 'Python 3 默认提供标准库。skill 和 tool 可声明管理员已预供的 packages，连同间接依赖逐项列出，不能联网安装。派生版本保留原依赖。',
+    description: 'Python 3 默认提供标准库。skill 和 tool 可声明所需的发行包与版本约束。宿主按授权从预供库或指定 wheel 来源准备，脚本不能自行安装。派生版本保留上游要求。',
     properties: {
       harness: { type: 'string', enum: HARNESSES, description: '仅在组件依赖特定底座时填写。通用组件省略。' },
       python: { type: 'string', description: '如 3 或 >=3.9。' },
@@ -104,11 +106,11 @@ export function dependencyResolver(
     let choices = current
     if (sha256) {
       const matches = (entry: CatalogEntry) =>
-        (entry.componentSha256 ?? componentDigest(read(entry.id))) === sha256
+        (entry.componentSha256 ?? (entry.historical ? undefined : componentDigest(read(entry.id)))) === sha256
       choices = current.filter(matches)
       if (!choices.length) {
-        // Historical releases are newest first. Archive-only changes can
-        // yield the same installable bytes several times in one series.
+        // Never unpack an entire history to find one pin. A legacy entry
+        // without a recorded digest still permits explicit selection by ID.
         const series = new Map<string, CatalogEntry>()
         for (const entry of eligible) {
           const source = entry.id.split('@')[0]
@@ -159,23 +161,33 @@ export function assembleSelection(
 ) {
   const resolve = dependencyResolver(previous, entries, load, harness)
   const implicit = new Map<string, Skill>()
-  const skills = assembleComponents(selected, harness, (edge) => {
+  const skills = assembleProposal(selected, harness, (edge) => {
     const provider = resolve(edge)
     if (provider) implicit.set(edge.name, provider)
     return provider
   })
-  if (!implicit.size) return skills
-  const groups = new Map(entries.map((entry) => [entry.id, packageIdentity(entry)]))
+  const byId = new Map(entries.map(entry => [entry.id, entry]))
+  function group(id: string) {
+    const entry = byId.get(id)
+    return entry && packageIdentity(entry)
+  }
   const declarations = new Map(selected.map((item) => [item.name, item]))
   for (const { name } of skills) {
     const consumer = declarations.get(name) ?? implicit.get(name)!
     const origin = consumer.origin ?? consumer.derivedFrom
-    const parent = origin && groups.get(origin.id)
     for (const edge of consumer.requires ?? []) {
+      // A newly authored component must not silently capture an existing
+      // name-only link. This includes optional links activated by the draft.
+      const draft = declarations.get(edge.name)
+      if (draft && !draft.origin && previous.get(edge.name) !== draft && !edge.sha256 &&
+          (origin || previous.get(name) === consumer) &&
+          entries.some(entry => entry.name === edge.name && !entry.historical && supportsHarness(entry.component, harness)))
+        throw new Error(name + ' 的未锁定依赖 ' + edge.name + ' 会被同名草稿替换，请改名或明确更新使用方的依赖。')
       const provider = implicit.get(edge.name)
       if (!provider || edge.sha256 || edge.optional) continue
       if (!origin && previous.get(edge.name) === provider) continue
-      if (parent && provider.origin && parent === groups.get(provider.origin.id)) continue
+      const parent = origin && group(origin.id)
+      if (parent && provider.origin && parent === group(provider.origin.id)) continue
       const choice = previous.get(edge.name) === provider
         ? 'retain 明确保留 ' + edge.name
         : 'catalogIds 明确选入 ' + provider.origin!.id
@@ -295,17 +307,14 @@ export function authorComponent(
   const approved = base?.runtime?.packages ?? []
   if (Array.isArray(runtime?.packages)) {
     const added = runtime.packages.filter((item) => !approved.includes(item))
-    if (added.length && (origin || (kind ?? 'skill') !== 'skill' && kind !== 'tool' ||
+    if (added.length && ((kind ?? 'skill') !== 'skill' && kind !== 'tool' ||
         added.some((p) => typeof p !== 'string')))
-      throw new Error('默认仅提供 Python 标准库。新工具可声明管理员已预供的包，不可自行添加未核验的包或更改上游依赖。')
-    if (added.length) {
-      const result = inspectPackages(added)
-      if (result.missing.length)
-        throw new Error('第三方包未核验。' + packageProblems(result).join(' ') +
-          (result.invalid.length ? '只支持发行包名和数字版本要求。' : ''))
-    }
+      throw new Error('仅 skill 或 tool 可声明第三方 Python 包。')
   }
-  if (origin && approved.length) runtime = { ...runtime, packages: approved }
+  if (origin && base?.runtime) {
+    runtime = { ...base.runtime, ...runtime }
+    if (approved.length) runtime.packages = [...new Set([...approved, ...(runtime.packages ?? [])])]
+  }
   // Preserve upstream notices without making licenses editable by the model.
   const attachments = Object.entries(base?.files ?? {})
   if (attachments.some(([path]) => isNodeHelper(path)) && (kind ?? 'skill') !== (base?.kind ?? 'skill'))
@@ -350,16 +359,31 @@ export function authorComponent(
     ...(base?.dependencies && { dependencies: base.dependencies }),
     ...(Object.keys(files).length && { files }),
   }
+  updateRequirements(result, base)
   if (base && origin) {
     result.derivedFrom = { ...origin }
     result.history = [
       ...(base.history ?? []),
       {
         name: base.name,
-        sha256: componentDigest(base),
+        sha256: sourceComponentDigest(base),
         summary: skill.summary,
       },
     ]
   }
   return result
+}
+
+// Both full replacements and edits may change the requirements embedded in
+// an entry point. Keep the tested environment only for the same declaration.
+export function updateRequirements(skill: Skill, base?: Skill) {
+  const requirements = detectDependencies(skill)
+  if (hasDependencies(requirements)) skill.dependencies = requirements
+  else delete skill.dependencies
+  delete skill.dependencyPin
+  delete skill.wheels
+  if (base?.dependencyPin && isDeepStrictEqual(skillPackages(base).sort(), skillPackages(skill).sort())) {
+    skill.dependencyPin = base.dependencyPin
+    if (base.wheels) skill.wheels = base.wheels
+  }
 }

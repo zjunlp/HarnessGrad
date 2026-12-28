@@ -56,7 +56,7 @@ test('the delivery list is validated separately from references, including empty
   assert.equal(gradeFiles({ ...task, fileTask: { ...files, reply: 'required' } }, actual).status, 'fail')
   for (const deliverables of [['empty.txt', '../unsafe'], ['empty.txt', 'EMPTY.txt'], ['photo.png']])
     assert.throws(() => validateFileTask({ ...files, deliverables }))
-  assert.throws(() => validateFileTask({ inputs, outputs: {}, reply: 'forbidden' }))
+  assert.throws(() => validateFileTask({ inputs, outputs: {}, outputMode: 'fixed', reply: 'forbidden' }))
   assert.throws(() => validateFileTask({ ...files, evaluators: { 'photo.png': { kind: 'bytes' } } }))
 })
 
@@ -94,7 +94,7 @@ test('a named file without a reference can be checked by path alongside the requ
 
 test('the initial designer can produce an executable file task and must preserve fixed inputs', async () => {
   const fileTask = { inputs, deliverables: ['total.txt'], outputs: { 'total.txt': '8' } }
-  const development = { ...check, fileTask }
+  const development = { label: check.label, purpose: check.purpose, prompt: check.prompt, fileTask }
   const result = await designChecks(request, async ({ tool }) => {
     assert.match(JSON.stringify(tool.parameters), /deliverables/)
     return { criteria: ['total'], development, validation: { ...check, prompt: 'New' } }
@@ -134,4 +134,64 @@ test('new inputs can use a different form of delivery and cannot be rewritten du
     return { issues: [] }
   })
   assert.equal(review.status, 'accept')
+})
+
+test('a delegated reply has the same target and obligation as the initial design, including when optional', async () => {
+  const prompt = 'Export value.txt. A reply, if present, must be “8”.'
+  const outputs = { 'value.txt': '8' }
+  const basis = { expected: '8', match: 'exact', outputs }
+  for (const reply of ['required', 'optional'] as const) {
+    const fixed = { prompt, inputs, deliverables: Object.keys(outputs), reply }
+    const delegated = await createTask({ ...request, purpose: 'export', previous: [], resumeInput: fixed },
+      async ({ tool, context }) => {
+        assert.equal(tool.name, 'submit_file_outputs')
+        assert.partialDeepStrictEqual(context, { prompt, inputs, reply })
+        return basis
+      })
+    const designed = readCheck({
+      ...check, prompt, expected: '8', match: 'exact', fileTask: { inputs, outputs, deliverables: fixed.deliverables, reply },
+    })
+    assert.deepEqual(delegated.scoring, designed.scoring)
+    assert.equal(delegated.scoring?.criteria[0].kind, 'text')
+    const row: Comparison = {
+      kind: 'development', source: 'agent', check: delegated,
+      original: answer('', outputs), candidate: answer('9', outputs),
+    }
+    assert.equal((await prepareGrading(row, context)).status, 'validated')
+    const [empty, wrong] = await evaluateAnswers(row, ['original', 'candidate'], context)
+    assert.equal(empty.status, reply === 'optional' ? 'pass' : 'fail')
+    assert.equal(wrong.status, 'fail')
+  }
+  for (const reply of [undefined, 'forbidden'] as const) {
+    const fixed = { prompt, inputs, deliverables: Object.keys(outputs), reply }
+    await assert.rejects(createTask({ ...request, purpose: 'export', previous: [], resumeInput: fixed },
+      async () => basis), /reply|禁止提交正文/)
+  }
+})
+
+test('the designer rejects conflicting raw promises but the reviewer cites the actual criterion', async () => {
+  const bare = { prompt: 'Export the result.', label: 'export', purpose: 'value' }
+  const fileTask = { inputs, deliverables: ['value.json'] }
+  const scoring = { criteria: [{ kind: 'json', id: 'value', requirement: 'total', path: 'value.json', expected: '{"value":8}' }] }
+  const raw = { ...bare, fileTask, scoring }
+  assert.throws(() => readCheck({ ...raw, expected: '8' }), /expected.*scoring/)
+  assert.throws(() => readCheck({ ...raw, match: 'exact' }), /expected/)
+  assert.throws(() => readCheck({ ...raw, fileTask: { ...fileTask, presenceOnly: fileTask.deliverables } }), /presenceOnly/)
+  const designed = readCheck(raw)
+  assert.equal(designed.scoring?.criteria[0].expected, '{"value":8}')
+  const review = await reviewFileProbe({ ...request, previous: [], check: designed }, async ({ context }) => {
+    assert.partialDeepStrictEqual(context, {
+      proposedScoring: { criteria: [{ id: 'value', expectedSource: 'expected/1' }] },
+      sources: { 'expected/1': '[1] {"value":8}' },
+    })
+    assert.ok(!Object.hasOwn((context as { sources: object }).sources, 'expected'))
+    return { issues: [{
+      dimension: 'answer', basis: { source: 'prompt', lines: [1] },
+      excerpt: { source: 'expected/1', lines: [1] }, conflict: 'Recompute the value.',
+    }] }
+  })
+  assert.equal(review.issues?.[0].excerpt, '{"value":8}')
+  await assert.rejects(reviewFileProbe({ ...request, previous: [], check: designed }, async () => ({
+    issues: [], scoring: { criteria: [{ id: 'body', kind: 'model', requirement: 'total', expected: '8' }] },
+  })), /reply/)
 })

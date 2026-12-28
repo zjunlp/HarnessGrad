@@ -7,8 +7,9 @@ import { plannerCompaction } from './planner-compaction.ts'
 import { privateContent } from './planner-data.ts'
 import { plannerAccess, plannerRole, plannerTools, readOnlyTool, scriptedRead } from './planner-tools.ts'
 import { workspaceTools } from './planner-workspace.ts'
-import { failures, InvalidArguments, PlannerStalled, SessionSubmissionError, SubmissionIssue, type PlannerRequest } from './planner.ts'
-import { dispatchTool, type ToolResponse } from './session-tools.ts'
+import { failures, InvalidArguments, SessionSubmissionError, SubmissionIssue, type PlannerRequest } from './planner.ts'
+import { checkToolArguments, dispatchTool, trackToolProgress } from './session-tools.ts'
+import { argumentDigest } from './tool-operations.ts'
 import { nativeBubblewrap } from './sandbox-launcher.ts'
 import { analysisLimits } from './resource-limits.ts'
 import { result } from './cooperation-review.ts'
@@ -16,7 +17,7 @@ import type { ActivityTrace } from '../contract.ts'
 
 const workspaceLabels = new Map([
   ['work_read', '读取工作区文件'], ['work_write', '保存工作区文件'], ['work_edit', '修改工作区文件'],
-  ['work_reset', '清空会话工作区'], ['work_shell', '执行隔离终端命令'], ['run_experiment', '提交实验步骤'],
+  ['work_submit', '提交工作区文件'], ['work_reset', '清空会话工作区'], ['work_shell', '执行隔离终端命令'], ['run_experiment', '提交实验步骤'],
 ])
 
 export async function durableTools(
@@ -27,6 +28,7 @@ export async function durableTools(
   stop: (error: unknown) => void,
   submit: () => ReturnType<typeof result> | undefined,
   enrich: (text: string) => string,
+  companionTools: string[] = [],
 ) {
   const { signal, model, finish } = input
   const scope = plannerRole(request.tools, request.finish)
@@ -34,31 +36,26 @@ export async function durableTools(
   let launcher: string | undefined
   if (scope) try { launcher = nativeBubblewrap() } catch { /* shell refuses an unavailable launcher */ }
   const summary = plannerCompaction(request)
-  // A dispatch fence protects the effect. Bound the model turns separately.
-  // A changed prerequisite gets its own key. Reads, paraphrases and new Pi
-  // call IDs cannot reset the same refusal. Resume starts a new budget.
-  const blocked = new Set<string>()
-  function progress(reply: ToolResponse) {
-    if (single || !reply.blocker) return
-    if (blocked.has(reply.blocker)) throw new PlannerStalled()
-    blocked.add(reply.blocker)
-  }
-  const local = scope ? await workspaceTools(pi, { ...analysisLimits(), launcher }, request.tools, async (name, args, experiment) => {
-    const reply = await dispatchTool(input, { kind: 'tool', name, args, experiment })
+  const progress = single ? () => {} : trackToolProgress()
+  const local = scope ? await workspaceTools(pi, { ...analysisLimits(), launcher }, request.tools, async (name, args, experiment, id) => {
+    const reply = await dispatchTool(input, { kind: 'tool', id, name, args, experiment })
     progress(reply)
     const value = JSON.parse(reply.output)
-    if (experiment.action === 'begin' && value.error && value.batchId)
+    if (experiment?.action === 'begin' && value.error && value.batchId)
       progress({ ...reply, blocker: 'batch/' + value.batchId + '/' + value.state + '/' + value.nextStep })
-    if (experiment.action === 'step' && !value.expired) {
-      summary.completed(name, value.value)
-      for (const tool of loadout.next(name, value.value)) enabledByStep.add(tool)
+    if (!experiment || (experiment.action === 'step' && !value.expired)) {
+      const returned = experiment ? value.value : value
+      summary.completed(name, returned)
+      for (const tool of loadout.next(name, returned)) enabledByStep.add(tool)
     }
     return value
-  }) : []
+  }, model.apiKey) : []
   const tools = [...request.tools, ...local]
   if (tools.length !== new Set(tools.map(t => t.name)).size) throw new Error('工作区工具冲突。')
   const loadout = plannerTools(pi, tools, request.finish, input.skills())
-  const active = new Set(loadout.declared)
+  // Pi also dispatches the collaboration extension's tools in the root conversation.
+  const registered = [...loadout.registered, ...companionTools]
+  const active = new Set([...loadout.declared, ...companionTools])
   if (input.checkpoint) for (const name of loadout.next('resume', { resumeDetails: true })) active.add(name)
   const author = finish === 'finish'
   const work = author ? 'planner' : 'acceptance'
@@ -82,7 +79,7 @@ export async function durableTools(
       : '完成 codemode 隔离脚本'), trace)
   }
 
-  async function workspace(operation: typeof local[number], args: Record<string, unknown>) {
+  async function workspace(operation: typeof local[number], args: Record<string, unknown>, id: string) {
     const operationId = randomUUID()
     const start = Date.now()
     const tool = operation.name
@@ -91,7 +88,7 @@ export async function durableTools(
     let state: 'rejected' | 'completed' | 'receiving' = 'rejected'
     let failed = false
     try {
-      const value = await operation.execute(args, signal)
+      const value = await operation.execute(args, signal, id)
       const safe = privateContent(value, model.apiKey) ? { error: '请移除受保护的字段或内容。' } : value
       if (safe.state === 'waiting' && !safe.error) state = 'receiving'
       else if (!safe.error && (safe.exitCode === undefined || safe.exitCode === 0)) state = 'completed'
@@ -128,10 +125,18 @@ export async function durableTools(
         if (signal.aborted || input.isDone()) return { ...result('当前操作已结束。', true), control: { terminate: true } }
         const args = raw as Record<string, unknown>
         try {
-          if (privateContent(args, model.apiKey)) {
-            audit({ kind: 'audit', name, failure: 'blocked', hint: name + ' 未执行，提交内容无效。' })
-            stop(new Error(failures.submission))
-            return result('提交内容无效。', true)
+          const issue = checkToolArguments(args, model.apiKey)
+          if (issue) {
+            const hint = name + ' ' + issue.hint
+            audit({ kind: 'audit', name, failure: issue.sensitive ? 'blocked' : 'invalid_arguments', hint })
+            if (issue.sensitive) throw new Error(issue.hint)
+            if (single) stop(new InvalidArguments(hint))
+            else {
+              const signature = argumentDigest(args)
+              if (rejected.get(name) === signature) stop(new SessionSubmissionError('repeated'))
+              rejected.set(name, signature)
+            }
+            return result(hint, true)
           }
           if (name === finish) {
             const pending = submit()
@@ -140,7 +145,7 @@ export async function durableTools(
               return pending
             }
           }
-          const pending = operation ? workspace(operation, args) :
+          const pending = operation ? workspace(operation, args, id) :
             dispatchTool(input, { kind: 'tool', id, name, args, scripted: scripted.has(id) })
           flights.add(pending)
           void pending.then(() => flights.delete(pending), () => flights.delete(pending))
@@ -174,7 +179,7 @@ export async function durableTools(
     })
   })
 
-  const rejected = new Set<string>()
+  const rejected = new Map<string, string>()
   let directOnly = false
   const hooks = hook(ToolTask, {
     beforeTool(call, api) {
@@ -197,7 +202,17 @@ export async function durableTools(
         started.delete(call.id)
         const handled = dispatched.delete(call.id)
         scripted.delete(call.id)
-        if (call.parent || (start !== undefined && !loadout.registered.includes(call.name))) return
+        if (call.parent) return
+        const companion = start !== undefined && companionTools.includes(call.name)
+        if (companion && !reply.isError) {
+          const text = reply.output?.find(part => part.type === 'text')?.text
+          let details: unknown
+          if (text) try { details = JSON.parse(text) } catch { /* plain text result */ }
+          summary.completed(call.name, details)
+          directOnly = false
+          return
+        }
+        if (start !== undefined && !registered.includes(call.name)) return
         const item: PiResult = {
           toolName: call.name, isError: !!reply.isError, durationMs: start === undefined ? undefined : Date.now() - start,
           content: (reply.output ?? []).filter(part => part.type === 'text').map(part => ({ ...part })),
@@ -205,7 +220,7 @@ export async function durableTools(
         }
         const invalid = reply.diagnostics?.find(d => d.code === 'invalid_arguments')
         if (invalid) item.content = [{ type: 'text', text: invalid.message }]
-        const receipt = !handled && toolAudit(item, tools, loadout.registered, active, false)
+        const receipt = !handled && toolAudit(item, tools, registered, active, false)
         if (single && item.isError) {
           stop(receipt && receipt.failure === 'invalid_arguments'
             ? new InvalidArguments(failures.schema + receipt.hint) : new SubmissionIssue(failures.submission))
@@ -215,20 +230,23 @@ export async function durableTools(
         if (item.isError) {
           input.onMetrics?.({ corrections: 1 })
           if (handled) return
-          const signature = JSON.stringify([call.name, call.arguments])
-          if (rejected.has(signature)) {
+          const signature = argumentDigest(call.arguments)
+          if (rejected.get(call.name) === signature) {
             if (call.name === 'codemode' && !directOnly && receipt && receipt.hint) {
               directOnly = true
               receipt.hint += '相同脚本重复失败，下一步请直接调用工具。取得结果后可再用 codemode。'
             } else stop(new SessionSubmissionError('repeated'))
           }
-          rejected.add(signature)
+          rejected.set(call.name, signature)
         } else {
-          rejected.clear()
+          rejected.delete(call.name)
           directOnly = false
         }
         if (!receipt) return
         audit(receipt)
+        // Only the invoked review tool can vouch for a safe domain error.
+        // Validation diagnostics and raw exceptions still get a generic hint.
+        if (companion && (reply.details as { reviewError?: boolean } | undefined)?.reviewError === true) return
         if (receipt.hint) return { ...reply, diagnostics: [], ...result(receipt.hint, true) }
         if (call.name === 'codemode') {
           hideSpill(item)
@@ -241,7 +259,7 @@ export async function durableTools(
     },
   })
   function truncated(name: string) {
-    const message = toolAudit({ toolName: name, isError: true, content: [] }, tools, loadout.registered, active, true)
+    const message = toolAudit({ toolName: name, isError: true, content: [] }, tools, registered, active, true)
     if (message) {
       try {
         audit(message)

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Run, Check, Comparison } from '../contract.ts'
-import { declareScenarios, prepareScenario, scenarioCheck, scenarioProtocol } from '../src/usage-scenarios.ts'
+import { recordRequirements } from '../src/commission-requirements.ts'
+import { declareScenarios, sameFileAgreement, scenarioCheck, scenarioProtocol } from '../src/usage-scenarios.ts'
 import { submittedRequirements } from '../src/project-journal.ts'
 import { conditionTitle } from '../src/acceptance-contract.ts'
 import { addConditions, workspace } from '../src/acceptance-evidence.ts'
@@ -27,7 +28,9 @@ function task(prompt: string, path = 'result.json'): Check {
 
 test('public scenarios keep the submitted trial, source and requirement revision distinct', () => {
   const run = project()
-  declareScenarios(run, [{ request }, { request: '每天只说' }, { request: '请核对发票' }], key)
+  run.goal += '也可说查看本周发票。'
+  declareScenarios(run, [{ request }, { request: '查看本周发票', source: 'goal' }, { request: '每天只说' }], key)
+  assert.throws(() => declareScenarios(run, [{ request: '请核对发票', source: 'goal' }], key), /原话/)
   assert.deepEqual(run.usageScenarios?.map(s => s.source), ['user', 'goal', 'agent'])
   assert.equal(submittedRequirements(run).trial, example)
   assert.equal(submittedRequirements(run).dailyRequest, request)
@@ -59,6 +62,16 @@ test('collection and expected output stay separate from the observed daily input
   assert.deepEqual(files?.outputs, ['result.json'])
   assert.deepEqual(visibleFiles(files)?.outputs, [])
   assert.doesNotMatch(filePrompt(actual.prompt, files), /result.json|财务手册/)
+})
+
+test('explicit defaults match the effective agreement only in the appropriate scenario', () => {
+  const files = task(request).fileTask!
+  const daily = { ...files, outputMode: 'open' as const, reply: 'optional' as const }
+  assert.equal(sameFileAgreement(files, daily, true), true)
+  assert.equal(sameFileAgreement(files, daily, false), false)
+  assert.equal(sameFileAgreement(files, { ...daily, actorView: 'instructed' }, true), false)
+  assert.equal(sameFileAgreement(files, { ...daily, outputMode: 'fixed' }, true), false)
+  assert.equal(sameFileAgreement(files, { ...daily, reply: 'required' }, true), false)
 })
 
 test('wording, supplied knowledge, retained capability and source have separate scopes', () => {
@@ -104,23 +117,17 @@ test('a knowledge decision alone never changes a supplied task into a daily tria
   assert.deepEqual(visibleFiles(publicFiles(check))?.outputs, ['result.json'])
 })
 
-test('trial declarations are atomic, attributed and immutable once acceptance starts', () => {
+test('shared requirements follow the commission across different daily requests', async () => {
   const run = project()
-  run.fileTask = task(example).fileTask
   const quote = '每次按 JSON 结构比较 result.json。'
   run.goal += quote
-  const rule = { source: 'goal', quote, check: { kind: 'file', path: 'result.json', evaluator: { kind: 'json' } } }
   const scenarios = [{ request, knowledge: 'given', materials: '手册' }]
-  assert.throws(() => prepareScenario(run, { scenarios, crossCase: [{ ...rule, quote: '   ' }] }, key), /原文|quote|非空|条款内容/)
-  assert.equal(run.usageScenarios, undefined)
-  prepareScenario(run, { scenarios, crossCase: [rule] }, key)
-  const rules = run.protocol!.crossCase
-  assert.equal(rules?.[0].quote, quote)
-  assert.deepEqual(scenarioProtocol(run, '另一任务')!.crossCase, rules)
-  run.acceptance = workspace(run)
-  prepareScenario(run, { scenarios, crossCase: [rule] }, key)
-  assert.throws(() => prepareScenario(run, { crossCase: [] }, key), /版本/)
-  assert.deepEqual(run.protocol!.crossCase, rules)
+  declareScenarios(run, scenarios, key)
+  await recordRequirements(run, key, () => false).execute({
+    requirements: [{ source: 'goal', quote, comparison: '文件按 JSON 结构比较。' }],
+  })
+  assert.equal(scenarioProtocol(run, request)?.requirements[0].quote, quote)
+  assert.deepEqual(scenarioProtocol(run, '另一任务')?.requirements, run.interpretation?.requirements)
 })
 
 test('a long instruction cannot stand in for short-request evidence, even if credited by a reviewer', () => {
@@ -135,8 +142,11 @@ test('a long instruction cannot stand in for short-request evidence, even if cre
   const row = (prompt: string): Comparison => ({
     kind: 'validation', source: 'user', check: scenarioCheck(run, task(prompt), true),
     review: { status: 'accept', reason: '可用', covers: [title] },
-    candidate: { output: '', durationMs: 1, skillRead: true },
-    candidateVerdict: { status: 'pass', reason: '通过' },
+    candidate: { output: '', artifacts: { 'result.json': '[]' }, durationMs: 1, skillRead: true },
+    candidateVerdict: {
+      status: 'pass', reason: '通过',
+      findings: [{ requirement: title, status: 'pass', reason: '依照日常请求核对结果' }],
+    },
   })
   const long = row(example), short = row(request)
   assert.deepEqual(independentRequirements(long, space.conditions), [])
@@ -149,9 +159,8 @@ test('a long instruction cannot stand in for short-request evidence, even if cre
   space.status = 'completed'
   const report = evidenceReport(run)!
   assert.deepEqual(report.scenarios[0].tested, [2])
-  assert.deepEqual(report.scenarios[0].independent, [2])
-  assert.equal(report.independent.passed, 1)
-  assert.equal(report.specified.passed, 1)
+  assert.deepEqual(report.scenarios[0].scored, [2])
+  assert.equal(report.validation.passed, 2)
   assert.deepEqual(report.pairedCases, [])
   assert.deepEqual(report.claims[0].cases, [])
   assert.ok(!JSON.stringify(report).includes('result.json'))

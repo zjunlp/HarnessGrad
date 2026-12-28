@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { lstat, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { mcpServerId, portableMcpConfig } from './mcp.ts'
+import { mcpServerId, readInstalledMcp } from './mcp.ts'
 import { bubblewrap } from './codex.ts'
 import type { Reinstall } from './delivery.ts'
 import { projectInstructions } from './project-instructions.ts'
@@ -17,7 +17,8 @@ const mcpFailed = 'Codex 未能确认 MCP 服务与工具清单，请检查脚�
 
 // Every invocation has its own PID and network namespaces and an empty home.
 // The only host files in the guest are the runtime and the unpacked project.
-function sandbox(project: string, codex: string, bwrap: string, instructions: boolean, config?: string) {
+function sandbox(input: Install, codex: string, bwrap: string, instructions: boolean, config?: string) {
+  const { project } = input
   return [
     '--unshare-user',
     '--unshare-net',
@@ -48,14 +49,19 @@ function sandbox(project: string, codex: string, bwrap: string, instructions: bo
     ...(config ? [
       '--ro-bind', '/usr/bin/python3', '/bin/python3',
       '--ro-bind', '/usr/lib', '/usr/lib',
-      '--ro-bind', '/usr/lib64', '/usr/lib64',
+      '--ro-bind-try', '/usr/lib64', '/usr/lib64',
+      // The portable MCP command starts bwrap in this namespace before
+      // it can create library links for the inner Python process.
+      '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
       '--ro-bind', join(config, 'trust.toml'), home + '/config.toml',
-      '--ro-bind', join(config, 'config.toml'), cwd + '/.codex/config.toml',
     ] : []),
-    '--ro-bind',
-    join(project, '.agents'),
-    cwd + '/.agents',
-    ...(instructions ? ['--ro-bind', join(project, 'AGENTS.md'), cwd + '/AGENTS.md'] : []),
+    // Only the installer owns and checks the entire disposable project.
+    // A direct probe may have unrelated files beside its components.
+    ...(input.deployment ? ['--ro-bind', project, cwd] : [
+      '--ro-bind', join(project, '.agents'), cwd + '/.agents',
+      ...(config ? ['--ro-bind', join(project, '.codex/config.toml'), cwd + '/.codex/config.toml'] : []),
+      ...(instructions ? ['--ro-bind', join(project, 'AGENTS.md'), cwd + '/AGENTS.md'] : []),
+    ]),
     '--chdir',
     cwd,
     '--remount-ro',
@@ -108,18 +114,26 @@ async function inspect(input: Install, phase: 'installed' | 'removed') {
       throw new Error('重装后的 AGENTS.md 与项目指令不一致。')
     }
   }
-  // A direct probe can target an unpackaged set of Skills. Delivery always
-  // supplies the actual ZIP bytes. Compare before allowing Codex to read them.
-  const expected = portableMcpConfig(skills)
-  const toml = input.mcpConfig ?? Buffer.from(expected)
-  if (!Buffer.from(expected).equals(toml)) throw new Error('交付包的 MCP 配置与组件清单不一致。')
-  const root = phase === 'installed' && toml.byteLength ? await mkdtemp('/tmp/hg-probe-') : undefined
+  const mcp = skills.some(skill => skill.kind === 'mcp')
+  if (phase === 'installed' && mcp) {
+    try {
+      const { config } = readInstalledMcp(project, skills, 'codex')
+      if (input.mcpConfig && !Buffer.from(config).equals(input.mcpConfig)) throw new Error()
+    } catch {
+      throw new Error('已安装的 MCP 配置与交付清单不一致。')
+    }
+  } else if (phase === 'removed' && mcp) {
+    const config = join(project, '.codex/config.toml')
+    if (await lstat(config).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw new Error(failed)
+    })) throw new Error('卸载后仍残留 Codex MCP 配置。')
+  }
+  const root = phase === 'installed' && mcp ? await mkdtemp('/tmp/hg-probe-') : undefined
   try {
     if (root) {
-      // Only trust the synthetic project in the disposable probing home.
+      // Trust only this disposable project. Load its installed MCP file.
       const trust = '[projects."/project"]\ntrust_level = "trusted"\n'
       await writeFile(join(root, 'trust.toml'), trust, { flag: 'wx', mode: 0o400 })
-      await writeFile(join(root, 'config.toml'), toml, { flag: 'wx', mode: 0o400 })
     }
     await list(input, phase, Boolean(rules && phase === 'installed'), root)
   } finally {
@@ -137,7 +151,7 @@ async function list(input: Install, phase: 'installed' | 'removed', instructions
   const bwrap = input.launcher ?? bubblewrap(codex)
   const servers = skills.filter(s => s.kind === 'mcp').map(s => mcpServerId(s.name))
   const remaining = new Set(phase === 'installed' ? servers : [])
-  const child = spawn(bwrap, sandbox(project, codex, bwrap, instructions, config), {
+  const child = spawn(bwrap, sandbox(input, codex, bwrap, instructions, config), {
     env: {},
     cwd: project,
     stdio: ['pipe', 'pipe', 'ignore'],
@@ -219,7 +233,7 @@ async function list(input: Install, phase: 'installed' | 'removed', instructions
   if (!toolsChecked) throw new Error(mcpFailed)
   if ((code !== 0 && !(stopped && child.signalCode === 'SIGTERM')) || found === undefined) throw new Error(failed)
   if (phase === 'removed') {
-    if (!found || (await readdir(join(project, '.agents/skills'))).length)
+    if (!found || (await readdir(input.deployment ? project : join(project, '.agents/skills'))).length)
       throw new Error('Codex 未能确认技能已卸载，请检查项目技能目录是否有残留文件。')
     signal.throwIfAborted()
   } else if (!found) throw new Error('Codex 重装后的技能与清单不符，请检查所有 SKILL.md 的名称、描述和安装目录。')

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { text } from 'node:stream/consumers'
 import type { TestContext } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { Run, Skill } from '../contract.ts'
 import { answerAdapters } from '../src/answer-adapters.ts'
 import { answerRuntimes, launcherFor } from '../src/answer-runtimes.ts'
@@ -13,6 +14,8 @@ import { example, type Runtime } from '../src/config.ts'
 import { deliverBundle, type DeliveryEnvironment } from '../src/delivery.ts'
 import { deliveryReport, deliveryVerified } from '../src/delivery-report.ts'
 import type { ActorWire, Harness } from '../src/harness.ts'
+import { mcpScript } from '../src/designer-mcp.ts'
+import { Tryouts } from '../src/tryout.ts'
 import { Workbenches } from '../src/workbench.ts'
 
 const skills: Skill[] = [{
@@ -62,6 +65,57 @@ export function chatReply(res: ServerResponse, index: number, tool?: { name: str
   frame(delta)
   frame({}, tool ? 'tool_calls' : 'stop')
   res.end('data: [DONE]\n\n')
+}
+
+export const workbenchMcp: Skill = {
+  name: 'case-tool', kind: 'mcp', summary: '大写', entry: 'scripts/server.py',
+  markdown: '---\nname: case-tool\ndescription: Convert text to uppercase.\n---\nUse the native tool.\n',
+  files: { 'scripts/server.py': mcpScript('case-tool', 'Uppercase.', 'def handle(text):\n    return text.upper()') },
+}
+
+export async function tryInstalledMcp(t: TestContext, bench: Awaited<ReturnType<typeof nativeWorkbench>>) {
+  const { home, run, runtime, digest, archive, requests } = bench
+  const tryouts = new Tryouts(home)
+  try {
+    const delivery = { run, runtime, digest, projectId: digest, archive: () => archive }
+    const { id } = tryouts.start(delivery, { action: 'start', archiveSha256: digest, prompt: '使用本地工具。', inputs: {} })
+    while (tryouts.busy) await delay(60, undefined, { signal: t.signal })
+    const attempt = tryouts.state(delivery, id).selected
+    assert.equal(attempt?.state, 'completed', attempt?.message)
+    assert.equal(requests.length, 2)
+    assert(requests[1].payload.includes('CHECKED-ENTRY'))
+  } finally {
+    await tryouts.close()
+  }
+}
+
+export function workbenchPackage(t: TestContext) {
+  const packages = mkdtempSync(join(tmpdir(), 'hg-workbench-package-'))
+  const metadata = join(packages, 'toy_dist-1.10.dist-info')
+  mkdirSync(metadata)
+  writeFileSync(join(metadata, 'METADATA'), 'Metadata-Version: 2.2\nName: Toy_Dist\nVersion: 1.10\n\n')
+  const module = join(packages, 'toy_dist.py')
+  writeFileSync(module, 'def answer(n): return n * 3\n')
+  const previous = process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
+  process.env.HG_CUSTOMIZATION_SKILL_PACKAGES = packages
+  t.after(() => {
+    if (previous === undefined) delete process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
+    else process.env.HG_CUSTOMIZATION_SKILL_PACKAGES = previous
+    rmSync(packages, { recursive: true, force: true })
+  })
+  const component = {
+    name: 'calculate', summary: '汇总',
+    markdown: '---\nname: calculate\ndescription: 计算总额。\n---\n\n使用 scripts/total.py 写出汇总。\n',
+    runtime: { packages: ['toy-dist>=1.9,<2'] },
+    files: {
+      'scripts/units.txt': '7',
+      'scripts/total.py': '#!/usr/bin/python3\nfrom pathlib import Path\nimport os, toy_dist\n' +
+        'output = Path.cwd() / "total.txt"\nos.chdir("/")\n' +
+        'units = int(Path(__file__).with_name("units.txt").read_text())\n' +
+        'output.write_text(str(toy_dist.answer(units)))\n',
+    },
+  }
+  return { component, packages, module, command: '.agents/skills/calculate/scripts/total.py' }
 }
 
 // Real delivery archive and CLI. The only model endpoint is this loopback fixture.

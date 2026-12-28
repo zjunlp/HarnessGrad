@@ -188,7 +188,7 @@ test('validation, failed jobs and run-wide cancellation do not start extra reque
   for (const waitMs of [Infinity, 2 ** 31, '5', -2, 0.4])
     assert.ok((await f.execute('search_web', { query: 'tide gauge', waitMs })).error)
   assert.ok((await f.execute('wait_research_job', { id: 'missing' })).error)
-  const unsafe = await f.execute('search_web', { query: 'Bearer secret-token', background: true })
+  const unsafe = await f.execute('search_web', { query: 'Authorization: Bearer secret-token', background: true })
   const failed = await f.execute('wait_research_job', { id: unsafe.job.id })
   assert.equal(failed.job.status, 'error')
   assert.ok(failed.result?.error)
@@ -214,10 +214,50 @@ test(
     assert.equal(result.result?.stdout, '13\n')
     assert.equal(result.result.evidenceId, f.evidence[0].id)
     assert.match(f.evidence[0].sha256!, /^[0-9a-f]{64}$/)
-    assert.equal(f.evidence[0].excerpt, '13')
+    assert.equal(f.evidence[0].excerpt, result.result.stdout)
     assert.equal(f.evidence[0].code, 'print(8+5)')
     assert.equal((await f.execute('cancel_research_job', { id: running.job.id })).job.status, 'cancelled')
     assert.deepEqual((await f.execute('list_evidence')).evidence, f.evidence)
     assert.equal(f.evidence.length, 1)
   },
 )
+
+test('analysis checks selected materials on use and on live and restored reads', {
+  skip: !process.env.HG_BWRAP_BIN && !process.env.HG_CODEX_BIN && 'set HG_CODEX_BIN or HG_BWRAP_BIN',
+}, async t => {
+  const f = fixture(t)
+  const cache: ResearchCache = { owner: 'test' }
+  let permitted = true
+  const input = {
+    ...f.input, cache, runId: cache.owner,
+    readMaterials: () => permitted ? { reference: 'source', trial: '' } : {},
+  }
+  function open() {
+    const session = researchSession({ ...input, cache: permitted ? cache : structuredClone(cache) })
+    t.after(() => session.close())
+    return async (name: string, args = {}) =>
+      await session.tools.find(tool => tool.name === name)!.execute(args) as {
+        job: ResearchJob; evidenceId: string; evidence: ResearchEvidence[]; status: string
+        result: { stdout?: string; withheld?: boolean }; stdout?: string; error?: string
+      }
+  }
+  const call = open()
+  const code = 'print(repr(reference), repr(trial))'
+  const publicResult = await call('analyze_python', { code })
+  assert.equal(publicResult.stdout, 'None None\n')
+  const { job } = await call('analyze_python', { code, materials: ['reference', 'trial'], background: true })
+  assert.equal((await call('wait_research_job', { id: job.id })).result.stdout, "'source' ''\n")
+  const selected = f.evidence.find(item => item.id !== publicResult.evidenceId)!
+  assert.deepEqual(selected.materials, ['reference', 'trial'])
+  const blank = await call('analyze_python', { code: 'print(" ")', materials: ['trial'], background: true })
+  assert.equal((await call('wait_research_job', { id: blank.job.id })).result.stdout, ' \n')
+  permitted = false
+  for (const read of [call, open()]) {
+    assert.ok((await read('analyze_python', { code, materials: ['trial'] })).error)
+    assert.deepEqual((await read('list_evidence')).evidence.map(e => e.id), [publicResult.evidenceId])
+    assert.equal((await read('check_evidence', { evidenceId: selected.id })).status, 'unavailable')
+    for (const { id } of [job, blank.job])
+      assert.equal((await read('wait_research_job', { id })).result.withheld, true)
+    assert.equal((await read('analyze_python', { code })).stdout, 'None None\n')
+  }
+})

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import dns from 'node:dns'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, readdir, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import fs, { mkdtemp, readdir, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import https, { type RequestOptions } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Readable } from 'node:stream'
+import { getDefaultHighWaterMark, Readable } from 'node:stream'
 import { text } from 'node:stream/consumers'
 import { test, type TestContext } from 'node:test'
 import type { ResearchCache, ResearchEvidence, Source } from '../contract.ts'
@@ -14,6 +15,8 @@ import { researchFindings } from '../src/research-findings.ts'
 import { researchReference, reviewLibrary } from '../src/research-review.ts'
 import { reviewTask } from '../src/task-review.ts'
 import { openResearchFile, researchTools, researchSession } from '../src/research.ts'
+import { bindTrialMaterials } from '../src/trial-materials.ts'
+import { dispatchTool, type SessionInput } from '../src/session-tools.ts'
 
 const url = 'https://data.example.org/tide.csv'
 const csv = 'station,level\n潮位,5\n另站,8\n'
@@ -39,7 +42,7 @@ async function fixture(t: TestContext) {
   }
   const requests: RequestOptions[] = []
   const connected: string[] = []
-  const options = { location: '', body: csv, media: 'text/csv', status: 200 }
+  const options = { location: '', body: csv, media: 'text/csv', status: 200, lost: false }
   const addresses = new Map<string, string>()
   t.mock.method(dns, 'lookup', (host: string, _opts: object, done: Function) => {
     done(null, [{ address: addresses.get(host) ?? '93.184.216.34', family: 4 }])
@@ -51,6 +54,7 @@ async function fixture(t: TestContext) {
       req.lookup!(String(req.hostname), {}, (error, address) => {
         if (error) return events.emit('error', error)
         connected.push(String(address))
+        if (options.lost) return events.emit('error', new Error('lost reply'))
         const redirect = req.path === '/redirect' && options.location
         const headers = { 'content-type': options.media, location: options.location }
         receive(
@@ -76,6 +80,148 @@ async function fixture(t: TestContext) {
   return { dir, input, execute, requests, connected, addresses, options, sources }
 }
 
+async function dispatched(t: TestContext) {
+  const f = await fixture(t)
+  const evidence: ResearchEvidence[] = []
+  const cache: ResearchCache = { owner: f.input.runId }
+  const research = researchSession({ ...f.input, evidence, cache })
+  t.after(() => research.close())
+  const session: SessionInput = {
+    model: { model: 'fixture', apiKey: 'synthetic-key', baseUrl: 'https://model.invalid' },
+    signal: t.signal, instructions: 'offline', context: {}, finish: 'finish', tools: research.tools, isDone: () => false,
+  }
+  let sequence = 0
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const reply = await dispatchTool(session, { kind: 'tool', id: String(++sequence), name, args })
+    return JSON.parse(reply.output)
+  }
+  return { ...f, evidence, cache, call }
+}
+
+test('a blocked download identifies the cause, publishes no bytes and permits a clean replacement', async t => {
+  const f = await dispatched(t)
+  const header = 'Authorization: Bearer synthetic-example'
+  for (const wait of [{}, { waitMs: 10000 }, { background: true }]) {
+    f.options.body = header
+    const rejected = await f.call('download_source', { url, ...wait })
+    const receipt = rejected.job && !rejected.result ? await f.call('wait_research_job', { id: rejected.job.id }) : rejected
+    const failure = receipt.result ?? receipt
+    assert.equal(failure.access.stage, 'sensitive')
+    assert.equal(failure.access.httpStatus, 200)
+    assert.match(failure.error, /疑似凭据/)
+    assert.doesNotMatch(JSON.stringify([receipt, f.cache]), /synthetic-example|存储空间/)
+    assert.deepEqual(await readdir(join(f.dir, 'sources/run-1')), [])
+    assert.deepEqual(f.sources, [])
+    assert.deepEqual(f.evidence, [])
+  }
+  f.options.media = 'text/csv; charset=sk-0123456789abcdef'
+  f.options.body = 'Use Bearer tokens for API auth.'
+  const badMetadata = await f.call('download_source', { url })
+  assert.equal(badMetadata.access.stage, 'sensitive')
+  assert.doesNotMatch(JSON.stringify(badMetadata), /0123456789abcdef/)
+  f.options.media = 'text/csv'
+  const item = await f.call('download_source', { url })
+  assert.ok(item.evidenceId)
+  assert.equal(item.excerpt, f.options.body)
+  assert.equal(f.requests.length, 5)
+})
+
+test('pre-publication storage failures are distinct from withheld data and recover after repair', async t => {
+  const f = await dispatched(t)
+  const blocked = join(f.dir, 'sources')
+  await writeFile(blocked, 'storage unavailable')
+  const rejected = await f.call('download_source', { url })
+  assert.equal(rejected.access.stage, 'storage')
+  assert.match(rejected.error, /存储空间/)
+  assert.deepEqual(f.sources, [])
+  await unlink(blocked)
+  assert.ok((await f.call('download_source', { url })).evidenceId)
+})
+
+test('unconfirmed cleanup does not authorize another dispatch to the same target', async t => {
+  const f = await dispatched(t)
+  f.options.body = 'Authorization: Bearer synthetic-example'
+  const original = rm
+  const mocked = t.mock.method(fs, 'rm', async (path: string, options: Parameters<typeof rm>[1]) => {
+    if (path.startsWith(join(f.dir, 'sources')) && options?.recursive) throw new Error('cleanup failed')
+    await original(path, options)
+  })
+  syncBuiltinESMExports()
+  try {
+    const failure = await f.call('download_source', { url })
+    assert.match(failure.error, /未确认.*清理/)
+    assert.doesNotMatch(JSON.stringify(failure), /synthetic-example/)
+  } finally {
+    mocked.mock.restore()
+    syncBuiltinESMExports()
+  }
+  f.options.body = csv
+  assert.equal((await f.call('download_source', { url })).dispatched, false)
+  assert.ok((await f.call('download_source', { url: 'https://other.example.org/tide.csv' })).id)
+  assert.equal(f.requests.length, 2)
+  assert.equal(f.sources.length, 1)
+})
+
+test('a blocked passage keeps the original, prior evidence and access to other passages', async t => {
+  const f = await dispatched(t)
+  const clean = 'Bearer authentication.\n'
+  const offset = getDefaultHighWaterMark(false)
+  f.options.body = clean.padEnd(offset) + 'Authorization: Bearer synthetic-example'
+  const { id } = await f.call('download_source', { url })
+  const first = await f.call('read_source', { id, length: clean.length })
+  assert.equal(first.text, clean)
+  const failure = await f.call('read_source', { id, offset })
+  assert.match(failure.error, /疑似凭据/)
+  assert.doesNotMatch(JSON.stringify([failure, f.evidence, f.sources]), /synthetic-example/)
+  const again = await f.call('read_source', { id, length: clean.length })
+  assert.equal(again.text, clean)
+  assert.equal(again.evidenceId, first.evidenceId)
+  assert.equal(f.evidence.length, 2)
+  assert.equal(await text(await openResearchFile(f.input.runId, f.sources[0])), f.options.body)
+  assert.equal(f.requests.length, 1)
+})
+
+test('an HTTP refusal allows the same search after correction, omitting only unsafe hits', async t => {
+  const f = await dispatched(t)
+  const query = { query: 'Bearer authentication' }
+  f.options.status = 503
+  const failure = await f.call('search_public_web', query)
+  assert.equal(failure.httpStatus, 503)
+  f.options.status = 200
+  f.options.media = 'application/json'
+  f.options.body = JSON.stringify({ web: { results: [
+    { url, title: 'Use Bearer tokens for API auth' },
+    { url: 'https://example.org/a', title: 'Authorization: Bearer synthetic-example' },
+    { url: 'https://example.org/b?token=synthetic-example', title: 'unsafe URL' },
+  ] } })
+  const result = await f.call('search_public_web', query)
+  assert.equal(result.results.length, 1)
+  assert.equal(result.results[0].title, 'Use Bearer tokens for API auth')
+  assert.equal(result.omitted, 2)
+  assert.match(result.notice, /疑似凭据/)
+  assert.doesNotMatch(JSON.stringify(result), /synthetic-example/)
+  assert.equal(f.requests.length, 2)
+})
+
+test('a lost reply protects the same search or download but leaves a different one available', async t => {
+  const f = await dispatched(t)
+  f.options.lost = true
+  const search = { query: 'tides' }
+  assert.ok((await f.call('search_public_web', search)).error)
+  assert.ok((await f.call('download_source', { url })).error)
+  f.options.lost = false
+  for (const value of [
+    await f.call('search_public_web', { query: ' tides ', refresh: true, waitMs: 10 }),
+    await f.call('download_source', { url: url + '#again', extract: false, background: true }),
+  ]) assert.equal(value.dispatched, false)
+  assert.equal(f.requests.length, 2)
+  f.options.media = 'application/json'
+  f.options.body = JSON.stringify({ web: { results: [{ title: 'Tides', url }] } })
+  assert.equal((await f.call('search_public_web', { query: 'heights' })).results[0].url, url)
+  assert.ok((await f.call('download_source', { url: 'https://other.example.org/data.json' })).id)
+  assert.equal(f.requests.length, 4)
+})
+
 test('Brave credentials reach only the search API and other hosts receive no secrets', async (t) => {
   const f = await fixture(t)
   f.options.media = 'application/json'
@@ -88,7 +234,9 @@ test('Brave credentials reach only the search API and other hosts receive no sec
       ],
     },
   })
-  const response = await f.execute('search_public_web', { query: 'tide gauges' })
+  const query = 'tide gauges x[i] % 2, σ ≤ 20%'
+  const response = await f.execute('search_public_web', { query })
+  assert.equal(new URLSearchParams(f.requests[0].path!.split('?')[1]).get('q'), query)
   assert.deepEqual(response, {
     provider: 'Brave',
     results: [{ title: 'Tides', url, snippet: 'Available data' }],
@@ -459,13 +607,13 @@ test('both search providers, public URLs and redirect targets reject credentials
   }
   const terms = [
     'ＡＰＩ＿ＫＥＹ：sk_live_abc123def456',
-    'Bearer secret-token-123456',
+    'Authorization: Bearer secret-token-123456',
     secret,
     'planner-fixture-key',
     'actor-fixture-key',
-    'password=P@ssw0rd!9988',
+    'password=actor-fixture-key',
     'sk-fixture-12345678',
-    'token=tok_live_abc123def456',
+    'token=sk_live_abc123def456',
   ]
   for (const query of terms) {
     for (const name of ['search_public_web', 'search_web'])
@@ -523,4 +671,128 @@ test('background downloads and read passages have integrity hashes and byte-rang
   await assert.rejects(openResearchFile(f.input.runId, source))
   assert.match(JSON.stringify(await call('read_source', { id, offset })), /error/)
   assert.equal(evidence.length, 2)
+})
+
+test('selected downloads and named analysis files survive restore as exact trial input and separate reference', {
+  skip: !process.env.HG_BWRAP_BIN && !process.env.HG_CODEX_BIN && 'set HG_BWRAP_BIN or HG_CODEX_BIN',
+}, async t => {
+  const f = await fixture(t)
+  let attached = true
+  const evidence: ResearchEvidence[] = []
+  const start = (log: ResearchEvidence[]) => researchSession({
+    ...f.input, evidence: log,
+    readAttachments: () => attached ? [{ task: { inputs: { 'original.csv': csv } }, source: { groupId: 'development-inputs' } }] : [],
+    canUseInputs: () => attached,
+  })
+  const session = start(evidence)
+  const tool = (name: string, args = {}) => session.tools.find(t => t.name === name)!.execute(args)
+  const source = await tool('download_source', { url }) as Source
+  const { files: metadata } = await tool('list_research_files') as { files: { id: string; name: string }[] }
+  const original = metadata.find(file => file.name === 'original.csv')!
+  assert.equal(session.files([source.id])?.[0].content, csv)
+  const result = await tool('analyze_python', {
+    fileIds: [original.id], sourceIds: [source.id], saveAs: 'notes.txt',
+    outputFiles: ['input.dat', 'expected.csv', 'empty'],
+    code: `
+from pathlib import Path
+assert Path(sources[0]['path']).read_bytes() == workspace['original.csv'].encode()
+Path('input.dat').write_bytes(bytes([0, 255, 42]) * 40000)
+Path('expected.csv').write_bytes(workspace['original.csv'].encode())
+Path('scratch').write_text('unselected')
+Path('empty').touch()
+print('x' * 12000)
+`,
+  }) as { error?: string; files: { id: string; evidenceId: string }[] }
+  assert.ifError(result.error)
+  assert.equal(result.files.length, 4)
+  await session.close()
+  const restored = start(structuredClone(evidence))
+  t.after(() => restored.close())
+  const [notes, input, output, empty] = result.files.map(file => file.id)
+  const check = () => restored.tools.find(t => t.name === 'check_evidence')!.execute({
+    evidenceId: result.files[0].evidenceId,
+  })
+  assert.partialDeepStrictEqual(await check(), { status: 'available' })
+  const select = () => bindTrialMaterials({
+    inputFileIds: [input, empty], outputFileIds: [output], expectedFileId: notes,
+  }, id => restored.files([id])?.[0])
+  const { raw, metadata: selected } = select()
+  const binary = 'AP8q'.repeat(40000)
+  assert.deepEqual(selected.encodings, { 'input.dat': 'base64' })
+  assert.deepEqual(raw.inputs, { 'input.dat': binary, empty: '' })
+  assert.deepEqual(raw.outputs, { 'expected.csv': csv })
+  assert.equal(raw.expected, 'x'.repeat(12000) + '\n')
+  assert.equal(JSON.stringify(evidence).includes(binary), false)
+  const listed = await restored.tools.find(t => t.name === 'list_research_files')!.execute({}) as typeof result
+  assert.deepEqual(listed.files.filter(f => f.evidenceId === result.files[0].evidenceId).map(f => f.id),
+    [notes, input, output, empty])
+  await unlink(join(f.dir, 'sources', f.input.runId, input, 'original'))
+  assert.throws(select)
+  assert.equal(restored.files([input]), undefined)
+  assert.partialDeepStrictEqual(await check(), { status: 'unavailable' })
+  assert.equal(restored.files([output])?.[0].content, csv)
+  attached = false
+  assert.equal(restored.files([original.id]), undefined)
+  assert.equal(restored.files([output]), undefined)
+  assert.equal(restored.files([source.id])?.[0].content, csv)
+})
+
+test('offline Python can recover from execution, stdout and named output failures without saving partial bytes', {
+  skip: !process.env.HG_BWRAP_BIN && !process.env.HG_CODEX_BIN && 'set HG_BWRAP_BIN or HG_CODEX_BIN',
+}, async t => {
+  const f = await dispatched(t)
+  const header = '"Authorization: " + "Bearer synthetic-example"'
+  const analyze = (code: string, outputFiles: string[] = []) => f.call('analyze_python', { code, outputFiles })
+  for (let i = 0; i < 2; i++) {
+    assert.match((await analyze('print(1/0)')).stderr, /ZeroDivisionError/)
+    const stdout = await analyze('print(' + header + ')')
+    const named = await analyze('open("ok","w").write("clean")\nopen("bad","w").write(' + header + ')', ['ok', 'bad'])
+    for (const result of [stdout, named]) {
+      assert.equal(result.detailsWithheld, true)
+      assert.match(result.error, /疑似凭据/)
+      assert.doesNotMatch(JSON.stringify(result), /synthetic-example|存储空间/)
+    }
+  }
+  assert.equal(f.evidence.length, 0)
+  assert.deepEqual(await f.call('list_research_files', {}), { files: [] })
+  const clean = await analyze('open("guide","w").write("Use Bearer tokens for API auth.")\nprint(1+1)', ['guide'])
+  assert.equal(clean.stdout, '2\n')
+  assert.equal(clean.files.length, 1)
+  assert.equal(f.evidence.length, 1)
+  assert.equal(f.requests.length, 0)
+})
+
+test('an offline analysis selects a local wheel for one invocation only and rejects partial outputs', {
+  skip: !process.env.HG_BWRAP_BIN && !process.env.HG_CODEX_BIN && 'set HG_BWRAP_BIN or HG_CODEX_BIN',
+}, async t => {
+  const { wheel } = await import('./wheel-fixture.ts')
+  const f = await fixture(t)
+  const prev = process.env
+  process.env = { ...prev, HG_CUSTOMIZATION_WHEELHOUSE: f.dir }
+  delete process.env.HG_CUSTOMIZATION_WHEEL_INDEX
+  delete process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
+  t.after(() => { process.env = prev })
+  await writeFile(join(f.dir, 'calcpack-1-py3-none-any.whl'), wheel('calcpack', '1', 'value = 104'))
+  const evidence: ResearchEvidence[] = []
+  const session = researchSession({ ...f.input, evidence, checkOutbound: () => ({ allowed: false, reason: 'offline' }) })
+  t.after(() => session.close())
+  const analyze = (args: object) => session.tools.find(t => t.name === 'analyze_python')!.execute({ ...args })
+  const code = 'import calcpack\nprint(calcpack.value)'
+  assert.partialDeepStrictEqual(await analyze({ code, packages: ['calcpack==1'] }), { ok: true, stdout: '104\n' })
+  assert.equal(evidence[0].packages?.components[0].packages[0].version, '1')
+  assert.partialDeepStrictEqual(await analyze({ code }), { ok: false })
+  process.env.HG_CUSTOMIZATION_ANALYSIS_SCRATCH_MIB = '1'
+  for (const [code, reason] of [
+    ['open("ok","w").write("draft")', 'missing'],
+    ['import os; open("ok","w").close(); os.symlink("ok","next")', 'unreadable'],
+    ['open("ok","w").close(); open("next","w").truncate(2**21)', 'output_limit'],
+    ['import sys; sys.exit(0)', 'truncated'],
+    ['open("ok","w").close(); open("next","w").close(); raise RuntimeError()', null],
+  ] as const) {
+    assert.partialDeepStrictEqual(await analyze({ code, outputFiles: ['ok', 'next'] }),
+      { ok: false, ...(reason && { reason }) })
+  }
+  assert.equal(f.requests.length, 0)
+  assert.equal(evidence.length, 1)
+  assert.deepEqual((await session.tools.find(t => t.name === 'list_research_files')!.execute({})), { files: [] })
 })

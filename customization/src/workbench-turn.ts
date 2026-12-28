@@ -14,7 +14,6 @@ import { checkQuota, stageFile, verifyWorkbenchFiles, WorkbenchFileError } from 
 // database, browser request or CLI event can choose these mount sources.
 export const workbenchTurn = Symbol('workbench')
 export type WorkbenchTurn = {
-  project: string
   inputs: string
   staging: string
   limits: StorageLimits
@@ -57,6 +56,7 @@ export function resumeWorkbench(items: Partial<Message>[], history: WorkbenchTur
 
 const files = [
   ['workbench-runner.ts', readFileSync(new URL('./workbench-runner.ts', import.meta.url))],
+  ['project-file-path.ts', readFileSync(new URL('./project-file-path.ts', import.meta.url))],
   ['workbench-files.ts', readFileSync(new URL('./workbench-files.ts', import.meta.url))],
 ] as const
 

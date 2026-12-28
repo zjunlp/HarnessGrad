@@ -1,5 +1,6 @@
 import type { Comparison } from '../contract.ts'
-import { CheckIssue } from './trials.ts'
+import { comparisonCaseId } from './opinions.ts'
+import { CheckIssue, hasObservedSide } from './trials.ts'
 
 // Two cumulative targets. Asking for another selected-only run does not
 // cancel already scheduled controls, nor does resending a request add work.
@@ -28,8 +29,21 @@ export function requestRepeats(
 export function pendingRepeats(row: Comparison, candidate: number) {
   const { total, pairs } = repeatTargets(row)
   const saved = row.repetitions ?? []
-  const done = (r: Comparison, side: 'original' | 'candidate') =>
-    Boolean((side === 'candidate' ? r.candidateVerdict : r.originalVerdict) || (r.observeOnly && r[side]))
   return saved.length < total || saved.some((r, i) =>
-    !done(r, candidate ? 'candidate' : 'original') || (i < pairs && !done(r, 'original')))
+    (i < total && !hasObservedSide(r, candidate ? 'candidate' : 'original')) ||
+    (i < pairs && !hasObservedSide(r, 'original')))
+}
+
+// Copy the trial contract, never an execution, answer or verdict.
+export function repeatTemplate(row: Comparison): Comparison {
+  const caseId = comparisonCaseId(row)
+  return {
+    ...(caseId && { caseId }),
+    kind: row.kind, source: row.source, check: row.check, review: row.review, grading: row.grading,
+    ...(row.publicCase && { publicCase: row.publicCase }),
+    ...(row.sample && { sample: row.sample }),
+    ...(row.materialGroupId && { materialGroupId: row.materialGroupId }),
+    ...(row.sourceRunId && { sourceRunId: row.sourceRunId }),
+    ...(row.observeOnly && { observeOnly: true }),
+  }
 }

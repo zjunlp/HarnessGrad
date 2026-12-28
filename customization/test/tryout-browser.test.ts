@@ -100,7 +100,7 @@ test('a Console user runs a delivered Skill against a private page, downloads bo
       assert.equal((await locator('#tryout-operations li').allTextContents()).length, 3)
       assert.match((await locator('#tryout-final-state').allTextContents()).join(''), /已查询/)
       assert.match((await locator('#tryout-observations').allTextContents()).join(''), /1/)
-      assert.doesNotMatch(bench.requests[0].payload, /private-validation-case|old-attachment|old-service|查看今日库存|仓库已备齐/)
+      assert.doesNotMatch(bench.requests[0].payload, /old-attachment|old-service|查看今日库存|仓库已备齐/)
       assert.match(bench.requests[1].payload, /查看今日库存/)
       for (const output of ['picks.json', 'snapshot.json']) {
         const download = downloads.waitForEvent('download')

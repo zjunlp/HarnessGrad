@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { wheel } from './wheel-fixture.ts'
+import { prepareSkillDependencies, resolveDependencies } from '../src/dependency-runtime.ts'
+import { inspectZip, managedProject, verifyDeployment } from '../src/deploy.ts'
 import { nativeFixture } from './native-fixture.ts'
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
@@ -20,7 +23,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import type { Skill } from '../contract.ts'
 import { bubblewrap, installations } from '../src/codex.ts'
 import { portableMcpConfig } from '../src/mcp.ts'
-import { deliverBundle, exportSkill, type Reinstall } from '../src/delivery.ts'
+import { deliver, deliverBundle, exportSkill, type Reinstall } from '../src/delivery.ts'
 import { mcpScript } from '../src/designer-mcp.ts'
 import { piInstallation } from '../src/pi-runtime.ts'
 import { verifyPiInstall } from '../src/pi-verify.ts'
@@ -78,11 +81,11 @@ function fixture(t: TestContext, { compatibleBwrap = false } = {}) {
     const flag = name === 'bwrap' && compatibleBwrap ? '# --disable-userns\n' : ''
     writeFileSync(join(root, name), '#!/bin/sh\n' + flag + 'echo invoked > ' + marker + '\n', { mode: 0o700 })
   }
-  function check(bytes: Uint8Array, success: boolean, path = root, action = 'check') {
+  function check(bytes: Uint8Array, success: boolean, path = root, action = 'check', env: NodeJS.ProcessEnv = {}) {
     writeFileSync(zip, bytes)
     const result = spawnSync(process.execPath, [script, action, zip, project, '--json'], {
       cwd: root,
-      env: { PATH: path, HOME: root },
+      env: { ...env, PATH: path, HOME: root },
       encoding: 'utf8',
     })
     assert.equal(result.status, success ? 0 : 1, result.stderr + result.stdout)
@@ -96,7 +99,7 @@ function fixture(t: TestContext, { compatibleBwrap = false } = {}) {
 }
 
 test('source metadata cannot expose credentials, internal library IDs or private links', () => {
-  for (const gap of ['https://example.invalid/?key=value', 'api_key=abc', 'hg-private-sample', 'Bearer abc'])
+  for (const gap of ['https://example.invalid/?key=value', 'api_key=sk-0123456789abcdef', 'hg-private-sample', 'Authorization: Bearer abc'])
     assert.throws(() => validatePlugin({ ...plugin, gaps: [gap] }), /敏感|来源/)
   assert.throws(() => exportSkill({ ...service, plugin: { ...plugin, name: 'hg-project-sample' } }), /敏感/)
 })
@@ -112,7 +115,7 @@ test('explicit installation is exclusive and removal preserves user edits, new f
   const install = (success: boolean) => check(archive, success, root, 'install')
   const remove = (success: boolean) => check(archive, success, root, 'remove')
   remove(false)
-  install(true)
+  assert.equal(install(true).launcher, undefined)
   assert.equal(readFileSync(skill, 'utf8'), review.markdown)
   assert.match(readFileSync(instructions, 'utf8'), /harnessgrad:report-rule/)
   assert.match(check(archive, false).errors.join(' '), /上次安装的回执/)
@@ -136,6 +139,92 @@ test('explicit installation is exclusive and removal preserves user edits, new f
   assert.equal(readFileSync(join(agents, 'existing.txt'), 'utf8'), 'private')
 })
 
+test('CLI and isolated projects share receipts, conflict checks and removal in both directions', async t => {
+  const { root, project, check } = fixture(t)
+  const archive = await deliverBundle([policy, review], '1.2.3', t.signal, async () => {})
+  const bundle = inspectZip(archive)
+  const work = join(project, 'notes.txt')
+  writeFileSync(work, 'my draft')
+  assert.throws(() => managedProject(bundle, project, 'install', () => { throw new Error('revoked') }), /revoked/)
+  assert.deepEqual(readdirSync(project), ['notes.txt'])
+  const installed = managedProject(bundle, project, 'install')
+  const checked = managedProject(bundle, project, 'check-installed')
+  assert.deepEqual(checked, installed)
+  assert.ok(checked.paths.includes('AGENTS.md'))
+  assert.ok(checked.paths.includes('.agents/.harnessgrad-' + bundle.sha256 + '.json'))
+  assert.equal(checked.runtime.project, project)
+  check(archive, true, root, 'check-installed')
+  check(archive, true, root, 'remove')
+  check(archive, true, root, 'install')
+  assert.deepEqual(managedProject(bundle, project, 'check-installed'), installed)
+  writeFileSync(join(project, 'AGENTS.override.md'), 'other rules')
+  assert.throws(() => managedProject(bundle, project, 'check-installed'), /AGENTS\.override/)
+  managedProject(bundle, project, 'remove')
+  assert.deepEqual(readdirSync(project).sort(), ['AGENTS.override.md', 'notes.txt'])
+  assert.equal(readFileSync(work, 'utf8'), 'my draft')
+})
+
+test('a missing script lock cannot be supplied by the host interpreter or the original candidate', async t => {
+  const { root, project, check } = fixture(t)
+  const tool: Skill = {
+    name: 'convert', summary: 'internal', markdown: markdown('convert', 'Run scripts/convert.py'),
+    files: { 'scripts/convert.py': 'print(123)' },
+  }
+  const files = unzipSync(await deliverBundle([tool], '1.2.3', t.signal, async () => {}))
+  const manifest = JSON.parse(strFromU8(files['manifest.json']))
+  assert.ok(manifest.dependencyLock)
+  delete manifest.dependencyLock
+  files['manifest.json'] = strToU8(JSON.stringify(manifest))
+  const bytes = zipSync(files)
+  assert.throws(() => inspectZip(bytes), /依赖锁/)
+  assert.match(check(bytes, false, root, 'install').errors.join(''), /依赖锁/)
+  await assert.rejects(verifyDeployment(join(root, 'bundle.zip')), /依赖锁/)
+  assert.deepEqual(readdirSync(project), [])
+})
+
+test('a Node-only script keeps its tested interpreter lock on a target without Python', async t => {
+  const { root, project, check } = fixture(t)
+  const skill: Skill = {
+    name: 'sum', summary: 'Test', markdown: markdown('sum', 'Run node scripts/sum.mjs.'),
+    files: { 'scripts/sum.mjs': 'console.log(2 + 2)\n' },
+  }
+  const trial = resolveDependencies([skill])
+  assert.equal(trial.python, undefined)
+  assert.equal(trial.node?.version, process.versions.node)
+  assert.match(trial.node.sha256, /^[a-f0-9]{64}$/)
+  const archive = await deliverBundle([skill], '1.2.3', t.signal, async () => {}, { expectedDependencies: [trial.sha256] })
+  const files = unzipSync(archive)
+  const manifest = JSON.parse(strFromU8(files['manifest.json']))
+  assert.deepEqual(manifest.dependencyLock, trial)
+  assert.doesNotMatch(strFromU8(files['README.md']), /Python/)
+
+  symlinkSync(process.execPath, join(root, 'node'))
+  rmSync(join(root, 'python3'))
+  writeFileSync(join(root, 'no-python.mjs'), `
+    import fs from 'node:fs'
+    import { syncBuiltinESMExports } from 'node:module'
+    const stat = fs.statSync
+    fs.statSync = (file, ...options) => {
+      if (file === '/usr/bin/python3') throw Object.assign(new Error('missing Python'), { code: 'ENOENT' })
+      return stat(file, ...options)
+    }
+    syncBuiltinESMExports()
+  `)
+  const env = { NODE_OPTIONS: '--import=./no-python.mjs' }
+  for (const action of ['check', 'install', 'check-installed', 'remove'])
+    check(archive, true, root, action, env)
+  assert.deepEqual(readdirSync(project), [])
+
+  const declared = exportSkill({ ...skill, runtime: { python: '3' } })
+  assert.match(check(declared, false, root, 'install', env).errors.join(' '), /Python|python3/)
+
+  manifest.dependencyLock.node.sha256 = '0'.repeat(64)
+  const changed = zipSync({ ...files, 'manifest.json': strToU8(JSON.stringify(manifest)) })
+  const errors = check(changed, false, root, 'install', env).errors.join(' ')
+  assert.match(errors, /解释器/)
+  assert.doesNotMatch(errors, /HG_CUSTOMIZATION_SKILL_PACKAGES/)
+})
+
 test('a fresh install grants owner execute only to Python 3 entry scripts', (t) => {
   const { root, project, check } = fixture(t)
   const source = 'print(42)\n'
@@ -152,6 +241,8 @@ test('a fresh install grants owner execute only to Python 3 entry scripts', (t) 
     'scripts/module.mjs': 'console.log(42)\n',
   }
   const zip = exportSkill({ name: 'inspect', summary: 'Test', markdown: markdown('inspect', 'Test.'), files })
+  const { dependencyLock } = JSON.parse(strFromU8(unzipSync(zip)['manifest.json']))
+  assert.ok(dependencyLock.python.sha256 && dependencyLock.node.sha256)
   assert.match(check(zip, false).errors.join(' '), /PATH 中的 node/)
   symlinkSync(process.execPath, join(root, 'node'))
   check(zip, true, root, 'install')
@@ -448,7 +539,7 @@ test('single-component checks identify required companions and avoid inferring a
 
 test('forged native config, unexpected files, damaged scripts and project symlinks fail closed', (t) => {
   const { project, root, check } = fixture(t)
-  const unsafe = policy.markdown.replace('name:', '"hooks" : []\nname:')
+  const unsafe = policy.markdown.replace('name:', '"hooks" : [example]\nname:')
   assert.throws(() => exportSkill({ ...policy, markdown: unsafe }), /头部/)
   const hooks = unzipSync(exportSkill(policy))
   hooks['skills/' + policy.name + '/SKILL.md'] = strToU8(unsafe)
@@ -495,7 +586,7 @@ test(
     })
     assert.deepEqual(probe, unzipSync(archive)['codex-mcp.toml'])
     assert.equal(strFromU8(probe!), portableMcpConfig([service], 'codex'))
-    assert.deepEqual(checks, ['install:pass', 'smoke:uncertain', 'remove:pass'])
+    assert.deepEqual(checks, ['install:pass', 'remove:pass'])
     const { root, project, check } = fixture(t)
     const path = dirname(bubblewrap(bin)) + ':' + root
     check(archive, true, path, 'install')
@@ -520,6 +611,163 @@ test(
       harnessBin: bin,
       onCheck: (step, status) => checks.push(step + ':' + status),
     })
-    assert.deepEqual(checks, ['install:pass', 'smoke:uncertain', 'remove:pass'])
+    assert.deepEqual(checks, ['install:pass', 'remove:pass'])
   },
 )
+
+function pythonSkill(name: string, dep: string, script: string): Skill {
+  return {
+    name, summary: 'Test',
+    markdown: markdown(name, 'Run python3 .agents/skills/' + name + '/scripts/read.py'),
+    runtime: { packages: [dep] },
+    files: { 'scripts/read.py': script },
+  }
+}
+
+function environment(t: TestContext, values: NodeJS.ProcessEnv) {
+  for (const [key, value] of Object.entries(values)) {
+    const previous = process.env[key]
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+    t.after(() => {
+      if (previous === undefined) delete process.env[key]
+      else process.env[key] = previous
+    })
+  }
+}
+
+test('a standard library plugin can import its own helpers during reinstall and in a normal project without leaving unremovable files', async t => {
+  const { root, project, check } = fixture(t)
+  const entry = '.agents/skills/ledger/scripts/read.py'
+  const skill = {
+    name: 'ledger', summary: 'Read totals', markdown: markdown('ledger', 'Run python3 ' + entry),
+    files: {
+      'scripts/read.py': '#!/usr/bin/python3\nimport sys\nfrom currency import convert\nprint(convert(sys.argv[1]))\n',
+      'scripts/currency/__init__.py': 'from .format import convert\n',
+      'scripts/currency/format.py': 'from decimal import Decimal\ndef convert(n): return int(Decimal(n)*100)\n',
+    },
+  }
+  function total(cwd: string, value: string) {
+    return execFileSync('/usr/bin/python3', [entry, value], { cwd, env: {}, encoding: 'utf8' }).trim()
+  }
+  let staged = false
+  const zip = await deliver(skill, '1', t.signal, async ({ project: cwd }) => {
+    assert.equal(execFileSync(join(cwd, entry), ['2.71'], { cwd, env: {}, encoding: 'utf8' }).trim(), '271')
+    staged = true
+  })
+  assert.ok(staged)
+  assert.equal(check(zip, true, root, 'install').launcher, undefined)
+  assert.equal(total(project, '3.14'), '314')
+  check(zip, true, root, 'check-installed')
+
+  // A user-added bytecode-shaped file cannot be attributed to the install.
+  const cache = join(project, dirname(entry), 'currency/__pycache__')
+  const originalMode = statSync(cache).mode & 0o777
+  chmodSync(cache, 0o700)
+  check(zip, false, root, 'check-installed')
+  const added = join(cache, 'format.cpython-312.pyc')
+  writeFileSync(added, 'my data')
+  chmodSync(cache, originalMode)
+  check(zip, false, root, 'check-installed')
+  check(zip, false, root, 'remove')
+  assert.equal(readFileSync(added, 'utf8'), 'my data')
+  chmodSync(cache, 0o700)
+  rmSync(added)
+  chmodSync(cache, originalMode)
+  check(zip, true, root, 'remove')
+  assert.deepEqual(readdirSync(project), [])
+})
+
+test('normal project startup dispatches direct Python scripts by entry and does not need the service package store', async t => {
+  const { root, project, check } = fixture(t)
+  // The synthetic CLI uses the same command as a normal user. PATH also has a
+  // different python3 command, which must not run for an installed script.
+  writeFileSync(join(root, 'codex'), '#!/bin/sh\nexec python3 "$@"\n')
+  const stores = [1, 2].map(version => {
+    const dir = join(root, 'packages-' + version)
+    const meta = join(dir, 'toy-' + version + '.dist-info')
+    mkdirSync(meta, { recursive: true })
+    writeFileSync(join(meta, 'METADATA'), 'Name: toy\nVersion: ' + version + '\n')
+    writeFileSync(join(dir, 'toy.py'), 'n = ' + version + '\n')
+    return dir
+  })
+  const settings = { HG_CUSTOMIZATION_SKILL_PACKAGES: stores.join(':') }
+  environment(t, settings)
+  const script = [
+    'import os, sys, toy', 'from pathlib import Path',
+    'if not sys.argv[0].startswith(".agents/skills/"): raise RuntimeError(sys.argv[0])',
+    'os.chdir("/")',
+    'print(toy.n * int(sys.argv[1]) * int(Path(__file__).with_name("rate.txt").read_text()))',
+    'if "--flags" in sys.argv: print(sys.stdout.write_through, sys.flags.optimize, sys.warnoptions[-1], sys.flags.utf8_mode)',
+  ].join('\n')
+  const skills = [pythonSkill('first', 'toy==1', script), pythonSkill('second', 'toy==2', script)]
+  for (const skill of skills) skill.files!['scripts/rate.txt'] = '1'
+  const zip = await deliverBundle(skills, '1', t.signal, async () => {}, {})
+  const { launcher } = check(zip, true, root, 'install', settings)
+  for (const dir of stores) rmSync(dir, { recursive: true })
+  for (const [name, expected] of [['first', '7'], ['second', '14']]) {
+    const entry = '.agents/skills/' + name + '/scripts/read.py'
+    assert.equal(readFileSync(join(project, entry), 'utf8'), script)
+    assert.equal(execFileSync(join(project, launcher), ['codex', entry, '7'], {
+      cwd: root, env: { PATH: root }, encoding: 'utf8',
+    }).trim(), expected)
+    const command = ['codex', '-uO', '-W', 'error', '-X', 'utf8', '--', entry, '7', '--flags']
+    assert.equal(execFileSync(join(project, launcher), command, {
+      cwd: root, env: { PATH: root }, encoding: 'utf8',
+    }).trim(), expected + '\nTrue 1 error 1')
+  }
+  writeFileSync(join(root, 'python3'), '#!/bin/sh\necho original-python\n')
+  assert.equal(execFileSync(join(project, launcher), ['codex', '-V'], {
+    cwd: project, env: { PATH: root }, encoding: 'utf8',
+  }).trim(), 'original-python')
+  check(zip, true, root, 'check-installed')
+  const extra = join(project, dirname(launcher), 'user.txt')
+  writeFileSync(extra, 'my notes')
+  check(zip, false, root, 'remove')
+  assert.equal(readFileSync(extra, 'utf8'), 'my notes')
+  rmSync(extra)
+  check(zip, true, root, 'remove')
+  assert.deepEqual(readdirSync(project), [])
+})
+
+test('a clean target rebuilds the selected wheel versions from local files with no cache or implicit mounts', async t => {
+  const { root, project, check } = fixture(t)
+  const source = join(root, 'wheels')
+  mkdirSync(source)
+  writeFileSync(join(source, 'part-2-py3-none-any.whl'), wheel('part', '2', 'n=2\n'))
+  writeFileSync(join(source, 'kit-1-py3-none-any.whl'), wheel('kit', '1', 'from part import n\n', 'part>=2'))
+  const settings = { HG_CUSTOMIZATION_WHEELHOUSE: source, HG_CUSTOMIZATION_DIR: join(root, 'producer') }
+  environment(t, { ...settings, HG_CUSTOMIZATION_SKILL_PACKAGES: undefined, HG_CUSTOMIZATION_WHEEL_INDEX: undefined })
+  const [skill] = await prepareSkillDependencies([pythonSkill('sample', 'kit', 'from kit import n\nimport part\nprint(n)\nprint(part.__file__)\n')])
+  const zip = await deliverBundle([skill], '1', t.signal, async () => {}, {})
+  rmSync(settings.HG_CUSTOMIZATION_DIR, { recursive: true })
+  writeFileSync(join(source, 'part-3-py3-none-any.whl'), wheel('part', '3', 'n=3\n'))
+  settings.HG_CUSTOMIZATION_DIR = join(root, 'consumer')
+  const path = root + ':' + process.env.PATH
+  check(zip, true, path, 'check', settings)
+  assert.equal(existsSync(settings.HG_CUSTOMIZATION_DIR), false)
+  assert.deepEqual(readdirSync(project), [])
+  const original = join(source, 'part-2-py3-none-any.whl')
+  writeFileSync(original, wheel('part', '2', 'n=321\n'))
+  check(zip, false, path, 'check', settings)
+  check(zip, false, path, 'install', settings)
+  assert.deepEqual(readdirSync(project), [])
+  writeFileSync(original, wheel('part', '2', 'n=2\n'))
+  const { launcher } = check(zip, true, path, 'install', settings)
+  rmSync(settings.HG_CUSTOMIZATION_DIR, { recursive: true })
+  rmSync(source, { recursive: true })
+  const [value, part] = execFileSync(join(project, launcher), ['python3', '.agents/skills/sample/scripts/read.py'], {
+    cwd: project, env: { PATH: root }, encoding: 'utf8',
+  }).trim().split('\n')
+  assert.equal(value, '2')
+  assert.ok(part.startsWith(project + '/'))
+  check(zip, true, root, 'check-installed')
+  chmodSync(part, 0o600)
+  writeFileSync(part, 'n=3\n')
+  check(zip, false, root, 'check-installed')
+  check(zip, false, root, 'remove')
+  assert.equal(readFileSync(part, 'utf8'), 'n=3\n')
+  writeFileSync(part, 'n=2\n')
+  check(zip, true, root, 'remove')
+  assert.deepEqual(readdirSync(project), [])
+})

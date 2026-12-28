@@ -1,18 +1,24 @@
+import { componentLicenseIssue } from './component-license.ts'
+import { installedProject, type InstalledProject } from './deploy-files.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { needsDeliveryReview } from './review-policy.ts'
-import { ensureCaseId, issuePublicCase } from './public-cases.ts'
-import { describeChoices, selectionFor } from './field/choice-contract.ts'
-import { comparisonCaseId, projectRunOpinions } from './opinions.ts'
-import { bindComparisonSample } from './sample-operations.ts'
-import { candidateResults, reviewedPairsLimit } from './delivery-field.ts'
-import { hasServiceChecks } from './service-contract.ts'
+import {
+  assignTrialSide, developmentAssignment, developmentObligations, ensureCaseId, isFixedTrial, issuePublicCase, matchesDevelopment,
+  primaryComparison,
+} from './public-cases.ts'
+import { mandatoryDevelopment } from './material-groups.ts'
+import { matchesAssignment, requiresFreshAnswer } from './case-obligations.ts'
+import { comparisonCaseId } from './opinions.ts'
 import { summarizeField } from './field/session.ts'
 import { randomUUID } from 'node:crypto'
 import { experimentScheduler, runCases } from './experiment-scheduler.ts'
+import { singleTrialSide } from './experiment-summary.ts'
+import { acceptedProbe, publicOrigin, readyProbe } from './field/probe-target.ts'
 import { attachTrialExecution, trialProgress, trialSignal } from './trial-control.ts'
-import type { PlannerMetrics, PublicObservation } from '../contract.ts'
+import type { PublicObservation } from '../contract.ts'
+import { usageCallbacks } from './planner-usage.ts'
 import { checkPairWrites, EnvironmentPending, EnvironmentIntegrityError, runTask } from './environments/index.ts'
-import { hasFileReference } from './file-contract.ts'
+import { isUngradedTrial } from './assessment-score.ts'
 import { gradingActivity } from './grading-activity.ts'
 import {
   checkInstallationDispatch,
@@ -23,23 +29,24 @@ import {
 } from './sealed-submission.ts'
 import { DependencyError } from './dependency-runtime.ts'
 import { ActorUnavailable, TrialFailure } from './trial-failure.ts'
-import { lockClosingCutoff, syncConversationMessages } from './conversation.ts'
+import { inbox, lockClosingCutoff, syncConversationMessages } from './conversation.ts'
 import {
   canCallModelDestination,
   canDeliverRun,
+  canRunIsolatedUse,
+  canUseAsBaseline,
+  componentSources,
+  effectiveComponentOutbound,
+  isMaterialGroupRevokedLive,
   canSelfDownload,
   effectiveOutboundPolicy,
-  isMaterialGroupRevokedLive,
-  isRootDevelopmentRevoked,
-  isSharedMaterialRevoked,
-  isSnapshotArchived,
+  comparisonOutbound,
   resolveComparisonSource,
+  isSnapshotArchived,
 } from './controls.ts'
 import type { Runner } from './acceptance-contract.ts'
 import { authorizedReview } from './knowledge.ts'
-import { runUserVerification } from './user-verification.ts'
 import {
-  caseKey,
   isStorageError,
   StaleEpochError,
   stopClock,
@@ -48,46 +55,44 @@ import {
   type Records,
 } from './records.ts'
 import { plannerSession } from './planner-checkpoint.ts'
-import { PlannerAccessChanged } from './planner-tools.ts'
-import type { Execution, ProjectMessage } from './project-contract.ts'
-import type { PeerTrialRequest, PeerTrialResult } from './cooperation-review.ts'
+import { MaterialRevoked, PlannerAccessChanged } from './planner-tools.ts'
+import { OutboundBlockedError } from './research-client.ts'
+import type { Execution } from './project-contract.ts'
 import {
   answerModel, digest, execution, executionReuseConditions, lockEnvironment, matchingAnswer, matchingSubmission,
-  prepareExecution, priorSubmission, retriesExecution,
+  executionTarget, prepareExecution, priorSubmission, retriesExecution,
 } from './execution.ts'
 import { launcherFor } from './answer-runtimes.ts'
 import { UnconfirmedArtifacts } from './unconfirmed-artifacts.ts'
 import { currentActivity, observe, withActivity, type Progress } from './activity.ts'
 import { type DeliverySummary } from './delivery-contract.ts'
-import { finish } from './acceptance/decision/selection.ts'
-import { applyDeliveryEvidence, beginDelivery, retryDeliverySummary } from './delivery-attempt.ts'
-import { searchSkills } from './catalog.ts'
+import { beginDelivery, retryDeliverySummary } from './delivery-attempt.ts'
+import { registryComponentSources } from './registry-store.ts'
 import { RunCatalog } from './run-catalog.ts'
-import { componentChanges, lockedReplay } from './contrast.ts'
-import { replayReport } from './contrast-repeats.ts'
+import { componentChanges, contrastReport, lockedReplay } from './contrast.ts'
 import { verifyAcceptance } from './acceptance.ts'
 import { sameCheck } from './evidence-overlap.ts'
-import { planProgress, plannedRepeats } from './case-plan.ts'
+import { commissionProgress } from './case-obligations.ts'
 import { repeatTargets } from './repeat-plan.ts'
-import { restoreTrialOrder } from './public-plan.ts'
+import { executeTrial } from './trial-execution.ts'
+import { restoreTrialOrder, unfinishedTrial } from './trial-order.ts'
 import { coordinate } from './coordinator.ts'
-import { CheckIssue, contrastRows, createDirectComparison, hasObservedSide, trials, trialSpecificationDifferences } from './trials.ts'
-import { checkProbeInput } from './field/probes-privacy.ts'
-import { privateContent } from './planner-data.ts'
-import { researchSecret } from './research-privacy.ts'
+import { CheckIssue, contrastRows, trials } from './trials.ts'
+import { observationConflict } from './probe-request.ts'
 import { PlannerStalled, SubmissionIssue, runSession } from './planner.ts'
 import type { createTask, reviewTask } from './task-review.ts'
 import type { Run, Activity, Answer, Comparison, Skill, Verdict } from '../contract.ts'
-import { evaluateAnswers, prepareGrading, currentGrading, rebindVerdict } from './evaluation/engine.ts'
+import { evaluateAnswers, prepareGrading, currentGrading, rebindVerdict, type GradingContext } from './evaluation/engine.ts'
 import { publicFiles } from './file-task.ts'
 import type { Runtime } from './config.ts'
 import type { AnswerAdapter } from './answer-adapters.ts'
 import { publicResult } from './diagnosis.ts'
+import { isPublicRowAuthorized } from './public-execution-evidence.ts'
 import { NeedsClarification, type designChecks, type grade } from './checks.ts'
 import type { designTool } from './designer.ts'
 import { harnessName, type Harness } from './harness.ts'
-import { validateComponents } from './components.ts'
-import { components, originalSummary, resultSummary } from './decision.ts'
+import { componentDigest, validateComponents } from './components.ts'
+import { commissionSummary, components } from './decision.ts'
 
 export type Engines = {
   discoveryTransport?: typeof import('./discovery-http.ts').discoveryTransport
@@ -99,6 +104,49 @@ export type Engines = {
   createTask: typeof createTask
   reviewTask: typeof reviewTask
   actors: Partial<Record<Harness, AnswerAdapter>>
+}
+
+// Session turns have their own live guard in plannerSession. For individual
+// tasks, grading and answers, watch only while the adapter has this request.
+// Reuse its per-request check so retries and changes to source grants agree.
+function guardedEngines(engines: Engines, records: Records, harness: Harness): Engines {
+  async function dispatch<T extends { signal: AbortSignal; beforeSend?: () => void }, R>(
+    input: T, send: (input: T) => Promise<R>,
+  ) {
+    input.signal.throwIfAborted()
+    input.beforeSend?.()
+    const revoked = new AbortController()
+    const signal = AbortSignal.any([input.signal, revoked.signal])
+    const unwatch = records.watchAuth?.(() => {
+      if (signal.aborted) return
+      try { input.beforeSend?.() } catch (error) { revoked.abort(error) }
+    })
+    try {
+      const result = await send({ ...input, signal })
+      // An ordinary pause can still seal a late answer privately. A revoked
+      // request cannot supply an answer, even if the adapter ignored abort.
+      revoked.signal.throwIfAborted()
+      return result
+    } catch (error) {
+      revoked.signal.throwIfAborted()
+      throw error
+    } finally {
+      unwatch?.()
+    }
+  }
+  const adapter = engines.actors[harness]
+  return {
+    ...engines,
+    designChecks: input => dispatch(input, engines.designChecks),
+    createTask: input => dispatch(input, engines.createTask),
+    reviewTask: input => dispatch(input, engines.reviewTask),
+    grade: input => input.check.match === 'exact' ? engines.grade(input) :
+      dispatch({ ...input, beforeSend: input.beforeSend ?? input.beforeModelCall }, engines.grade),
+    actors: adapter ? {
+      ...engines.actors,
+      [harness]: { ...adapter, answer: input => dispatch(input, adapter.answer) } satisfies AnswerAdapter,
+    } : engines.actors,
+  }
 }
 
 function safeError(error: unknown, runtime: Runtime) {
@@ -113,22 +161,7 @@ function safeError(error: unknown, runtime: Runtime) {
   return '该步骤未完成，请检查模型和运行环境后重试'
 }
 
-function blankCaseTemplate(source: Comparison): Comparison {
-  const {
-    candidate: _candidate,
-    candidateVerdict: _candidateVerdict,
-    original: _original,
-    originalVerdict: _originalVerdict,
-    executionIds: _executionIds,
-    reusedExecutions: _reusedExecutions,
-    repetitions: _repetitions,
-    error: _error,
-    ...rest
-  } = source
-  return { ...rest }
-}
-
-function publicVerdict(run: Run, row: Comparison, output: string) {
+function publicVerdict(run: Run, row: Comparison, output: string, grading: GradingContext) {
   if (
     row.kind !== 'development' ||
     row.check.fileTask ||
@@ -148,9 +181,12 @@ function publicVerdict(run: Run, row: Comparison, output: string) {
     if (
       !prior ||
       prior === row ||
+      isUngradedTrial(prior) ||
       prior.error ||
       prior.candidate?.output !== output ||
-      prior.grading?.version !== row.grading?.version
+      prior.grading?.version !== row.grading?.version ||
+      !prior.candidateVerdict?.binding ||
+      !currentGrading(prior, grading)
     )
       continue
     const verdict = prior.candidateVerdict
@@ -186,58 +222,8 @@ function toStorageError(error: unknown): StorageUnavailableError {
   return new StorageUnavailableError(`运行状态写入数据库失败，当前状态未确认：${detail}`, error)
 }
 
-function projectDeliverySummary(
-  run: Run,
-  saved: DeliverySummary,
-  records: Records,
-  runtime: Runtime,
-): DeliverySummary {
-  const retryableDelivery =
-    run.delivery && ['running', 'interrupted', 'failed'].includes(run.delivery.status ?? '')
-      ? { ...run.delivery, report: undefined }
-      : run.delivery
-  const projected = projectRunOpinions(
-    { ...run, delivery: retryableDelivery, decision: saved.decision },
-    records,
-    runtime,
-    { reader: 'delivery' },
-  )
-  const limitations = [...saved.limitations]
-  if (saved.fieldResults && projected.choices) {
-    const choices = projected.choices
-    const decision = selectionFor(choices)
-    const filtered = choices.reviewedPairs
-      ? limitations
-      : limitations.filter((item) => item !== reviewedPairsLimit)
-    const mergedLimitations = [...new Set([...filtered, ...projected.limitations])]
-    const changed =
-      decision !== saved.decision ||
-      !isDeepStrictEqual(choices, saved.fieldResults.choices) ||
-      projected.opinions.some(
-        (op) => op.source === 'field_finding' && (op.validity === 'withheld_access' || op.validity === 'invalidated'),
-      )
-    return {
-      ...saved,
-      decision,
-      limitations: mergedLimitations,
-      fieldResults: { ...saved.fieldResults, choices },
-      conclusion: changed
-        ? describeChoices(choices, true) + candidateResults(saved.fieldResults)
-        : saved.conclusion,
-    }
-  }
-  const decision =
-    projected.decision === 'adopt' ||
-    projected.decision === 'keep' ||
-    projected.decision === 'alternatives' ||
-    projected.decision === 'no_selection'
-      ? projected.decision
-      : saved.decision
-  return {
-    ...saved,
-    decision,
-    limitations: [...new Set([...limitations, ...projected.limitations])],
-  }
+function finish(reason: string): NonNullable<Run['nextAction']> {
+  return { action: 'finish', owner: 'service', reason }
 }
 
 function syncLiveControls(run: Run, records: Records) {
@@ -251,9 +237,6 @@ function syncLiveControls(run: Run, records: Records) {
   }
   if (persisted.restoreContinuity && !run.restoreContinuity) {
     run.restoreContinuity = structuredClone(persisted.restoreContinuity)
-  }
-  if (persisted.revocationGeneration && persisted.revocationGeneration > (run.revocationGeneration ?? 0)) {
-    run.revocationGeneration = persisted.revocationGeneration
   }
   if (persisted.conversation) {
     syncConversationMessages(run, persisted)
@@ -281,9 +264,6 @@ function syncLiveControls(run: Run, records: Records) {
         }
         if (live.allowOutboundSearch === false) group.allowOutboundSearch = false
         if (live.allowDistribution === false) group.allowDistribution = false
-        if (live.sharedCaseIds?.length) {
-          group.sharedCaseIds = [...new Set([...(group.sharedCaseIds ?? []), ...live.sharedCaseIds])]
-        }
       }
     }
   }
@@ -293,25 +273,8 @@ function syncLiveControls(run: Run, records: Records) {
   ) {
     run.materialReceipt = structuredClone(persisted.materialReceipt)
   }
-  if (persisted.sharedUserMaterials?.length) {
-    const list = (run.sharedUserMaterials ??= [])
-    const known = new Set(list.map((item) => item.id))
-    for (const item of persisted.sharedUserMaterials) {
-      if (!known.has(item.id)) {
-        list.push(structuredClone(item))
-        known.add(item.id)
-      }
-    }
-  }
-  if (persisted.developmentCases?.length) {
-    const list = (run.developmentCases ??= [])
-    const known = new Set(list.map((item) => item.id))
-    for (const item of persisted.developmentCases) {
-      if (!known.has(item.id)) {
-        list.push(structuredClone(item))
-        known.add(item.id)
-      }
-    }
+  if (persisted.opinionOperationDigests) run.opinionOperationDigests = {
+    ...run.opinionOperationDigests, ...persisted.opinionOperationDigests,
   }
   if (persisted.opinionRevisions?.length) {
     const list = (run.opinionRevisions ??= [])
@@ -323,12 +286,6 @@ function syncLiveControls(run: Run, records: Records) {
       }
     }
   }
-  if (
-    persisted.regradeSuspension &&
-    (!run.regradeSuspension || persisted.regradeSuspension.at >= run.regradeSuspension.at)
-  ) {
-    run.regradeSuspension = structuredClone(persisted.regradeSuspension)
-  }
   if (persisted.outboundPolicy) {
     if (!run.outboundPolicy) {
       run.outboundPolicy = structuredClone(persisted.outboundPolicy)
@@ -339,6 +296,7 @@ function syncLiveControls(run: Run, records: Records) {
         ...run.outboundPolicy,
         remoteModel: run.outboundPolicy.remoteModel && persisted.outboundPolicy.remoteModel,
         toolNetwork: run.outboundPolicy.toolNetwork && persisted.outboundPolicy.toolNetwork,
+        research: run.outboundPolicy.research !== false && persisted.outboundPolicy.research !== false,
         hostedSearch: run.outboundPolicy.hostedSearch && persisted.outboundPolicy.hostedSearch,
       }
     }
@@ -349,13 +307,14 @@ export async function runExperiment(
   run: Run,
   previous: Run | undefined,
   runtime: Runtime,
-  engines: Engines,
+  adapters: Engines,
   records: Records,
   externalSignal: AbortSignal,
-  advance?: (updates: ProjectMessage[]) => void,
 ) {
   const scheduler = experimentScheduler(records)
+  const resumedAt = run.resumedAt
   const harness = run.harness ?? 'codex'
+  const engines = guardedEngines(adapters, records, harness)
   const harnessBin = runtime.binaries?.[harness].get(run.harnessVersion)
   const { answer: answerWith, verify: verifyWith } = engines.actors[harness] ?? {}
   const label = harnessName(harness)
@@ -369,7 +328,6 @@ export async function runExperiment(
   let persistenceError: unknown
   let delivering: DeliverySummary | undefined
   const publish = (result: DeliverySummary) => {
-    run.decision = result.decision
     run.conclusion = result.conclusion
     run.limitations = result.limitations
   }
@@ -424,9 +382,7 @@ export async function runExperiment(
       stopClock(run, run.updatedAt)
       run.resumable =
         run.stage === 'paused' ||
-        (run.stage === 'failed' &&
-          run.rejectedGrading?.status !== 'invalid' &&
-          run.delivery?.smoke !== 'fail')
+        (run.stage === 'failed' && run.rejectedGrading?.status !== 'invalid')
     }
     run.activities.push({
       at: run.updatedAt,
@@ -435,7 +391,6 @@ export async function runExperiment(
       ...(model && { model }),
       trace: {
         stage: run.stage,
-        round: (run.rounds?.length ?? 0) + 1,
         ...(run.phase === 'packaging' && { work: 'delivery' }),
         ...currentActivity(),
         ...trace,
@@ -464,16 +419,13 @@ export async function runExperiment(
     stopClock(run, run.updatedAt)
     run.resumable =
       run.stage === 'paused' ||
-      (run.stage === 'failed' &&
-        run.rejectedGrading?.status !== 'invalid' &&
-        run.delivery?.smoke !== 'fail')
+      (run.stage === 'failed' && run.rejectedGrading?.status !== 'invalid')
     run.activities.push({
       at: run.updatedAt,
       role: 'service',
       text,
       trace: {
         stage: run.stage,
-        round: (run.rounds?.length ?? 0) + 1,
         ...(run.phase === 'packaging' && { work: 'delivery' }),
         ...currentActivity(),
       },
@@ -504,50 +456,18 @@ export async function runExperiment(
         throw new Error('该记录来自历史快照归档，不自动发起模型调用。')
       }
       const perm = canCallModelDestination(runtime.planner.baseUrl, effectiveOutboundPolicy(liveRun, records))
-      if (!perm.allowed) throw new Error(perm.reason)
+      if (!perm.allowed) throw new OutboundBlockedError(perm.reason)
     },
     onWorkspaceActivity: (role: 'planner' | 'reviewer', text: string, trace: NonNullable<Activity['trace']>) =>
       log(role, text, { trace }),
     signal: workerSignal,
-    onMetrics: (update: Partial<PlannerMetrics>) => {
-      const totals = (run.plannerMetrics ??= {
-        requests: 0, requestBytes: 0, retries: 0, failures: 0, cacheRead: 0, cacheWrite: 0,
-        missingUsage: 0, corrections: 0, compactions: 0, compactionFailures: 0,
-      })
-      for (const key of Object.keys(totals) as (keyof PlannerMetrics)[]) totals[key] += update[key] ?? 0
-    },
-    onUsage: ({ input, output }: { input: number; output: number }) => {
-      const usage = (run.usage ??= { calls: 0, input: 0, output: 0 })
-      const work = currentActivity()?.work ?? 'planner'
-      const totals = (run.usageByWork ??= {})
-      const part = (totals[work] ??= { calls: 0, input: 0, output: 0 })
-      for (const item of [usage, part]) {
-        item.calls++
-        item.input += input
-        item.output += output
-      }
-    },
+    ...usageCallbacks(run),
   }
-  const contrast = !!(run.variant || run.omitSkill)
+  const contrast = !!run.variant
+  const fixedTrial = isFixedTrial(run)
   const prior = components(run.reuseSkill && !contrast ? run : previous)
   const baseline = contrast ? prior : components(run.baselineId ? records.get(run.baselineId) : undefined)
-  const requestRevision = (changes: ProjectMessage[]) => {
-    workerSignal.throwIfAborted()
-    if (!changes.length) return
-    if (!advance) throw new Error('等待服务为需求变更创建新版本。')
-    advance(changes)
-    closed = true
-    workerSignal.throwIfAborted()
-  }
-  const target = (c: Comparison) => {
-    const exploratory = run.publicObservations?.find(r => r === c)
-    if (exploratory) return { candidate: exploratory.candidateNo }
-    const index = run.comparisons?.findIndex((row) => row === c || row.check === c.check) ?? -1
-    return {
-      ...(index >= 0 && { caseNo: index + 1 }),
-      candidate: run.selectedAttempt ?? 0,
-    }
-  }
+  const target = (row: Comparison, side?: 'original' | 'candidate') => executionTarget(run, row, side)
   const receipts = new Map(run.executionHistory?.map((e) => [e.id, e]))
   const resolvedCache = new Map<string, ResolvedComparisonReceipt | null>()
   const resolvedReceipts = new Map<string, Execution>()
@@ -575,19 +495,14 @@ export async function runExperiment(
       if (row.repetitions?.length) hydrateReusedReceipts(row.repetitions)
     }
   }
-  const grading = {
-    ...request,
-    gradingProgress: progress('reviewer'),
+  const gradingRequest = {
+    ...request, ...usageCallbacks(run, 'grading'),
     grade: engines.grade,
-    beforeModelCall: () => {
-      assertActive()
-      const liveRun = records.get(run.id) ?? run
-      if (isSnapshotArchived(liveRun)) {
-        throw new Error('该记录来自历史快照归档，不自动发起模型判分调用。')
-      }
-      const perm = canCallModelDestination(runtime.planner.baseUrl, effectiveOutboundPolicy(liveRun, records))
-      if (!perm.allowed) throw new Error(perm.reason)
-    },
+    beforeModelCall: request.beforeSend,
+  }
+  const grading = {
+    ...gradingRequest,
+    gradingProgress: progress('reviewer'),
     get signal() { return trialSignal(request.signal) },
     get receipts() {
       const merged = new Map<string, Execution>()
@@ -596,63 +511,75 @@ export async function runExperiment(
       return [...merged.values()]
     },
   }
+  // Re-read the exact package before each use, including retries.
+  const checkReuse = () => {
+    if (!run.reuseSkill || !run.parentId) return
+    const source = records.get(run.parentId, projectId)
+    if (!source || (source.stage === 'ready' && !records.archive(source.id, source.delivery?.archiveSha256))) throw new Error('无法核实复用组件的来源版本。')
+    const gate = canRunIsolatedUse(source, records)
+    if (!gate.allowed) throw new Error(gate.reason)
+  }
+  const checkRowRevocation = (row: Comparison) => {
+    checkReuse()
+    return comparisonOutbound(run, row, records)
+  }
+  const gradingFor = (row: Comparison) => {
+    checkRowRevocation(row)
+    const beforeSend = () => {
+      request.beforeSend()
+      const permission = canCallModelDestination(runtime.planner.baseUrl, checkRowRevocation(row))
+      if (!permission.allowed) throw new OutboundBlockedError(permission.reason)
+    }
+    return { ...grading, beforeSend, beforeModelCall: beforeSend }
+  }
   const checkObservation = (row: Comparison) => {
-    if (!row.observeOnly) return
-    const task = row.check.fileTask
-    if (
-      row.kind === 'validation' && (
-        !needsDeliveryReview(run) || !engines.acceptanceSession ||
-        row.reservedIndex || row.review || row.grading ||
-        row.check.expected || row.check.scoring || task?.environment || run.fileTask?.environment ||
-        Object.keys(task?.outputs ?? {}).length || hasServiceChecks(task?.service) ||
-        [row.originalVerdict, row.candidateVerdict].some(v => v && (!v.ungraded || v.status !== 'uncertain'))
-      )
-    )
+    if (!isUngradedTrial(row)) return
+    if (row.grading ||
+        (row.observeOnly && (observationConflict(run, row.check) || row.review ||
+          (row.kind === 'validation' && (!needsDeliveryReview(run) || !engines.acceptanceSession)))) ||
+        [row.originalVerdict, row.candidateVerdict].some(v => v && (!v.ungraded || v.status !== 'uncertain')))
       throw new Error('观察记录与当前任务或评分状态不符。')
   }
   const ensurePlan = async (c: Comparison) => {
-    if (c.observeOnly) return checkObservation(c)
-    const record = await prepareGrading(c, grading)
+    if (isUngradedTrial(c)) return checkObservation(c)
+    const record = await prepareGrading(c, gradingFor(c))
+    checkRowRevocation(c)
     if (record.status !== 'validated') throw new Error(record.reason ?? '评分方案未通过验证。')
     if ([c.originalVerdict, c.candidateVerdict].some((v) => v?.version && v.version !== record.version))
       throw new Error('已有成绩和评分版本不匹配，请重新复核。')
   }
-  const checkRowRevocation = (c: Comparison) => {
-    const liveRun = records.get(run.id) ?? run
-    const groupId =
-      c.materialGroupId ??
-      (c.kind === 'development' && c.source === 'user'
-        ? 'development-inputs'
-        : c.kind === 'validation' && c.source === 'user'
-          ? 'validation-cases'
-          : undefined)
-    if (
-      groupId &&
-      (isMaterialGroupRevokedLive(run, groupId, records) ||
-        isMaterialGroupRevokedLive(liveRun, groupId, records))
-    ) {
-      const groupLabel =
-        liveRun.materialGroups?.find((g) => g.id === groupId)?.label ??
-        run.materialGroups?.find((g) => g.id === groupId)?.label ??
-        groupId
-      throw new Error(`材料组「${groupLabel}」已被撤权，已阻止向答题底座派发受撤权材料。`)
-    }
-    if (c.sourceRunId && c.sourceRunId !== run.id) {
-      const src = resolveComparisonSource(records.get(c.sourceRunId) ?? liveRun, c, records)
-      if (!src.usable) {
-        throw new Error(src.reason ?? `来源版本 ${c.sourceRunId} 的材料已不可用，已阻止向答题底座派发。`)
-      }
-    }
-  }
-  const ask = (c: Comparison, side: 'original' | 'candidate', skills: Skill[], fresh = false) =>
-    scheduler.answer(c.check, trialSignal(workerSignal), () => answer(c, side, skills, fresh ? 'fresh' : 'trial'))
+  const ask = (
+    c: Comparison, side: 'original' | 'candidate', skills: Skill[], mode: Parameters<typeof answer>[3] = 'trial',
+    installed?: InstalledProject,
+  ) => scheduler.answer(c.check, trialSignal(workerSignal), () => answer(c, side, skills, mode, installed))
   const answer = async (
     c: Comparison, side: 'original' | 'candidate', skills: Skill[], mode: 'trial' | 'fresh' | 'observe',
+    installed?: InstalledProject,
   ) => {
     const activeSignal = trialSignal(request.signal)
     activeSignal.throwIfAborted()
     assertActive()
-    checkRowRevocation(c)
+    const actorOutbound = () => {
+      const issue = componentLicenseIssue(skills, records, 'trial', run)
+      if (issue) throw new Error(issue)
+      const outbound = checkRowRevocation(c)
+      let producer = run
+      if (side === 'original' && run.baselineId && skills.length) {
+        const base = records.get(run.baselineId, projectId)
+        if (!base || (base.stage === 'ready' && !records.archive(base.id, base.delivery?.archiveSha256)))
+          throw new Error('无法核实当前对照版本或原交付包。')
+        const gate = canUseAsBaseline(base, records, { explicit: run.explicitBaseline || contrast })
+        if (!gate.allowed) throw new Error(gate.reason)
+        producer = base
+      }
+      if (side === 'candidate' && !run.reuseSkill) {
+        const refs = registryComponentSources(skills, projectId, records)
+        if (refs.length) producer = { ...run, reusedComponentSources: refs }
+      }
+      outbound.remoteModel &&= effectiveComponentOutbound(producer, records).remoteModel
+      return outbound
+    }
+    actorOutbound()
     if (mode !== 'observe') await ensurePlan(c)
     activeSignal.throwIfAborted()
     assertActive()
@@ -697,17 +624,14 @@ export async function runExperiment(
       ticket.reason = '执行前检查未通过，未启动答题底座。' + safeError(preflight, runtime)
       register(!c[side] && localSaved?.status !== 'interrupted')
       log(side, '执行前依赖检查未通过，已保留诊断记录。', {
-        trace: { work: 'answer', ...target(c), state: 'failed' },
+        trace: { work: 'answer', ...target(c, side), state: 'failed' },
       })
       if (preflight instanceof DependencyError && c.kind === 'development' && run.phase === 'agent')
         throw new TrialFailure(ticket.reason, ticket.id)
       throw preflight
     }
     const isPrimaryComparison = (row: Comparison) => {
-      if (row.kind === 'validation' || run.phase === 'packaging') return false
-      if (!run.comparisons?.includes(row)) return false
-      if (run.primaryCaseId) return comparisonCaseId(row) === run.primaryCaseId
-      return row === run.comparisons[0]
+      return run.phase !== 'packaging' && primaryComparison(run, run.comparisons) === row
     }
     const complete = (result: Answer, status: 'completed') => {
       ticket.status = status
@@ -754,7 +678,7 @@ export async function runExperiment(
         )
       }
       attachTrialExecution(saved)
-      log(side, '继续使用已保存的答卷', { trace: { work: 'answer', ...target(c), state: 'resumed' } })
+      log(side, '继续使用已保存的答卷', { trace: { work: 'answer', ...target(c, side), state: 'resumed' } })
       return c[side]
     }
     if (c[side]) {
@@ -809,9 +733,10 @@ export async function runExperiment(
       log(side, '核对任务环境后收回已封存的答卷，未重新执行。')
       return c[side]!
     }
-    const prior = mode === 'trial' ? priorSubmission(run, previous, c, ticket, records) : undefined
+    const prior = mode === 'trial' && !requiresFreshAnswer(run, c, side)
+      ? priorSubmission(run, previous, c, ticket, records) : undefined
     if (prior && previous) {
-      const sourceRun = prior.runId === previous.id ? previous : records.get(prior.runId)
+      const sourceRun = records.get(prior.runId, projectId)
       const source = sourceRun?.executionHistory?.find((entry) => entry.id === prior.id)
       if (source) {
         verifySubmission(root, projectId, source, prior.answer)
@@ -828,7 +753,7 @@ export async function runExperiment(
       }
     }
     if (!answerWith) throw new Error('答题底座尚未安装')
-    const actorPolicy = canCallModelDestination(runtime.actor.baseUrl, effectiveOutboundPolicy(liveRun, records))
+    const actorPolicy = canCallModelDestination(runtime.actor.baseUrl, actorOutbound())
     if (!actorPolicy.allowed) throw new ActorUnavailable(new Error(actorPolicy.reason))
     checkInstallationDispatch(root, projectId, history, ticket, plan)
     if (sameSlot) ticket.retryOf = localSaved.id
@@ -836,7 +761,7 @@ export async function runExperiment(
     ticket.operationId = randomUUID()
     return observe(
       progress(side),
-      { work: 'answer', ...target(c), operationId: ticket.operationId },
+      { work: 'answer', ...target(c, side), operationId: ticket.operationId },
       c.kind === 'validation' ? '执行独立复核用例' : '执行用例',
       async () => {
         const span = currentActivity()!
@@ -845,6 +770,14 @@ export async function runExperiment(
           activeSignal.throwIfAborted()
           const result = await runTask({
             plan,
+            canWrite() {
+              activeSignal.throwIfAborted()
+              assertActive()
+              checkRowRevocation(c)
+              if (!inbox(records.get(run.id) ?? run).length) return true
+              progress(side)('有待处理的用户来信，本次外部写入未派发。')
+              return false
+            },
             onComponent: (text, trace) => {
               const { operation, ...event } = trace ?? {}
               progress(side)(text, { ...span, ...event, parentId: span.operationId,
@@ -858,6 +791,7 @@ export async function runExperiment(
             model: answerModel(run, runtime),
             prompt,
             dependencySha256: ticket.dependencies?.sha256,
+            ...(installed && { [installedProject]: installed }),
             skills,
             harnessBin,
             harnessVersion: run.harnessVersion,
@@ -865,11 +799,12 @@ export async function runExperiment(
             signal: activeSignal,
             beforeSend: () => {
               assertActive()
-              checkRowRevocation(c)
-              const live = records.get(run.id) ?? run
-              const perm = canCallModelDestination(runtime.actor.baseUrl, effectiveOutboundPolicy(live, records))
-              if (!perm.allowed) throw new ActorUnavailable(new Error(perm.reason))
+              const perm = canCallModelDestination(runtime.actor.baseUrl, actorOutbound())
+              if (!perm.allowed) throw new ActorUnavailable(new OutboundBlockedError(perm.reason))
             },
+            captureOutputExcerpt: c.kind === 'development' &&
+              (ticket.scope === 'development' || ticket.scope === 'installation') &&
+              isPublicRowAuthorized(run, c, records),
             onTrace: (trace) => {
               ticket.trace = trace
             },
@@ -891,10 +826,11 @@ export async function runExperiment(
             if (isStorage && persistenceError === undefined) persistenceError = error
             abortWorker(error)
           }
-          const aborted = activeSignal.aborted || workerSignal.aborted || isAbortError(error)
+          const cause = error instanceof ActorUnavailable ? error.cause : error
+          const aborted = activeSignal.aborted || workerSignal.aborted || isAbortError(error) ||
+            cause instanceof OutboundBlockedError
           ticket.status = aborted || isStale ? 'interrupted' : 'failed'
           ticket.endedAt = Date.now()
-          const cause = error instanceof ActorUnavailable ? error.cause : error
           ticket.failureOrigin = aborted || isStale ? 'cancelled'
             : cause instanceof DependencyError ? 'candidate'
             : error instanceof ActorUnavailable ? 'platform' : 'unknown'
@@ -977,23 +913,17 @@ export async function runExperiment(
   const observePublic = async (row: PublicObservation, skills: Skill[]) => {
     if (run.phase !== 'agent' || row.kind !== 'development' || !row.observeOnly ||
         !run.publicObservations?.includes(row) || row.revision !== (run.conversation?.revision ?? 1) ||
-        row.grading || row.review || row.check.expected || row.check.scoring ||
-        hasFileReference(row.check.fileTask) || row.originalVerdict || row.candidateVerdict)
+        row.grading || row.review || observationConflict(run, row.check) || row.originalVerdict || row.candidateVerdict)
       throw new CheckIssue('本次仅允许观察未评分的公开输入。')
     const side = row.candidateNo ? 'candidate' : 'original'
-    await scheduler.answer(row.check, trialSignal(workerSignal), () => answer(row, side, skills, 'observe'))
+    await ask(row, side, skills, 'observe')
   }
   const evaluate = async (c: Comparison, sides: ('candidate' | 'original')[]) => {
     const activeSignal = trialSignal(request.signal)
     activeSignal.throwIfAborted()
     sides = sides.filter((side) => !c[side === 'candidate' ? 'candidateVerdict' : 'originalVerdict'])
     if (!sides.length) return
-    if (c.observeOnly || (
-      run.policy === 'trial' &&
-      !c.check.expected &&
-      !c.check.scoring &&
-      !hasFileReference(c.check.fileTask)
-    )) {
+    if (isUngradedTrial(c)) {
       for (const side of sides)
         c[side === 'candidate' ? 'candidateVerdict' : 'originalVerdict'] = {
           status: 'uncertain',
@@ -1012,7 +942,8 @@ export async function runExperiment(
       { work: 'grading', ...target(c), ...(activity.fileGrading && { fileGrading: activity.fileGrading }) },
       activity.start,
       async () => {
-        const grades = await scheduler.review(trialSignal(activeSignal), () => evaluateAnswers(c, sides, grading))
+        const grades = await scheduler.review(trialSignal(activeSignal), () => evaluateAnswers(c, sides, gradingFor(c)))
+        checkRowRevocation(c)
         activeSignal.throwIfAborted()
         for (const [i, side] of sides.entries()) {
           const verdict = grades[i]
@@ -1025,20 +956,6 @@ export async function runExperiment(
   }
   const compare = async (c: Comparison, skills: Skill[]) => {
     await ensurePlan(c)
-    if (c.candidateOnly && !contrast && run.policy !== 'repair') {
-      if (!c.candidateVerdict) {
-        await ask(c, 'candidate', skills)
-        await evaluate(c, ['candidate'])
-      }
-      return
-    }
-    if (c.originalOnly && !contrast && run.policy !== 'repair') {
-      if (!c.originalVerdict) {
-        await ask(c, 'original', baseline)
-        await evaluate(c, ['original'])
-      }
-      return
-    }
     if (c.check.fileTask?.environment) {
       if (!c.originalVerdict) {
         const original = await ask(c, 'original', baseline)
@@ -1065,6 +982,7 @@ export async function runExperiment(
           isPersistenceError(result.reason) ||
           isAbortError(result.reason) ||
           result.reason instanceof ActorUnavailable ||
+          result.reason instanceof TrialFailure ||
           result.reason instanceof EnvironmentPending)
       )
         throw result.reason
@@ -1079,8 +997,61 @@ export async function runExperiment(
     }
     if (pending.length) await evaluate(c, pending.map((p) => p.side))
   }
+  const recordPriorDeliveryReview = () => {
+    if (needsDeliveryReview(run) || run.priorDeliveryReview) return
+    if (previous?.acceptance?.field?.report) {
+      // Plan §5.2: when only an older version was independently reviewed,
+      // explicitly distinguish reviewed old version vs unreviewed new version.
+      run.priorDeliveryReview = {
+        runId: previous.id,
+        candidate: previous.selectedAttempt,
+        reviewedAt: previous.acceptance.updatedAt,
+        note: `仅旧版本 #${previous.id.slice(0, 7)} 经过交付版独立复核；本新版本未委托交付版独立复核，本版改动尚未经独立交付复核。`,
+      }
+    } else if (previous?.priorDeliveryReview) {
+      // Carry forward reference to the most recent independently reviewed ancestor
+      // across multi-generation unreviewed continuations.
+      run.priorDeliveryReview = { ...previous.priorDeliveryReview }
+    }
+  }
+  const completeStop = () => {
+    assertActive()
+    recordPriorDeliveryReview()
+    const rows = run.comparisons ?? []
+    const answered = rows.filter(row =>
+      row.original || row.candidate || run.attempts?.some(attempt => publicResult(attempt, row)?.candidate),
+    )
+    const unprepared = developmentObligations(run).filter(ref =>
+      !isMaterialGroupRevokedLive(run, ref.groupId, records) && !rows.some(row => matchesDevelopment(row, ref)),
+    ).length
+    const limitations = [
+      '未锁定受测版本，未启动后续核验或交付。已有试验仅说明各自受测版本的表现。',
+      `公开案例中 ${answered.length} 项已有答卷，${rows.length - answered.length} 项尚无答卷。`,
+    ]
+    if (unprepared) limitations.push(`还有 ${unprepared} 项用户提供的研发案例未加载核实。`)
+    limitations.push(...commissionProgress(run).gaps)
+    if (run.recommendationRequest === 'required') limitations.push('未给出约定的选版建议。')
+    if (needsDeliveryReview(run)) limitations.push('未执行委托的交付版独立复核。')
+    if (run.installationTrials?.length) limitations.push('未生成交付包，约定的装后业务实测未执行。')
+    if (run.priorDeliveryReview) limitations.push(run.priorDeliveryReview.note)
+    run.conclusion = run.stopReason && authorizedReview(run, records, run.stopReasonGrants ?? [])
+      ? run.stopReason : '已停止研发，当前无法查看停止依据。'
+    run.limitations = limitations
+    run.assessment = {
+      fulfillment: 'notAssessed', baseline: 'notAssessed', comparison: 'notCompared', contribution: 'notCompared',
+      gains: 0, losses: 0,
+      gaps: [...limitations],
+      gapDetails: { selected: [...limitations], baseline: [...limitations], comparison: [] },
+    }
+    run.nextAction = finish('已停止研发，未锁定受测版本。')
+    run.stage = 'unchanged'
+    log('service', run.conclusion)
+  }
   try {
     assertActive()
+    // A restart after the stop receipt must neither validate a former working
+    // draft as a selected target nor dispatch another operation.
+    if (run.stoppedWithoutTarget) return completeStop()
     if (!verifyWith || !answerWith || (runtime.binaries && !harnessBin))
       throw new Error('所选 ' + label + ' 答题版本不可用，请检查安装记录。')
     lockEnvironment(run, runtime)
@@ -1091,9 +1062,7 @@ export async function runExperiment(
     ) {
       assertActive()
       delete run.downloadUrl
-      delete run.decision
       delete run.conclusion
-      delete run.recommendation
       delete run.nextAction
       run.stage = 'paused'
       run.error = '验收报告依赖的知识权限已撤回或失效，已暂停继续交付。'
@@ -1133,7 +1102,7 @@ export async function runExperiment(
           return '已评分答卷、组件或执行环境与留存回执不一致，请恢复原环境或另开版本。'
         if (row[side]) verifySubmission(root, projectId, saved, row[side])
       }
-      if (row.observeOnly) return
+      if (isUngradedTrial(row)) return
       if (
         !currentGrading(row, grading) ||
         [row.originalVerdict, row.candidateVerdict].some(
@@ -1182,73 +1151,17 @@ export async function runExperiment(
       await ask(c, 'original', baseline)
       await evaluate(c, ['original'])
     }
-    const hasObserved = (target: Comparison, side: 'original' | 'candidate') =>
-      Boolean(target[side === 'candidate' ? 'candidateVerdict' : 'originalVerdict'] || (target.observeOnly && target[side]))
-    const measure = async (row: Comparison) => {
-      const singleCandidate = Boolean(row.candidateOnly && !contrast && (row.observeOnly || run.policy !== 'repair'))
-      const singleOriginal = Boolean(row.originalOnly && !contrast && (row.observeOnly || run.policy !== 'repair'))
-      const needsOriginal = !hasObserved(row, 'original') && !(run.skills && singleCandidate)
-      const needsCandidate = Boolean(run.skills) && !hasObserved(row, 'candidate') && !singleOriginal
-      if (needsOriginal || needsCandidate) {
-        if (row.source === 'history') log('reviewer', '复测历史案例，单独记录回归结果。')
-        if (needsOriginal && needsCandidate && run.skills) {
-          await compare(row, run.skills)
-        } else if (needsCandidate && run.skills) {
-          await ensurePlan(row)
-          await candidate(row, run.skills)
-        } else if (needsOriginal) {
-          if (run.acceptance?.field && run.skills && row.candidateVerdict) {
-            const issue = savedIssue(row, run.skills)
-            if (issue) throw new Error(issue)
-          }
-          await ensurePlan(row)
-          await original(row)
-        }
-      }
-      const onDemand = row.kind === 'validation' && !row.planId && !!run.acceptance?.field
-      if (!onDemand && (!row.planId || row.source === 'history')) return
-      const plan = row.kind === 'validation' ? run.acceptance?.casePlan : run.trialPlan
-      const planned = onDemand ? 0 : plannedRepeats(plan?.items.find(item => item.id === row.planId), row,
-        row.kind === 'validation' ? run.acceptance : undefined)
-      const { total: count, pairs } = row.kind === 'validation' ? repeatTargets(row, planned) : { total: planned, pairs: 0 }
-      if (!count) return
-      const side = run.skills ? 'candidate' : 'original'
-      const repetitions = (row.repetitions ??= [])
-      for (let i = 0; i < count; i++) {
-        workerSignal.throwIfAborted()
-        const repeatCaseId = comparisonCaseId(row)
-        const repeat = (repetitions[i] ??= {
-          ...(repeatCaseId && { caseId: repeatCaseId }),
-          kind: row.kind, source: row.source, check: row.check, review: row.review, grading: row.grading,
-          ...(row.publicCase && { publicCase: row.publicCase }),
-          ...(row.sample && { sample: row.sample }),
-          ...(row.materialGroupId && { materialGroupId: row.materialGroupId }),
-          ...(row.observeOnly && { observeOnly: true }),
-        })
-        const issue = savedIssue(repeat, run.skills ?? [])
-        if (issue || !sameCheck(row, repeat)) throw new Error(issue ?? '复测任务与锁定的题目不匹配。')
-        const order: ('original' | 'candidate')[] = run.skills && i < pairs
-          ? i % 2 ? ['candidate', 'original'] : ['original', 'candidate']
-          : [side]
-        for (const targetSide of order) {
-          if (hasObserved(repeat, targetSide)) continue
-          workerSignal.throwIfAborted()
-          log('reviewer', '复测' + (targetSide === 'candidate' ? '候选' : '起始') + '版本在同一输入上的稳定性（' + (i + 1) + '/' + count + '）')
-          await ask(repeat, targetSide, targetSide === 'candidate' ? run.skills! : baseline, true)
-          await evaluate(repeat, [targetSide])
-        }
-      }
-    }
     const candidate = async (c: Comparison, skills: Skill[]) => {
       const result = await ask(c, 'candidate', skills)
       trialSignal(workerSignal).throwIfAborted()
-      if (c.observeOnly) return evaluate(c, ['candidate'])
+      if (isUngradedTrial(c)) return evaluate(c, ['candidate'])
       if (
         !c.check.fileTask &&
         !c.check.scoring?.criteria.some((m) => m.trace) &&
         c.original?.output === result.output &&
-        c.originalVerdict &&
-        c.originalVerdict.version === c.grading?.version
+        c.originalVerdict?.binding &&
+        c.originalVerdict.version === c.grading?.version &&
+        currentGrading(c, grading)
       ) {
         const rebound = rebindVerdict(c, 'candidate', c.originalVerdict, grading)
         const sourceExecutionId = c.executionIds?.original ?? c.originalVerdict.binding?.executionId
@@ -1271,7 +1184,7 @@ export async function runExperiment(
         })
         return
       }
-      const prior = publicVerdict(run, c, result.output)
+      const prior = publicVerdict(run, c, result.output, grading)
       if (!prior) return evaluate(c, ['candidate'])
       const rebound = rebindVerdict(c, 'candidate', prior.verdict, grading)
       const sourceExecutionId = prior.executionId ?? prior.verdict.binding?.executionId
@@ -1292,287 +1205,50 @@ export async function runExperiment(
       })
     }
 
-    // Shared real execution capability for the Acceptance Agent during autonomous
-    // development collaboration (Plan §5.1 & §7.2).
-    // Uses a single live roster shared with coordinate() so publicCase.example,
-    // positional attempt.comparisons, and ticket.publicTrial.binding never drift.
-    let registerPeerRow: ((row: Comparison) => number) | undefined
-    const peerCatalog = new RunCatalog(
-      searchSkills('', projectId, { includeHistory: true, records }),
-      projectId,
-      harness,
-      {
-        get: (id) => records.savedComponent(run.id, id),
-        save: (skill) => records.storeComponents(run.id, [skill]),
-      },
-      records,
-    )
-    if (run.discoveries?.length) peerCatalog.add(records.loadedComponents(run))
-    const runPeerTrial = async (input: PeerTrialRequest): Promise<PeerTrialResult> => {
-      if (privateContent(input, request.model.apiKey) || researchSecret(input)) {
-        throw new CheckIssue('试验输入含受保护凭据或私密信息，已拦截。')
-      }
-      const candidateSkills = input.candidate > 0 ? run.attempts?.[input.candidate - 1]?.skills : undefined
-      if (input.candidate > 0 && !candidateSkills) throw new Error('指定的候选版本不存在。')
-      const hasOutputs = Boolean(input.outputs && Object.keys(input.outputs).length)
-      const hasEvaluators = Boolean(input.evaluators && Object.keys(input.evaluators).length)
-      const hasDirectCriteria = Boolean(
-        input.expected?.trim() ||
-          input.scoring !== undefined ||
-          hasOutputs ||
-          hasEvaluators ||
-          hasServiceChecks(input.service) ||
-          run.fileTask?.environment,
-      )
-      const observeOnly = input.observeOnly !== undefined ? input.observeOnly : !hasDirectCriteria
-      const chosenSide: 'original' | 'candidate' | 'both' =
-        input.candidate === 0 ? 'original' : input.side
-      checkProbeInput(
-        run,
-        {
-          prompt: input.prompt,
-          ...(input.inputs && { inputs: input.inputs }),
-          ...(input.deliverables && { deliverables: input.deliverables }),
-          ...(input.reply && { reply: input.reply }),
-          ...(input.service && { service: input.service }),
-        },
-        { role: 'author' },
-      )
-      const preview = await createDirectComparison(run, {
-        prompt: input.prompt,
-        purpose: input.purpose?.trim() || '验收 Agent 独立构造的核查任务',
-        label: input.purpose?.trim() || '验收核查试验',
-        expected: input.expected,
-        exact: input.exact,
-        match: input.match,
-        scoring: input.scoring,
-        inputs: input.inputs,
-        outputs: input.outputs,
-        deliverables: input.deliverables,
-        reply: input.reply,
-        evaluators: input.evaluators,
-        service: input.service,
-        ruleApplications: input.ruleApplications,
-        provenance: input.provenance,
-        conditions: input.conditions,
-        doubts: input.doubts,
-        observeOnly,
-        kind: 'development',
-        source: 'reviewer',
-        candidateOnly: chosenSide === 'candidate',
-        originalOnly: chosenSide === 'original',
-        reviewExchangeId: input.exchangeId,
-        checkRoster: false,
-      })
-
-      const previewKey = caseKey(preview.check.prompt, preview.check.fileTask)
-      const existingIndex = (run.comparisons ?? []).findIndex(
-        (c) => c.kind === 'development' && previewKey === caseKey(c.check.prompt, c.check.fileTask),
-      )
-      let baseRow: Comparison
-      let exampleNo: number
-      let matchedExisting = false
-      if (existingIndex >= 0) {
-        const existing = run.comparisons![existingIndex]!
-        const diffs = trialSpecificationDifferences(existing, preview)
-        if (diffs.length > 0) {
-          throw new CheckIssue(
-            `已有相同输入的核查试验（example=${existing.publicCase?.example ?? existingIndex + 1}），以下字段存在差异：${diffs.join('、')}。不会默默忽略差异；请保留原答卷，说明所需更正或在结案后按新判据重判。`,
-          )
-        }
-        baseRow = existing
-        exampleNo = existing.publicCase?.example ?? existingIndex + 1
-        matchedExisting = true
-      } else {
-        const liveRun = records.get(run.id) ?? run
-        const rootRevoked = isRootDevelopmentRevoked(run) || isRootDevelopmentRevoked(liveRun)
-        if (!rootRevoked && (run.trial?.trim() || run.fileTask)) {
-          if (previewKey === caseKey(run.trial ?? '', run.fileTask)) {
-            throw new CheckIssue(
-              '该输入与用户提供的主试用案例相同，不能用核查判据替代；请先通过 prepare_trial 加载用户主试用案例。',
-            )
-          }
-        }
-        const revoked = new Set(
-          [...(run.materialGroups ?? []), ...(liveRun.materialGroups ?? [])]
-            .filter((g) => g.revokedAt !== undefined)
-            .map((g) => g.id),
-        )
-        for (const entry of run.developmentCases ?? []) {
-          if (revoked.has(entry.groupId)) continue
-          const sharedRef = entry.sharedFromUserVerification
-            ? { groupId: entry.groupId, ...entry.sharedFromUserVerification }
-            : { groupId: entry.groupId }
-          if (
-            isSharedMaterialRevoked(run, sharedRef, records) ||
-            (liveRun !== run && isSharedMaterialRevoked(liveRun, sharedRef, records))
-          )
-            continue
-          if (previewKey === caseKey(entry.case.prompt, entry.case.fileTask)) {
-            throw new CheckIssue(
-              '该输入与用户提供的研发补充案例相同，不能用核查判据替代；请先通过 prepare_trial 加载用户研发案例。',
-            )
-          }
-        }
-        baseRow = preview
-        exampleNo = registerPeerRow
-          ? registerPeerRow(baseRow)
-          : (() => {
-              const list = (run.comparisons ??= [])
-              const next = list.reduce((max, item) => Math.max(max, item.publicCase?.example ?? 0), list.length) + 1
-              issuePublicCase(run, next, baseRow)
-              const usedIds = new Set(list.map((item) => comparisonCaseId(item)).filter((id): id is string => !!id))
-              ensureCaseId(baseRow, usedIds)
-              list.push(baseRow)
-              return next
-            })()
-      }
-      const baseCaseId = ensureCaseId(baseRow)
-
-      // Resolve attempt.comparisons by stable caseId first (never copying another candidate's
-      // answers/verdicts/executionIds/repetitions into sibling slots or targetRow).
-      const prevSelected = run.selectedAttempt
-      let targetRow = baseRow
-      if (input.candidate > 0 && run.attempts?.[input.candidate - 1]) {
-        const attempt = run.attempts[input.candidate - 1]!
-        const attemptRows = (attempt.comparisons ??= [])
-        const slot = exampleNo - 1
-        while (attemptRows.length < slot) {
-          const sibling = run.comparisons?.[attemptRows.length]
-          attemptRows.push(blankCaseTemplate(sibling ?? baseRow))
-        }
-        const byCaseId = attemptRows.find(
-          (item) => item && comparisonCaseId(item) === baseCaseId,
-        )
-        const byLegacySlot =
-          !byCaseId &&
-          matchedExisting &&
-          attemptRows[slot] &&
-          !attemptRows[slot]!.caseId &&
-          caseKey(attemptRows[slot]!.check.prompt, attemptRows[slot]!.check.fileTask) === previewKey
-            ? attemptRows[slot]
-            : undefined
-        const existingAttemptRow = byCaseId ?? byLegacySlot
-        if (existingAttemptRow) {
-          existingAttemptRow.caseId = existingAttemptRow.caseId ?? baseCaseId
-          targetRow = existingAttemptRow
-        } else {
-          const fresh: Comparison = blankCaseTemplate(baseRow)
-          if (baseRow.original) {
-            fresh.original = baseRow.original
-            fresh.originalVerdict = baseRow.originalVerdict
-            if (baseRow.executionIds?.original) {
-              fresh.executionIds = { original: baseRow.executionIds.original }
-            }
-            if (baseRow.reusedExecutions?.original) {
-              fresh.reusedExecutions = { original: baseRow.reusedExecutions.original }
-            }
-          }
-          targetRow = fresh
-          if (slot < attemptRows.length && attemptRows[slot] && comparisonCaseId(attemptRows[slot]) !== baseCaseId) {
-            attemptRows.push(targetRow)
-          } else {
-            attemptRows[slot] = targetRow
-          }
-        }
-        run.selectedAttempt = input.candidate
-      }
-      try {
-        const runOrig = chosenSide === 'original' || chosenSide === 'both'
-        const runCand = Boolean(candidateSkills) && (chosenSide === 'candidate' || chosenSide === 'both')
-        const needOrig = runOrig && !hasObservedSide(targetRow, 'original')
-        const needCand = runCand && !hasObservedSide(targetRow, 'candidate')
-        const extraRepeats = input.repeats ?? 0
-        let executedAny = false
-
-        if (!observeOnly && (needOrig || needCand || extraRepeats > 0)) {
-          await ensurePlan(targetRow)
-          if (baseRow !== targetRow) {
-            baseRow.check = targetRow.check
-            if (targetRow.grading) baseRow.grading = targetRow.grading
-          }
-        }
-        if (needOrig) {
-          if (hasObservedSide(baseRow, 'original') && baseRow !== targetRow) {
-            targetRow.original = baseRow.original
-            targetRow.originalVerdict = baseRow.originalVerdict
-            if (baseRow.executionIds?.original) {
-              targetRow.executionIds = { ...targetRow.executionIds, original: baseRow.executionIds.original }
-            }
-            if (baseRow.reusedExecutions?.original) {
-              targetRow.reusedExecutions = { ...targetRow.reusedExecutions, original: baseRow.reusedExecutions.original }
-            }
-          } else {
-            await ask(targetRow, 'original', baseline)
-            if (!observeOnly) await evaluate(targetRow, ['original'])
-            executedAny = true
-            if (baseRow !== targetRow) {
-              baseRow.original = targetRow.original
-              baseRow.originalVerdict = targetRow.originalVerdict
-              if (targetRow.executionIds?.original) {
-                baseRow.executionIds = { ...baseRow.executionIds, original: targetRow.executionIds.original }
-              }
-              if (targetRow.reusedExecutions?.original) {
-                baseRow.reusedExecutions = { ...baseRow.reusedExecutions, original: targetRow.reusedExecutions.original }
-              }
-            }
-          }
-          delete targetRow.candidateOnly
-          delete baseRow.candidateOnly
-        }
-        if (needCand && candidateSkills) {
-          await ask(targetRow, 'candidate', candidateSkills)
-          if (!observeOnly) await evaluate(targetRow, ['candidate'])
-          executedAny = true
-          delete targetRow.originalOnly
-        }
-        const repeatResults: NonNullable<PeerTrialResult['repeats']> = []
-        if (extraRepeats > 0) {
-          const reps = (targetRow.repetitions ??= [])
-          for (let i = 0; i < extraRepeats; i++) {
-            workerSignal.throwIfAborted()
-            const rep = (reps[i] ??= {
-              caseId: baseCaseId,
-              kind: targetRow.kind,
-              source: targetRow.source,
-              check: targetRow.check,
-              ...(targetRow.publicCase && { publicCase: targetRow.publicCase }),
-              ...(targetRow.sample && { sample: targetRow.sample }),
-              ...(targetRow.materialGroupId && { materialGroupId: targetRow.materialGroupId }),
-              ...(targetRow.grading && { grading: targetRow.grading }),
-              ...(targetRow.observeOnly && { observeOnly: true }),
-            })
-            if (runOrig && !hasObservedSide(rep, 'original')) {
-              await ask(rep, 'original', baseline, true)
-              if (!observeOnly) await evaluate(rep, ['original'])
-              executedAny = true
-            }
-            if (runCand && candidateSkills && !hasObservedSide(rep, 'candidate')) {
-              await ask(rep, 'candidate', candidateSkills, true)
-              if (!observeOnly) await evaluate(rep, ['candidate'])
-              executedAny = true
-            }
-            repeatResults.push({
-              executionIds: rep.executionIds,
-              ...(rep.original && { original: { output: rep.original.output, verdict: rep.originalVerdict } }),
-              ...(rep.candidate && { candidate: { output: rep.candidate.output, verdict: rep.candidateVerdict } }),
-            })
-          }
-        }
-        return {
-          example: exampleNo,
-          prompt: targetRow.check.prompt,
-          ...(targetRow.observeOnly && { observeOnly: true }),
-          ...(matchedExisting && !executedAny && { reused: true }),
-          executionIds: targetRow.executionIds,
-          ...(targetRow.original && { original: { output: targetRow.original.output, verdict: targetRow.originalVerdict } }),
-          ...(targetRow.candidate && { candidate: { output: targetRow.candidate.output, verdict: targetRow.candidateVerdict } }),
-          ...(repeatResults.length && { repeats: repeatResults }),
-        }
-      } finally {
-        run.selectedAttempt = prevSelected
-      }
+    const repeat = async (row: Comparison, side: 'original' | 'candidate', skills: Skill[]) => {
+      trialSignal(workerSignal).throwIfAborted()
+      const ownerSkills = run.attempts?.[target(row).candidate - 1]?.skills
+      const issue = savedIssue(row, side === 'original' ? ownerSkills ?? run.skills ?? [] : skills)
+      if (issue) throw new CheckIssue(issue)
+      await ask(row, side, skills, 'fresh')
+      if (!row.observeOnly) await evaluate(row, [side])
     }
+    const measure = async (row: Comparison) => {
+      const prior = publicOrigin(run, row)
+      if (prior) checkRowRevocation(prior)
+      const assignment = contrast && row.kind === 'ablation'
+        ? developmentObligations(run).find(ref => matchesAssignment(row, ref, run))
+        : developmentAssignment(run, row)
+      const single = prior && row.candidateOnly ? 'candidate' : singleTrialSide(run, row)
+      const requested = contrast ? 'both' : assignment?.side ?? single ?? 'both'
+      // A lock on version zero cannot turn a missing candidate into a
+      // baseline measurement. The missing side remains visible in coverage.
+      if (!run.skills && requested === 'candidate') return
+      const side = !run.skills ? 'original' : requested === 'selected' ? 'candidate' : requested
+      const { total, pairs } = row.kind === 'validation' ? repeatTargets(row)
+        : { total: assignment?.repeats ?? 0, pairs: side === 'both' ? assignment?.repeats ?? 0 : 0 }
+      // A version lock does not authorize retrying an unfinished public attempt.
+      const skipFirst = !run.reuseSkill && unfinishedTrial(row, run.selectedAttempt ?? 0)
+      if (row.source === 'history') log('reviewer', '复测历史案例，单独记录回归结果。')
+      await executeTrial(row, {
+        side, skills: run.skills, baseline, prior, skipFirst, repeats: total, paired: pairs,
+      }, {
+        async original(item) {
+          if (run.acceptance?.field && run.skills && item.candidateVerdict) {
+            const issue = savedIssue(item, run.skills)
+            if (issue) throw new Error(issue)
+          }
+          await original(item)
+        },
+        candidate,
+        compare,
+        async repeat(item, target, skills, ordinal, count) {
+          log('reviewer', '复测' + (target === 'candidate' ? '候选' : '起始') + '版本在同一输入上的稳定性（' + ordinal + '/' + count + '）')
+          await repeat(item, target, skills)
+        },
+      })
+    }
+    const catalog = RunCatalog.forRun(run, records)
 
     const deadline = run.deadlineAt
     // Explicit delivery-version independent review context (Plan §5.2).
@@ -1588,7 +1264,7 @@ export async function runExperiment(
             deadline,
             request,
             baseline,
-            catalog: peerCatalog,
+            catalog,
             transport: engines.discoveryTransport,
             log: progress('reviewer'),
           }
@@ -1603,7 +1279,7 @@ export async function runExperiment(
         } catch (error) {
           if (error instanceof StaleEpochError || isPersistenceError(error) || persistenceError !== undefined) throw error
           workerSignal.throwIfAborted()
-          if (!(error instanceof PlannerAccessChanged)) throw error
+          if (error instanceof MaterialRevoked || !(error instanceof PlannerAccessChanged) || run.stoppedWithoutTarget) throw error
           assertEpoch()
           if (run.collaboration) run.collaboration.continuation = (run.collaboration.continuation ?? 0) + 1
           log('planner', '用户补充、项目知识或授权范围已变化，已保留完成的操作，主 Agent 将从当前进度继续。')
@@ -1619,13 +1295,14 @@ export async function runExperiment(
         run.skill = run.skills[0]
         const reason = contrast
           ? '使用相同的底座和案例对照组件调整前后的表现'
-          : '沿用上次的插件，使用本次输入重新对照'
+          : fixedTrial ? '仅试用指定版本' : '固定已有插件，按本次委托核对'
         log('service', reason)
         const usedIds = new Set<string>()
         if (contrast) {
           if (!previous?.comparisons?.length) throw new Error('没有可复测的案例')
           run.protocol = previous.protocol
           run.comparisons = contrastRows(previous, records)
+          if (!run.comparisons.length) throw new Error('没有仍可复测的组件对照任务。')
           for (const row of run.comparisons) ensureCaseId(row, usedIds)
         } else {
           const seeded: Comparison[] = []
@@ -1638,14 +1315,15 @@ export async function runExperiment(
               seeded.push(row)
             }
           } else {
-            if (run.trial?.trim() || run.fileTask) {
+            if ((run.trial?.trim() || run.fileTask) && mandatoryDevelopment(run)) {
               const first = await tasks.trial()
               issuePublicCase(run, 1, first)
               ensureCaseId(first, usedIds)
               run.primaryCaseId = comparisonCaseId(first)
+              run.trialId ??= run.primaryCaseId
               seeded.push(first)
             }
-            const extras = await tasks.developmentExtras(seeded.map((c) => c.check))
+            const extras = await tasks.developmentExtras()
             for (const extra of extras) {
               issuePublicCase(run, seeded.length + 1, extra)
               ensureCaseId(extra, usedIds)
@@ -1655,8 +1333,11 @@ export async function runExperiment(
               run.primaryCaseId = comparisonCaseId(seeded[0])
             }
           }
+          for (const row of seeded) {
+            const assignment = developmentAssignment(run, row)
+            if (assignment) assignTrialSide(row, assignment.side)
+          }
           run.comparisons = seeded
-          run.pendingSelection = 1
         }
         run.stage = 'comparing'
         run.attempts!.push({
@@ -1670,9 +1351,6 @@ export async function runExperiment(
             (change) => (change.action === 'remove' ? '移除 ' : '替换 ') + change.name,
           ),
           skills: run.skills!,
-          comparisons: run.comparisons
-            .filter((row) => row.kind === 'development')
-            .map((row) => structuredClone(row)),
         })
         run.selectedAttempt = 1
         run.phase = 'evaluation'
@@ -1682,198 +1360,99 @@ export async function runExperiment(
         const coordinated = await authorTurn(() =>
           coordinate({
             runtime,
-            requestRevision,
-            onRegisterPeerRow: (fn) => {
-              registerPeerRow = fn
-            },
+            catalog,
             preparePlan: ensurePlan,
             observe: observePublic,
+            measurements: { grading: gradingFor, repeat },
             run,
             previous,
-            engines: {
-              ...engines,
-              rawSession: engines.session,
-              session: plannerSession(run, records, 'author', engines.session, {
-                log,
-                baseline,
-                catalog: peerCatalog,
-                transport: engines.discoveryTransport,
-                runTrial: runPeerTrial,
-                rawSession: engines.session,
-              }),
-            },
+            engines,
+            authorSession: (session, runTrial) => plannerSession(run, records, 'author', session, {
+              log, baseline, catalog, runTrial,
+              transport: engines.discoveryTransport,
+              rawSession: session,
+            }),
             request,
             records,
             tasks,
             original,
             candidate,
+            compare,
             log: (text, model) => log('planner', text, { model }),
             deadline,
           }),
         )
-        registerPeerRow = undefined
         run.comparisons = coordinated
       }
     }
 
-    const recordPriorDeliveryReview = () => {
-      if (acceptance || run.priorDeliveryReview) return
-      if (previous?.acceptance?.field?.report) {
-        // Plan §5.2: when only an older version was independently reviewed,
-        // explicitly distinguish reviewed old version vs unreviewed new version.
-        run.priorDeliveryReview = {
-          runId: previous.id,
-          candidate: previous.selectedAttempt,
-          reviewedAt: previous.acceptance.updatedAt,
-          note: `仅旧版本 #${previous.id.slice(0, 7)} 经过交付版独立复核；本新版本未委托交付版独立复核，本版改动尚未经独立交付复核。`,
-        }
-      } else if (previous?.priorDeliveryReview) {
-        // Carry forward reference to the most recent independently reviewed ancestor
-        // across multi-generation unreviewed continuations.
-        run.priorDeliveryReview = { ...previous.priorDeliveryReview }
-      }
-    }
+    if (run.stoppedWithoutTarget) return completeStop()
 
-    // 2. Finalize locked target & execute remaining specified/regression comparisons.
+    // 2. Finalize locked target & execute remaining comparisons for the current commission.
     // Plan §6.1 & §6.2: Target & closingCutoffSequence are frozen before entering
     // locked evaluation, delivery review, or packaging. No post-lock inbox reprocessing.
     lockClosingCutoff(run)
-    const cleanEarlyStop = !run.comparisons?.length && !run.skills && run.selectionRationale?.candidate === 0
-    const allowEmptyReuse = Boolean(
-      run.reuseSkill &&
-        !contrast &&
-        (acceptance ||
-          tasks.regressions.length > 0 ||
-          records.userVerificationCases(run.id).length > 0),
-    )
-    if (run.pendingSelection !== undefined) {
-      if (
-        (run.selectedAttempt ?? 0) !== run.pendingSelection ||
-        (!run.comparisons?.length && !cleanEarlyStop && !allowEmptyReuse)
-      )
-        throw new Error('选定的版本与试用记录不一致。')
-      workerSignal.throwIfAborted()
-      delete run.pendingSelection
+    if (run.selectionRationale && (run.selectedAttempt ?? 0) !== run.selectionRationale.candidate)
+      throw new Error('选定的版本与试用记录不一致。')
+    if (!Array.isArray(run.comparisons)) throw new Error('缺少锁版时的试用记录。')
+    if (!run.comparisons.length && !run.reuseSkill && !run.selectionRationale)
+      throw new Error('缺少锁定目标版本的决定记录。')
+    if (run.versionKind) {
+      const choice = run.selectedAttempt ? run.attempts?.[run.selectedAttempt - 1] : undefined
+      const invalid = run.versionKind === 'baseline'
+        ? run.selectedAttempt || run.skills || run.skill
+        : !choice || choice.versionKind !== run.versionKind || !isDeepStrictEqual(choice.skills, run.skills) ||
+          (run.versionKind === 'bare' ? run.skills?.length !== 0 || !baseline.length : !run.skills?.length)
+      if (invalid) throw new Error('锁定的版本与候选记录不一致，请核实原始决定。')
+    }
+    if (needsDeliveryReview(run) && !acceptance && !retryDeliverySummary(run))
+      throw new Error('已委托交付版独立复核，请恢复验收会话服务后再继续。')
+    const required = contrast ? [] : developmentObligations(run)
+      .filter(ref => !isMaterialGroupRevokedLive(run, ref.groupId, records))
+    if (contrast) {
+      if (!run.comparisons.length) throw new Error('没有仍可复测的组件对照任务。')
+    } else {
+      const missing = required.filter(ref =>
+        run.comparisons!.filter(row => matchesDevelopment(row, ref)).length !== 1)
+      if (missing.length && (!run.stopReason || missing.some(ref => run.comparisons!.some(row => matchesDevelopment(row, ref)))))
+        throw new Error('缺少锁版时的公开必测案例或编号冲突，请核对 ' +
+          missing.map(ref => ref.groupId + ' / ' + ref.id).join('、') + '。')
     }
     assertActive()
-    if (!run.comparisons?.length && !allowEmptyReuse) {
-      if (cleanEarlyStop) {
-        recordPriorDeliveryReview()
-        const rationale = run.selectionRationale!.reason
-        const limitations: string[] = ['本次定制未执行试用案例，主 Agent 已提前停止并说明理由。']
-        if (run.trial?.trim() || run.fileTask || run.developmentCases?.length) {
-          limitations.push('本次提供的研发任务或案例均未执行和核实，不能据此声称起始版已达标或满足要求。')
-        }
-        if (needsDeliveryReview(run)) {
-          limitations.push('本次已提前停止，未执行交付版独立复核。')
-        }
-        if (run.priorDeliveryReview && !limitations.includes(run.priorDeliveryReview.note)) {
-          limitations.push(run.priorDeliveryReview.note)
-        }
-        const summary: DeliverySummary = {
-          decision: 'no_selection',
-          conclusion: rationale,
-          limitations,
-          checked: 0,
-          passed: 0,
-        }
-        run.recommendation = 'no_selection'
-        run.assessment = {
-          fulfillment: 'notAssessed',
-          baseline: 'notAssessed',
-          comparison: 'notCompared',
-          contribution: 'notCompared',
-          gains: 0,
-          losses: 0,
-          independentGains: 0,
-          gaps: [...limitations],
-          gapDetails: { selected: [...limitations], baseline: [...limitations], comparison: [] },
-          recommendation: 'abstained',
-          next: finish('未执行试用即提前停止，已记录停止理由与未核实范围。'),
-        }
-        publish(summary)
-        assertActive()
-        await runUserVerification({
-          run,
-          runtime,
-          records,
-          engines,
-          targetKind: 'baseline',
-          targetCandidate: 0,
-          skills: [],
-          baseline,
-          signal: workerSignal,
-          expectedEpoch,
-        })
-        assertActive()
-        run.stage = 'unchanged'
-        log('service', run.conclusion ?? summary.conclusion)
-        return
-      }
-      throw new Error('未找到本次锁定的核对案例')
-    }
-    run.comparisons ??= []
-    if (!contrast && run.phase !== 'packaging') {
-      const prompts = new Set(run.comparisons.map((c) => caseKey(c.check.prompt, c.check.fileTask)))
-      const usedCaseIds = new Set(run.comparisons.map((c) => comparisonCaseId(c)).filter((id): id is string => !!id))
-      for (const item of tasks.regressions) {
-        if (prompts.has(caseKey(item.check.prompt, item.check.fileTask))) continue
-        const preserved = comparisonCaseId(item)
-        const uniqueCaseId = preserved && !usedCaseIds.has(preserved) ? preserved : randomUUID()
-        usedCaseIds.add(uniqueCaseId)
-        const regRow: Comparison = {
-          caseId: uniqueCaseId,
-          kind: 'regression',
-          source: 'history',
-          check: item.check,
-          ...(item.review && { review: item.review }),
-          ...(item.sample && { sample: { ...item.sample, id: uniqueCaseId } }),
-          ...(item.materialGroupId && { materialGroupId: item.materialGroupId }),
-          ...(item.sourceRunId && { sourceRunId: item.sourceRunId }),
-        }
-        bindComparisonSample(regRow, {
-          id: uniqueCaseId,
-          groupId: regRow.materialGroupId,
-          scored: !regRow.observeOnly,
-        })
-        run.comparisons.push(regRow)
-      }
-    }
-
-    const syncReuseAttemptComparisons = () => {
-      if (!run.reuseSkill || !run.attempts?.[0]) return
-      const devRows = run.comparisons!.filter((row) => row.kind === 'development')
-      run.attempts[0].comparisons = devRows.map((row) => structuredClone(row))
-      const primary =
-        (run.primaryCaseId ? devRows.find((row) => comparisonCaseId(row) === run.primaryCaseId) : undefined) ??
-        devRows[0] ??
-        run.comparisons!.find((row) => row.kind !== 'validation')
-      if (primary) {
-        Object.assign(run.attempts[0], { answer: primary.candidate, verdict: primary.candidateVerdict })
-      }
-    }
+    const replay = run.reuseSkill && run.selectedAttempt ? run.attempts?.[run.selectedAttempt - 1] : undefined
 
     // 3. Measure locked target & run single-pass delivery-version independent review if explicitly commissioned.
     if (run.phase !== 'packaging') {
+      // Rebind on resume too. A checkpoint can land after the answer is
+      // saved but before its grade, so both views must use the same rows.
+      if (replay) replay.comparisons = run.comparisons.filter(row => row.kind === 'development')
       run.stage = 'validating'
       run.phase = 'evaluation'
-      log('service', run.policy === 'trial' ? '已锁定试用结果' : '已锁定目标版本，核对剩余案例')
+      log('service', '已锁定目标版本，核对本次约定和实际测量。')
       await runCases(run.comparisons, workerSignal, async c => {
-        if (c.observeOnly && (hasObserved(c, 'original') || hasObserved(c, 'candidate'))) return
+        if (run.stopReason && c.kind !== 'validation') return
+        if (c.kind === 'validation' && run.acceptance?.field) {
+          if (!acceptedProbe(run, c) || !readyProbe(run, c)) return
+        }
+        // Exploratory public observations belong to the version requested
+        // before lock. Commissioned observations use sample.scored=false,
+        // while independent probes have their own authorized repeat targets.
+        if (c.kind === 'development' && c.observeOnly) return
         await measure(c)
       }, run.comparisons.some(row => row.check.fileTask?.environment) ? 1 : scheduler.capacity.actors)
-      syncReuseAttemptComparisons()
-      if (run.trialPlan)
-        run.trialPlan.progress = planProgress(run.trialPlan, run.comparisons, run.selectedAttempt ?? 0)
+      if (replay) {
+        const primary = primaryComparison(run, replay.comparisons) ?? replay.comparisons?.[0] ??
+          run.comparisons.find(row => row.kind !== 'validation')
+        if (primary) Object.assign(replay, { answer: primary.candidate, verdict: primary.candidateVerdict })
+      }
       if (acceptance) {
         // Fresh independent context bound to the locked delivery target.
         // Local development consultations (`request_review`) never deduct this review.
-        // Findings report directly — no forced rework round or `decideNext` stage (Plan §5.2).
         run.nextAction = { action: 'collect_evidence', owner: 'evaluator', reason: '按委托对选定交付对象执行一次独立复核。' }
         const acceptanceRunner: Runner & { environmentRoot: string; baseline: Skill[] } = {
           checkIndependent: tasks.checkIndependent,
           directProbe: tasks.directProbe,
-          grading: { ...request, grade: engines.grade, beforeModelCall: grading.beforeModelCall },
+          grading: gradingRequest,
           execute: measure,
           environmentRoot: root,
           baseline,
@@ -1885,47 +1464,28 @@ export async function runExperiment(
       }
     }
 
+    if (contrast && !run.comparisons.some(row => row.original && row.candidate && !row.error))
+      throw new Error('本次组件对照缺少两侧实际作答，无法核实目标版本。')
+
     // 4. Summarize & deliver directly (no fixed closing summary turn or forced approval loop, Plan §6.2).
     const savedDelivery = retryDeliverySummary(run)
     delete run.nextAction
-    if (!savedDelivery && run.reuseSkill && run.attempts?.[0]) {
-      if (contrast)
-        run.contrasts = [{ candidate: 1, report: replayReport(run, prior, records.replayHistory(run)) }]
-      syncReuseAttemptComparisons()
-    }
+    if (!savedDelivery && replay && contrast)
+      run.contrasts = [{ candidate: 1, report: contrastReport(0, prior, run.skills!, run.comparisons) }]
     if (savedDelivery) {
-      delivering = projectDeliverySummary(run, savedDelivery, records, runtime)
+      delivering = savedDelivery
     } else {
       const summary = acceptance
-        ? summarizeField(run, root, baseline, runtime, records)
-        : run.skills
-          ? resultSummary(run.comparisons, run.policy, run.coverage, { baseline, candidate: run.skills }, run)
-          : originalSummary(run.comparisons, run.policy, run.coverage, run)
-      if (run.priorDeliveryReview && !summary.limitations.includes(run.priorDeliveryReview.note)) {
-        summary.limitations = [...summary.limitations, run.priorDeliveryReview.note]
-      }
+        ? summarizeField(run, root, baseline, records)
+        : commissionSummary(run, baseline)
       run.assessment = summary.assessment
       if (!run.skills || run.versionKind === 'bare') {
         if (run.versionKind === 'bare') {
           if (run.skills?.length !== 0 || !run.selectedAttempt || !baseline.length)
             throw new Error('裸底座候选与已锁定的版本不符。')
-          summary.conclusion = '候选为无插件的裸底座。' + summary.conclusion + '本次不生成交付包，项目选用和本机安装保持不变。'
-          if (summary.decision !== 'alternatives') run.assessment.next = finish('裸底座无需打包。可查看对照结果后选用。')
+          run.nextAction = finish('裸底座无需打包。可查看对照结果后选用。')
         }
         publish(summary)
-        assertActive()
-        await runUserVerification({
-          run,
-          runtime,
-          records,
-          engines,
-          targetKind: run.versionKind === 'bare' ? 'bare' : 'baseline',
-          targetCandidate: run.selectedAttempt,
-          skills: [],
-          baseline,
-          signal: workerSignal,
-          expectedEpoch,
-        })
         assertActive()
         run.stage = 'unchanged'
         log('service', run.conclusion ?? summary.conclusion)
@@ -1933,7 +1493,30 @@ export async function runExperiment(
       }
       delivering = summary
     }
+    if (!run.reuseSkill && run.skills?.length) {
+      const refs = registryComponentSources(run.skills, projectId, records)
+      // Only follow an explicitly retained component through earlier
+      // candidates. A coincidentally identical authored file is independent.
+      const retained = run.skills.filter(skill => {
+        const sha = componentDigest(skill)
+        let candidate = run.selectedAttempt
+        while (candidate) {
+          const item = run.attempts?.[candidate - 1]?.lineage?.components.find(c => c.name === skill.name)
+          if (!item || item.digest !== sha || item.sourceDigest !== sha || item.from === undefined ||
+              item.from >= candidate) return false
+          candidate = item.from
+        }
+        return candidate === 0
+      })
+      if (run.baselineId && retained.length) {
+        const base = records.get(run.baselineId, projectId)
+        if (!base) throw new Error('无法核实沿用组件的起始版本。')
+        refs.push(...componentSources(retained, base))
+      }
+      if (refs.length) run.reusedComponentSources = refs
+    }
     const checkDelivery = () => {
+      checkReuse()
       const localCheck = canDeliverRun(run, records)
       if (!localCheck.allowed) return localCheck
       const live = records.get(run.id)
@@ -1949,7 +1532,7 @@ export async function runExperiment(
     if (!deliveryCheck.allowed) {
       throw new Error(deliveryCheck.reason)
     }
-    publish(applyDeliveryEvidence(run, delivering))
+    publish(delivering)
     run.stage = 'packaging'
     run.phase = 'packaging'
     run.nextAction = { action: 'deliver', owner: 'service', reason: '重装并验证受测版本的交付包。' }
@@ -1965,46 +1548,24 @@ export async function runExperiment(
           signal: workerSignal,
           harnessBin,
           verify: verifyWith,
-          ask,
+          authorize: () => {
+            const check = checkDelivery()
+            if (!check.allowed) throw new Error(check.reason)
+          },
+          trialAccess: row => resolveComparisonSource(run, row, records).usable,
+          prepare: ensurePlan,
+          ask: (row, side, skills, installed) => ask(row, side, skills, 'fresh', installed),
           evaluate,
           log: (text) => log('service', text),
         })
       },
     )
     assertActive()
-    run.packagedAt = Date.now()
     const prePublishCheck = checkDelivery()
     if (!prePublishCheck.allowed) {
       throw new Error(prePublishCheck.reason)
     }
-    const finalSummary = applyDeliveryEvidence(run, delivering)
-    publish(finalSummary)
-    delete run.nextAction
-    if (run.assessment && run.decision !== 'alternatives') {
-      run.assessment.next = finish(run.delivery?.counterevidence?.length
-        ? '重装复测中出现过失败，已保留各次结果。'
-        : run.delivery?.status === 'unverified' ? '已保存交付包，部分必需交付检查未能核实，暂不开放发布。' : '交付检查完成，可以查看结果。')
-    }
-    assertActive()
-    await runUserVerification({
-      run,
-      runtime,
-      records,
-      engines,
-      targetKind: run.reuseSkill ? 'reused_bundle' : 'candidate',
-      targetCandidate: run.selectedAttempt,
-      skills: run.skills!,
-      baseline,
-      archiveBytes: archive,
-      archiveSha256: run.delivery?.archiveSha256,
-      signal: workerSignal,
-      expectedEpoch,
-    })
-    assertActive()
-    const finalDeliveryCheck = checkDelivery()
-    if (!finalDeliveryCheck.allowed) {
-      throw new Error(finalDeliveryCheck.reason)
-    }
+    run.nextAction = finish('交付检查已结束，请查看各项结果。')
     run.stage = 'ready'
     const selfDownload = canSelfDownload(run, records)
     run.restored = Boolean(
@@ -2017,11 +1578,8 @@ export async function runExperiment(
     if (!selfDownload.allowed) {
       delete run.downloadUrl
       const { reason } = selfDownload
-      if (run.delivery) run.delivery.distributionRestricted = { reason }
-      run.limitations = [...new Set([...(run.limitations ?? []), reason])]
       log('service', '已保留交付包和核对结果。' + reason, { zip: archive })
     } else {
-      if (run.delivery) delete run.delivery.distributionRestricted
       run.downloadUrl = '/api/customization/runs/' + run.id + '/download'
       log('service', '重装检查通过，已保存本次对照与交付包', { zip: archive })
     }
@@ -2038,7 +1596,6 @@ export async function runExperiment(
       abortWorker(rootError)
       throw toStorageError(rootError)
     }
-    if (closed && run.conversation?.nextRunId) return
     if (closed) return
     if (expectedEpoch !== undefined) {
       let liveEpoch: number
@@ -2058,8 +1615,8 @@ export async function runExperiment(
     if (!workerSignal.aborted && error instanceof NeedsClarification) {
       run.stage = 'waiting'
       run.question = error.message
+      run.questionId = randomUUID()
       run.replyMode = run.conversation?.closingCutoffSequence === undefined ? error.replyMode : 'revision'
-      run.decision = 'clarify'
       run.nextAction = { action: 'ask_user', owner: 'user', reason: run.replyMode === 'message'
         ? '请回复主 Agent 的问题，继续当前任务。'
         : '请在后续委托中确认输入和判据。' }
@@ -2073,12 +1630,13 @@ export async function runExperiment(
     }
     const timedOut = externalSignal.aborted && externalSignal.reason?.name === 'TimeoutError'
     const paused = externalSignal.aborted ? externalSignal.reason?.name === 'PauseError' :
-      error instanceof ActorUnavailable || error instanceof EnvironmentPending || error instanceof PlannerAccessChanged || error instanceof PlannerStalled
+      error instanceof ActorUnavailable || error instanceof EnvironmentPending || error instanceof PlannerAccessChanged ||
+      error instanceof OutboundBlockedError || error instanceof PlannerStalled
     run.stage = paused ? 'paused' : externalSignal.aborted && !timedOut ? 'cancelled' : 'failed'
     if (timedOut) {
       const limit =
-        run.deadlineAt != null && run.resumedAt != null
-          ? ' ' + (run.deadlineAt - run.resumedAt) / 1000 + ' 秒'
+        run.deadlineAt != null && resumedAt != null
+          ? ' ' + (run.deadlineAt - resumedAt) / 1000 + ' 秒'
           : ''
       run.error = '本次执行已达到服务端设置的' + limit + '时限。已保留进度，继续运行时重新计时。'
     }
@@ -2088,19 +1646,12 @@ export async function runExperiment(
     if (run.phase === 'packaging' && run.delivery && (delivering || retryDeliverySummary(run))) {
       run.delivery.status = paused || externalSignal.aborted ? 'interrupted' : 'failed'
       run.delivery.error = run.error ?? '交付已中断，验收结果保留。'
-      publish(applyDeliveryEvidence(run, delivering ?? retryDeliverySummary(run)!))
-      if (run.delivery.smoke === 'fail') {
-        const reason = '重装后的公开复测未通过，已阻止发布。'
-        run.nextAction = finish(reason)
-      } else {
-        run.nextAction = run.stage === 'cancelled'
-          ? finish('交付已取消。')
-          : { action: 'repair_execution', owner: 'service', reason: '保留实测结论，恢复时可重试交付。' }
-      }
-      if (run.assessment) run.assessment.next = run.nextAction
+      publish(delivering ?? retryDeliverySummary(run)!)
+      run.nextAction = run.stage === 'cancelled'
+        ? finish('交付已取消。')
+        : { action: 'repair_execution', owner: 'service', reason: '保留实测结论，恢复时可重试交付。' }
     } else {
       delete run.nextAction
-      delete run.decision
       delete run.conclusion
     }
     try {

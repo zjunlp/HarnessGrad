@@ -45,12 +45,12 @@ test('a slash between terms needs an explicit destination, including when just o
   const result = await session.search(ctx, 'team/rules', ['github'])
   assert.deepEqual(result.candidates[0].source, { kind: 'github', repo: 'team/rules' })
   assert.deepEqual(calls, [])
-  for (const query of ['CSV/JSON', 'ひらがな/カタカナ']) {
+  for (const query of ['CSV/JSON', 'ひらがな/カタカナ', 'a/b/c', 'T[K] = x % 2']) {
     const results = await session.search(ctx, query, ['skills-sh'])
     assert.deepEqual(results.providers, [{ provider: 'skills-sh', count: 1 }])
     const url = new URL(calls.at(-1)!)
     assert.equal(url.hostname, 'skills.sh')
-    assert.equal(url.searchParams.get('q'), query.replace('/', ' '))
+    assert.equal(url.searchParams.get('q'), query)
   }
 })
 
@@ -65,12 +65,11 @@ test('explicit platform choices do not bypass checks on credentials, paths or sc
     checkOutbound: () => (allowed ? { allowed: true as const } : { allowed: false as const, reason: '已停用外发' }),
   }
   for (const query of [
-    'Bearer secret-token',
-    'api_key=abc/team',
+    'Authorization: Bearer secret-token',
+    'api_key=sk-0123456789abcdef/team',
     '/tmp/file',
     'team/../private',
     'file:///etc/passwd',
-    'a/b/c',
   ])
     await assert.rejects(session.search(ctx, query, ['skills-sh']), /公开关键词|阻止外发/)
   allowed = false
@@ -102,5 +101,5 @@ test('agent defaults cannot accidentally supply explicit consent to forward a ba
   assert.deepEqual(calls, [])
   await search.execute({ query: 'CSV/JSON', providers: ['skills-sh'] })
   assert.equal(calls.length, 1)
-  assert.equal(new URL(calls[0]).searchParams.get('q'), 'CSV JSON')
+  assert.equal(new URL(calls[0]).searchParams.get('q'), 'CSV/JSON')
 })

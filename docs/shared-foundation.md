@@ -18,7 +18,7 @@ Each workflow controls its inputs, execution and decisions about candidates.
 The [text editing guide](harness-text-editing.md) covers `inspect`, `collect`, `propose`,
 `review` and `patch` under `harnessgrad customize`. For customization, choose
 an [acceptance policy](customization/README.md#what-a-run-means) in Console or
-the [CLI](customization/CLI.md). The [test-time evolving guide](personal-evolution.md)
+the [CLI](customization/cli.md). The [test-time evolving guide](personal-evolution.md)
 describes how to select feedback, inspect a diff and resume a local review.
 
 The [repository map](architecture.md#area-map) identifies the current module owners. Remaining module aliases support existing callers during migration; removed imports are listed in the [migration guide](import-migration.md). Experiment provenance remains bound to the platform content that produced it.
@@ -78,7 +78,7 @@ The experiment platform content digest includes paths and bytes under `harnessgr
 
 - **Experiments** retain the current driver, method subprocess protocol, isolated feedback channel, scoring and receipts. Historical runs must not be rewritten.
 - **Standalone proposals** return unevaluated text edits for the caller to review.
-- **Harness customization** keeps private acceptance cases out of the component writer's context. Selecting a version records the choice in the project. [Installing a delivery](customization/DELIVERY.md) is a separate step.
+- **Harness customization** keeps private acceptance cases out of the component writer's context. Selecting a version records the choice in the project. [Installing a delivery](customization/delivery.md) is a separate step.
 - **Personal integration** provides a local service, persistent records, bounded model sessions and selected-surface candidate rendering. Automatic history discovery and the feedback-to-edit-to-apply/rollback loop remain unconnected; native Harness loading is not established by rendering a candidate.
 - A method's proposal logic is distinct from its selection strategy. Existing methods may require staged, scored experiment history. Do not invent scores, pass private data or advertise a partial method execution as the full published algorithm.
 - Methods currently run with only `methods/` and explicitly declared files visible in their sandbox. Moving their dependencies into `harnessgrad.core` requires an explicit packaging, sandbox visibility and compatibility design; importing the package from a method directly would break that boundary.

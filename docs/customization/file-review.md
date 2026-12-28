@@ -32,14 +32,14 @@ Declare `summary.md` and `questions.md` in `fileTask.deliverables`. This [scorin
 
 The second check sees that `summary.md` arrived. Only the first reads both texts. Both receive the original text attachments. When record IDs, totals or ordering allow a direct calculation, a [Python evaluator](script-evaluation.md) can check the relation from the input records.
 
-* `path` selects the file to assess. Omit it to assess the reply. Evidence line numbers refer to that target. An invalid criterion cites its own expectation.
+* `path` selects the file to assess. Omit it to assess the reply. Evidence line numbers refer to that target. For a collected file that is empty or entirely whitespace, `lines: []` cites the whole file and its collection record. An invalid criterion cites its own expectation.
 * `contextFiles` is optional and available only to `model`. List other declared text outputs once each. The service rejects unknown paths, input paths, binary files and the target itself. Reading another file does not replace its own content check or change the user's explicit comparators.
-* A missing context file fails the host's `@delivery` check. The joint content check stays uncertain when it lacks readable context. To make absence fail that specific criterion as well, include the path in `requiredFiles`. An empty context file is present and its empty text remains available.
-* A missing target fails its own check. A completed submission with an empty model target keeps the existing empty-answer rule. The reply policy still applies.
+* Use `requiredFiles` to declare dependencies. If a required file is confirmed missing, `@delivery` fails and a relation that needs that file stays uncertain. A zero-byte file is present and its empty text remains available.
+* If the only requirement is joint coverage across both files, use a relation and [declare the scope](file-tasks.md#combining-files-and-replies) for paths needing no individual check. Access to a file alone establishes no content coverage.
 
 ## What the reviewer can inspect
 
-The independent task reviewer sees the original sources, declared paths and the method scopes in `scoringInputs`. During grading the service gives each anonymous answer its own inventory. The inventory lists `present` and `missing` paths. It reports only an `extra` count for unrequested files and uses `null` for an invalid count. `replyPresent` reports whether a nonblank reply arrived. The host evaluates delivery rules separately from content.
+The independent task reviewer sees the original sources, declared paths and the method scopes in `scoringInputs`. During grading the service gives each anonymous answer its own inventory. The inventory lists `present` and `missing` paths. In open mode, `present` lists actual paths, `missing` lists unmatched targets and `extra` counts omissions. In fixed mode, unlisted files contribute only an `extra` count. An invalid count appears as `null`. `replyPresent` reports whether a nonblank reply arrived. The host evaluates delivery rules separately from content.
 
 | Recorded read | What the file judge receives |
 | --- | --- |
@@ -50,10 +50,10 @@ The independent task reviewer sees the original sources, declared paths and the 
 
 The content judge does not receive other criteria, control expectations, runtime identities, service fixtures, operation logs or environment state. A daily request keeps its existing actor view. A file list cannot establish that a business action occurred.
 
-For an accessible saved answer, the independent evaluator can use `inspect_records` or recompute checks against saved records with `recompute_records`. Compare the inventory, original inputs and delivered files with `scoringInputs.methods`. The recorded `reads` describe what a method can use. For a file model judgment, `modelReads` records the materials supplied to the judge. An empty array means the host resolved the item without a model call. An absent field gives no such record. These fields cannot prove that the model understood every record.
+The reviewer can use `inspect_records` or `recompute_records` on authorized submissions. In `scoringInputs`, compare `deliveryPaths`, `presenceOnly` and `uncheckedFiles` with the inventory and originals. Each method's `reads` describes what it can use. For a model judgment, check `modelInput` when available (`supplied`, `skipped` or `reused`). Reconstructing `modelReads` alone cannot establish a fresh call or show that the judge understood the material.
 
-## Reuse and correction
+## Reusing a judgment
 
-Controls, grading and [regrading](scoring.md#resolve-a-dispute) use the same projection. Identical target text can share a grade only with matching visible evidence. A changed inventory or visible context changes the observation. Changing an unseen sibling's contents alone leaves the local observation intact. The method dependency also includes the original inputs and the file judge version.
+Control samples and actual submissions use the same projection. Identical target text can share a grade only with matching visible evidence. A changed inventory or visible context changes the observation. Changing an unseen sibling's contents alone leaves the local observation intact. The method dependency also includes the original inputs and the file judge version.
 
-Earlier file judgments keep their original evidence scope. They cannot silently serve as judgments under the expanded scope. An authorized regrade verifies the stored answer and archives the previous judgment. To report a disputed judgment or criterion during acceptance, the evaluator records it in `submit_assessment.disputes`; after completion, the user can run authorized post-run `regrade` or `regrade-scoped` without re-running the answering harness. No new answer is needed to inspect an existing delivery.
+The reviewer can inspect authorized originals and give a [separate opinion](field-study.md) on file content, including gaps and disagreements. It leaves the automatic grade intact. It cannot clear a missing file, a collection error or a failed execution. Use a [dispute](scoring.md#record-a-dispute) to challenge a recorded grade.

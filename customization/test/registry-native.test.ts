@@ -95,7 +95,7 @@ test('preview groups native packages without importing or enabling hooks, MCP se
   assert.notEqual(a.id, b.id)
   assert.match(a.gaps!.join(' '), /Hooks/)
   assert.match(b.gaps!.join(' '), /MCP/)
-  assert.deepEqual(components.find((c) => c.pluginId === b.id)?.inventory?.dependencies.services, ['mcp'])
+  assert.deepEqual(components.find((c) => c.pluginId === b.id)?.inventory?.dependencies.services, [])
   assert.match(b.gaps!.join(' '), /commands/)
   assert.match(plugins.find((p) => p.name === 'service')!.gaps!.join(' '), /MCP/)
   assert.equal(components.length, 5)
@@ -171,9 +171,9 @@ test('local package version and capability-only changes create new drafts while 
   assert.equal(row.plugin?.format, 'native')
   assert.match(row.plugin!.gaps!.join(' '), /ai.iowarp.clio.*grids.*ocean/)
   assert.doesNotMatch(first.body, /do-not-copy/)
-  assert.deepEqual(row.inventory?.dependencies.services, ['ai.iowarp.clio', 'grids', 'ocean'])
-  assert.equal(row.availability?.status, 'blocked')
-  assert.equal((await post(row.key + '/publish', { reviewed: true })).statusCode, 409)
+  assert.deepEqual(row.inventory?.dependencies.services, [])
+  assert.equal(row.availability?.status, 'ready')
+  assert.equal((await post(row.key + '/publish', { reviewed: true })).statusCode, 200)
   assert.deepEqual((await post(row.key + '/update')).json().created, [])
   write('1.1.0', { requires: ['tools'] })
   const update = await post(row.key + '/update')
@@ -183,13 +183,14 @@ test('local package version and capability-only changes create new drafts while 
   assert.equal(changed.plugin!.id, row.plugin!.id)
   assert.notEqual(changed.plugin!.revision, row.plugin!.revision)
   assert.match(changed.plugin!.gaps!.join(' '), /tools/)
-  assert.match(changed.inventory!.dependencies.notes.join(' '), /上游插件/)
+  assert.deepEqual(changed.inventory!.dependencies.notes, [])
+  assert.equal(changed.availability?.status, 'ready')
   write('2.0.0')
   const next = await post(row.key + '/update')
   assert.equal(next.json<RegistryList>().entries[0].plugin!.version, '2.0.0')
   rmSync(manifest)
   assert.equal((await post(row.key + '/update')).statusCode, 409)
-  assert.equal(readPublished(row.id), undefined)
+  assert.equal(readPublished(row.id)?.name, 'ocean-events')
 })
 
 test('GitHub selection verifies the inspected commit and only opens selected attachments and ancestors', async (t) => {
@@ -328,7 +329,7 @@ test('native declaration paths never change the read root and duplicate keys or 
     '{"name":"one","skills":"../secret"}',
     '{"name":"one","skills":"https://example.org/secret"}',
     '{"name":"/private/home"}',
-    '{"name":"token=not-portable"}',
+    '{"name":"token=sk-not-portable-1234"}',
   ]) {
     const source = zip({ 'plugin.json': manifest, 'skills/a/SKILL.md': md('a') })
     await assert.rejects(inspectSource({ kind: 'zip', source }, ''))

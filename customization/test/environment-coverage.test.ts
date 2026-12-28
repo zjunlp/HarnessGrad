@@ -11,6 +11,7 @@ import { resultSummary } from '../src/decision.ts'
 import { checkEnvironmentOutputs, planEnvironment } from '../src/environments/catalog.ts'
 import { runtimeTree } from '../src/environments/runtime-files.ts'
 import { sha256 } from '../src/environments/store.ts'
+import { workspace } from '../src/acceptance-evidence.ts'
 import { runTask } from '../src/environments/workspace.ts'
 import { evaluateAnswers, prepareGrading } from '../src/evaluation/engine.ts'
 import { digest, taskInput } from '../src/execution.ts'
@@ -75,7 +76,7 @@ function fixture(t: TestContext) {
   async function compare(check: Check, original: string, candidate: string, review?: TaskReview) {
     const plan = planEnvironment('numbers')
     const executionHistory: Execution[] = []
-    const row: Comparison = { check, kind: 'validation', source: 'user', reservedIndex: 1, executionIds: {}, review }
+    const row: Comparison = { check, kind: 'validation', source: 'agent', executionIds: {}, review }
     const ctx = {
       signal: t.signal, receipts: executionHistory, model: { model: 'fixture', apiKey: 'offline', baseUrl: '' },
       grade: async () => assert.fail('Unexpected model call'),
@@ -109,17 +110,19 @@ function fixture(t: TestContext) {
     }
     ;[row.originalVerdict, row.candidateVerdict] = await evaluateAnswers(row, [...sides], ctx)
     const run = {
-      id: 'project', goal: prompt, skills: [skill], executionHistory, comparisons: [row],
-      validation: { prompt, fileTask: check.fileTask },
+      id: 'project', goal: prompt, selectedAttempt: 1, skills: [skill], executionHistory, comparisons: [row],
     } as Run
+    workspace(run).field = {}
     const snapshot = () => assemble(run, { root, baseline: [] })
-    const decision = resultSummary([row], 'specified', [], { baseline: [], candidate: [skill] }, { recommendation: 'adopt' })
+    const trial = { ...row, kind: 'development' as const, source: 'user' as const, caseId: 'trial', materialGroupId: 'development-inputs' }
+    const decision = resultSummary([trial], [], { baseline: [], candidate: [skill] },
+      { trialId: trial.caseId, trial: prompt, fileTask: check.fileTask, trialMode: 'grade', trialMandatory: true })
     return { row, run, snapshot, decision }
   }
   return { compare, register, data, extension }
 }
 
-test('a ready mount and nonempty reply cannot earn an improvement or an adoption', async t => {
+test('a ready mount and nonempty reply do not verify the requested result', async t => {
   const { compare } = fixture(t)
   const { row, decision, snapshot } = await compare(base, '', '888')
   assert.equal(row.candidate!.environment!.components[0].verifies, 'integrity')
@@ -130,22 +133,24 @@ test('a ready mount and nonempty reply cannot earn an improvement or an adoption
   assert.equal(effectiveStatus(row, 'candidate'), 'uncertain')
   assert.equal(pairOutcome(row), 'unresolved')
   assert.equal(decision.assessment.fulfillment, 'unverified')
-  assert.equal(decision.decision, 'no_selection')
+  assert.equal(decision.assessment.gains, 0)
   const stripped = structuredClone(row)
   delete stripped.candidateVerdict!.findings![1].contextOnly
   assert.equal(effectiveStatus(stripped, 'candidate'), 'uncertain')
   const state = snapshot()
   assert.deepEqual(state.index.paired, [])
-  assert.throws(() => bindReport(state, { limitations: [], findings: [
+  const advice = bindReport(state, { limitations: [], findings: [
     { area: 'replacement', action: 'replace', text: '采用', evidence: ['E1O', 'E1C'] },
-  ] }), /换版/)
+  ] })
+  assert.equal(advice.findings[0].action, 'replace')
+  assert.equal(advice.coverage.pairs, 0)
   const optional = await compare({ ...base, fileTask: { ...files, reply: 'optional' } }, '', '')
   assert.equal(effectiveStatus(optional.row, 'candidate'), 'uncertain')
   const checked = await compare(exact, '888', '42')
   assert.equal(checked.row.originalVerdict!.status, 'fail')
   assert.equal(checked.row.candidateVerdict!.status, 'pass')
   assert.equal(checked.decision.assessment.fulfillment, 'met')
-  assert.equal(checked.decision.decision, 'adopt')
+  assert.equal(checked.decision.assessment.gains, 1)
 })
 
 test('only a requester can make integrity an acceptance goal, and the profile must cover it', async t => {
@@ -153,8 +158,8 @@ test('only a requester can make integrity an acceptance goal, and the profile mu
   const task: FileTask = { ...files, environmentRequirement: 'integrity', reply: 'optional' }
   const check = { ...base, fileTask: task }
   assert.throws(() => validateFileTask({ ...task, environment: undefined }), /完整性/)
-  assert.throws(() => checkFileContract(check, fileExamples([base])), /任务环境/)
-  assert.throws(() => checkFileContract(base, fileExamples([check])), /任务环境/)
+  assert.throws(() => checkFileContract(check, fileExamples([base]), false, files), /任务环境/)
+  assert.throws(() => checkFileContract(base, fileExamples([check]), false, task), /任务环境/)
   assert.equal(Object.hasOwn(publicFiles(check)!, 'environmentRequirement'), false)
   const result = await compare(check, '', '')
   assert.equal(effectiveStatus(result.row, 'candidate'), 'pass')
@@ -215,15 +220,12 @@ test('inspection distinguishes offered tools from calls and preserves historical
   assert.doesNotMatch(JSON.stringify(view), /extension-private|number\.txt/)
   assert.equal(view.actions.observedEnvironment[0].verifies, 'integrity')
   const report = bindReport(current, { limitations: [], findings: [] })
-  assert.equal(report.includesEnvironmentTools, true)
-  run.acceptance = { field: { report } } as Run['acceptance']
+  workspace(run).field = { report }
   assert.equal(snapshot().report.revision, current.report.revision)
-  delete report.includesEnvironmentTools
-  const prior = snapshot()
-  assert.notEqual(prior.report.revision, current.report.revision)
-  assert.equal((await prior.inspect('E1C', ['input'])).input.components, undefined)
   register(extension('state'))
-  assert.equal(snapshot().report.revision, prior.report.revision)
+  const later = snapshot()
+  assert.equal(later.report.revision, current.report.revision)
+  assert.deepEqual((await later.inspect('E1C', ['input'])).input.components, view.input.components)
   const hidden = recordedCapabilities({ id: 'service', type: 'web', status: 'pass', reason: '', calls: [], offered: ['save'],
     guide: { instructions: '/home/private/path', tools: { save: 'Save', internal: 'hidden' } } })
   assert.doesNotMatch(JSON.stringify(hidden), /private|internal|hidden/)

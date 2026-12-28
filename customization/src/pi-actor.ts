@@ -57,7 +57,6 @@ export function observedPiSkill(
   projectLoaded: boolean,
   installed = [skill],
 ) {
-  if (skill.kind === 'mcp') return false
   if (skill.kind === 'instruction') return projectLoaded
   if (observedEntry(messages, skill, installed)) return true
   if (skill.kind === 'reference' || skill.kind === 'template') return false
@@ -77,7 +76,7 @@ export function observedPiSkill(
   })
 }
 
-async function configure(root: string, input: ActorInput, instructions: string | undefined, skills: Skill[]) {
+async function configure(root: string, input: ActorInput, instructions: string | undefined, skills: Skill[], mcp?: string) {
   const model = input.model.model
   const models = {
     providers: {
@@ -105,15 +104,16 @@ async function configure(root: string, input: ActorInput, instructions: string |
   }
   await writeFile(join(root, 'models.json'), JSON.stringify(models))
   await writeFile(join(root, 'settings.json'), JSON.stringify(settings))
-  const config = localMcpConfig(skills, 'pi')
+  const config = !mcp && localMcpConfig(skills, 'pi')
   if (config) await writeFile(join(root, 'mcp.json'), config, { flag: 'wx', mode: 0o400 })
-  const settingsMounts = ['settings.json', 'models.json', ...(config ? ['mcp.json'] : [])].flatMap((name) =>
+  const settingsMounts = ['settings.json', 'models.json'].flatMap((name) =>
     ['--ro-bind', join(root, name), '/home/actor/.pi/agent/' + name])
+  if (mcp || config) settingsMounts.push('--ro-bind', mcp ?? join(root, 'mcp.json'), '/home/actor/.pi/agent/mcp.json')
   const services = piMcpServers(skills).map((server) => 'mcp__' + server + '__*')
   return {
     settings: settingsMounts,
     argv: [
-      ...piFlags(instructions, !!config), '--mode', 'json', '--print',
+      ...piFlags(instructions, !!(mcp || config)), '--mode', 'json', '--print',
       '--provider', 'customization', '--model', model, '--thinking', piThinking(input.model.thinkingLevel),
       '--tools', [...tools, ...services].join(','),
       '--append-system-prompt', input.files?.components

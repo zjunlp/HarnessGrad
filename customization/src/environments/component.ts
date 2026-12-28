@@ -2,6 +2,7 @@
 // guest paths cross the sandbox. Never place secrets in reports or hints.
 import type { Answer, OperationFacts, TaskComponentReport } from '../../contract.ts'
 import type { Attempt } from './runner.ts'
+import { privateContent } from '../planner-data.ts'
 
 export type ComponentMount = { source: string; target: string; writable?: boolean; runtimeDigest?: string }
 export type TaskTools = Record<string, string>
@@ -25,7 +26,7 @@ export interface ComponentContext extends Attempt {
   // Paths from earlier components. These are private references for trusted providers.
   mounts: readonly ComponentMount[]
   // Called before a business write leaves the host. No URL or form payload.
-  beforeWrite?: () => () => void
+  beforeWrite?: (claim?: () => void) => () => void
   observeWeb?: (event: WebExchange | WebObserverBoundary) => void
 }
 export type ComponentResult = Omit<TaskComponentReport, 'id' | 'type' | 'calls' | 'verifies'>
@@ -69,11 +70,11 @@ const reasons = new Set([
   'receipt_confirmed', 'receipt_rejected', 'receipt_pending',
   'command_failed', 'command_timeout', 'command_output_limit', 'command_signalled',
 ])
-const credential = /token|secret|password|credential|bearer|api[_-]?key|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)|[a-f0-9]{24,}/i
 
 function publicPath(path: unknown): path is string {
   return typeof path === 'string' && path.length <= 256 && /^\/[\w.~/-]*$/.test(path) &&
-    !/\/\/|\/\.|^\/(?:home|root|mnt|tmp|etc|Users|var\/lib)\//.test(path) && !credential.test(path)
+    !/\/\/|\/\.|^\/(?:home|root|mnt|tmp|etc|Users|var\/lib)\//.test(path) &&
+    !/\/(?:token|secret|password|credential|bearer|api[_-]?key)\//i.test(path) && !privateContent(path)
 }
 
 // Apply the same projection at collection and when reading historical reports.
@@ -97,7 +98,7 @@ export function publicOperationFacts(value: unknown, tools?: TaskTools): Operati
   if (effect && ['confirmed', 'rejected', 'unknown', 'none', 'blocked'].includes(effect)) facts.effect = effect
   if (reason && reasons.has(reason)) facts.reason = reason
   if (Array.isArray(recovery)) {
-    const names = recovery.filter(name => typeof name === 'string' && /^[a-z][a-z0-9_-]*$/.test(name) && !credential.test(name) &&
+    const names = recovery.filter(name => typeof name === 'string' && /^[a-z][a-z0-9_-]*$/.test(name) && !privateContent(name) &&
       (!tools || Object.hasOwn(tools, name)))
     if (names.length) facts.recovery = [...new Set(names)]
   }

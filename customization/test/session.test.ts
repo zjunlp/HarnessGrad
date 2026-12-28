@@ -9,9 +9,11 @@ import { setTimeout } from 'node:timers/promises'
 import { test, type TestContext } from 'node:test'
 import { runSession, type AgentTool, type DecisionUsage } from '../src/planner.ts'
 import { discoveryTools } from '../src/discovery-tools.ts'
+import { analysisTool } from '../src/analysis-tool.ts'
 import { probeScriptTool } from '../src/dependency-probe.ts'
 import { Records } from '../src/records.ts'
 import { plannerSession } from '../src/planner-checkpoint.ts'
+import { refused } from '../src/tool-operations.ts'
 import { RunCatalog } from '../src/run-catalog.ts'
 import { currentActivity } from '../src/activity.ts'
 import type { ActivityTrace, Run } from '../contract.ts'
@@ -211,11 +213,65 @@ test('cancellation can stop a session waiting for a pending host tool', realPi, 
   assert.equal(requests.length, 1)
 })
 
-test('private runtime fields in a tool result cannot reach the model', realPi, async (t) => {
-  const { input, requests, inspect } = await simulation(t, [['inspect_item']])
+test('a withheld tool result gives Pi a safe receipt and leaves unrelated work available', realPi, async (t) => {
+  const { input, requests, inspect, events } = await simulation(t, [['inspect_item'], ['finish']])
   inspect.execute = async () => ({ debug: { apiKey: input.model.apiKey } })
-  await assert.rejects(runSession(input), /不适合发送/)
-  assert.equal(requests.length, 1)
+  const notices: unknown[] = []
+  await runSession({ ...input, onToolRejection: text => notices.push(text),
+    onWorkspaceActivity: (_role, text, trace) => notices.push({ text, trace }) })
+  assert.deepEqual(events, [10])
+  assert.equal(requests.length, 2)
+  const receipt = JSON.parse(requests[1].messages.at(-1)!.content)
+  assert.partialDeepStrictEqual(receipt, { withheld: true, saved: false, failedStep: 'inspect_item' })
+  assert.match(receipt.error, /疑似凭据/)
+  assert.doesNotMatch(JSON.stringify([notices, requests]), /local-fake-secret|debug|apiKey/)
+})
+
+test('Pi corrects invalid structure before execution and receives ordinary code unchanged', realPi, async t => {
+  const code = 'line="3.14159"\ntoken = line.strip()\nprint(token)'
+  const { input, inspect, requests } = await simulation(t, [['inspect_item'], ['inspect_item'], ['finish']],
+    name => name === 'finish' ? { item: 1 } : { code: requests.length === 1 ? 'invalid\0argument' : code })
+  inspect.parameters = { type: 'object', properties: { code: { type: 'string' } }, required: ['code'] }
+  const calls: unknown[] = []
+  inspect.execute = async args => { calls.push(args); return args }
+  const problems: string[] = []
+  await runSession({ ...input, onToolRejection: text => problems.push(text) })
+  assert.deepEqual(calls, [{ code }])
+  assert.equal(problems.length, 1)
+  assert.match(problems[0], /未执行.*空字符/)
+  assert.equal(requests[1].messages.at(-1)?.content, problems[0])
+  assert.deepEqual(JSON.parse(requests[2].messages.at(-1)!.content), { code })
+})
+
+test('neither accepted nor schema-rejected calls containing credentials can reach another Pi turn', realPi, async t => {
+  for (const valid of [true, false]) {
+    const { input, inspect, requests, events } = await simulation(t, [['inspect_item'], ['finish']],
+      name => name === 'finish' ? { item: 1 } : { code: 'token="local-fake-secret"' })
+    if (valid) inspect.parameters = { type: 'object', properties: { code: { type: 'string' } } }
+    const problems: string[] = []
+    await assert.rejects(runSession({ ...input, onToolRejection: text => problems.push(text) }))
+    if (valid) assert.match(problems[0], /受保护凭据/)
+    assert.doesNotMatch(JSON.stringify(problems), /local-fake-secret/)
+    assert.deepEqual(events, [])
+    assert.equal(requests.length, 1)
+  }
+})
+
+test('Pi can execute and review ordinary Python assignments in the real analysis sandbox', {
+  skip: !process.env.HG_CUSTOMIZATION_PI_BIN || !(process.env.HG_BWRAP_BIN || process.env.HG_CODEX_BIN),
+}, async t => {
+  const code = [
+    'line = " 3.14159 "',
+    'token = line.strip()',
+    'secret = float(token)',
+    'password = {"value": secret}',
+    'print(password["value"])',
+  ].join('\n')
+  const { input, finish, requests } = await simulation(t, [['analyze_python'], ['finish']],
+    name => name === 'finish' ? { item: 1 } : { code })
+  await runSession({ ...input, tools: [analysisTool({ signal: t.signal, onActivity() {} }), finish] })
+  assert.equal(requests.length, 2)
+  assert.equal(JSON.parse(requests[1].messages.at(-1)!.content).stdout, '3.14159\n')
 })
 
 test('invalid tools get a safe hint and returned business errors remain structured', realPi, async (t) => {
@@ -241,6 +297,7 @@ test('Pi receipts distinguish validation, search, script execution and deferred 
     ['tool_search', { query: 'read_session_history', limit: 1 }],
     ['read_session_history', {}],
     ['inspect_records', { item: 'opaque_private_argument' }],
+    ['tool_search', { query: 'inspect_experiment', limit: 1 }],
     ['inspect_experiment', {}],
     ['codemode', { code: 'return (await tools.read_session_history({})).items.length' }],
     ['codemode', { code: 'throw new Error("opaque_private_script")' }],
@@ -270,6 +327,7 @@ test('Pi receipts distinguish validation, search, script execution and deferred 
     ['tool_search', 'completed', undefined],
     ['read_session_history', 'completed', undefined],
     ['inspect_records', 'rejected', 'invalid_arguments'],
+    ['tool_search', 'completed', undefined],
     ['inspect_experiment', 'completed', undefined],
     ['read_session_history', 'completed', undefined],
     ['codemode', 'completed', undefined],
@@ -280,8 +338,8 @@ test('Pi receipts distinguish validation, search, script execution and deferred 
   assert.equal(new Set(terminal.map(r => r.operationId)).size, terminal.length)
   assert.ok(terminal.every(r => r.state === 'rejected' ? r.durationMs === undefined : r.durationMs! >= 0))
   assert.doesNotMatch(JSON.stringify(receipts), /opaque_private|local-fake-secret|synthetic-private|call_\d|await tools|throw new/)
-  assert.match(requests[10].messages.at(-1)!.content, /codemode 执行失败/)
-  assert.doesNotMatch(requests[10].messages.at(-1)!.content, /opaque_private/)
+  assert.match(requests.at(-1)!.messages.at(-1)!.content, /codemode 执行失败/)
+  assert.doesNotMatch(requests.at(-1)!.messages.at(-1)!.content, /opaque_private/)
 })
 
 test('Pi must observe pending tool results before choosing a version', realPi, async (t) => {
@@ -414,7 +472,7 @@ test('Pi restores the approved checkpoint and acknowledges no queued follow-up a
     ...input,
     checkpoint: {
       schema: 1, identity: 'approved-checkpoint', role: 'author', revision: 2,
-      round: 1, candidate: 1, confirmed: { inspect_item: 1 },
+      candidate: 1, confirmed: { inspect_item: 1 },
     },
     subscribeNotices(send) {
       sendLater = () => send({ id: 'late', mode: 'followUp', text: '后台下载完成' })
@@ -440,7 +498,7 @@ test('after Pi compaction an author can inspect a previous result without repeat
     tools: [
       { ...item, name: 'prepare_trial', async execute() {
         trials++
-        return { planId: 'P1', verdict: { status: 'pass' }, record: 'measured-first-' + 'p'.repeat(7600) }
+        return { candidate: 3, verdict: { status: 'pass' }, record: 'measured-first-' + 'p'.repeat(7600) }
       } },
       { ...item, name: 'inspect_trial_execution', async execute() { return { record: 'z'.repeat(7600) } } },
       { ...item, name: 'propose_candidate' }, finish,
@@ -451,7 +509,7 @@ test('after Pi compaction an author can inspect a previous result without repeat
   assert.equal(requests.length, calls.length)
   const third = requests[2]
   assert.ok(third.tools.some(t => t.function.name === 'read_session_history'))
-  assert.match(JSON.stringify(third.messages), /latestResults.*P1/)
+  assert.match(JSON.stringify(third.messages), /\\"candidate\\":3,\\"verdict\\":\\"pass\\"/)
   assert.doesNotMatch(JSON.stringify(third.messages), /measured-first-/)
   assert.match(requests[3].messages.at(-1)!.content, /measured-first-/)
 })
@@ -492,7 +550,7 @@ test('Pi rediscovers the same large result after compaction and a service restar
     tools: [
       { ...item, name: 'prepare_trial', async execute() {
         trials++
-        return { planId: 'P1', job, output: 'skip-prefix-'.repeat(2000) + 'fixture-tail' }
+        return { job, output: 'skip-prefix-'.repeat(2000) + 'fixture-tail' }
       } },
       { ...item, name: 'list_plugins', async execute() {
         if (inspected) throw new Error('synthetic interruption')
@@ -566,8 +624,37 @@ test('repeated Pi schema rejections stop the private review without replaying a 
   assert.equal(requests.length, 2)
 })
 
+test('a workspace file can be submitted to a single role tool without a batch', realPi, async t => {
+  const actions = [
+    ['work_write', { path: 'parameters', content: '{"item":17}' }],
+    ['work_write', { path: 'body', content: 'long input' }],
+    ['work_submit', { tool: 'prepare_trial', args: { $json: 'parameters' } }],
+    ['work_submit', { tool: 'propose_candidate', args: { body: { $text: 'body' } } }],
+    ['work_submit', { tool: 'prepare_trial', args: { item: { $text: 'body' } } }],
+    ['work_submit', { tool: 'prepare_trial', args: { $json: 'absent' } }],
+    ['finish', { item: 1 }],
+  ] as const
+  const { input, requests, events, inspect, finish } = await simulation(t, actions.map(([name]) => [name]),
+    () => actions[requests.length - 1][1])
+  const proposals: unknown[] = []
+  await runSession({ ...input, tools: [
+    { ...inspect, name: 'prepare_trial' },
+    { ...inspect, name: 'propose_candidate', parameters: { type: 'object', required: ['body'],
+      properties: { body: { type: 'string' } } },
+      async execute(data) { proposals.push(data); return { candidate: 1 } } },
+    finish,
+  ] })
+  const initial = requests[0].tools.map(tool => tool.function.name)
+  assert.ok(initial.includes('work_submit'))
+  assert.ok(!initial.includes('run_experiment') && !initial.includes('inspect_experiment'))
+  assert.deepEqual(events, [17, -17, 10])
+  assert.deepEqual(proposals, [{ body: 'long input' }])
+  for (const index of [5, 6]) assert.equal(JSON.parse(requests[index].messages.at(-1)!.content).dispatched, false)
+})
+
 test('a real Pi session keeps edits local and routes a checked manifest through normal tool permissions', realPi, async t => {
   const actions = [
+    ['tool_search', { query: 'run_experiment', limit: 1 }],
     ['work_write', { path: 'case.json', content: '{"item":41}' }],
     ['work_edit', { path: '/work/case.json', edits: [{ oldText: '41', newText: '42' }] }],
     ['work_read', { path: 'case.json' }],
@@ -597,7 +684,7 @@ test('a real Pi session keeps edits local and routes a checked manifest through 
     },
   })
   assert.deepEqual(events, [42, -42, 3, -3, 10])
-  const response = (index: number) => JSON.parse(requests[index + 1].messages.at(-1)!.content)
+  const response = (index: number) => JSON.parse(requests[index + 2].messages.at(-1)!.content)
   assert.equal(response(2).output, '{"item":42}')
   assert.ok(response(3).error)
   assert.equal(response(4).step, 2)
@@ -620,12 +707,13 @@ test('author Plan retains script observations across paging and saveAs and stops
     files: { [path]: 'import sys, time\nif "slow" in sys.argv: time.sleep(30)\nprint("x" * 9000)' },
   }] })
   const actions = [
+    ['tool_search', { query: 'run_experiment', limit: 1 }],
     ['run_experiment', { command: `python3 - <<'PY'
 from hg_experiment import Plan
 args = dict(candidate=0, component="sample", path="scripts/main.py")
 p = Plan()
-p.add("probe_candidate_script", dict(args, timeout=5), save_as="saved.json")
-p.add("probe_candidate_script", dict(args, argv=["slow"], timeout=0.4), save_as="slow.json")
+p.add("probe_script", dict(args, timeout=5), save_as="saved.json")
+p.add("probe_script", dict(args, argv=["slow"], timeout=0.4), save_as="slow.json")
 p.add("prepare_trial", {"item": 13})
 p.emit()
 PY` }],
@@ -638,28 +726,53 @@ PY` }],
   await runSession({
     ...input, tools: [{ ...item, name: 'prepare_trial' }, { ...item, name: 'propose_candidate' }, probe, finish],
   })
-  const response = (index: number) => JSON.parse(requests[index + 1].messages.at(-1)!.content)
+  const response = (index: number) => JSON.parse(requests[index + 2].messages.at(-1)!.content)
   const batch = response(0)
   assert.partialDeepStrictEqual(batch, { state: 'failed', stoppedAt: 2 })
   assert.deepEqual(events, [10])
   const saved = JSON.parse(response(1).output)
-  assert.ok(saved.resultRef)
-  assert.equal(saved.stdout, undefined)
+  assert.equal(saved.stdout, 'x'.repeat(9000) + '\n')
+  assert.ok(batch.results[0].resultRef)
   assert.partialDeepStrictEqual(saved, {
     ok: true, exitCode: 0, timing: { requestedMs: 5000, limitMs: 5000, timedOut: false, sandboxReady: true },
   })
   assert.partialDeepStrictEqual(batch.results[0], {
-    state: 'completed', saved: 'saved.json', resultRef: saved.resultRef, timing: saved.timing, exitCode: 0,
+    state: 'completed', saved: 'saved.json', timing: saved.timing, exitCode: 0,
   })
   const slow = JSON.parse(response(2).output)
   assert.partialDeepStrictEqual(slow, { ok: false, timing: { requestedMs: 400, timedOut: true } })
   assert.deepEqual(batch.results[1].value, slow)
 })
 
+test('a reviewer can save a script batch without replacing the step state', realPi, async t => {
+  const actions = [
+    ['tool_search', { query: 'run_experiment', limit: 1 }],
+    ['run_experiment', { steps: [{ tool: 'probe_script', args: { item: 1 }, saveAs: 'read.json' }] }],
+    ['submit_assessment', { item: 1 }],
+  ] as const
+  const { input, requests, inspect, finish } = await simulation(t, actions.map(([name]) => [name]),
+    () => actions[requests.length - 1][1])
+  await runSession({
+    ...input, finish: 'submit_assessment', tools: [
+      { ...inspect, name: 'run_probe' },
+      { ...inspect, name: 'probe_script', async execute() {
+        return { index: 3, state: 'interrupted', total: 2, observed: 1, variants: [{ stdout: 'x'.repeat(9000) }] }
+      } },
+      { ...finish, name: 'submit_assessment' },
+    ],
+  })
+  const batch = JSON.parse(requests[2].messages.at(-1)!.content)
+  assert.partialDeepStrictEqual(batch.results[0], {
+    state: 'completed', saved: 'read.json', index: 3, total: 2, observed: 1,
+  })
+  assert.ok(batch.results[0].resultRef)
+})
+
 test('isolated acceptance terminal can build CLI and SDK submissions without receiving host files or capabilities', {
   skip: !process.env.HG_CUSTOMIZATION_PI_BIN || !(process.env.HG_BWRAP_BIN || process.env.HG_CODEX_BIN),
 }, async t => {
   const actions = [
+    ['tool_search', { query: 'run_experiment', limit: 1 }],
     ['work_shell', { command: 'pwd; ls -A; test ! -e /etc/passwd && test ! -e /proc/self/environ && echo isolated' }],
     ['work_shell', { command: "hg-experiment run_probe '{\"item\":5}' > plan.json" }],
     ['run_experiment', { path: 'plan.json' }],
@@ -672,12 +785,12 @@ test('isolated acceptance terminal can build CLI and SDK submissions without rec
     () => actions[requests.length - 1][1])
   await runSession({
     ...input, finish: 'submit_assessment', tools: [
-      ...['run_probe', 'add_conditions', 'plan_cases'].map(name => ({ ...item, name })),
+      { ...item, name: 'run_probe' },
       { ...finish, name: 'submit_assessment' },
     ],
     onWorkspaceActivity(role) { assert.equal(role, 'reviewer') },
   })
-  const response = (index: number) => JSON.parse(requests[index + 1].messages.at(-1)!.content)
+  const response = (index: number) => JSON.parse(requests[index + 2].messages.at(-1)!.content)
   assert.equal(response(0).output, '/work\nisolated\n')
   assert.equal(response(1).exitCode, 0)
   assert.equal(response(2).results[0].value.item, 5)
@@ -689,6 +802,7 @@ test('isolated acceptance terminal can build CLI and SDK submissions without rec
 
 test('a rejected experiment step stops the batch and keeps earlier results and tool history', realPi, async t => {
   const actions = [
+    ['tool_search', { query: 'run_experiment', limit: 1 }],
     ['run_experiment', { steps: [
       { tool: 'prepare_trial', args: { item: 1 }, saveAs: 'same' },
       { tool: 'prepare_trial', args: { item: 2 }, saveAs: 'same/child' },
@@ -707,24 +821,25 @@ test('a rejected experiment step stops the batch and keeps earlier results and t
     ['finish', { item: 1 }],
   ] as const
   const { input, requests, events, inspect: tool, finish } = await simulation(t, actions.map(([name]) => [name]),
-    name => name === 'work_read' && requests.length === 5
+    name => name === 'work_read' && requests.length === 6
       ? { path: JSON.parse(requests.at(-1)!.messages.at(-1)!.content).resultsPath }
       : actions[requests.length - 1][1])
   await runSession({
     ...input, tools: [
       { ...tool, name: 'prepare_trial', async execute({ item }) {
         events.push(Number(item))
-        if (item === 4) return { error: '待确认' }
+        if (item === 4) return refused({ error: '待确认' }, '4', ['confirmation'])
         if (Number(item) > 5) return { item, content: 'x'.repeat(5000) }
         return { item }
       } },
       { ...tool, name: 'propose_candidate' }, finish,
     ],
   })
-  const response = (index: number) => JSON.parse(requests[index + 1].messages.at(-1)!.content)
+  const response = (index: number) => JSON.parse(requests[index + 2].messages.at(-1)!.content)
   assert.equal(response(0).step, 2)
   assert.equal(response(1).stoppedAt, 2)
   assert.equal(response(1).results[1].value.error, '待确认')
+  assert.equal(response(1).results[1].value.dispatched, false)
   assert.equal(JSON.parse(response(2).output).item, 3)
   assert.equal(response(3).count, 2)
   assert.equal(JSON.parse(response(4).output)[1].value.item, 7)
@@ -734,10 +849,11 @@ test('a rejected experiment step stops the batch and keeps earlier results and t
 test('Pi stops after a pending job, waits, then resumes from the next step even when a measurement scored zero', realPi, async t => {
   const job = { id: crypto.randomUUID(), status: 'running' }
   const steps = [{ tool: 'prepare_trial', args: { item: 1 } }, { tool: 'prepare_trial', args: { item: 2 } }]
-  const turns = ['run_experiment', 'wait_trial_job', 'inspect_experiment', 'run_experiment', 'finish']
-  const response = (index: number) => JSON.parse(requests[index + 1].messages.at(-1)!.content)
+  const turns = ['tool_search', 'run_experiment', 'wait_trial_job', 'inspect_experiment', 'run_experiment', 'finish']
+  const response = (index: number) => JSON.parse(requests[index + 2].messages.at(-1)!.content)
   const { input, requests, events, inspect: tool, finish } = await simulation(t, turns.map(name => [name]), name => {
-    if (name === 'run_experiment') return requests.length === 1 ? { steps } : { steps, resume: response(0).batchId }
+    if (name === 'tool_search') return { query: 'run_experiment', limit: 1 }
+    if (name === 'run_experiment') return requests.length === 2 ? { steps } : { steps, resume: response(0).batchId }
     if (name === 'inspect_experiment') return { batchId: response(0).batchId }
     return { item: 1 }
   })
@@ -764,7 +880,8 @@ test('Pi stops after a pending job, waits, then resumes from the next step even 
 
 test('nested failed job result is checked before paging and prohibits subsequent batch steps', realPi, async t => {
   const steps = [{ tool: 'wait_trial_job', args: { item: 1 } }, { tool: 'prepare_trial', args: { item: 2 } }]
-  const { input, requests, events, inspect: tool, finish } = await simulation(t, [['run_experiment'], ['finish']], name =>
+  const { input, requests, events, inspect: tool, finish } = await simulation(t, [['tool_search'], ['run_experiment'], ['finish']], name =>
+    name === 'tool_search' ? { query: 'run_experiment', limit: 1 } :
     name === 'run_experiment' ? { steps } : { item: 1 })
   const activity: string[] = []
   await runSession({ ...input, tools: [
@@ -775,15 +892,16 @@ test('nested failed job result is checked before paging and prohibits subsequent
     finish,
   ], onWorkspaceActivity(_role, _text, trace) { activity.push(trace.state!) } })
   assert.deepEqual(events, [10])
-  const value = JSON.parse(requests[1].messages.at(-1)!.content)
+  const value = JSON.parse(requests[2].messages.at(-1)!.content)
   assert.equal(value.state, 'failed')
   assert.equal(value.stoppedAt, 1)
   assert.ok(value.results[0].value.resultRef)
-  assert.deepEqual(activity, ['started', 'rejected'])
+  assert.deepEqual(activity.slice(-2), ['started', 'rejected'])
 })
 
 test('Pi preserves an unrelated draft when a new experiment result is withheld', realPi, async t => {
   const actions = [
+    ['tool_search', { query: 'run_experiment', limit: 1 }],
     ['work_write', { path: 'draft.txt', content: 'unrelated-draft' }],
     ['run_experiment', { steps: [
       { tool: 'prepare_trial', args: { item: 1 }, saveAs: 'secret.json' },
@@ -797,20 +915,22 @@ test('Pi preserves an unrelated draft when a new experiment result is withheld',
     actions[requests.length - 1][1])
   let calls = 0
   await runSession({ ...input, tools: [
-    { ...tool, name: 'prepare_trial', async execute() { calls++; return { text: 'private-short-payload' } } },
+    { ...tool, name: 'prepare_trial', async execute() { calls++; return { text: 'private-short-payload', key: input.model.apiKey } } },
     { ...tool, name: 'propose_candidate' }, finish,
   ], authorEvidence: {
     current: () => true, eligible: () => true, check: () => () => false,
     journal: { last: 0, append() { assert.fail() }, previous() { return undefined }, probe() { return undefined }, *list() {} },
   } })
-  const response = (index: number) => JSON.parse(requests[index + 1].messages.at(-1)!.content)
+  const response = (index: number) => JSON.parse(requests[index + 2].messages.at(-1)!.content)
   assert.equal(calls, 1)
   assert.equal(response(1).withheld, true)
+  assert.match(response(1).missing, /疑似凭据/)
+  assert.ok(response(1).next)
   assert.equal(response(1).results[0].state, 'completed')
   assert.equal(response(1).state, 'planned')
   assert.equal(response(2).output, 'unrelated-draft')
   assert.ok(response(3).error)
-  assert.doesNotMatch(JSON.stringify(requests), /private-short-payload/)
+  assert.doesNotMatch(JSON.stringify(requests), /private-short-payload|local-fake-secret/)
 })
 
 test('revoking access to an observation clears saved results and derived workspace files before reuse', {
@@ -818,6 +938,7 @@ test('revoking access to an observation clears saved results and derived workspa
 }, async t => {
   let allowed = true
   const actions = [
+    ['tool_search', { query: 'run_experiment', limit: 1 }],
     ['run_experiment', { steps: [{ tool: 'inspect_trial_execution', args: { item: 1 }, saveAs: 'a.json' }] }],
     ['work_shell', { command: 'cp a.json b.json' }],
     ['work_read', { path: 'a.json' }],
@@ -833,7 +954,7 @@ test('revoking access to an observation clears saved results and derived workspa
     ['finish', { item: 1 }],
   ] as const
   const { input, requests, events, inspect: tool, finish } = await simulation(t, actions.map(([name]) => [name]), () => {
-    if (requests.length === 3) allowed = false
+    if (requests.length === 4) allowed = false
     return actions[requests.length - 1][1]
   })
   await runSession({ ...input, tools: [
@@ -843,7 +964,7 @@ test('revoking access to an observation clears saved results and derived workspa
     current: () => true, eligible: () => true, check: () => () => allowed,
     journal: { last: 0, append() {}, previous() { return undefined }, probe() { return undefined }, *list() {} },
   } })
-  const response = (index: number) => JSON.parse(requests[index + 1].messages.at(-1)!.content)
+  const response = (index: number) => JSON.parse(requests[index + 2].messages.at(-1)!.content)
   assert.equal(response(1).exitCode, 0)
   assert.match(response(2).error, /清除/)
   assert.ok(response(3).error)

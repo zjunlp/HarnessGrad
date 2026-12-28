@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Check } from '../contract.ts'
 import { numbered } from '../src/protocol.ts'
-import { designChecks, grade, NeedsClarification, summarizeFindings } from '../src/checks.ts'
+import { AuthoringQuestion } from '../src/review-session.ts'
+import { designChecks, grade, summarizeFindings } from '../src/checks.ts'
 
 const model = { model: 'fixture', baseUrl: 'https://example.invalid', apiKey: 'private-fixture-key' }
 const common = { model, signal: new AbortController().signal }
@@ -31,7 +32,7 @@ test('the designer receives only the requested public inputs and returns separat
   const request = {
     ...input,
     previous: { name: 'secret-skill' },
-    validation: { expected: 'reserved-answer' },
+    acceptance: { expected: 'reserved-answer' },
     onUsage: (u: { input: number; output: number }) => usage.push(u.input, u.output),
   }
   const result = await designChecks(request, async ({ context, tool, onUsage, signal }) => {
@@ -53,7 +54,7 @@ test('the user owns trial and expected verbatim and must opt in to exact compari
       assert.deepEqual(context, { goal, reference, trial, expected, exact })
       const properties = tool.parameters.properties as Record<string, { required: string[] }>
       assert.deepEqual(properties.development.required.sort(), ['label', 'purpose'])
-      assert.ok(properties.validation.required.includes('expected'))
+      assert.deepEqual(properties.validation.required.sort(), ['label', 'prompt', 'purpose'])
       return { ...plan, development: { label: '试用', purpose: '检查订单号', match: 'exact' } }
     })
     assert.equal(result.development.prompt, trial)
@@ -69,14 +70,50 @@ test('the user owns trial and expected verbatim and must opt in to exact compari
   assert.equal(own.expected, expected)
 })
 
+test('a daily request fixes the wording, while a supplied sample fixes the complete input', async () => {
+  const dailyRequest = '请汇总。'
+  const usage = {
+    scenario: 'retained' as const, dailyRequest, basis: 'explicit' as const, information: '按惯例处理', requirements: [],
+  }
+  const fileTask = { inputs: { 'data.csv': '37' }, outputs: {} }
+  const decide = async () => ({ ...plan, development: { ...development, fileTask } })
+  const check = (await designChecks({ ...input, usage }, decide)).development
+  assert.equal(check.prompt, dailyRequest)
+  assert.deepEqual(check.fileTask?.inputs, fileTask.inputs)
+  await assert.rejects(designChecks({ ...input, usage, trial: dailyRequest }, decide), /固定/)
+})
+
+test('generated development and validation cases can explicitly choose open collection', async () => {
+  const fileTask = { inputs: {}, outputs: { hint: 'result' }, outputMode: 'open' }
+  const generated = await designChecks(input, async ({ tool }) => {
+    const fields = JSON.parse(JSON.stringify(tool.parameters)).properties
+    for (const name of ['development', 'validation']) {
+      const files = fields[name].properties.fileTask
+      assert.deepEqual(files.properties.outputMode.enum, ['open', 'fixed'])
+      assert.equal(files.additionalProperties, false)
+    }
+    return { ...plan,
+      development: { ...development, expected: undefined, fileTask },
+      validation: { ...validation, expected: undefined, fileTask },
+    }
+  })
+  assert.equal(generated.development.fileTask?.outputMode, 'open')
+  assert.equal(generated.validation?.fileTask?.outputMode, 'open')
+})
+
 test('missing information is surfaced as a clarification, never an invented answer', async () => {
   const question = '退款与已发货同时出现时，应显示哪一个状态？'
   await assert.rejects(
-    designChecks({ ...common, goal }, async () => ({ question })),
-    (error) => error instanceof NeedsClarification && error.message === question,
+    designChecks({ ...common, goal }, async () => ({ question, development })),
+    (error) => {
+      assert.ok(error instanceof AuthoringQuestion)
+      assert.equal(error.message, question)
+      assert.partialDeepStrictEqual(error.draft, { development })
+      return true
+    },
   )
-  await assert.rejects(designChecks({ ...input, expected: '甲' }, noCall), NeedsClarification)
-  await assert.rejects(designChecks({ ...input, trial: '001', exact: true }, noCall), NeedsClarification)
+  await assert.rejects(designChecks({ ...input, expected: '甲' }, noCall), AuthoringQuestion)
+  await assert.rejects(designChecks({ ...input, trial: '001', exact: true }, noCall), AuthoringQuestion)
 })
 
 test('incomplete plans and exact input replays are refused', async () => {
@@ -267,7 +304,6 @@ const itemCheck: Check = {
   ...validation,
   expected: '082 丙\n',
   requirements,
-  requestedMatch: 'exact',
   protocol: {
     scenario: 'retained',
     basis: 'explicit',
@@ -280,7 +316,7 @@ const itemCheck: Check = {
 }
 type Anonymous = { answers: { id: string; text: string }[] }
 
-test('one blind review applies the same protocol to each requirement and treats a proposed literal as diagnostic', async () => {
+test('one blind review applies the same protocol to each requirement without an implicit literal comparison', async () => {
   const outputs = ['082 丙', '082 甲', '082 丙', '082 丙\n']
   const results = await grade({ ...common, check: itemCheck, outputs }, async ({ context, tool }) => {
     const { answers, ...criteria } = context as Anonymous
@@ -311,7 +347,7 @@ test('one blind review applies the same protocol to each requirement and treats 
     results.map((r) => r.status),
     ['pass', 'fail', 'pass', 'pass'],
   )
-  assert.deepEqual(results[0].difference, { position: 6, actual: 'EOF', expected: 'LF' })
+  assert.equal(results[0].difference, undefined)
   assert.equal(results[3].difference, undefined)
   assert.deepEqual(
     results[1].findings?.map((f) => f.requirement),
@@ -380,7 +416,7 @@ test('a documented conflict in the reference suspends that item for both answers
   assert.deepEqual(a.findings![1].evidence, { source: 'expected', lines: [1] })
   assert.equal(a.invalidCriterion, b.findings?.[1].invalidCriterion)
   assert.equal(a.difference, undefined)
-  assert.deepEqual(b.difference, { position: 1, actual: 'U+0038', expected: 'U+0030' })
+  assert.equal(b.difference, undefined)
   const keepValid = a.findings!.filter((f) => !f.invalidCriterion)
   assert.equal(summarizeFindings(keepValid).status, 'pass')
   assert.equal(summarizeFindings(keepValid).invalidCriterion, undefined)

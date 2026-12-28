@@ -134,6 +134,10 @@ test('reports match the exact same case and count direct tool invocation separat
     executions: [{ kind: 'mcp', component: 'rule', entry: 'server', status: 'succeeded' }],
   }
   passed.candidateVerdict = { status: 'pass', reason: 'ok' }
+  passed.executionIds = { candidate: 'earlier-execution' }
+  passed.candidateVerdict.binding = {
+    side: 'candidate', executionId: 'earlier-execution', answerSha256: 'answer', observations: [], integrity: 'verified',
+  }
   const base = [part('other'), part('rule', { kind: 'mcp' })]
   const first: Attempt = { skills: base, reason: 'first', changes: [], comparisons: [passed] }
   const report = contrastReport(1, base, [base[0]], [make('priority no'), make('priority yes')], first)
@@ -146,7 +150,28 @@ test('reports match the exact same case and count direct tool invocation separat
   assert.equal(report.checks[1].beforeMs, 3)
   assert.equal(report.checks[1].afterMs, 7)
 
-  const publicCase = { id: 'new', example: 3, revision: 1, round: 0 }
+  const reused = { sourceRunId: 'old', executionId: 'old-control', reusedAt: 5, conditions: { inputDigest: 'same' } }
+  const trial = make('priority yes')
+  trial.reusedExecutions = { original: reused }
+  assert.equal(contrastReport(1, base, [], [trial], first).checks[0].outcome, 'loss')
+  assert.equal(passed.candidateVerdict.binding.side, 'candidate')
+  const wrong = structuredClone(first)
+  wrong.comparisons![0].candidateVerdict!.binding!.side = 'original'
+  assert.equal(contrastReport(1, base, [], [trial], wrong).checks[0].outcome, 'unresolved')
+  const inconsistent = structuredClone(first)
+  const earlierAnswer = inconsistent.comparisons![0]
+  earlierAnswer.repetitions = [{
+    ...earlierAnswer, executionIds: { candidate: 'repeat' },
+    candidateVerdict: { status: 'fail', reason: 'contradictory grade' },
+  }]
+  assert.equal(contrastReport(1, base, [], [trial], inconsistent).checks[0].outcome, 'unresolved')
+  trial.repetitions = [{ ...trial, candidate: undefined, candidateVerdict: undefined,
+    original: passed.candidate, originalVerdict: { status: 'fail', reason: 'unrelated baseline' } }]
+  assert.equal(contrastReport(1, base, [], [trial], first).checks[0].outcome, 'loss')
+  const reusedControl = { ...first, comparisons: [{ ...passed, reusedExecutions: { candidate: reused } }] }
+  assert.equal(contrastReport(1, base, [], [make('priority yes')], reusedControl).checks[0].outcome, 'unresolved')
+
+  const publicCase = { id: 'new', example: 3, revision: 1 }
   const next = { ...make('priority yes'), publicCase }
   const earlier = { ...passed, publicCase: { ...publicCase, id: 'old' } }
   const bare = contrastReport(1, base, [], [next], { ...first, comparisons: [earlier] })
@@ -235,6 +260,23 @@ test('MCP use requires a successful native call, even when the server script ran
     { name: 'server', calls: { failed: 1 } },
   ])
   row.candidate!.executions!.push({ kind: 'mcp', component: 'server', entry: 'run', status: 'succeeded' })
+  assert.equal(observed(), true)
+})
+
+test('reading tool instructions and running a helper do not establish a call to the exported entry', () => {
+  const tool = part('convert', { kind: 'tool', entry: 'scripts/main.py' })
+  const row: Comparison = {
+    kind: 'development', publicCase: publicRef(), source: 'agent',
+    check: { prompt: 'Convert', label: 'Convert', purpose: 'format', match: 'exact', expected: 'Q' },
+    candidate: {
+      output: 'Q', durationMs: 1, skillRead: true, skillReads: [tool.name],
+      executions: [{ component: tool.name, kind: 'python', entry: 'scripts/helper.py', status: 'succeeded' }],
+    },
+  }
+  const observed = () => observedChange(row, [], [tool], new Set([tool.name]))
+  assert.equal(observed(), false)
+  assert.equal(contrastReport(0, [], [tool], [row]).checks[0].observations?.after[0].access, 'read')
+  row.candidate!.executions![0].entry = tool.entry!
   assert.equal(observed(), true)
 })
 

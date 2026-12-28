@@ -17,10 +17,10 @@ import { HARNESSES, mcpPaths } from './harness.ts'
 import { requireHarness } from './component-selection.ts'
 import type { Skill, Origin } from '../contract.ts'
 import { projectFiles } from './delivery.ts'
-import { validateBundle, validateSkillPath } from './bundle-files.ts'
+import { skillField, validateBundle, validateSkillPath } from './bundle-files.ts'
 import { checkMit, readRegular } from './catalog-files.ts'
 
-import { nativePackages, ownerOf } from './registry-native.ts'
+import { nativePackages, nativeRequirements, ownerOf } from './registry-native.ts'
 import type { ImportInput, ReleasedSkill, RegistryInspection } from './registry-contract.ts'
 import { publicAddress } from './research-client.ts'
 import { privateContent } from './planner-data.ts'
@@ -35,6 +35,7 @@ export type Imported = {
   componentSha256?: string
   source: string
   subdir?: string
+  pluginChild?: true
   commit?: string
   ref?: string
   author?: string
@@ -146,14 +147,7 @@ export async function resolveGitHub(input: ImportInput, read: GitReader) {
   const repo = match?.[2].replace(/\.git$/, '')
   if (!match || !repo || !safePath(repo) || !/^[\w./-]+$/.test(ref) || !safePath(ref))
     throw new Error('请填写公开 GitHub 仓库地址及有效的分支、标签或提交号。')
-  for (const name of [
-    'HG_CUSTOMIZATION_API_KEY',
-    'HG_CUSTOMIZATION_ACTOR_API_KEY',
-    'HG_CUSTOMIZATION_SEARCH_API_KEY',
-  ]) {
-    if (privateContent(input.source, process.env[name]) || privateContent(ref, process.env[name]))
-      throw new Error('请勿在仓库地址或版本名中填写凭证。')
-  }
+  if (privateContent([input.source, ref])) throw new Error('请勿在仓库地址或版本名中填写凭证。')
   const base = '/repos/' + match[1] + '/' + repo
   const { sha } = await read(base + '/commits/' + encodeURIComponent(ref))
   if (!sha || !/^[a-f\d]{40}$/.test(sha)) throw new Error()
@@ -233,23 +227,6 @@ function zipFiles(bytes: Uint8Array) {
   return new Map(Object.entries(payload).map(([name, value]) => [name, async () => value]))
 }
 
-function frontmatter(text: string, field: string) {
-  const header = text.replace(/^\uFEFF/, '').split(/^---[ \t]*\r?$/m)[1] ?? ''
-  const lines = header.split(/\r?\n/)
-  const index = lines.findIndex((s) => s.startsWith(field + ':'))
-  if (index === -1) return
-  const value = lines[index].slice(field.length + 1).trim()
-  if (/^[>|][-+]?$/.test(value)) {
-    const body = []
-    for (const line of lines.slice(index + 1)) {
-      if (line && !/^\s/.test(line)) break
-      if (line.trim()) body.push(line.trim())
-    }
-    return body.join(' ')
-  }
-  return value.replace(/^(['"])(.*)\1$/, '$2')
-}
-
 function checkRelease(
   files: FileMap,
   row: ReleasedSkill,
@@ -281,8 +258,8 @@ function checkRelease(
 async function assemble(files: FileMap, subdir: string, read: (path: string) => Promise<Uint8Array>) {
   const prefix = subdir ? subdir + '/' : ''
   const markdown = asText(await read(prefix + 'SKILL.md'))
-  const name = frontmatter(markdown, 'name') ?? ''
-  const summary = frontmatter(markdown, 'description') ?? ''
+  const name = skillField(markdown, 'name') ?? ''
+  const summary = skillField(markdown, 'description') ?? ''
   const header = markdown.replace(/^\uFEFF/, '').split(/^---[ \t]*\r?$/m)[1] ?? ''
   const upstreamVersion = header.match(/^[ \t]*version:[ \t]*['"]?([\w.+-]+)/m)?.[1]
   const plan = planFiles(files, subdir)
@@ -290,7 +267,7 @@ async function assemble(files: FileMap, subdir: string, read: (path: string) => 
   const { attachments, inventory, archive } = await collectFiles(plan, read)
   const skill: Skill = { name, markdown, summary, files: attachments }
   const license = Object.keys(attachments).find((s) => /^licen[sc]e/i.test(s))
-  const declared = frontmatter(markdown, 'license')
+  const declared = skillField(markdown, 'license')
   let mit = false
   if (license && (!declared || /^MIT(?: license)?$/i.test(declared))) {
     try {
@@ -306,7 +283,7 @@ async function assemble(files: FileMap, subdir: string, read: (path: string) => 
     ...(archive && { archive }),
     subdir: subdir || undefined,
     upstreamVersion,
-    license: mit ? 'MIT' : undefined,
+    license: mit ? 'MIT' : declared,
   }
 }
 
@@ -385,18 +362,22 @@ export async function inspectSource(
     const receipt = components.get(subdir)
     const plugin = receipt?.plugin ?? parent?.plugin
     if (plugin) plugins.set(plugin.id, plugin)
-    const name = frontmatter(text, 'name') ?? ''
+    const name = skillField(text, 'name') ?? ''
     if (skillName && name !== skillName) continue
-    const description = frontmatter(text, 'description') ?? ''
+    const description = skillField(text, 'description') ?? ''
     let problem: string | undefined
     let inventory: ImportInventory | undefined
     try {
       const plan = planFiles(files, subdir)
-      const skill = { name, markdown: text, summary: description, dependencies: receipt?.dependencies }
+      // Preview deliberately does not read scripts. Preserve the signed
+      // declarations until the attachment contents can be checked at import.
+      const dependencies = receipt?.dependencies && { ...receipt.dependencies, fromScripts: undefined }
+      const skill = { name, markdown: text, summary: description, dependencies }
+      const native = nativeRequirements(parent, subdir)
       inventory = {
         phase: 'preview',
         files: plan.map(({ source, ...row }) => row),
-        dependencies: detectDependencies(skill, parent?.services, plan, parent?.dependencyNotes),
+        dependencies: detectDependencies(skill, native?.services, plan, native?.dependencyNotes),
       }
       checkPlan(plan, text)
       validateBundle([skill])
@@ -468,12 +449,8 @@ export async function importSkills(
     if (parent && receipt && !isDeepStrictEqual(receipt.plugin, parent.plugin))
       throw new Error('原生插件与交付清单中的来源不一致。')
     if (parent) item.skill.plugin = parent.plugin
-    const dependencies = detectDependencies(
-      item.skill,
-      parent?.services,
-      item.inventory,
-      parent?.dependencyNotes,
-    )
+    const native = nativeRequirements(parent, path)
+    const dependencies = detectDependencies(item.skill, native?.services, item.inventory, native?.dependencyNotes)
     // A receipt binds the original digest. Keep any newly discovered
     // requirements in the inventory for review without rewriting its pins.
     if (!receipt && hasDependencies(dependencies)) item.skill.dependencies = dependencies
@@ -488,6 +465,7 @@ export async function importSkills(
     items.push({
       ...origin,
       ...item,
+      ...(parent && parent.root !== path && { pluginChild: true }),
       inventory: { phase: 'imported', files: item.inventory, dependencies },
       upstream,
       ...(receipt?.pluginGroup && { upstreamGroup: receipt.pluginGroup }),

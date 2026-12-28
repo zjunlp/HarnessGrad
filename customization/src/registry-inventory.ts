@@ -4,7 +4,7 @@ import type { Skill } from '../contract.ts'
 import type { Availability, RegistryEntry } from './registry-contract.ts'
 import type { ImportFile, ImportInventory } from './import-contract.ts'
 import { packageSnapshot } from './dependency-runtime.ts'
-import { dependencyStatus } from './dependency-check.ts'
+import { checkedDependencies } from './dependency-check.ts'
 import { validateDependencies } from './import-dependencies.ts'
 
 type Originals = Record<string, string>
@@ -79,31 +79,19 @@ export function originalZip(entry: RegistryEntry, archive: Originals) {
 export function availability(
   entry: Pick<RegistryEntry, 'component' | 'inventory'>,
   inspect = packageSnapshot(),
+  deferPackages = false,
 ): Availability {
   const component = entry.component ?? {}
-  const current = dependencyStatus(component, inspect)
+  const current = checkedDependencies(component, entry.inventory?.dependencies, inspect, 'system', deferPackages)
   const required = component.requires?.filter((item) => !item.optional).map((item) => item.name)
   if (current.status === 'ready' && required?.length)
     current.reasons.push('当前只核验单个组件。组合试用和交付还需匹配依赖组件 ' + required.join('、') + '。')
-  const detected = entry.inventory?.dependencies
-  if (!detected || current.status !== 'ready') return current
-  // A legacy receipt may have been signed before requirements were recorded.
-  // Never mutate that locked component or silently drop newly discovered needs.
-  const declared = component.dependencies
-  const additional =
-    (detected.network && !declared?.network) ||
-    (['commands', 'packages', 'services', 'python', 'notes'] as const).some((key) =>
-      detected[key].some(
-        (item) =>
-          !declared?.[key].includes(item) &&
-          !(key === 'packages' && component.runtime?.packages?.includes(item)) &&
-          !(key === 'python' && component.runtime?.python === item),
-      ),
-    )
-  if (!additional) return current
-  const found = dependencyStatus({ ...component, dependencies: detected }, inspect)
-  return {
-    status: found.status === 'blocked' ? 'blocked' : 'unverified',
-    reasons: [...found.reasons, '检测出的依赖未写入原清单，请从原始目录重新导入。'],
-  }
+  return current
+}
+
+// A catalog entry can be inspected and selected for preparation without
+// claiming its interpreter can already run the component. Nothing else is
+// deferred, in particular undeclared requirements and unsupported services.
+export function stagingStatus(entry: Pick<RegistryEntry, 'component' | 'inventory'>) {
+  return availability(entry, undefined, true)
 }

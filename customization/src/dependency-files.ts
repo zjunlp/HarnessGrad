@@ -52,9 +52,13 @@ export function readMetadata(root: string, relative: string) {
   }
 }
 
-function included(path: string) {
+export function validatePackagePath(path: string) {
   if (path.split('/').some((part) => !part || part.startsWith('.') || /[\\\p{Cc}\p{Cf}]/u.test(part)))
     throw new Error()
+}
+
+function included(path: string) {
+  validatePackagePath(path)
   // Do not copy startup hooks, stale bytecode, direct_url.json or other
   // installer metadata that can include the operator's machine paths.
   return !/(?:^|\/)(?:__pycache__|[^/]+\.dist-info|sitecustomize|usercustomize)(?:\.|\/|$)|\.(?:pth|py[co])$/i.test(path)
@@ -94,12 +98,26 @@ function payload({ root, metadata, name }: Distribution) {
   return [...result].sort()
 }
 
+export function hashFile(fd: number, buffer: Buffer, target?: number) {
+  const fileHash = createHash('sha256')
+  let length
+  while ((length = readSync(fd, buffer))) {
+    fileHash.update(buffer.subarray(0, length))
+    if (target !== undefined) {
+      let offset = 0
+      while (offset < length) offset += writeSync(target, buffer, offset, length - offset)
+    }
+  }
+  return fileHash.digest('hex')
+}
+
 // Stage the exact bytes we hash into a private directory. The actor subsequently
 // sees only this copy, never the mutable source directory. Stream large wheels.
-export function lockDistribution(item: Distribution, owned: Set<string>, destination?: string) {
+export function lockDistribution(item: Distribution, owned: Set<string>, destination?: string, onFiles?: (files: string[]) => void) {
   const hash = createHash('sha256')
   const buffer = Buffer.allocUnsafe(128 * 1024)
-  for (const path of payload(item)) {
+  const files = payload(item)
+  for (const path of files) {
     if (owned.has(path)) throw new Error()
     owned.add(path)
     const fd = open(item.root, path)
@@ -110,16 +128,7 @@ export function lockDistribution(item: Distribution, owned: Set<string>, destina
         mkdirSync(dirname(output), { recursive: true, mode: 0o700 })
         target = openSync(output, 'wx', 0o400)
       }
-      const fileHash = createHash('sha256')
-      let length
-      while ((length = readSync(fd, buffer))) {
-        fileHash.update(buffer.subarray(0, length))
-        if (target !== undefined) {
-          let offset = 0
-          while (offset < length) offset += writeSync(target, buffer, offset, length - offset)
-        }
-      }
-      const digest = fileHash.digest('hex')
+      const digest = hashFile(fd, buffer, target)
       if (path === item.metadata && digest !== item.metadataSha256) throw new Error()
       hash.update(JSON.stringify([path, digest]))
     } finally {
@@ -127,5 +136,6 @@ export function lockDistribution(item: Distribution, owned: Set<string>, destina
       if (target !== undefined) closeSync(target)
     }
   }
+  onFiles?.(files)
   return { name: item.name, version: item.version, sha256: hash.digest('hex') }
 }

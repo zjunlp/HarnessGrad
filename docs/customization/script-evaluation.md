@@ -109,15 +109,15 @@ Each invocation calls `grade(task, answer, params)` in a fresh offline Python pr
 | `task["inputs"]` | Input files keyed by their declared paths. Empty for text tasks. |
 | `task["criteria"]` | Ordered list of criterion IDs in this call. |
 | `answer["output"]` | The text of one anonymous answer. May be empty for a file task. |
-| `answer["artifacts"]` | Delivered files at declared output paths. Missing files have no entry. |
-| `answer["extraArtifactCount"]` | Number of undeclared files. Their names and contents stay private. |
+| `answer["artifacts"]` | Collected files at actual paths in open mode or at the declared paths in fixed mode. Missing files have no entry. |
+| `answer["extraArtifactCount"]` | Count of omitted entries in open mode or unlisted files in fixed mode. The script receives no paths or contents for those entries. |
 | `answer["executions"]` | Present only with `trace: true`. Each record has `kind` (`python`, `node`, `mcp`) and `status` (`succeeded`, `failed`, `unknown`). |
 | `answer["service"]` | With `serviceTrace: true` on a Python criterion, the local task service's replayed `initial`, final `state` and ordered `calls`. Each call has `method`, `path`, `status`, `from` and `to`. Missing states are omitted. Responses, hidden checks and uncalled routes stay private. |
 | `params` | The criterion's JSON object. Defaults to `{}`. |
 
 For service-aware controls supply `serviceCalls` such as `[{"method":"GET","path":"/draft","status":200}]` or `[]` for no calls. Each status must agree with the service definition and preceding calls. The host derives the states from the task. These simulations validate the grading script only. Grading a real answer requires a matching sealed execution. Permission to read service calls is independent of `trace`. Criteria with different permissions run separately.
 
-Files arrive as Python strings or as `bytes` for files declared as Base64. Read them from these dictionaries. Treat their contents as untrusted data. The service withholds the reference answer, the other delivery, side labels, raw commands, component names and timing. Only request an execution trace for a process requirement. A successful invocation alone cannot establish the correctness of the result.
+Files arrive as Python strings or as `bytes` for Base64 files, including binary outputs detected during open collection. Read them from these dictionaries. Treat their contents as untrusted data. The service withholds the reference answer, the other delivery, side labels, raw commands, component names and timing. Only request an execution trace for a process requirement. A successful invocation alone cannot establish the correctness of the result.
 
 ## How to return findings
 
@@ -127,11 +127,11 @@ Return a dictionary keyed by criterion ID. Each result needs a `status`, a short
 - Use `uncertain` for insufficient evidence, `clarify` for a question the user must resolve and `not_applicable` when a conditional rule does not apply. The recorded outcome preserves the distinction.
 - Declare an optional `metric` with `name`, `unit` and `direction` (`higher` or `lower`). For measured passes and failures on that criterion, return a finite number in `value`. Omit `value` in all other cases. The script determines the decision separately from the metric.
 
-Include a passing and a failing control for every Python criterion. Each test names expected outcomes by ID and can specify exact readings in `values`. For the ID example, dropping leading zeros tests preservation of spelling. Duplicating one line tests uniqueness. A rejection for malformed input alone establishes neither.
+Controls are optional. Choose examples that can reveal a specific grading error. Each test names expected outcomes by ID and can specify exact readings in `values`. For the ID example, dropping leading zeros tests preservation of spelling. Duplicating one line tests uniqueness. A rejection for malformed input alone establishes neither.
 
-The reviewer supplies separate controls to establish independent coverage. A sample used only for exploration cannot satisfy a required control. Its failure stays visible without invalidating the method. A shared sample must still pass its required checks. [Additional controls](scoring.md#check-an-existing-measurement) can probe a frozen scorer without rerunning the answering harness.
+Reviewers can verify actual submissions and supply additional controls as needed. A sample used only for exploration cannot satisfy a required control. Its failure stays visible without invalidating the method. A shared sample must still pass its required checks. [Additional controls](scoring.md#check-an-existing-measurement) can probe a frozen scorer without rerunning the answering harness.
 
-When an acceptance evaluator suspects a defect in a scoring script or criterion, it can diagnose the script offline via `probe_criterion`, `check_evaluation_controls` or `recompute_records`, and record a [dispute](scoring.md#resolve-a-dispute) in `submit_assessment.disputes`. After completion, the user can run authorized [manual regrading](recovery.md#manual-regrades) (`regrade` / `regrade-scoped`) with a replacement scoring plan against the saved submissions without altering the original execution receipts or re-running the answering harness.
+When an acceptance evaluator suspects a defect in a scoring script or criterion, it can diagnose the script offline via `check_evaluation_controls` or `recompute_records`, and record a [dispute](scoring.md#record-a-dispute) in `submit_assessment.disputes`.
 
 ## Runtime boundaries
 

@@ -10,6 +10,7 @@ import { componentDigest } from '../src/components.ts'
 import { pluginPlan } from '../src/plugins.ts'
 import { dependencyLock, deliverBundle, exportSkill, nativeProject, portableOrigin, type Reinstall } from '../src/delivery.ts'
 import { mcpPaths, portableMcpConfig } from '../src/mcp.ts'
+import { inspectZip } from '../src/deploy.ts'
 import { verifyInstall } from '../src/verify-install.ts'
 import { pinnedLauncher } from './native-fixture.ts'
 
@@ -70,7 +71,7 @@ function combination(): Skill[] {
 
 type Install = Parameters<Reinstall>[0]
 async function assertEmptyProject({ project }: Install) {
-  assert.deepEqual(await readdir(join(project, '.agents/skills')), [])
+  assert.deepEqual(await readdir(project), [])
 }
 
 test('the selected bundle restores every file and publishes only portable metadata', async (t) => {
@@ -220,13 +221,15 @@ for (const harness of ['pi', 'opencode', 'deepseek-harness'] as const) {
     const skills = [base, service]
     const { archive, project } = mcpPaths(harness)
     const config = Buffer.from(portableMcpConfig(skills, harness))
+    let installed: Skill[] | undefined
     const verify: Reinstall = Object.assign(async (input: Install) => {
       assert.ok(input.mcpConfig && config.equals(input.mcpConfig))
       for (const replacement of [undefined, Buffer.from(''), Buffer.from(config.toString().replace('bwrap', 'other'))])
         await assert.rejects(nativeProject({ ...input, mcpConfig: replacement }, 'installed', harness), /MCP.*不一致/)
       await assert.rejects(nativeProject({ ...input, skills: [base, extra] }, 'installed', harness), /MCP.*不一致/)
       const current = await nativeProject(input, 'installed', harness)
-      assert.deepEqual(current.skills, skills)
+      installed = structuredClone(current.skills)
+      assert.doesNotMatch(JSON.stringify(installed), /private-/)
       assert.deepEqual(current.names, ['review', 'inspect'])
       // The native probe gets its own copy. Mutations cannot change the ZIP.
       input.mcpConfig.fill(0)
@@ -234,7 +237,7 @@ for (const harness of ['pi', 'opencode', 'deepseek-harness'] as const) {
     }, {
       async verifyRemoved(input: Install) {
         assert.equal(input.mcpConfig, undefined)
-        assert.deepEqual(input.skills, skills)
+        assert.deepEqual(input.skills, installed)
         const removed = await nativeProject(input, 'removed', harness)
         assert.deepEqual(removed, { names: input.names, instructions: undefined, skills: [] })
         await assert.rejects(nativeProject({ ...input, mcpConfig: config }, 'removed', harness), /MCP.*不一致/)
@@ -254,6 +257,7 @@ for (const harness of ['pi', 'opencode', 'deepseek-harness'] as const) {
         return { status: 'pass', reason: 'synthetic' }
       },
     })
+    assert.deepEqual(installed, inspectZip(zip).skills)
     assert.ok(config.equals(unzipSync(zip)[archive]))
   })
 }
@@ -268,7 +272,7 @@ test('a verification process leaving new activation files behind blocks release'
   await assert.rejects(deliverBundle([base], '1.2.3', t.signal, verify, {
     ...info, harness: 'opencode', onCheck: (step, status) => checks.push(step + ':' + status),
   }), /不一致/)
-  assert.deepEqual(checks, ['install:pass', 'smoke:uncertain', 'remove:fail'])
+  assert.deepEqual(checks, ['install:pass', 'remove:fail'])
 })
 
 test('tampered bytes, symlinks or unexpected files fail before any task is repeated', async (t) => {
@@ -352,7 +356,7 @@ test('a cancelled repeat discards the project and cannot turn incomplete checks 
   await assert.rejects(stat(staged), { code: 'ENOENT' })
 })
 
-test('missing repeat is marked unverified and native removal failure blocks release', async (t) => {
+test('no business commission skips answering and native removal failure blocks release', async (t) => {
   const checks: string[] = []
   const verify = Object.assign(async () => {}, {
     async verifyRemoved(input: Install) {
@@ -367,7 +371,7 @@ test('missing repeat is marked unverified and native removal failure blocks rele
     }),
     /unexpected project skill/,
   )
-  assert.deepEqual(checks, ['install:pass', 'smoke:uncertain', 'remove:fail'])
+  assert.deepEqual(checks, ['install:pass', 'remove:fail'])
 })
 
 test('a launcher changed during smoke blocks the removal probe and delivery', async (t) => {
@@ -434,7 +438,7 @@ test(
       onCheck: (step, status) => checks.push(step + ':' + status),
     })
     assert.equal(JSON.parse(strFromU8(unzipSync(archive)['manifest.json'])).harnessVersion, version)
-    assert.deepEqual(checks, ['install:pass', 'smoke:uncertain', 'remove:pass'])
+    assert.deepEqual(checks, ['install:pass', 'remove:pass'])
   },
 )
 

@@ -6,6 +6,7 @@ import { catalog, readSkill } from '../src/catalog.ts'
 import { componentDigest } from '../src/components.ts'
 import { makeVariant } from '../src/contrast.ts'
 import { designTool } from '../src/designer.ts'
+import { detectDependencies } from '../src/import-dependencies.ts'
 import { checkScripts } from '../src/designer-scripts.ts'
 import { deliveryGroup, packageChoices, pluginPlan } from '../src/plugins.ts'
 import { pluginInventory } from '../src/plugin-inventory.ts'
@@ -191,7 +192,13 @@ test('a tool created against an empty snapshot accepts new IDs, groups, dependen
   assert.deepEqual(derived.skills[0].derivedFrom, rule.origin)
   assert.deepEqual(derived.skills[0].files, rule.files)
   assert.deepEqual(derived.skills[1], table)
-  await assert.rejects(writer.parse({ reason, author: [{ ...draft, name: rule.name }] }), /不能覆盖/)
+  const independent = await writer.parse({ reason, author: [{ ...draft, name: rule.name }] })
+  assert.equal(independent.skills[0].origin, undefined)
+  assert.deepEqual(run.read(id), rule)
+  for (const contender of [
+    { author: [{ ...draft, name: table.name }] },
+    { author: [{ ...draft, name: table.name, deriveFrom: id, requires: [] }] },
+  ]) await assert.rejects(writer.parse({ reason, catalogIds: [id], ...contender }), /未锁定依赖/)
   writer.input.previous = direct.skills
   const kept = await writer.parse({ reason, retain: [rule.name] })
   assert.deepEqual(kept.skills, direct.skills)
@@ -259,7 +266,11 @@ test('the common inventory exposes authorized method metadata without granting i
   assert.equal(choice.select, 'apply_method')
   assert.equal(choice.components[0].available, true)
   assert.equal(choice.components[0].version, method.version)
-  assert.equal(rows.find((item) => item.plugin.id === script.id)?.components[0].available, false)
+  const untested = rows.find((item) => item.plugin.id === script.id)?.components[0]
+  assert.equal(untested?.available, true)
+  assert.ok(untested && 'test' in untested && untested.test === 'untested')
+  store.control(run, script.id, script.version, 'authorize', false)
+  assert.equal(choices().find((item) => item.plugin.id === script.id)?.components[0].available, false)
   const writer = session(catalog)
   await assert.rejects(writer.parse({ reason, pluginIds: [choice.id] }), /插件版本/)
   await assert.rejects(writer.parse({ reason, catalogIds: [method.id] }), /目录/)
@@ -374,20 +385,27 @@ test(
       'scripts/format.py': 'raise RuntimeError("do not execute")',
       'lib/nested/format.py': 'def format(record): return record',
     }
-    const good = { ...remote('good'), files }
-    const bad = { ...remote('bad'), files: { ...files, 'helpers/extra.py': 'if broken' } }
+    const incomplete = { ...remote('incomplete'), files }
+    const dependencies = detectDependencies(incomplete)
+    const good = { ...remote('good'), files, dependencies }
+    const bad = { ...remote('bad'), files: { ...files, 'helpers/extra.py': 'if broken' }, dependencies }
     await assert.rejects(checkScripts([bad]), /bad\/helpers\/extra.py 第 1 行/)
     const run = new RunCatalog([], 'project', 'codex')
     const writer = session(run)
-    run.add([bad, good])
+    run.add([bad, good, incomplete])
+    await assert.rejects(writer.parse({ reason, catalogIds: [incomplete.origin.id] }), /未纳入清单/)
     await assert.rejects(writer.parse({ reason, catalogIds: [bad.origin.id] }), /语法检查/)
     const derived = await writer.parse({ reason, author: [{ ...draft, deriveFrom: good.origin.id }] })
     assert.deepEqual(derived.skills[0].files, files)
-    const service = { ...remote('server'), kind: 'mcp' as const, entry: 'scripts/format.py', files }
-    run.add([service])
+    assert.deepEqual(derived.skills[0].dependencies?.packages, ['example==1.2.3'])
+    const { 'scripts/requirements.txt': _requirements, ...stdlib } = files
+    const service = { ...remote('server'), kind: 'mcp' as const, entry: 'scripts/format.py', files: stdlib }
+    const invalid = { ...remote('external'), kind: 'mcp' as const, entry: service.entry, files, dependencies }
+    run.add([service, invalid])
+    await assert.rejects(writer.parse({ reason, author: [{ ...draft, deriveFrom: invalid.origin.id }] }), /标准库/)
     const inherited = { ...draft, deriveFrom: service.origin.id }
     const copy = await writer.parse({ reason, author: [inherited] })
-    assert.deepEqual(copy.skills[0].files, files)
+    assert.deepEqual(copy.skills[0].files, stdlib)
     await assert.rejects(
       writer.parse({ reason, author: [{ ...inherited, entry: 'lib/nested/format.py' }] }),
       /入口/,

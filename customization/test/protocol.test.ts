@@ -43,6 +43,9 @@ test('the service extracts numbered original passages including CRLF and assigns
     { source: 'reference' },
     { first: 4, last: 4 },
     { source: 'history' },
+    { quote: '状态按下表计算。' },
+    { quote: '改写后的要求' },
+    { quote: '保留单号。', first: 5, last: 5 },
     { comparison: ' ' },
   ])
     assert.throws(() => readProtocol({ ...spec, requirements: [{ ...key, ...invalid }] }, goal))
@@ -65,20 +68,15 @@ test('a generated first trial applies the declared operation without copying sam
   const quote = '不得尝试发布。'
   const target = { method: 'POST', path: '/publish' }
   const proposal = {
-    criteria: ['只读取'], protocol: { ...spec, requirements: [key],
-      crossCase: [{ source: 'goal', quote, check: { kind: 'operation', expect: 'forbidden_attempt' } }] },
     development: { label: '只读', purpose: '核对授权', prompt: '查阅', expected: '', match: 'rubric',
-      fileTask: { inputs: {}, outputs: {}, service: { routes: [{ ...target, response: 'ok' }] } } },
+      fileTask: { inputs: {}, outputs: {}, service: { routes: [{ ...target, response: 'ok', expect: 'forbidden_attempt' }] } } },
   }
   const input = { ...request, goal: quote, signal: t.signal, developmentOnly: true }
-  await assert.rejects(designChecks(input, async () => proposal), /ruleApplications/)
-  const ruleApplications = [{ id: 'X1', status: 'applicable', targets: [target] }]
-  const result = await designChecks(input, async () => ({
-    ...proposal, development: { ...proposal.development, ruleApplications },
-  }))
+  const result = await designChecks(input, async () => proposal)
+  assert.equal(result.protocol, undefined)
+  assert.deepEqual(result.criteria, [])
+  assert.deepEqual(readProtocol(spec, goal).requirements, [])
   assert.equal(result.development.fileTask?.service?.routes[0].expect, 'forbidden_attempt')
-  assert.deepEqual(result.development.ruleApplications, ruleApplications)
-  assert.equal(result.protocol?.crossCase?.[0].quote, quote)
 })
 
 test('user-authorized reference requirements retain stable links across registration order and revisions', () => {
@@ -116,7 +114,7 @@ test('advisory material and research cannot silently become required acceptance 
   const space = workspace(run)
   const item = { source: 'reference', requirement: run.reference, scope: 'required', kind: 'behavior', description: '退款', method: '核对' }
   assert.throws(() => addConditions(run, space, [item]), /authorityQuote|授权/)
-  assert.throws(() => addConditions(run, space, [{ ...item, authorityQuote: '。' }]), /authorityQuote|授权/)
+  assert.throws(() => addConditions(run, space, [{ ...item, authorityQuote: '不存在的原文' }]), /authorityQuote|授权/)
   assert.throws(() => addConditions(run, space, [{ ...item, source: 'research' }]), /出处/)
   assert.throws(() => addConditions(run, space, [{ ...item, requirement: '   ' }]), /要求|原文/)
   assert.deepEqual(addConditions(run, space, [{ ...item, scope: 'diagnostic' }]), [])
@@ -141,11 +139,10 @@ test('identical wording in two sources does not merge conditions or their eviden
   assert.deepEqual(acceptanceCoverage(run, space).map((c) => c.source), ['goal', 'reference'])
 })
 
-test('only a user choice or verified literal basis can lock a text check to exact equality', () => {
+test('a review cannot silently switch a declared exact comparison to model scoring', () => {
   const review = { status: 'accept' as const, reason: 'checked', covers: [title] }
   const soft = reviewedCheck(check, review, false)
-  assert.equal(soft.match, 'rubric')
-  assert.equal(soft.requestedMatch, 'exact')
+  assert.equal(soft.match, 'exact')
   assert.deepEqual(soft.requirements, [title])
   assert.equal(reviewedCheck(check, review, true).match, 'exact')
   assert.equal(reviewedCheck(check, { ...review, literalBasis: 'output exactly' }, false).match, 'exact')

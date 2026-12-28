@@ -6,11 +6,15 @@ import type { ExecutionTrace } from '../src/diagnosis-contract.ts'
 import { inspectTrialExecution } from '../src/diagnosis.ts'
 import { digest, taskInput } from '../src/execution.ts'
 import { executionRecorder } from '../src/execution-trace.ts'
+import { experimentSummary } from '../src/experiment-summary.ts'
 import { deepseekDecoder } from '../src/deepseek-actor.ts'
 import { observedTools } from '../src/field/observed-tools.ts'
 import { openCodeDecoder } from '../src/opencode-actor.ts'
 import type { Execution } from '../src/project-contract.ts'
-import { Records } from '../src/records.ts'
+import { Records, terminal } from '../src/records.ts'
+import { dispatchTool } from '../src/session-tools.ts'
+import { Workflow } from '../src/workflow.ts'
+import { makeEngines, makeRuntime } from './workflow-fixture.ts'
 import { failingCommand } from './trace-fixture.ts'
 
 const skill = {
@@ -57,6 +61,7 @@ test('OpenCode keeps shell errors, uncertain exits and distinct calls using the 
     [1, 'python', 'failed', null], [2, 'python', 'unknown', null], [3, 'shell', 'failed', null],
   ])
   assert.equal(trace.calls[0].issue, 'permission denied')
+  assert.equal(trace.calls[2].command, 'shell')
   assert.doesNotMatch(JSON.stringify(trace), /private-|<think>/)
 })
 
@@ -109,10 +114,50 @@ test('partial DeepSeek events distinguish truncation, unknown exits and unlinked
   assert.equal(uncertain.entry, 'scripts/zone.py')
   assert.deepEqual(uncertain.gaps, ['missing_exit', 'unknown_status'])
   assert.equal(compound.kind, 'shell')
+  assert.equal(compound.program, undefined)
   assert.equal(compound.entry, undefined)
   for (const gap of ['truncated_input', 'unmatched_exit', 'unmatched_result'] as const)
     assert.ok(seen.gaps?.includes(gap))
   assert.doesNotMatch(JSON.stringify([trace, seen]), /private-/)
+})
+
+test('command events and component invocations stay separate across replay, unknown exits and MCP', () => {
+  const { recorder, finish } = capture('pi')
+  const command = 'python3 zone-check/scripts/zone.py'
+  const event = { command, cwd: '/work' as const, exitCode: 0 }
+  recorder.start('one', 'shell', command)
+  recorder.shell('one', event)
+  recorder.shell('one', event)
+  recorder.start('one', 'shell', command)
+  recorder.shell('one', { ...event, exitCode: null })
+  const candidate = { output: 'OK', skillRead: false, durationMs: 1, ...recorder.evidence() }
+  recorder.meter.begin()
+  const trace = finish()
+  assert.equal(trace.calls.length, 2)
+  assert.equal(trace.requests, 1)
+  assert.equal(trace.usage, undefined)
+  const row: Comparison = {
+    candidateOnly: true, kind: 'development', source: 'user', candidate,
+    check: { label: 'demo', purpose: 'check', prompt: 'demo', expected: 'OK', match: 'exact' },
+    candidateVerdict: { status: 'pass', reason: 'ok' },
+  }
+  const comparisons: Comparison[] = [
+    row,
+    { ...row, reusedExecutions: { candidate: { sourceRunId: 'old', executionId: 'x', reusedAt: 1, conditions: {} } } },
+    { ...row, candidate: { ...candidate, commands: [], executions: [
+      { kind: 'mcp', component: 'service', entry: 'save', status: 'failed' },
+    ] } },
+  ]
+  const { executionFacts: facts } = experimentSummary({ comparisons } as Run).candidate
+  assert.equal(facts.withCommands, 1)
+  assert.equal(facts.withComponents, 2)
+  assert.equal(facts.commandSuccesses, 1)
+  assert.equal(facts.commandUnknown, 1)
+  assert.equal(facts.commandFailures, 0)
+  assert.equal(facts.commandFailedButVerdictPassed, 0)
+  assert.equal(facts.componentSuccesses, 1)
+  assert.equal(facts.componentFailures, 1)
+  assert.equal(facts.componentUnknown, 1)
 })
 
 test('conflicting DeepSeek event links cannot credit the first script with a successful exit', () => {
@@ -177,6 +222,55 @@ test('trial queries use the run journal only, keep failed attempts and verify pu
   row.original!.artifacts!['out.txt'] = 'altered'
   await assert.rejects(inspect(artifact), /已提交/)
   assert.deepEqual(restored.executionHistory, records.get(run.id)?.executionHistory)
+})
+
+test('an authorized public failure can be diagnosed until its material is revoked', async t => {
+  const records = new Records(':memory:')
+  const engines = makeEngines({
+    async session(session) {
+      await dispatchTool(session, { kind: 'tool', name: 'prepare_trial', args: { baseline: true } })
+      await dispatchTool(session, { kind: 'tool', name: 'finish', args: { stop: true, reason: 'Missing data.' } })
+    },
+  })
+  engines.actors.codex!.answer = async input => {
+    const recorder = executionRecorder('codex', input, [])
+    recorder.shell('x', { command: 'python3', exitCode: 1, cwd: '/work' }, 'ValueError: missing units')
+    recorder.shell('y', { command: 'python3', exitCode: 1, cwd: '/work' }, input.model.apiKey)
+    recorder.publish(true, true)
+    return { output: 'unknown', skillRead: false }
+  }
+  const flow = new Workflow(makeRuntime(), records, engines)
+  t.after(async () => { await flow.close(); records.close() })
+  const { id } = flow.start({ policy: 'specified', goal: 'Convert units', trial: 'Convert 100', expected: '100 m', exact: true })
+  if (!terminal(records.get(id)!.stage)) await new Promise<void>(resolve => {
+    const off = records.watch(id, row => { if (terminal(row.stage)) { off(); resolve() } })
+  })
+  const run = records.get(id)!
+  const inspector = inspectTrialExecution(run, run.comparisons!, [], records.environmentRoot, records)
+  const execution = run.comparisons?.[0]?.executionIds?.original
+  assert.ok(execution, run.error)
+  const view = await inspector.execute({ execution }) as ExecutionTrace
+  assert.equal(view.calls[0].outputExcerpt, 'ValueError: missing units')
+  assert.equal(view.calls[1].outputExcerpt, undefined)
+  const args = { execution, call: view.calls[0].id }
+  assert.match(JSON.stringify(await inspector.execute(args)), /missing units/)
+  flow.updateRunControls(id, { action: 'revoke_material', groupId: 'development-inputs' })
+  await assert.rejects(async () => inspector.execute(args))
+})
+
+test('withholding the trace preserves the host request count without inventing token usage', t => {
+  let observed: ExecutionTrace | undefined
+  const input = {
+    prompt: 'public', model: { model: 'test', baseUrl: 'offline', apiKey: 'synthetic-credential' },
+    signal: t.signal, onActivity() {}, onTrace(trace: ExecutionTrace) { observed = trace },
+  }
+  const recorder = executionRecorder('codex', input, [{ ...skill, name: input.model.apiKey }])
+  recorder.meter.begin()
+  recorder.publish(true, true)
+  assert.equal(observed?.capture, 'unavailable')
+  assert.equal(observed.requests, 1)
+  assert.equal(observed.usage, undefined)
+  assert.doesNotMatch(JSON.stringify(observed), /synthetic-credential/)
 })
 
 test('failure excerpts require opt-in and omit sensitive output without dropping other calls', t => {

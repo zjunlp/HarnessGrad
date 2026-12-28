@@ -13,16 +13,17 @@ import { workspace } from '../src/acceptance-evidence.ts'
 import { publicFiles } from '../src/file-task.ts'
 import type { Runtime } from '../src/config.ts'
 import { consoleSnapshot } from '../src/console-snapshot.ts'
+import { probeScript, probeScriptTool } from '../src/dependency-probe.ts'
 import { runWorkspace } from '../src/environments/index.ts'
 import { digest } from '../src/execution.ts'
 import { publicProbeFiles, publicProbes } from '../src/public-evidence.ts'
 import { fieldSession } from '../src/field/session.ts'
-import { visibleText } from '../src/knowledge-filter.ts'
+import { publicText } from '../src/knowledge-filter.ts'
 
 const native = { skip: process.env.HG_BWRAP_BIN || process.env.HG_CODEX_BIN ? false : 'Set HG_BWRAP_BIN for Bubblewrap' }
 const model = { model: 'offline', apiKey: 'offline-only-fixture', baseUrl: 'https://offline.invalid' }
 const path = 'scripts/main.py'
-const tool = 'probe_locked_script'
+const tool = 'probe_script'
 const target = { component: 'sample', path }
 const entry: Skill = {
   name: 'sample', summary: 'test', kind: 'tool', entry: path,
@@ -58,7 +59,7 @@ function fixture(t: TestContext, skills = [structuredClone(entry)], baseline?: S
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const run: Run = {
     id: 'example', title: 'Offline', goal: 'Check a script.', stage: 'validating', mode: 'offline',
-    policy: 'independent', deliveryReview: true, skills, selectedAttempt: 1, comparisons: [],
+    deliveryReview: true, skills, selectedAttempt: 1, comparisons: [],
     attempts: [{ skills: structuredClone(skills), reason: 'one', changes: [] }],
     planner: 'offline', actor: 'offline', harnessVersion: 'test', activities: [], createdAt: 1, updatedAt: 1,
     reference: 'reserved-fixture', executionHistory: [],
@@ -83,6 +84,44 @@ function fixture(t: TestContext, skills = [structuredClone(entry)], baseline?: S
   }
   return { review, run, logs, traces, root }
 }
+
+test('the same direct script input works in development and review, with separate targets and private replay', native, async t => {
+  const { review, run } = fixture(t, [structuredClone(entry)], [structuredClone(entry)])
+  const author = probeScriptTool({ signal: t.signal, skills: n => n === 2 ? [entry] : undefined })
+  const args = { ...target, argv: ['write'], stdin: 'message', inputs: { 'in.txt': 'Mixed Case' }, outputs: ['out.txt'] }
+  for (const key of ['read', 'replay', 'side', 'publicInput', 'code']) {
+    assert.ok(!Object.hasOwn(author.parameters.properties as object, key))
+    const result = await author.execute({ ...args, candidate: 2, [key]: 1 })
+    assert.partialDeepStrictEqual(result, { ok: false })
+  }
+  const original = await author.execute({ ...args, candidate: 2 }) as Awaited<ReturnType<typeof probeScript>>
+  assert.deepEqual(original.artifacts, { 'out.txt': 'MIXED CASE' })
+  assert.ok(original.dependencies?.sha256)
+  await review(async (call, exposed, session) => {
+    assert.ok(exposed)
+    const registered = session.tools.filter(t => t.name === author.name)
+    assert.equal(registered.length, 1)
+    assert.ok(session.tools.some(t => t.name === 'check_evaluation_controls'))
+    const fields = registered[0].parameters.properties as Record<string, unknown>
+    for (const key of ['candidate', 'example']) {
+      assert.ok(!Object.hasOwn(fields, key))
+      assert.ok((await call(author.name, { ...args, [key]: 2 })).error)
+    }
+    assert.equal(run.acceptance?.field?.scriptProbes, undefined)
+    const submitted = await call(author.name, args)
+    const first = await call(author.name, submitted.actions.read)
+    assert.equal(first.variants[0].result.stdout, original.stdout)
+    assert.deepEqual(first.variants[0].result.artifacts, original.artifacts)
+    assert.equal(first.variants[0].result.componentSha256, original.componentSha256)
+    assert.equal(first.variants[0].result.dependencySha256, original.dependencies?.sha256)
+    const replay = await call(author.name, submitted.actions.replayOther)
+    assert.equal(replay.comparison.items[0].requestedText, 'identical')
+    assert.ok((await call(author.name, { ...submitted.actions.replayOther, inputs: {} })).error)
+    assert.deepEqual(publicProbes(run, 1), [])
+    assert.deepEqual(run.executionHistory, [])
+    assert.partialDeepStrictEqual(await call('submit_assessment', proposal), { saved: true })
+  })
+})
 
 test('locked scripts run on fresh generated fixtures and retain timings privately without issuing grades', native, async t => {
   const { review, run, logs } = fixture(t)
@@ -130,7 +169,7 @@ print(json.dumps([
     const again = await call(tool, { read: 1 })
     assert.equal(again.variants[0].result.ok, true)
     assert.equal(again.variants[2].result.stdout, undefined)
-    assert.deepEqual(await call('submit_assessment', proposal), { saved: true })
+    assert.partialDeepStrictEqual(await call('submit_assessment', proposal), { saved: true })
   })
   assert.deepEqual(run.comparisons, [])
   assert.deepEqual(run.executionHistory, [])
@@ -163,7 +202,11 @@ test('an interrupted batch keeps its measured prefix and binds it to the review 
     assert.partialDeepStrictEqual((await call('acceptance_state')).toolDiagnostics.slice(-2),
       [{ stage: 'read', reason: 'changed' }, { stage: 'access', reason: 'changed' }])
     run.skills![0].files![path] = entry.files![path]
-    assert.deepEqual(await call('submit_assessment', proposal), { saved: true })
+    // Restoring the script changes the component shown in the last read.
+    // The reviewer must see the restored version before signing off.
+    assert.ok((await call('submit_assessment', proposal)).error)
+    await call('acceptance_state')
+    assert.partialDeepStrictEqual(await call('submit_assessment', proposal), { saved: true })
   })
 })
 
@@ -215,7 +258,7 @@ test('diagnostics cannot open grades or stand in for a review of an actual submi
   await review(async call => {
     await call('inspect_records', { cites: ['E1C'], sections: ['check'] })
     assert.deepEqual((await call('acceptance_state')).scriptProbes.entries, [target])
-    assert.deepEqual(await call('submit_assessment', proposal), { saved: true })
+    assert.partialDeepStrictEqual(await call('submit_assessment', proposal), { saved: true })
   })
   assert.equal(run.acceptance?.field?.scriptProbes, undefined)
 })
@@ -260,7 +303,7 @@ print(json.dumps([dict(name="random", stdin=secrets.token_hex(), argv=["write"],
     assert.ok((await call(tool, { read: 2 })).error)
     assert.ok((await call(tool, { ...target, code })).error)
     prior.files![path] = prior.files![path].split('\nprint("changed")')[0]
-    assert.deepEqual(await call('submit_assessment', proposal), { saved: true })
+    assert.partialDeepStrictEqual(await call('submit_assessment', proposal), { saved: true })
   })
 })
 
@@ -276,7 +319,7 @@ test('a removed script can be diagnosed without pretending it exists in the cand
     assert.equal(first.observed, 1)
     assert.equal(first.side, 'original')
     assert.ok((await call(tool, { ...target, replay: 1 })).error)
-    assert.deepEqual(await call('submit_assessment', proposal), { saved: true })
+    assert.partialDeepStrictEqual(await call('submit_assessment', proposal), { saved: true })
   })
 })
 
@@ -327,7 +370,7 @@ test('public script diagnostics distinguish exit, missing files and truncation w
     assert.equal(clipped.variants[0].truncated, true)
     const saved = await call(tool, missing.actions.read)
     assert.equal(saved.variants[0].result.artifacts['out.txt'], 'MIXED CASE')
-    assert.deepEqual(await call('submit_assessment', proposal), { saved: true })
+    assert.partialDeepStrictEqual(await call('submit_assessment', proposal), { saved: true })
   })
   run.acceptance = JSON.parse(JSON.stringify(run.acceptance))
   assert.deepEqual(publicProbes(run, 1), [])
@@ -381,7 +424,7 @@ test('a cited public file diagnostic uses verified visible bytes without an answ
     assert.ok((await call(tool, { read: 2 })).error)
     assert.ok((await call(tool, { ...target, replay: 1 })).error)
     row.check.fileTask!.inputs['in.txt'] = 'Mixed Case'
-    assert.deepEqual(await call('submit_assessment', proposal), { saved: true })
+    assert.partialDeepStrictEqual(await call('submit_assessment', proposal), { saved: true })
   })
   assert.equal(run.executionHistory!.length, 2)
   assert.doesNotMatch(JSON.stringify(logs), /private-(?:answer|input|content|collector)|Mixed Case/)
@@ -432,7 +475,7 @@ test('a failed call has one private host diagnosis, a coarse public phase and no
       [{ ...target, code: 'pass' }, 'generate', 'empty'],
       [{ ...target, code: 'print("raw-error")' }, 'validate', 'json'],
       [{ ...target, code: generate([{ name: 'client-name' }, { name: 'client-name' }]) }, 'validate', 'variants'],
-      [{ ...target, code: 'import json; print(json.dumps([{"stdin": " ".join(("Bearer", "secret-token"))}]))' }, 'generate', 'unavailable'],
+      [{ ...target, code: 'import json; print(json.dumps([{"stdin": " ".join(("Authorization: Bearer", "secret-token"))}]))' }, 'generate', 'unavailable'],
     ] as const
     for (const [args, stage, kind] of failures) {
       const response = await call(tool, args)
@@ -466,7 +509,7 @@ test('a failed call has one private host diagnosis, a coarse public phase and no
     const view = consoleSnapshot(run, runtime)
     assert.doesNotMatch(JSON.stringify(view.acceptance), /toolDiagnostics|public_input|invalid_arguments/)
     const phrase = 'input timeout execution json replay entry'
-    assert.equal(visibleText([run])(phrase), phrase)
+    assert.equal(publicText(phrase), phrase)
   }), /验收尚未完成/)
   run.acceptance = JSON.parse(JSON.stringify(run.acceptance))
   const rows = run.acceptance!.field!.toolDiagnostics!
@@ -486,7 +529,7 @@ test('a failed call has one private host diagnosis, a coarse public phase and no
     assert.equal(retry.index, 2)
     assert.equal(retry.errors, 1)
     assert.equal(rows.length, 11)
-    assert.deepEqual(await call('submit_assessment', proposal), { saved: true })
+    assert.partialDeepStrictEqual(await call('submit_assessment', proposal), { saved: true })
   })
   run.stage = 'ready'
   assert.doesNotMatch(JSON.stringify(consoleSnapshot(run, runtime).acceptance), /toolDiagnostics|public_input|raw-error|client-name/)
@@ -502,14 +545,13 @@ test('failure phases stay local to concurrent tools and classify bounded generat
       call(tool, { ...target, code: 'import time; time.sleep(0.05); raise ValueError("raw-error")' }),
       call('recompute_records', { cites: ['raw-cite'], code: 'pass' }),
       call('read_calculation', { index: 555 }),
-      call('probe_criterion', { cite: 'raw-cite', criterion: 'raw-target' }),
       call(tool, { ...target, publicInput: 'raw-public' }),
     ])
     assert.ok(results.every(v => v.error))
     const records = run.acceptance!.field!.toolDiagnostics!
     assert.deepEqual(records.map(d => [d.tool, d.stage, d.kind].join('/')).sort(), [
-      'probe_criterion/source/records', 'probe_locked_script/generate/execution',
-      'probe_locked_script/source/public_input', 'read_calculation/read/invalid_read', 'recompute_records/source/records',
+      'probe_script/generate/execution',
+      'probe_script/source/public_input', 'read_calculation/read/invalid_read', 'recompute_records/source/records',
     ])
     assert.equal(new Set(records.map(d => d.operationId)).size, results.length)
     for (const [config, code, kind] of [
@@ -526,6 +568,6 @@ test('failure phases stay local to concurrent tools and classify bounded generat
     assert.doesNotMatch(JSON.stringify([results, logs, records, (await call('acceptance_state')).toolDiagnostics]), /raw-|ValueError|os.write/)
     assert.equal(run.acceptance!.field!.scriptProbes, undefined)
     assert.equal(run.acceptance!.field!.calculations, undefined)
-    assert.deepEqual(await call('submit_assessment', proposal), { saved: true })
+    assert.partialDeepStrictEqual(await call('submit_assessment', proposal), { saved: true })
   })
 })

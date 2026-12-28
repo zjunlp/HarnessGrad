@@ -49,7 +49,6 @@ export type RegistryEntry = CatalogEntry & {
   subdir?: string
   ref?: string
   commit?: string
-  upstreamVersion?: string
   sha256?: string
   upstreamSource?: string
   inventory?: ImportInventory
@@ -57,8 +56,23 @@ export type RegistryEntry = CatalogEntry & {
   availability?: Availability
 }
 
-export type RegistryDetail = { entry: RegistryEntry; skill: Skill }
-export type RegistryList = { projectId?: string; entries: RegistryEntry[]; created?: string[] }
+export type ComponentUse = 'trial' | 'self' | 'project' | 'public'
+export type LicenseReview = { uses: ComponentUse[]; basis: string; at: number }
+export interface ComponentLicense {
+  target: string
+  sha256: string
+  origin: Origin
+  declarations: Record<string, string>
+  notices: Record<string, string>
+  attachedTerms?: string[]
+  review?: LicenseReview
+  allowedUses: ComponentUse[]
+  restrictedUses: ComponentUse[]
+  canReview: boolean
+}
+
+export type RegistryDetail = { entry: RegistryEntry; skill: Skill; allowedUses?: ComponentUse[] }
+export type RegistryList = { projectId?: string; projectUse?: 'self' | 'project'; entries: RegistryEntry[]; created?: string[] }
 
 export type ReleaseSelection = { key: string; source: string; author: string; license: string }
 export type ReleaseInput = { confirmedPublic: boolean; selected: ReleaseSelection[] }

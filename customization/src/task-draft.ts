@@ -8,8 +8,10 @@ export type Verification = {
   failedCalculation?: { code: string; error: string }
 }
 
-type DraftInput = { prompt: string } & Partial<Pick<FileTask, 'inputs' | 'deliverables' | 'reply' | 'service' | 'environment'>>
+type DraftInput = { prompt: string } & Partial<Pick<FileTask,
+  'inputs' | 'deliverables' | 'presenceOnly' | 'reply' | 'service' | 'environment' | 'actorView' | 'outputMode' | 'encodings'>>
 type Stage = 'input' | 'answer' | 'review'
+export type DraftSource = { groupId: string; sourceRunId?: string }
 export interface Citation { source: string; first: number; last: number }
 export interface Counterexample {
   locations?: { basis: Citation; excerpt: Citation }
@@ -54,7 +56,7 @@ export interface ReviewAttempt {
 }
 
 // Never pass this object to a model. Only the input is needed to resume
-// derivation. A complete draft still needs a fresh, independent review.
+// derivation. Only a requested draft review uses a separate session.
 export interface IndependentDraft {
   revisions?: CaseRevision[]
   requests?: { id: string; digest: string; revision: number; result?: Record<string, unknown> }[]
@@ -66,17 +68,17 @@ export interface IndependentDraft {
   reviewAttempt?: ReviewAttempt
   review?: { focus: ReviewFocus; verification: Verification; disputes?: Counterexample[] }
   contextDigest?: string
-  // Only same-input re-derivation of a public example may receive these pointers.
+  sources?: DraftSource[]
+  // Only same-input re-derivation may receive these pointers.
   answerFocus?: AnswerFocus[]
   input?: DraftInput
-  // Only a delegated input author may replace these materials on retry.
-  generatedInput?: true
   check?: Check
   stage?: Stage
   issue?: string
   rejected?: {
     stage: Stage
     reason: string
+    sources?: DraftSource[]
     input?: DraftInput
     check?: Check
     issues?: Counterexample[]
@@ -90,6 +92,6 @@ export interface GenerationProgress {
   requirements?: string[]
   reusableScoring?: ScoringPlan
   resumeInput?: DraftInput
-  onInput?: (input: DraftInput, source?: 'fixed' | 'generated') => void
+  onInput?: (input: DraftInput) => void
   answerFeedback?: string
 }

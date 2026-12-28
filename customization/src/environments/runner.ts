@@ -11,6 +11,8 @@ export interface Attempt {
   attemptId: string
   version: string
   signal?: AbortSignal
+  // Host-only check at the instant a provider declares a persistent write.
+  canWrite?: () => boolean
   ttlMs?: number
 }
 

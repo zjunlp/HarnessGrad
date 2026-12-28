@@ -7,6 +7,7 @@ import { test, type TestContext } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { answerAdapters } from '../src/answer-adapters.ts'
 import type { ChatInput } from '../src/chat-actor.ts'
+import { installedProject } from '../src/deploy-files.ts'
 import { nativeWorkbench } from '../src/native-workbench.ts'
 import { sendReceipts } from '../src/workbench-operations.ts'
 import { workbenchTurn } from '../src/workbench-turn.ts'
@@ -19,6 +20,7 @@ function project(t: TestContext) {
   const calls: { text: string; input: string; history: number }[] = []
   const gate = Promise.withResolvers<void>()
   t.mock.method(answerAdapters.pi, 'answer', async (input: ChatInput) => {
+    assert.deepEqual(input[installedProject], { project: dir, launcher: '/work/installed/run' })
     const { inputs, staging, history } = input[workbenchTurn]!
     const text = readFileSync(join(inputs, 'order'), 'utf8')
     calls.push({ text, input: input.prompt, history: history.length })
@@ -38,7 +40,7 @@ function project(t: TestContext) {
     const running = nativeWorkbench({
       dir, project: dir, harness: 'pi', harnessVersion: 'fixture', bin: '', launcher: '', skills: [], sha256: '',
       model: { model: 'fixture', baseUrl: 'http://127.0.0.1:1', apiKey: 'unused', wireApi: 'openai-completions' },
-      recheck() {},
+      projectLauncher: '/work/installed/run', recheck() {},
     }, '/private/', stop.signal, ready.resolve)
     const close = async () => { gate.resolve(); stop.abort(); await running }
     t.after(close)
@@ -78,6 +80,8 @@ test('a stale draft cannot use a replacement before the next poll', async t => {
   const api = await open()
   const { revision } = await api.state()
   const request = { operationId: crypto.randomUUID(), revision, prompt: 'read' }
+  assert.match((await api.post({ ...request, attachments: [{ name: 'daily.txt' }] }, 400)).message, /上传/)
+  await api.post({ ...request, service: { routes: [] } }, 400)
   assert.match((await api.post({ prompt: 'read', revision }, 400)).message, /operationId/)
   assert.match((await api.post({ prompt: 'read', operationId: request.operationId }, 400)).message, /revision/)
   await api.post({ ...request, operationId: 'unsafe' }, 400)

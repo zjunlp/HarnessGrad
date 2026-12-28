@@ -9,13 +9,15 @@ import { isHarness } from './harness.ts'
 import { chatEndpoint } from './chat-endpoint.ts'
 import { responsesUrl } from './actor.ts'
 import { exportTarget } from './delivery-export.ts'
-import { inspectZip } from './deploy.ts'
+import { inspectZip, restoreWheels } from './deploy.ts'
+import { DependencyEnvironmentError } from './dependency-runtime.ts'
+import { projectPackages } from './deploy-python.ts'
 import { validateStoredComponents } from './components.ts'
 import { verifyDependencyLock } from './delivery.ts'
 import {
   canCallModelDestination,
   canRunIsolatedUse,
-  effectiveOutboundPolicy,
+  effectiveComponentOutbound,
 } from './controls.ts'
 import type { Records } from './records.ts'
 
@@ -23,7 +25,7 @@ type Use = 'workbench' | 'tryout'
 export const launchErrors = {
   not_built: '请在 customization/workbench 中运行 npm ci 和 npm run build。',
   unsupported: '需要可用的交付包与对应报告。',
-  blocked: '当前版本存在生效的材料撤权或同包补验失败限制，已阻止启动。',
+  blocked: '当前版本存在生效的材料撤权，已阻止启动。',
   outbound_blocked: '当前外发策略已禁止向远端答题模型发送请求。',
   no_codex: '交付时的 Codex 版本或隔离环境不可用。',
   no_harness: '交付时的底座版本或隔离环境不可用。',
@@ -31,7 +33,7 @@ export const launchErrors = {
   no_disable_userns: '包内 MCP 服务需要支持 --disable-userns 的 Bubblewrap，请检查 HG_BWRAP_BIN。',
   no_bwrap_features: '当前 Bubblewrap 不支持 --size 和 --disable-userns，请检查 HG_BWRAP_BIN。',
   failed_checks: '请先处理交付报告中失败的构建、安装、终端或权限检查，再重试。',
-  no_dependencies: '请按交付锁检查本机解释器和组件依赖，所需的 Python 包需在 HG_CUSTOMIZATION_SKILL_PACKAGES 中提供。',
+  no_dependencies: '请按随包说明核对本机解释器和组件依赖，恢复交付锁中指定的版本和文件。',
   wrong_model: '请检查答题模型、协议和思考强度设置。',
   model_changed: '答题配置或对照记录已变化，请先核对模型和试用记录。',
   unavailable: '工作台暂时不可用。',
@@ -41,10 +43,15 @@ export const launchErrors = {
 type Problem = keyof typeof launchErrors
 export class LaunchError extends Error {
   code: Problem
-  constructor(code: Problem) {
-    super(launchErrors[code])
+  constructor(code: Problem, message = launchErrors[code]) {
+    super(message)
     this.code = code
   }
+}
+
+export function installationError(error: unknown) {
+  if (error instanceof LaunchError) return error
+  return new LaunchError(error instanceof DependencyEnvironmentError ? 'no_dependencies' : 'changed')
 }
 
 // Probe only a launcher pinned by the runtime inventory. Never run an
@@ -65,7 +72,7 @@ function isolationProblem(launcher: string, mcp: boolean, use: Use): Problem | u
 
 export function launchGovernanceBlocked(
   run: Run,
-  records?: Partial<Pick<Records, 'get' | 'deliverySupplements' | 'serviceOutboundPolicy'>>,
+  records?: Partial<Pick<Records, 'get' | 'serviceOutboundPolicy'>>,
 ): boolean {
   return !canRunIsolatedUse(run, records).allowed
 }
@@ -100,7 +107,7 @@ export function deliveryProblem(run: Run, runtime: Runtime, use: Use, records?: 
       return 'wrong_model'
     if (wire === 'openai-responses') responsesUrl(m.baseUrl)
     else chatEndpoint(m.baseUrl)
-    if (!canCallModelDestination(m.baseUrl, effectiveOutboundPolicy(run, records)).allowed)
+    if (!canCallModelDestination(m.baseUrl, effectiveComponentOutbound(run, records)).allowed)
       return 'outbound_blocked'
   } catch {
     return 'wrong_model'
@@ -119,7 +126,9 @@ export function preflight(run: Run, runtime: Runtime, archive: Buffer | undefine
   validateStoredComponents(skills, harness)
   function verifyRuntime() {
     try {
-      verifyDependencyLock(skills, dependencyLock)
+      // A reopened project has its own installed packages. Inspect its files
+      // with the installer, without requiring the original wheel cache.
+      if (!projectPackages(skills, bundle.sha256, dependencyLock)) verifyDependencyLock(skills, dependencyLock)
     } catch {
       throw new LaunchError('no_dependencies')
     }
@@ -141,4 +150,21 @@ export function preflight(run: Run, runtime: Runtime, archive: Buffer | undefine
     if (problem) throw new LaunchError(problem)
   }
   return { bundle, verifyRuntime, launcher, bin, harness, dependencySha256 }
+}
+
+// Only a new installation needs source distributions. Use the same local
+// resolver as the deployment command. A status read never installs wheels.
+export async function prepareInstallation(
+  bundle: ReturnType<typeof inspectZip>, signal: AbortSignal, authorize: () => void,
+) {
+  signal.throwIfAborted()
+  authorize()
+  try {
+    bundle.skills = await restoreWheels(bundle.skills, false, signal)
+  } catch {
+    signal.throwIfAborted()
+    throw new LaunchError('no_dependencies')
+  }
+  signal.throwIfAborted()
+  authorize()
 }

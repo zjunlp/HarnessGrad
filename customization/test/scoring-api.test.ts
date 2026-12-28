@@ -1,15 +1,14 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { test, type TestContext } from 'node:test'
-import type { Comparison, ManualRegrade, Run } from '../contract.ts'
+import type { Comparison, Run } from '../contract.ts'
 import { api } from '../src/api.ts'
 import { example } from '../src/config.ts'
+import { evaluateAnswers, prepareGrading } from '../src/evaluation/engine.ts'
 import type { ScoringPlan } from '../src/evaluation/types.ts'
-import { digest } from '../src/execution.ts'
+import { replyIssue } from '../src/file-task.ts'
 import { Records } from '../src/records.ts'
 import { Workflow } from '../src/workflow.ts'
 
@@ -26,17 +25,17 @@ const python: ScoringPlan = {
     { name: 'reject', output: 'hidden-negative', expected: { old: 'fail' } },
   ],
 }
+const examples = (...cases: object[]) => [{ id: 'grading', purpose: 'development' as const, cases }]
 const draft = {
   goal: 'classify', trial: 'first', policy: 'specified' as const, scoring: python,
-  validation: { prompt: 'second', scoring },
-  validationPurpose: 'user_only' as const,
-  additionalValidations: [{ prompt: 'third', scoring: python }],
+  materialGroups: [{ id: 'grading', purpose: 'development' as const, cases: [
+    { prompt: 'second', scoring }, { prompt: 'third', scoring: python },
+  ] }],
 }
 
 async function fixture(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), 'hg-score-'))
-  const path = join(dir, 'saved.db')
-  const records = new Records(path)
+  const records = new Records(join(dir, 'saved.db'))
   // Exercise the real durable queue but never run a customization session.
   records.claimNext = () => undefined
   const model = { model: 'offline', baseUrl: '', apiKey: 'local-test-key' }
@@ -58,8 +57,8 @@ async function fixture(t: TestContext) {
     records.close()
     await rm(dir, { recursive: true, force: true })
   })
-  const post = (payload: object, url = runs) => app.inject({ method: 'POST', url, payload })
-  return { flow, records, app, post, path }
+  const post = (payload: object) => app.inject({ method: 'POST', url: runs, payload })
+  return { flow, records, app, post }
 }
 
 function completed(flow: Workflow) {
@@ -72,15 +71,12 @@ function completed(flow: Workflow) {
     originalVerdict: { status: 'pass', reason: 'original' },
     candidateVerdict: { status: 'fail', reason: 'candidate' },
     review: { status: 'accept', reason: 'ok', controls: python.tests },
-    revisions: [{ at: 1, reason: 'previous', scoring: python, pendingScript: { id: 'old', code: 'hidden-patch' } }],
   }
   run.stage = 'ready'
-  run.decision = 'review'
   run.skills = ['one', 'two'].map((name) => ({
     name, summary: name, markdown: '---\nname: ' + name + '\ndescription: demo\n---\nDemo\n',
   }))
   run.comparisons = [row, { ...row, kind: 'validation' }]
-  run.rounds = [{ at: 1, feedback: 'redo', candidate: 1, comparisons: run.comparisons }]
   run.attempts = [{ skills: [], changes: [], reason: 'test', comparisons: run.comparisons }]
   run.delivery = { trial: row, trials: [row] }
   flow.records.put(run, Buffer.from('zip'))
@@ -104,7 +100,9 @@ test('the API separates attachment inputs, reference data and requested delivery
   assert.equal((await post({ ...trial, fileTask: { deliverables: ['result.txt'] } })).statusCode, 202)
   assert.equal((await post(trial)).statusCode, 202)
   assert.equal((await post({ ...task, fileTask })).statusCode, 400)
-  assert.equal((await post({ ...task, fileTask, expected: 'two orders' })).json().fileTask.reply, 'required')
+  const attached = await post({ ...task, fileTask, expected: 'two orders' })
+  assert.equal(attached.statusCode, 202)
+  assert.ok(replyIssue(attached.json<Run>().fileTask!, { output: '', skillRead: false }))
   const deliver = { ...fileTask, deliverables: ['out.txt'], reply: 'forbidden' }
   assert.equal((await post({ ...trial, fileTask: deliver })).statusCode, 202)
   assert.equal((await post({ ...trial, fileTask: deliver, expected: 'extra' })).statusCode, 400)
@@ -112,7 +110,76 @@ test('the API separates attachment inputs, reference data and requested delivery
   const plan = { criteria: [{ ...scoring.criteria[0], path: 'out.txt' }] }
   assert.equal((await post({ ...task, fileTask: deliver, scoring: plan })).statusCode, 202)
   assert.equal((await post({ ...task, fileTask: deliver, scoring: plan,
-    validation: { prompt: 'new', fileTask } })).statusCode, 400)
+    materialGroups: examples({ prompt: 'new', fileTask }) })).statusCode, 400)
+  const extra = { ...task, expected: 'result', materialGroups: examples({ prompt: 'another' }) }
+  assert.equal((await post(extra)).statusCode, 400)
+  const delegated = { ...extra, policy: 'independent' }
+  assert.equal((await post(delegated)).statusCode, 202)
+  const binary = { inputs: { 'in.bin': 'YQ==' }, encodings: { 'in.bin': 'base64' } }
+  assert.equal((await post({ ...trial, fileTask: binary })).statusCode, 202)
+  assert.equal((await post({ ...trial, fileTask: binary, policy: 'independent' })).statusCode, 400)
+})
+
+test('file references, presence and body criteria have distinct meanings at all user inputs', async (t) => {
+  const { post, records } = await fixture(t)
+  const base = { goal: 'bundle', trial: 'export', policy: 'specified' }
+  const fileTask = { inputs: {}, outputs: {}, deliverables: ['log'] }
+  const presence = { ...fileTask, presenceOnly: ['log'] }
+  const pathPlan = { criteria: [{ ...scoring.criteria[0], path: 'log' }] }
+  assert.equal((await post({ ...base, fileTask, materialGroups: examples({ prompt: 'extra', scoring }) })).statusCode, 400)
+  assert.equal((await post({ ...base, scoring, materialGroups: examples({ prompt: 'extra', fileTask }) })).statusCode, 400)
+  for (const testCase of [
+    { fileTask, expected: 'done' }, { fileTask, scoring },
+    { fileTask: presence, scoring: pathPlan }, { fileTask: presence, exact: true },
+    { fileTask: { ...presence, outputs: { log: '' } } },
+    { fileTask: { ...presence, presenceOnly: ['another'] } },
+    { expected: 'OK', scoring },
+  ]) {
+    assert.equal((await post({ ...base, ...testCase })).statusCode, 400)
+    assert.equal((await post({ ...base, scoring, materialGroups: examples({ prompt: 'extra', ...testCase }) })).statusCode, 400)
+  }
+  assert.equal(records.list().length, 0)
+  const response = await post({ ...base, fileTask: presence, materialGroups: examples({ prompt: 'extra', fileTask: presence }) })
+  assert.equal(response.statusCode, 202, response.body)
+  assert.deepEqual(records.get(response.json().id)?.developmentCases?.[0].case.fileTask?.presenceOnly, ['log'])
+  assert.equal((await post({ ...base, fileTask: { ...fileTask, outputs: { log: '' } } })).statusCode, 202)
+  for (const reply of ['required', 'optional']) {
+    const result = await post({ ...base, fileTask: { ...presence, reply }, expected: 'done', exact: true })
+    assert.equal(result.statusCode, 202, result.body)
+    assert.equal(!!replyIssue(result.json<Run>().fileTask!, { output: '', skillRead: false }), reply === 'required')
+  }
+})
+
+test('JSON expectations preserve numeric source text in trials and submitted development groups', async (t) => {
+  const { post, records } = await fixture(t)
+  const base = { goal: 'ledger', trial: 'total', policy: 'specified' }
+  const plan = (expected: unknown) => ({
+    criteria: [{ id: 'sum', kind: 'json', requirement: 'sum', expected }],
+    tests: [{ name: 'exact', output: '[9007199254740993]', expected: { sum: 'pass' } }],
+  })
+  for (const invalid of [[1], { total: 1 }, 1, null]) {
+    for (const payload of [
+      { ...base, scoring: plan(invalid) },
+      { ...base, expected: 'done', materialGroups: examples({ prompt: 'extra', scoring: plan(invalid) }) },
+    ]) {
+      const result = await post(payload)
+      assert.equal(result.statusCode, 400)
+      assert.match(result.json().message, /expected.*JSON 原文字符串/)
+    }
+  }
+  const text = '[9007199254740993]'
+  const accepted = await post({ ...base, scoring: plan(text) })
+  assert.equal(accepted.statusCode, 202, accepted.body)
+  assert.deepEqual(records.get(accepted.json().id)?.scoring, plan(text))
+})
+
+test('a single negative control is accepted on its named criterion and kept private', async t => {
+  const { records, post } = await fixture(t)
+  const plan = { ...python, tests: python.tests!.slice(1) }
+  const response = await post({ ...draft, scoring: plan })
+  assert.equal(response.statusCode, 202, response.body)
+  assert.doesNotMatch(response.body, /hidden-negative|task\.py/)
+  assert.deepEqual(records.get(response.json<Run>().id)?.scoring, plan)
 })
 
 test('the API validates supplied plans for every input before enqueue and never returns control samples', async (t) => {
@@ -120,9 +187,9 @@ test('the API validates supplied plans for every input before enqueue and never 
   for (const body of [
     { ...draft, trial: undefined },
     { ...draft, exact: true },
-    { ...draft, scoring: { ...python, tests: python.tests!.slice(1) } },
-    { ...draft, validation: { ...draft.validation, exact: true } },
-    { ...draft, additionalValidations: [{ prompt: 'third', scoring: { ...python, scripts: {} } }] },
+    { ...draft, scoring: { ...python, tests: [{ ...python.tests![1], expected: { unknown: 'fail' } }] } },
+    { ...draft, materialGroups: examples({ prompt: 'second', scoring, exact: true }) },
+    { ...draft, materialGroups: examples({ prompt: 'third', scoring: { ...python, scripts: {} } }) },
     { ...draft, scoring: { criteria: [{ ...scoring.criteria[0], path: 'not-an-output' }] } },
     { ...draft, scoring: { ...scoring, extra: true } },
     { ...draft, reuseScoring: true },
@@ -134,29 +201,55 @@ test('the API validates supplied plans for every input before enqueue and never 
   const receipt = response.json<Run>()
   assert.equal(receipt.hasScoring, true)
   assert.equal(receipt.scoring, undefined)
-  assert.equal(receipt.validation, undefined)
-  assert.equal(receipt.additionalValidations, undefined)
   const saved = records.get(receipt.id)!
   assert.deepEqual(saved.scoring, python)
-  const userCases = records.userVerificationCases(receipt.id)
+  const userCases = saved.developmentCases!
   assert.deepEqual(userCases[0]?.case.scoring, scoring)
   assert.deepEqual(userCases[1]?.case.scoring, python)
   assert.equal((await post({ goal: 'demo', trial: 'input', scoring, policy: 'specified' })).statusCode, 202)
 })
 
+test('reused plans compare daily defaults without treating a changed collection mode as equivalent', async t => {
+  const { flow, post } = await fixture(t)
+  const trial = 'Save a report'
+  const fileTask = { inputs: {}, outputs: { report: 'OK' } }
+  const plan: ScoringPlan = { criteria: [{ ...scoring.criteria[0], path: 'report' }] }
+  const start = await post({ goal: trial, trial, dailyRequest: trial, policy: 'specified', fileTask, scoring: plan })
+  assert.equal(start.statusCode, 202, start.body)
+  const parentId = start.json().id
+  await flow.cancel(parentId)
+  const next = { parentId, goal: trial, trial, reuseScoring: true }
+  const open = await post({ ...next, fileTask: { ...fileTask, outputMode: 'open', reply: 'optional' } })
+  assert.equal(open.statusCode, 202, open.body)
+  const fixed = await post({ ...next, fileTask: { ...fileTask, outputMode: 'fixed' } })
+  assert.equal(fixed.statusCode, 400)
+})
+
 test('plans are inherited only on explicit matching continuations or a fixed ablation', async (t) => {
-  const { flow, records, post } = await fixture(t)
+  const { app, flow, records, post } = await fixture(t)
   const parent = completed(flow)
+  const url = runs + '/' + parent.id
+  for (const response of [await app.inject(url), await app.inject(url + '/events?delta=1')]) {
+    assert.equal(response.statusCode, 200)
+    assert.doesNotMatch(response.body, /hidden-|task\.py|"scoring"|"controls"/)
+  }
   const input = { parentId: parent.id, goal: draft.goal, trial: draft.trial, reuseScoring: true }
   for (const body of [
     { ...input, trial: 'second' },
     { ...input, dailyRequest: 'another task' },
     { ...input, expected: 'new' },
-    { ...input, validation: { prompt: 'different', reuseScoring: true } },
+    { ...input, materialGroups: examples({ prompt: 'different', reuseScoring: true }) },
   ]) assert.equal((await post(body)).statusCode, 400)
-  const child = await post({ ...input, validation: { prompt: 'third', reuseScoring: true }, validationPurpose: 'user_only' })
+  const [first, second] = parent.developmentCases!
+  const group = { id: second.groupId, purpose: 'development' }
+  const reuse = { id: second.id, prompt: 'third', reuseScoring: true }
+  for (const bad of [{ ...reuse, id: undefined }, { ...reuse, id: first.id }, { ...reuse, prompt: 'different' }])
+    assert.equal((await post({ ...input, materialGroups: [{ ...group, cases: [bad] }] })).statusCode, 400)
+  const extra = { id: 'new', prompt: 'fourth', expected: 'OK' }
+  const child = await post({ ...input, materialGroups: [{ ...group, cases: [reuse, extra] }] })
   assert.equal(child.statusCode, 202, child.body)
-  assert.deepEqual(records.userVerificationCases(child.json().id)[0]?.case.scoring, python)
+  assert.deepEqual(records.get(child.json().id)?.developmentCases?.[0]?.case.scoring, python)
+  await flow.cancel(child.json().id)
   const variant = { ...input, reuseScoring: undefined, reuseSkill: true, omitSkill: 'two' }
   assert.equal((await post({ ...variant, scoring })).statusCode, 400)
   assert.equal((await post({ ...variant, dailyRequest: 'another task' })).statusCode, 400)
@@ -165,209 +258,10 @@ test('plans are inherited only on explicit matching continuations or a fixed abl
   assert.deepEqual(records.get(accepted.json().id)?.scoring, python)
 })
 
-test('a regrade projects an isolated report and keeps the original receipts, archive and decision', async (t) => {
-  const { flow, records, app, post, path } = await fixture(t)
-  const run = completed(flow)
-  const url = runs + '/' + run.id
-  const saved = records.get(run.id)
-  const payload = { comparison: 1, reason: 'reconsider', scoring }
-  for (const invalid of [
-    { comparison: 0 }, { comparison: 2 }, { comparison: 1.5 }, { reason: ' ' }, { scoring: undefined },
-    { candidate: { output: 'fabricated' } }, { scoring: { ...scoring, tests: python.tests } },
-  ]) assert.equal((await post({ ...payload, ...invalid }, url + '/regrade')).statusCode, 400)
-  const waiting = flow.start(draft)
-  assert.equal((await post(payload, runs + '/' + waiting.id + '/regrade')).statusCode, 409)
-  const report = await post(payload, url + '/regrade')
-  assert.equal(report.statusCode, 200, report.body)
-  assert.equal(report.headers['cache-control'], 'no-store')
-  const row = report.json<Comparison & { manualRegrade: ManualRegrade }>()
-  assert.equal(row.manualRegrade.reason, payload.reason)
-  assert.equal(row.manualRegrade.comparison, 1)
-  assert.equal(row.manualRegrade.candidateVerdict?.status, 'pass')
-  assert.equal(row.manualRegrade.grading.version, row.grading?.version)
-  assert.equal(row.revisions?.at(-1)?.candidate?.status, 'fail')
-  assert.equal(row.candidateVerdict?.status, 'pass')
-  assert.equal(row.originalVerdict?.status, 'fail')
-  assert.equal(row.grading?.checks[0].passed, true)
-  assert.deepEqual(row.grading?.checks[0].actual, { code: 'fail' })
-  assert.equal(row.grading?.explicit, true)
-  for (const response of [report, await app.inject(url), await app.inject(url + '/events?delta=1')]) {
-    assert.doesNotMatch(response.body, /hidden-|task\.py|"scoring"|"controls"|"pendingScript"/)
-  }
-  const visible = (await app.inject(url)).json<Run>()
-  assert.deepEqual(visible.manualRegrades, [row.manualRegrade])
-  assert.equal(visible.comparisons![0].candidateVerdict?.status, 'fail')
-  assert.equal(visible.updatedAt, saved?.updatedAt)
-  const reopened = new Records(path)
-  try {
-    assert.deepEqual(reopened.manualRegrades(reopened.get(run.id)!), [row.manualRegrade])
-    assert.deepEqual(reopened.manualRegrades(waiting), [])
-    const changed = structuredClone(run)
-    changed.comparisons![0].candidate!.output = 'replaced'
-    assert.deepEqual(reopened.manualRegrades(changed), [])
-  } finally {
-    reopened.close()
-  }
-  assert.deepEqual(records.get(run.id), saved)
-  assert.equal(records.archive(run.id)?.toString(), 'zip')
-})
-
-test('manual regrade is claimed before dispatch and replays the same public receipt after restart', async (t) => {
-  const { flow, records, post, app, path } = await fixture(t)
-  const run = completed(flow)
-  const url = runs + '/' + run.id + '/regrade'
-  const operationId = randomUUID()
-  const payload = {
-    operationId, comparison: 1, reason: 'verify the saved answers',
-    scoring: { criteria: [{ ...scoring.criteria[0], kind: 'model' as const }] },
-  }
-  const started = Promise.withResolvers<void>()
-  const proceed = Promise.withResolvers<void>()
-  let calls = 0
-  flow.engines.grade = async ({ outputs }) => {
-    calls++
-    started.resolve()
-    await proceed.promise
-    return outputs.map((output) => ({ status: output === 'OK' ? 'pass' : 'fail', reason: 'checked' }))
-  }
-  const lookup = url + '/' + operationId
-  assert.equal((await app.inject(lookup)).statusCode, 404)
-  assert.equal((await post({ ...payload, operationId: 'bad' }, url)).statusCode, 400)
-  const first = post(payload, url).then((response) => response)
-  await started.promise
-  const reader = new DatabaseSync(path, { readOnly: true })
-  try {
-    const entry = reader.prepare('SELECT * FROM manual_regrade_requests WHERE operation_id=?').get(operationId)
-    assert.equal(entry?.state, 'started')
-    assert.equal(entry?.receipt, null)
-    assert.doesNotMatch(JSON.stringify(entry), /verify the saved answers|classify|hidden-/)
-    for (const result of [await post(payload, url), await app.inject(lookup)]) {
-      assert.equal(result.statusCode, 409)
-      assert.match(result.json().message, /进行中/)
-    }
-    assert.equal(calls, 1)
-    assert.deepEqual(records.manualRegrades(run), [])
-  } finally {
-    reader.close()
-    proceed.resolve()
-  }
-  const done = await first
-  assert.equal(done.statusCode, 200, done.body)
-  assert.equal(done.json().manualRegrade.operationId, operationId)
-  assert.equal((await app.inject(lookup)).body, done.body)
-  assert.equal((await post({ ...payload, reason: 'different' }, url)).statusCode, 409)
-  assert.equal((await post({ ...payload, scoring }, url)).statusCode, 409)
-  const other = completed(flow)
-  assert.equal((await app.inject(runs + '/' + other.id + '/regrade/' + operationId)).statusCode, 404)
-  assert.equal((await post(payload, runs + '/' + other.id + '/regrade')).statusCode, 409)
-  const reopened = new Records(path)
-  const next = new Workflow(flow.runtime, reopened, flow.engines)
-  const service = api(next)
-  try {
-    const replay = await service.inject({
-      method: 'POST', url, payload: { scoring: payload.scoring, reason: payload.reason, comparison: 1, operationId: operationId.toUpperCase() },
-    })
-    assert.equal(replay.body, done.body)
-    const retrieved = await service.inject(lookup)
-    assert.equal(retrieved.body, done.body)
-    assert.equal(retrieved.headers['cache-control'], 'no-store')
-    assert.doesNotMatch(retrieved.body, /hidden-|task\.py|"scoring"|"controls"|"pendingScript"/)
-    assert.equal(calls, 1)
-    assert.equal(reopened.manualRegrades(reopened.get(run.id)!).length, 1)
-    const changed = structuredClone(run)
-    changed.comparisons![0].original!.output = 'replaced'
-    assert.throws(() => next.regradeReceipt(changed, operationId), /不同/)
-  } finally {
-    await service.close()
-    await next.close()
-    reopened.close()
-  }
-  assert.equal((await post({ ...payload, operationId: randomUUID() }, url)).statusCode, 200)
-  assert.equal(calls, 2)
-  assert.equal(records.manualRegrades(run).length, 2)
-})
-
-test('an interrupted dispatch or failed receipt transaction cannot enqueue another regrade', async (t) => {
-  const { flow, records, post, app, path } = await fixture(t)
-  const run = completed(flow)
-  const url = runs + '/' + run.id + '/regrade'
-  const payload = { comparison: 1, reason: 'interrupted', scoring }
-  const abandoned = randomUUID()
-  assert.ok(records.beginRegrade(run, 1, abandoned, digest(payload)))
-  assert.equal(records.beginRegrade(run, 1, abandoned, digest(payload)), false)
-  const fault = new DatabaseSync(path)
-  const operationId = randomUUID()
-  try {
-    fault.exec(`CREATE TRIGGER fail_receipt BEFORE UPDATE OF receipt ON manual_regrade_requests
-      BEGIN SELECT RAISE(ABORT, 'save failed'); END`)
-    const failed = await post({ ...payload, operationId }, url)
-    assert.equal(failed.statusCode, 500)
-    assert.match(failed.json().message, /结果未知.*计费/)
-    fault.exec('DROP TRIGGER fail_receipt')
-  } finally {
-    fault.close()
-  }
-  for (const id of [abandoned, operationId]) {
-    for (const result of [await post({ ...payload, operationId: id }, url), await app.inject(url + '/' + id)]) {
-      assert.equal(result.statusCode, 409)
-      assert.match(result.json().message, /结果未知.*计费/)
-    }
-  }
-  assert.deepEqual(records.manualRegrades(run), [])
-  assert.equal((await post({ ...payload, operationId: randomUUID() }, url)).statusCode, 200)
-  assert.equal(records.manualRegrades(run).length, 1)
-})
-
-test('a restart retains the association between a manual report and its operation', async t => {
-  const { flow, post, path } = await fixture(t)
-  const run = completed(flow)
-  const saved = await post({ comparison: 1, reason: 'check', scoring }, runs + '/' + run.id + '/regrade')
-  const report = saved.json().manualRegrade
-  const reopened = new Records(path)
-  try {
-    assert.deepEqual(reopened.manualRegrades(run), [report])
-    assert.ok(reopened.regradeRequest(run, report.operationId))
-    assert.equal(reopened.archive(run.id)?.toString(), 'zip')
-  } finally {
-    reopened.close()
-  }
-})
-
-test('a timed out HTTP regrade releases capacity and never appends a partial report', async (t) => {
-  const { flow, records, post } = await fixture(t)
-  const run = completed(flow)
-  const url = runs + '/' + run.id + '/regrade'
-  const plan: ScoringPlan = { criteria: [{ ...scoring.criteria[0], kind: 'model' }] }
-  flow.runtime.timeoutMs = 25
-  let stopped = false
-  flow.engines.grade = async ({ signal }) => new Promise((_, reject) => {
-    const timeout = setTimeout(() => reject(new Error('ignored cancellation')), 3000)
-    signal.addEventListener('abort', () => {
-      stopped = true
-      clearTimeout(timeout)
-      reject(signal.reason)
-    }, { once: true })
-  })
-  const payload = { operationId: randomUUID(), comparison: 1, reason: 'timeout test', scoring: plan }
-  const result = await post(payload, url)
-  assert.equal(result.statusCode, 408, result.body)
-  assert.match(result.json().message, /结果未知.*计费/)
-  assert.ok(result.json().message.includes(payload.operationId))
-  assert.equal(stopped, true)
-  assert.equal(flow.busy, false)
-  assert.deepEqual(records.manualRegrades(run), [])
-  flow.runtime.timeoutMs = undefined
-  assert.equal((await post(payload, url)).statusCode, 409)
-  assert.equal((await post({ ...payload, scoring, operationId: randomUUID() }, url)).statusCode, 200)
-  assert.equal(records.manualRegrades(run).length, 1)
-})
-
-test('an isolated metric is reported without the scoring program, controls or previous revisions', {
+test('the API reports initial metrics without disclosing scoring programs or controls', {
   skip: !process.env.HG_BWRAP_BIN && !process.env.HG_CODEX_BIN && 'Requires Bubblewrap',
 }, async (t) => {
-  const { flow, app, post } = await fixture(t)
-  const run = completed(flow)
-  const url = runs + '/' + run.id
+  const { flow, app, records } = await fixture(t)
   const plan: ScoringPlan = {
     criteria: [{
       id: 'size', kind: 'python', script: 'new.py', requirement: 'classify',
@@ -385,34 +279,24 @@ test('an isolated metric is reported without the scoring program, controls or pr
       { name: 'long', output: 'hidden-control', expected: { size: 'fail' } },
     ],
   }
-  const report = await post({ comparison: 1, reason: 'measure size', scoring: plan }, url + '/regrade')
-  assert.equal(report.statusCode, 200, report.body)
-  assert.equal(report.json<Comparison>().candidateVerdict?.findings?.[0].metric?.value, 2)
-  const snapshot = await app.inject(url)
-  assert.equal(snapshot.json<Run>().manualRegrades?.[0].originalVerdict?.findings?.[0].metric?.value, 3)
-  assert.doesNotMatch(report.body + snapshot.body, /hidden-|new\.py|task\.py|"scripts"|"controls"|"pendingScript"/)
-})
-
-test('a client cancellation stops the grader without running the actor or replacing any saved result', async (t) => {
-  const { flow, records } = await fixture(t)
-  const run = completed(flow)
-  const before = structuredClone(run)
-  const client = new AbortController()
-  const started = Promise.withResolvers<void>()
-  flow.engines.grade = async ({ signal }) => {
-    started.resolve()
-    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+  const run = flow.start({ goal: 'classify', trial: 'first', policy: 'specified', scoring: plan })
+  const row: Comparison = {
+    kind: 'development', source: 'user',
+    check: { label: 'first', purpose: 'classify', prompt: 'first', expected: '', match: 'rubric', scoring: run.scoring },
+    original: { output: 'bad', durationMs: 2, skillRead: false },
+    candidate: { output: 'OK', durationMs: 3, skillRead: true },
   }
-  const plan: ScoringPlan = { criteria: [{ ...scoring.criteria[0], kind: 'model' }] }
-  const payload = { operationId: randomUUID(), comparison: 1, reason: 'retry', scoring: plan }
-  const report = flow.regrade(run, payload, client.signal)
-  await started.promise
-  assert.equal(flow.busy, true)
-  client.abort()
-  await assert.rejects(report, /取消/)
-  await assert.rejects(flow.regrade(run, payload, t.signal), /结果未知.*计费/)
-  assert.deepEqual(records.manualRegrades(run), [])
-  assert.equal(flow.busy, false)
-  assert.deepEqual(run, before)
-  assert.equal(records.get(run.id)?.decision, 'review')
+  const ctx = { model: flow.runtime.planner, signal: t.signal, grade: flow.engines.grade }
+  const record = await prepareGrading(row, ctx)
+  assert.equal(record.status, 'validated', record.reason)
+  ;[row.originalVerdict, row.candidateVerdict] = await evaluateAnswers(row, ['original', 'candidate'], ctx)
+  run.stage = 'unchanged'
+  run.comparisons = [row]
+  records.put(run)
+  const snapshot = await app.inject(runs + '/' + run.id)
+  assert.equal(snapshot.statusCode, 200)
+  const [visible] = snapshot.json<Run>().comparisons!
+  assert.equal(visible.candidateVerdict?.findings?.[0].metric?.value, 2)
+  assert.equal(visible.originalVerdict?.findings?.[0].metric?.value, 3)
+  assert.doesNotMatch(snapshot.body, /hidden-|new\.py|"scoring"|"scripts"|"controls"/)
 })

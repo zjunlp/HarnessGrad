@@ -64,7 +64,7 @@ function fixture(t: TestContext, runtime = 'python') {
     const original = await deliverBundle(skills, '1', t.signal, verify, {
       ...info, harness: 'opencode', harnessBin: bin, report, taskEnvironments,
     })
-    const build = (format: 'standalone' | 'environment') => expandedArchive(original, skills, report, format, bin)
+    const build = (format: 'standalone' | 'environment') => expandedArchive(inspectZip(original), report, format, bin)
     return { report, original, build }
   }
   return { root, bin, grant, profile, dep, deliver, lock }
@@ -95,14 +95,14 @@ test('lightweight locks exclude private probes, unavailable grants block both ex
   writeFileSync(zip, original)
   delete process.env.HG_CUSTOMIZATION_ENVIRONMENTS
   const result = await verifyDeployment(zip)
-  assert.equal(result.ok, false)
-  assert.equal(result.report.build.status, 'fail')
+  assert.equal(result.report.build.status, 'pass')
+  assert.equal(result.report.install.status, 'fail') // No such local harness version.
 })
 
 test('both expanded ZIPs carry a runnable and reinstallable runtime and verify without the server registry', async t => {
   const { root, grant, deliver, bin, dep, lock } = fixture(t)
   process.env.HG_CUSTOMIZATION_REDISTRIBUTION = JSON.stringify(grant)
-  const { report, build } = await deliver()
+  const { report, build, original } = await deliver()
   const standalone = build('standalone')
   const environment = build('environment')
   const prefix = 'runtime/tools/supply/'
@@ -136,14 +136,14 @@ test('both expanded ZIPs carry a runnable and reinstallable runtime and verify w
   assert.throws(() => build('standalone'), /再分发许可/)
   delete process.env.HG_CUSTOMIZATION_ENVIRONMENTS
   delete process.env.HG_CUSTOMIZATION_REDISTRIBUTION
-  readExpansion(standalone.bytes, 'standalone', checkBytes).check(skills, report.target, bin)
-  readExpansion(environment.bytes, 'environment', checkBytes).check(skills, report.target, bin)
+  readExpansion(standalone.bytes, 'standalone', checkBytes).check(inspectZip(original), report.target, bin)
+  readExpansion(environment.bytes, 'environment', checkBytes).check(inspectZip(original), report.target, bin)
   for (const marker of ['quantity-example-42', 'payload/bin/empty"', 'All synthetic runtime terms.']) {
     const bytes = Buffer.from(standalone.bytes)
     const offset = bytes.indexOf(marker)
     assert.ok(offset > 0)
     bytes[offset] ^= 1
-    assert.throws(() => readExpansion(bytes, 'standalone', checkBytes).check(skills, report.target, bin))
+    assert.throws(() => readExpansion(bytes, 'standalone', checkBytes).check(inspectZip(original), report.target, bin))
   }
 })
 
@@ -166,15 +166,21 @@ test('offline deployment verifies packaged task files with a real local harness 
     const original = await deliverBundle(skills, version, t.signal, verify, {
       ...info, harnessBin: bin, report, taskEnvironments: [profile],
     })
-    const archive = expandedArchive(original, skills, report, 'environment')
+    const archive = expandedArchive(inspectZip(original), report, 'environment')
     const zip = join(root, 'environment.zip')
     writeFileSync(zip, archive.bytes)
     delete process.env.HG_CUSTOMIZATION_ENVIRONMENTS
     delete process.env.HG_CUSTOMIZATION_REDISTRIBUTION
+    const light = join(root, 'lightweight.zip')
+    writeFileSync(light, original)
+    const installed = await verifyDeployment(light)
+    assert.equal(installed.ok, true, JSON.stringify(installed.report))
+    assert.match(installed.report.build.detail, /任务环境仅附公开清单/)
+    assert.equal(installed.report.task.status, 'not-applicable')
     const result = await verifyDeployment(zip, undefined, 'environment')
     assert.equal(result.ok, true, JSON.stringify(result.report))
     assert.match(result.report.build.detail, /已核对任务工具/)
-    assert.equal(result.report.task.status, 'uncertain')
+    assert.equal(result.report.task.status, 'not-applicable')
     const bytes = readFileSync(zip)
     const offset = bytes.indexOf('quantity-example-42')
     assert.ok(offset > 0)

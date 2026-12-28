@@ -11,6 +11,7 @@ import { componentDigest } from '../src/components.ts'
 import { digest } from '../src/execution.ts'
 import { Records } from '../src/records.ts'
 import { exchangeText, shareableReply, publicReviewData, page } from '../src/cooperation-review.ts'
+import { exchangeDigest } from '../src/cooperation-text.ts'
 import type { Run } from '../contract.ts'
 import { collaborate } from '../src/cooperation.ts'
 
@@ -35,7 +36,7 @@ test('public review identifies the tested baseline, excludes metadata and reject
 })
 
 for (const wireApi of ['openai-completions', 'openai-responses'] as const)
-  for (const mode of ['normal', 'pause', 'redeliver', 'withdraw', 'overlap', 'long reply', 'long reply early finish',
+  for (const mode of ['no consultation', 'normal', 'pause', 'orphaned', 'redeliver', 'withdraw', 'long reply', 'long reply early finish',
     'long reply resume', 'long reply resume restricted'])
     test(
       wireApi + ' public review and delivery ' + mode,
@@ -75,7 +76,6 @@ for (const wireApi of ['openai-completions', 'openai-responses'] as const)
         const run = {
           id: 'fixture',
           goal: 'fixture', goalAllowOutboundSearch: true,
-          validation: { prompt: 'sealed-private-keyword' },
           comparisons: [],
           attempts: [],
           activities: [],
@@ -85,10 +85,6 @@ for (const wireApi of ['openai-completions', 'openai-responses'] as const)
         if (mode === 'withdraw') run.comparisons = [{ kind: 'development', publicCase: publicRef(), source: 'user',
           check: { prompt: 'withdrawn-marker', label: 'sample', purpose: 'read', expected: 'ok', match: 'exact' } }]
         if (mode === 'redeliver') Object.assign(run, layout())
-        if (mode === 'overlap') {
-          run.goal = 'Check the last file and confirm it is consistent.'
-          run.validation!.expected = 'consistent'
-        }
         let notify: ((notice: import('../src/planner-checkpoint.ts').PlannerNotice) => void) | undefined
         const server = createServer(async (req, res) => {
           const body = (await json(req)) as {
@@ -100,9 +96,10 @@ for (const wireApi of ['openai-completions', 'openai-responses'] as const)
           const names = body.tools.map((t) => t.function?.name ?? t.name)
           const isPeer = names.includes('read_review_material')
           if (search && body.tools.some(t => t.type.startsWith('web_search')))
-            events.push(names.includes('finish') && !isPeer ? 'author search' : 'leak')
+            events.push(isPeer ? 'reviewer search' : names.includes('finish') ? 'author search' : 'leak')
           const transcript = JSON.stringify(body.messages ?? body.input)
-          if (transcript.includes('sealed-private-keyword') || (isPeer && names.includes('finish'))) events.push('leak')
+          if (transcript.includes('reviewer-independent-lookup')) events.push(isPeer ? 'reviewer replay' : 'leak')
+          if (isPeer && names.includes('finish')) events.push('leak')
           if (isPeer && transcript.includes('different-thread')) events.push('leak')
           if (mode === 'withdraw') {
             if (transcript.includes('withdrawn-marker')) events.push(paused ? 'leak' : 'initial-material')
@@ -117,7 +114,7 @@ for (const wireApi of ['openai-completions', 'openai-responses'] as const)
             controller.abort()
             return
           }
-          if (!paused && isPeer && (mode === 'pause' || (resumePeer && peer === 2))) {
+          if (!paused && isPeer && (mode === 'pause' || mode === 'orphaned' || (resumePeer && peer === 2))) {
             paused = true
             controller.abort()
             return
@@ -186,7 +183,11 @@ for (const wireApi of ['openai-completions', 'openai-responses'] as const)
               response: {
                 ...start,
                 status: 'completed',
-                output: [item],
+                output: search && isPeer && peer === 1 ? [
+                  { type: 'web_search_call', id: 'ws_peer', status: 'completed',
+                    action: { type: 'search', query: 'reviewer-independent-lookup' } },
+                  item,
+                ] : [item],
                 usage: { input_tokens: 12, output_tokens: 8, total_tokens: 20 },
               },
             })
@@ -216,9 +217,6 @@ for (const wireApi of ['openai-completions', 'openai-responses'] as const)
             } else if (resumePeer && peer === 4) {
               const list = JSON.stringify((body.messages ?? body.input)!.at(-1))
               if (list.includes('first question') && !list.includes('second question')) events.push('listed')
-              // A later reservation may repeat public vocabulary. A withdrawn
-              // grant, in contrast, must prevent the next page from opening.
-              run.additionalValidations = [{ prompt: 'another input', expected: 'last-page-marker' }]
               if (restricted) run.collaboration!.exchanges[0].grants = ['withdrawn']
               call('read_review_material', { reviewId: run.collaboration!.exchanges[0].id, offset: 5999 })
             } else {
@@ -229,14 +227,7 @@ for (const wireApi of ['openai-completions', 'openai-responses'] as const)
               if (peer === 2 && transcript.includes('verified initial implementation')) events.push('baseline')
               if (peer === 3 && transcript.includes('second question') && transcript.includes('first reply'))
                 events.push('continuity')
-              push({
-                content:
-                  peer === 2
-                    ? mode === 'overlap'
-                      ? 'first reply consistent, check the last file'
-                      : receipt
-                    : 'second reply',
-              })
+              push({ content: peer === 2 ? receipt : 'second reply' })
               push({}, 'stop')
             }
           } else {
@@ -268,16 +259,13 @@ for (const wireApi of ['openai-completions', 'openai-responses'] as const)
               }
             }
             ++main
-            if (main === 1) call('request_review', { candidate: 0,
-              question: mode === 'overlap' ? 'Is the last file consistent?' : 'first question' })
+            if (mode === 'no consultation') {
+              if (main === 1) call('read_review')
+              else if (main === 2) call('request_review', { candidate: 97, question: 'invalid version' })
+              else call('finish')
+            } else if (main === 1) call('request_review', { candidate: 0, question: 'first question' })
             else if (main === 2 && transcript.includes('first reply')) {
-              if (
-                mode !== 'overlap' ||
-                (transcript.includes('first reply consistent, check the last file') &&
-                  transcript.includes('Is the last file consistent?'))
-              )
-                call('save_note')
-              else push({ content: 'missing context' })
+              call('save_note')
             } else if (main === 3) {
               if (transcript.includes('job-one completed') && transcript.includes('job-two completed'))
                 events.push('context')
@@ -300,8 +288,8 @@ for (const wireApi of ['openai-completions', 'openai-responses'] as const)
               directory,
               run,
               baseline: [{ name: 'route', markdown: 'verified initial implementation', summary: 'test' }],
-              records: (mode === 'redeliver' && paused) || mode === 'overlap' || mode === 'withdraw' || restricted ? records : undefined,
-              log: (_, text) => events.push(text),
+              records: (mode === 'redeliver' && paused) || mode === 'withdraw' || restricted ? records : undefined,
+              log: (role, text) => events.push(role + ' ' + text),
             },
             {
               model: {
@@ -337,16 +325,39 @@ for (const wireApi of ['openai-completions', 'openai-responses'] as const)
             },
           )
         try {
-          if (mode === 'pause' || mode === 'redeliver' || mode === 'withdraw' || resumePeer) {
+          if (mode === 'pause' || mode === 'orphaned' || mode === 'redeliver' || mode === 'withdraw' || resumePeer) {
             await assert.rejects(exec(controller.signal))
             assert.ok(paused)
+            if (mode === 'orphaned') {
+              // A restored conversation cannot dispatch against a missing request.
+              assert.equal(run.collaboration!.exchanges.length, 1)
+              run.collaboration!.exchanges = []
+              delete run.researchCache
+              await assert.rejects(exec(AbortSignal.timeout(5000)), /未找到当前正在执行的核查请求/)
+              assert.equal(peer, 0)
+              assert.equal(run.researchCache, undefined)
+              return
+            }
             if (mode === 'withdraw') run.comparisons![0].error = 'withdrawn'
-            if (resumePeer) run.collaboration!.exchanges.push({
-              ...run.collaboration!.exchanges[0], id: '1/8/different-thread',
-              question: 'different-thread-question', reply: 'different-thread-reply',
-            })
+            if (resumePeer) {
+              const other = {
+                ...run.collaboration!.exchanges[0], revision: 2, id: '2/different-thread',
+                question: 'different-thread-question', reply: 'different-thread-reply',
+              }
+              other.exchangeDigest = exchangeDigest(run, other)
+              run.collaboration!.exchanges.push(other)
+            }
           }
           await exec(AbortSignal.timeout(18000))
+          if (mode === 'no consultation') {
+            assert.ok(done)
+            assert.equal(main, 3)
+            assert.equal(peer, 0)
+            assert.deepEqual(run.collaboration!.exchanges, [])
+            assert.equal(run.researchCache, undefined)
+            assert.equal(run.evidence, undefined)
+            return
+          }
           if (mode.endsWith('early finish')) {
             // finishing without forced char-by-char paging of a long reply is allowed.
             assert.ok(done)
@@ -358,7 +369,12 @@ for (const wireApi of ['openai-completions', 'openai-responses'] as const)
           assert.ok(run.collaboration!.exchanges.every((x) => x.reply))
           if (mode === 'withdraw') assert.ok(events.includes('initial-material'))
           else assert.ok(events.includes('context'))
-          if (search) assert.ok(events.includes('author search'))
+          if (search) {
+            assert.ok(events.includes('author search'))
+            assert.ok(events.includes('reviewer search'))
+            assert.ok(events.includes('reviewer replay'))
+            assert.ok(events.some(event => event.startsWith('reviewer ') && event.includes('检索完成')))
+          }
           assert.equal(main, 4)
           assert.equal(peer, resumePeer ? 5 : 3)
           if (resumePeer) {
@@ -372,8 +388,8 @@ for (const wireApi of ['openai-completions', 'openai-responses'] as const)
           assert.ok(!events.includes('premature'))
           if (mode.startsWith('long reply')) assert.ok(events.includes('paging'))
           assert.deepEqual(
-            run.collaboration!.exchanges.filter(x => x.id !== '1/8/different-thread').map((x) => x.reply),
-            [mode === 'overlap' ? 'first reply consistent, check the last file' : receipt, 'second reply'],
+            run.collaboration!.exchanges.filter(x => x.id !== '2/different-thread').map((x) => x.reply),
+            [receipt, 'second reply'],
           )
         } catch (error) {
           console.error({ events, main, peer })
@@ -390,10 +406,6 @@ for (const wireApi of ['openai-completions', 'openai-responses'] as const)
 function layout() {
   const deliverables = ['report.json']
   return {
-    validation: {
-      prompt: 'sealed-private-keyword',
-      fileTask: { inputs: { 'orders.txt': 'reserved-1234' }, outputs: {}, deliverables },
-    },
     comparisons: [
       {
         kind: 'development', publicCase: publicRef(),
@@ -407,7 +419,7 @@ function layout() {
   }
 }
 
-test('a shared filename is public, sealed files and hidden answer bodies stay private', () => {
+test('reviewers can discuss a shared filename while independent checks stay private', () => {
   const run = { ...layout(), id: 'fixture', goal: 'fixture' } as unknown as Run
   const records = new Records(':memory:')
   const host = { run, records, directory: '', log: () => {} }
@@ -415,41 +427,41 @@ test('a shared filename is public, sealed files and hidden answer bodies stay pr
     assert.equal(exchangeText(host, 'offline', 'read report.json'), 'read report.json')
     const body = publicReviewData(run, 0)
     assert.match(body, /public-4321/)
-    assert.doesNotMatch(body, /reserved-1234|sealed-private-keyword/)
     run.goal = 'Deliver the report'
     run.comparisons!.push({
       kind: 'validation',
-      source: 'user',
-      check: { label: 'sealed', purpose: 'sealed', match: 'exact', expected: 'hidden', ...run.validation! },
+      source: 'agent',
+      check: { label: 'sealed', purpose: 'sealed', match: 'exact', expected: 'hidden', prompt: 'sealed-check',
+        fileTask: { inputs: { 'orders.txt': 'sealed-1234' }, outputs: {}, deliverables: ['report.json'] } },
     })
+    assert.doesNotMatch(publicReviewData(run, 0), /sealed-1234|sealed-check/)
     assert.equal(exchangeText(host, 'offline', 'read report.json'), 'read report.json')
     // Credentials are still rejected by exchangeText even without word-similarity redaction.
     assert.equal(exchangeText(host, 'secret-key-token', 'contains secret-key-token'), undefined)
     run.comparisons![0].error = 'withdrawn'
-    assert.doesNotMatch(publicReviewData(run, 0), /public-4321|reserved-1234|sealed-private-keyword/)
+    assert.doesNotMatch(publicReviewData(run, 0), /public-4321|sealed-1234|sealed-check/)
     assert.equal(page('test', 5).isError, true)
   } finally {
     records.close()
   }
 })
 
-test('cooperation prose preserves authorized wording without word-similarity redaction while rejecting credentials and host paths', () => {
+test('cooperation prose preserves authorized wording while rejecting credentials and host paths', () => {
   const run = {
     ...layout(),
     id: 'fixture',
     goal: 'fixture',
-    additionalValidations: [{ prompt: '1234-aux' }],
   } as unknown as Run
   const records = new Records(':memory:')
   const host = { run, records, directory: '', log: () => {} }
   try {
-    const raw = 'input reserved-1234-aux, output reserved-1234. Recheck edge cases.'
+    const raw = 'Review order-1234 and report.json. Recheck edge cases.'
     assert.equal(shareableReply(host, 'test-credential', raw), raw)
     assert.equal(exchangeText(host, 'test-credential', raw), raw)
     for (const text of [
       raw + ' test-credential',
       raw + ' /home/a',
-      raw + ' Bearer abcdefghijk',
+      raw + ' Authorization: Bearer abcdefghijk',
     ]) {
       assert.equal(shareableReply(host, 'test-credential', text), undefined)
       assert.equal(exchangeText(host, 'test-credential', text), undefined)

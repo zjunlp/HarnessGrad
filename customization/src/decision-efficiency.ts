@@ -1,225 +1,252 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { Comparison, Run, Skill } from '../contract.ts'
-import type { AcceptanceSpace } from './acceptance-contract.ts'
-import { differentStart, effectiveStatus } from './assessment-score.ts'
-import { initialGroup } from './case-plan.ts'
+import { differentStart, isUngradedTrial } from './assessment-score.ts'
+import { quotedRequirement, sampleFields, sampleScope, samplesFor, submission, ticketIndex, type SampleScope } from './case-obligations.ts'
+import { statusForReview } from './field/disputes.ts'
 import type { EfficiencyComparison } from './decision-contract.ts'
-import { componentDigest } from './components.ts'
-import { digest, taskInput } from './execution.ts'
-import { requirementLink, validQuote } from './protocol.ts'
+import { deployedComponentDigest } from './components.ts'
+import { digest } from './execution.ts'
+import { developmentObligations } from './public-cases.ts'
 import { CheckIssue } from './trials.ts'
 
-type Basis = NonNullable<AcceptanceSpace['basis']>
-type Target = NonNullable<Basis['efficiency']>[number]
-export type DecisionContext = Partial<Pick<Run,
-  'goal' | 'executionHistory' | 'executionEnvironment' | 'trialPlan' | 'acceptance' | 'selectedAttempt' |
-  'dailyRequest' | 'trial' | 'fileTask' | 'repairTarget' | 'recommendation' | 'variant' | 'omitSkill' | 'deliveryReview'>>
+export interface EfficiencyTarget extends SampleScope {
+  metric: 'durationMs' | 'requests'
+  role: 'objective' | 'tradeoff'
+  quote: string
+  messageId?: string
+  comparison: 'selected' | 'paired'
+  side?: 'selected' | 'original' | 'candidate'
+  rationale: string
+  normalized?: { value: string; unit: 'percent' | 'ms' | 'seconds' | 'requests' }
+  statistic: 'mean' | 'each' | 'percentile' | 'unsupported'
+  window?: 'answer' | 'unknown'
+  percentile?: number
+  includeFailures?: boolean
+  count?: number
+  requirementVersion: string
+  requirementId: string
+}
+type Target = EfficiencyTarget
+export type DecisionContext = Partial<Omit<Run, 'id'>>
 const metrics = ['durationMs', 'requests'] as const
+
+const statistics = ['mean', 'each', 'percentile', 'unsupported'] as const
+const units = { percent: '%', ms: ' ms', seconds: ' s', requests: ' 次' }
 
 export const efficiencySchema = {
   type: 'array',
-  description: '用户明确要求相对答题耗时或模型请求次数时，在开卷前登记口径。支持初始 paired 组的配对首答均值。尾部耗时、单次上限或其他统计口径填 unsupported，明确保留缺口。费用等其他未支持的指标应单独登记为未核实的用户要求。不要把偏好或题内业务指标当作效率目标。',
+  description: '按用户原话登记答题效率要求，核对适用范围与质量前提。程序只计算明确填写的口径。偏好不作门槛。费用等其他指标单列并说明实测与未知。',
   items: {
     type: 'object',
     additionalProperties: false,
-    required: ['metric', 'role', 'quote', 'target', 'rationale'],
+    required: ['metric', 'role', 'quote', 'comparison', 'statistic', 'rationale', 'scope', 'unit'],
     properties: {
       metric: { type: 'string', enum: metrics, description: 'durationMs 答题总耗时，requests 答题模型请求次数。' },
-      role: { type: 'string', enum: ['objective', 'tradeoff'], description: 'objective 至少减少，tradeoff 最多增加。' },
-      quote: { type: 'string', description: '引用用户目标中的相关原文，结合相邻文字核实否定和适用条件。' },
-      target: { type: 'string', description: '从原文引用幅度和单位，例如 20%、半秒、一次。' },
-      statistic: { type: 'string', enum: ['mean', 'unsupported'], description: '仅配对均值可计算。其他口径填 unsupported。' },
-      includeFailures: { type: 'boolean', description: '默认包含全部可比较首答。用户明确仅比较成功任务时填 false，两侧均成功才纳入。' },
+      role: { type: 'string', enum: ['objective', 'tradeoff'], description: 'objective 要求达标，tradeoff 允许取舍。相对目标分别表示至少减少、最多增加。' },
+      ...sampleFields,
+      count: { type: 'integer', minimum: 1, description: '明确要求测量的不同输入数。相同原文已约定数量时可省略。' },
+      side: { type: 'string', enum: ['selected', 'original', 'candidate'], description: '单侧绝对要求的受测版本。' },
+      window: { type: 'string', enum: ['answer', 'unknown'], description: 'answer 为整次答题（准备、模型、工具和收卷），不含判分。计时范围不清填 unknown。' },
+      comparison: { type: 'string', enum: ['selected', 'paired'], description: 'selected 核实受测版上限。paired 对比两版同题表现，缺少可比对照时保留缺口。' },
+      statistic: { type: 'string', enum: statistics, description: '不同输入首答均值 mean、首答分位数 percentile（向上取整排名），或逐次 each（含同题复答）。其他起止点、样本或算法用 unsupported，不以均值代替。' },
+      percentile: { type: 'number', exclusiveMinimum: 0, maximum: 100, description: '仅 percentile 提供，例如 P95 填 95。' },
+      includeFailures: { type: 'boolean', description: '计入未通过的答卷时填 true，口径不明省略。用户明确仅计成功任务时填 false，对照须两侧均成功。' },
       normalized: {
         type: 'object', additionalProperties: false, required: ['value', 'unit'],
-        description: '文字数值另填规范化非负十进制数和单位，例如半秒填 0.5 和 seconds，降低两成填 20 和 percent。',
+        description: '除 unsupported 外均须填写核实后的非负十进制数和单位，例如半秒填 0.5 和 seconds，降低两成填 20 和 percent。仅 paired 允许百分比。',
         properties: {
-          value: { type: 'string' }, unit: { type: 'string', enum: ['percent', 'ms', 'seconds', 'requests'] },
+          value: { type: 'string' }, unit: { type: 'string', enum: Object.keys(units) },
         },
       },
-      rationale: { type: 'string', description: '核实原文上下文。说明指标、统计方式、方向、幅度、样本、分母、是否含失败和数值换算依据。' },
+      rationale: { type: 'string', description: '说明对象、起止点、统计口径、单位换算、方向、样本和质量前提。不能确定时标明疑问。' },
     },
   },
 }
 
-// Parse only a quantity supplied in a separate field. The independent
-// reviewer determines the subject and meaning of the original statement.
-function quantity(metric: Target['metric'], literal: string) {
-  const match = /^(\d+)(?:\.(\d+))?\s*(%|毫秒|秒|次|ms|s|milliseconds?|seconds?|requests?)$/u.exec(
-    literal.normalize('NFKC').toLowerCase().trim().replace(/^\./, '0.'),
-  )
-  if (!match) return
-  const [, integer, fraction = '', unit] = match
-  const percent = unit === '%'
-  const requests = unit === '次' || unit === 'request' || unit === 'requests'
-  if (!percent && (metric === 'requests') !== requests) return
-  // Preserve exact equality at the stated boundary, including decimal
-  // percentages. For example, 0.07 * 10000 rounds above 700 in binary.
-  const seconds = ['秒', 's', 'second', 'seconds'].includes(unit)
-  const numerator = BigInt(integer + fraction) * (seconds ? 1000n : 1n)
+// Arithmetic consumes the declared decimal and unit only. Never infer a
+// threshold, a denominator or the user's intent from prose.
+function quantity(normalized: Target['normalized']) {
+  if (!normalized || typeof normalized.value !== 'string' || typeof normalized.unit !== 'string' ||
+      !/^\d+(?:\.\d+)?$/u.test(normalized.value) || !Object.hasOwn(units, normalized.unit)) return
+  const [integer, fraction = ''] = normalized.value.split('.')
+  const percent = normalized.unit === 'percent'
+  const numerator = BigInt(integer + fraction) * (normalized.unit === 'seconds' ? 1000n : 1n)
   const denominator = 10n ** BigInt(fraction.length) * (percent ? 100n : 1n)
   return { percent, numerator, denominator }
 }
 
-// Do not silently accept the tail of a literal, e.g. "2%" in "12%".
-function completeQuantity(quote: string, literal: string) {
-  const at = quote.indexOf(literal)
-  return at >= 0 && !/(?:[\p{N}.\-+−]|\p{N},)$/u.test(quote.slice(0, at).normalize('NFKC').trimEnd()) &&
-    !/^[a-z0-9]/iu.test(quote.slice(at + literal.length).normalize('NFKC'))
-}
-
-function interpretedQuantity(metric: Target['metric'], target: string, normalized?: Target['normalized']) {
-  const parsed = quantity(metric, target)
-  if (!normalized) return parsed
-  const units = { percent: '%', ms: 'ms', seconds: 's', requests: 'requests' }
-  if (!Object.hasOwn(units, normalized.unit) || typeof normalized.value !== 'string' ||
-      !/^\d+(?:\.\d+)?$/u.test(normalized.value)) return
-  const q = quantity(metric, normalized.value + units[normalized.unit])
-  if (!q || (parsed && (q.percent !== parsed.percent || q.numerator * parsed.denominator !==
-      parsed.numerator * q.denominator))) return
-  if (!parsed && quantity(metric === 'requests' ? 'durationMs' : 'requests', target)) return
-  return q
-}
-
-export function readEfficiency(goal: string, basis: Pick<Basis, 'objectives' | 'tradeoffs'>, raw: unknown) {
+export function readEfficiency(run: Run, raw: unknown): EfficiencyTarget[] | undefined {
   if (raw === undefined) return
   if (!Array.isArray(raw)) throw new CheckIssue('请用数组列出效率目标。')
   const targets: Target[] = []
   for (const entry of raw) {
-    const { metric, role, quote, target, rationale, normalized, statistic, includeFailures } = entry ?? {}
-    if (!metrics.includes(metric) || targets.some(item => item.metric === metric) ||
-        (role !== 'objective' && role !== 'tradeoff'))
-      throw new CheckIssue('每项效率指标只能登记一个明确的目标或取舍。')
-    const source = role === 'objective' ? basis.objectives : basis.tradeoffs
-    if (!validQuote(goal, quote) || !source.includes(quote) ||
-        typeof rationale !== 'string' || !rationale.trim())
-      throw new CheckIssue('请引用用户目标或允许取舍的原文，说明上下文和统计依据。')
-    if ((statistic !== undefined && !['mean', 'unsupported'].includes(statistic)) ||
-        (includeFailures !== undefined && typeof includeFailures !== 'boolean'))
-      throw new CheckIssue('请指定支持的均值或未支持的统计口径，并明确是否包含失败。')
-    const q = typeof target === 'string' && interpretedQuantity(metric, target, normalized)
-    if (typeof target !== 'string' || !target.trim() || !completeQuantity(quote, target) ||
-        (statistic !== 'unsupported' && (!q ||
-          (role === 'objective' && (!q.numerator || (q.percent && q.numerator > q.denominator))))))
-      throw new CheckIssue('请引用原文中对应的幅度和单位。文字数值可另填 normalized。改善幅度须为正值。')
-    const { requirementVersion } = requirementLink({ goal }, 'goal', quote)
-    targets.push({
-      metric, role, quote, target, rationale, requirementVersion,
+    const { metric, role, comparison, rationale, normalized, statistic, percentile, includeFailures } = entry ?? {}
+    if (!metrics.includes(metric) || !['objective', 'tradeoff'].includes(role) ||
+        !['selected', 'paired'].includes(comparison))
+      throw new CheckIssue('请明确效率指标、目标或取舍，以及受测版上限或相对比较。')
+    const { count, window, side } = entry
+    if (typeof rationale !== 'string' || !rationale.trim() ||
+        (count !== undefined && (!Number.isSafeInteger(count) || count < 1)) ||
+        (window !== undefined && window !== 'answer' && window !== 'unknown') ||
+        (side !== undefined && (comparison === 'paired' || !['selected', 'candidate', 'original'].includes(side))))
+      throw new CheckIssue('请说明样本、测试对象、计量区间和质量前提。')
+    if (!statistics.includes(statistic) || (includeFailures !== undefined && typeof includeFailures !== 'boolean') ||
+        (statistic === 'percentile' ? !Number.isFinite(percentile) || percentile <= 0 || percentile > 100
+          : percentile !== undefined))
+      throw new CheckIssue('请明确统计口径。仅使用分位数时指定大于 0 且不超过 100 的百分位。')
+    if (normalized !== undefined || statistic !== 'unsupported') {
+      const q = quantity(normalized)
+      if (!q || (q.percent ? comparison !== 'paired' : (metric === 'requests') !== (normalized.unit === 'requests')) ||
+          (comparison === 'paired' && role === 'objective' &&
+            (!q.numerator || (q.percent && q.numerator > q.denominator))))
+        throw new CheckIssue('请用 normalized 指定幅度和相符的单位。单侧上限用绝对量，相对改善须为正值。')
+    }
+    const target: Target = {
+      ...quotedRequirement(run, entry), ...sampleScope(run, entry),
+      metric, role, comparison, statistic, rationale,
+      ...(count && { count }), ...(window && { window }), ...(side && { side }),
       ...(normalized && { normalized: { value: normalized.value, unit: normalized.unit } }),
-      ...(statistic && { statistic }), ...(includeFailures !== undefined && { includeFailures }),
-    })
+      ...(percentile !== undefined && { percentile }), ...(includeFailures !== undefined && { includeFailures }),
+    }
+    if (!targets.some(other => isDeepStrictEqual(other, target))) targets.push(target)
   }
   if (targets.length) return targets
 }
 
-function verifiedTargets(ctx: DecisionContext, basis: Basis) {
-  if (!ctx.goal || ctx.acceptance?.status !== 'completed' || basis.purpose !== 'final' ||
-      ctx.acceptance.candidate !== ctx.selectedAttempt || !Number.isSafeInteger(basis.at)) return false
-  try {
-    return isDeepStrictEqual(basis.efficiency, readEfficiency(ctx.goal, basis, basis.efficiency))
-  } catch (error) {
-    if (error instanceof CheckIssue) return false
-    throw error
-  }
-}
+type Side = 'original' | 'candidate'
+type Reading = { before: number; after: number }
 
-// Observations cannot turn a replay, an older submission or an invocation
-// on another setup into evidence for a predeclared objective.
-function pairVerifier(ctx: DecisionContext, configs?: { baseline: Skill[]; candidate: Skill[] }, lockedAt?: number) {
-  const history = new Map(ctx.executionHistory?.map(ticket => [ticket.id, ticket]))
-  const used = new Set<string>()
-  const components = configs && {
-    original: digest(configs.baseline.map(componentDigest)),
-    candidate: digest(configs.candidate.map(componentDigest)),
-  }
-  return (row: Comparison) => {
-    if (!row.original || !row.candidate || differentStart(row)) return false
-    if (!ctx.executionHistory) return lockedAt === undefined
-    const original = history.get(row.executionIds?.original ?? '')
-    const candidate = history.get(row.executionIds?.candidate ?? '')
-    if (!original || !candidate || original.input !== candidate.input || original.environment !== candidate.environment)
-      return false
-    if (lockedAt !== undefined) {
-      if (!ctx.executionEnvironment || original.environment !== ctx.executionEnvironment) return false
-      if (original.input !== taskInput(row.check)) return false
-    }
-    for (const side of ['original', 'candidate'] as const) {
-      const ticket = side === 'original' ? original : candidate
-      if (ticket.side !== side || ticket.scope !== row.kind || ticket.status !== 'completed' ||
-          ticket.reusedFrom || used.has(ticket.id) || ticket.answerDigest !== digest(row[side]) ||
-          (ticket.receipt && !ticket.receipt.complete) ||
-          (lockedAt !== undefined && (!(ticket.at >= lockedAt) || components?.[side] !== ticket.components)))
-        return false
-      used.add(ticket.id)
-    }
-    return true
-  }
-}
-
-function status(target: Target, before: number, after: number, count: number): EfficiencyComparison['status'] {
-  const q = interpretedQuantity(target.metric, target.target, target.normalized)
-  if (!q) return 'unverified'
-  if (q.percent && !before) return 'unverified'
+// Preserve decimal equality at the declared boundary. A percentage of a
+// mean compares the two totals, not the mean of per-answer percentages.
+function meets(target: Target, { before, after }: Reading, count = 1) {
+  const q = quantity(target.normalized)
+  if (!q || (q.percent && !before)) return
   const difference = BigInt(after - before) * q.denominator
   const limit = q.numerator * BigInt(q.percent ? before : count)
-  const ok = target.role === 'objective' ? -difference >= limit : difference <= limit
-  return ok ? 'met' : 'unmet'
+  return target.comparison === 'selected' || target.role === 'tradeoff' ? difference <= limit : -difference >= limit
+}
+
+function summarize(result: EfficiencyComparison, sample: Reading[], target?: Target) {
+  if (!sample.length || result.statistic === 'unsupported') return
+  const selected = result.comparison === 'selected'
+  if (result.statistic === 'each' && target) {
+    const outcomes = sample.map(item => meets(target, item))
+    result.violations = outcomes.filter(ok => ok === false).length
+    if (selected) result.selected = sample.reduce((highest, item) => Math.max(highest, item.after), 0)
+    if (result.violations) result.status = 'unmet'
+    else if (!result.missing && !outcomes.includes(undefined)) result.status = 'met'
+    return
+  }
+  const rank = result.percentile && Math.ceil(result.percentile * sample.length / 100)
+  const aggregate = (field: keyof Reading) => rank
+    ? sample.map(item => item[field]).sort((a, b) => a - b)[rank - 1]
+    : sample.reduce((sum, item) => sum + item[field], 0)
+  const before = aggregate('before'), after = aggregate('after'), divisor = rank ? 1 : sample.length
+  if (!Number.isSafeInteger(before) || !Number.isSafeInteger(after)) return
+  if (selected) result.selected = after / divisor
+  else Object.assign(result, { before: before / divisor, after: after / divisor, delta: (after - before) / divisor })
+  if (!target) result.status = 'observed'
+  else if (!result.missing) {
+    const ok = meets(target, { before, after }, divisor)
+    if (ok !== undefined) result.status = ok ? 'met' : 'unmet'
+  }
 }
 
 export function compareEfficiency(
-  rows: Comparison[], paired: Set<Comparison>, fresh: Set<Comparison>,
+  rows: Comparison[], paired: Set<Comparison>,
   ctx: DecisionContext = {}, configs?: { baseline: Skill[]; candidate: Skill[] },
 ): EfficiencyComparison[] {
-  const basis = ctx.acceptance?.basis
-  const locked = basis?.efficiency?.length ? basis : undefined
-  const groups = ctx.acceptance?.casePlan?.items.filter(item => item.method === 'paired' && initialGroup(item)) ?? []
-  const planned = new Map(groups.map(item => [item.id, item.count]))
-  const occupied = new Set<string>()
-  const verify = pairVerifier(ctx, configs, locked?.at)
-  const sample = rows.filter(row => {
-    if (!locked) return !row.candidateOnly
-    if (row.kind !== 'validation' || row.source === 'history' || !row.planId || !planned.has(row.planId))
-      return false
-    const slot = row.planSample
-    if (!slot || !Number.isSafeInteger(slot) || slot < 1 || slot > planned.get(row.planId)!) return false
-    // A replacement cannot discard earlier measurements on this slot.
-    occupied.add(row.planId + '/' + slot)
-    return true
-  })
-  const eligible = sample.filter(row => paired.has(row) && (!locked || fresh.has(row)) && verify(row))
-  const absent = locked ? groups.reduce((n, item) => n + item.count, 0) - occupied.size : 0
-  const verified = locked && verifiedTargets(ctx, locked)
-  return metrics.map((metric): EfficiencyComparison => {
-    const target = locked?.efficiency?.find(item => item.metric === metric)
-    if (target?.statistic === 'unsupported')
-      return { metric, role: target.role, scope: 'initial', status: 'unverified', pairs: 0,
-        missing: sample.length + absent }
-    let before = 0, after = 0, pairs = 0, excluded = 0
-    for (const row of eligible) {
-      if (target?.includeFailures === false &&
-          (effectiveStatus(row, 'original') !== 'pass' || effectiveStatus(row, 'candidate') !== 'pass')) {
-        excluded++
-        continue
+  const targets = ctx.interpretation?.efficiency
+  const tickets = ticketIndex(ctx)
+  const read = statusForReview(rows, ctx.acceptance?.field)
+  const components = configs && {
+    original: digest(configs.baseline.map(deployedComponentDigest)),
+    candidate: digest(configs.candidate.map(deployedComponentDigest)),
+  }
+  const candidate = ctx.selectedAttempt ?? (ctx.versionKind === 'baseline' ? 0 : undefined)
+  const assignments = developmentObligations(ctx)
+
+  function measure(metric: Target['metric'], target?: Target): EfficiencyComparison {
+    const selected = target ? target.comparison === 'selected' : candidate === 0
+    const side: Side = target?.side === 'original' || (target?.side !== 'candidate' && candidate === 0)
+      ? 'original' : 'candidate'
+    const each = target?.statistic === 'each'
+    const sample: Reading[] = []
+    const used = new Set<string>()
+    const population = new Set<string>()
+    const scope: SampleScope = target ?? { scope: 'all', unit: 'inputs' } as const
+    const source = samplesFor(ctx, rows, scope, candidate)
+    let missing = 0, excluded = 0
+    function value(row: Comparison, which: Side) {
+      const answer = row[which]
+      const entry = submission(ctx, tickets, row, which, candidate)
+      const ticket = entry?.ticket
+      if (!answer || !ticket || entry.reused || used.has(entry.key) ||
+          (components && components[which] !== ticket.components)) return
+      const measurement = metric === 'durationMs' ? answer.durationMs : answer.usage?.requests ?? ticket.trace?.requests
+      if (measurement !== undefined && Number.isSafeInteger(measurement) && measurement >= 0)
+        return { entry, ticket, measurement }
+    }
+    function record(row: Comparison) {
+      missing++
+      const before = selected ? undefined : value(row, 'original')
+      const after = value(row, selected ? side : 'candidate')
+      if (!after) return
+      if (!selected && (!before || differentStart(row) ||
+          before.ticket.input !== after.ticket.input || before.ticket.environment !== after.ticket.environment ||
+          before.ticket.taskEnvironment !== after.ticket.taskEnvironment || before.ticket.revision !== after.ticket.revision ||
+          before.ticket.components === after.ticket.components || before.ticket.version === after.ticket.version ||
+          (before.ticket.receipt && before.ticket.receipt.attemptId === after.ticket.receipt?.attemptId))) return
+      if (target?.includeFailures === false) {
+        if (isUngradedTrial(row)) return
+        const outcomes = selected ? [read(row, side)] : [read(row, 'original'), read(row, 'candidate')]
+        if (outcomes.includes('fail')) { excluded++; missing--; return }
+        if (outcomes.some(outcome => outcome !== 'pass')) return
       }
-      const a = metric === 'durationMs' ? row.original!.durationMs : row.original!.usage?.requests
-      const b = metric === 'durationMs' ? row.candidate!.durationMs : row.candidate!.usage?.requests
-      if (a === undefined || b === undefined || !Number.isSafeInteger(a) || !Number.isSafeInteger(b) ||
-          a < 0 || b < 0) continue
-      before += a
-      after += b
-      pairs++
+      if (before) used.add(before.entry.key)
+      used.add(after.entry.key)
+      sample.push({ before: before?.measurement ?? 0, after: after.measurement })
+      missing--
     }
-    const missing = absent + sample.length - pairs - excluded
-    const valid = pairs && Number.isSafeInteger(before) && Number.isSafeInteger(after)
-    return {
-      metric, scope: locked ? 'initial' : 'all', role: target?.role ?? 'observation', pairs, missing,
-      ...(target && verified && { target: target.normalized
-        ? target.normalized.value + { percent: '%', ms: ' ms', seconds: ' s', requests: ' 次' }[target.normalized.unit]
-        : target.target }),
-      ...(target?.includeFailures !== undefined && { includeFailures: target.includeFailures }),
-      status: !valid ? 'unverified' : !target ? 'observed' :
-        !verified || missing ? 'unverified' : status(target, before, after, pairs),
-      ...(valid && { before: before / pairs, after: after / pairs, delta: (after - before) / pairs }),
+    const matching = target && ctx.interpretation?.measurements?.find(item =>
+      item.requirementId === target.requirementId && item.unit === target.unit &&
+      item.scope === target.scope && isDeepStrictEqual(item.caseIds, target.caseIds))
+    for (const { key, moments, caseId } of source) {
+      if (!each && population.has(key)) continue
+      population.add(key)
+      const attempts = each ? moments : moments.filter(m => !m.ordinal).slice(0, 1)
+      for (const { row } of attempts) {
+        if (!target && !selected && !paired.has(row)) continue
+        record(row)
+      }
+      if (each) {
+        const repeats = matching?.repeats ?? assignments.find(item => item.id === caseId)?.repeats ?? 0
+        missing += Math.max(0, repeats + 1 - attempts.length)
+      }
     }
+    const required = target?.count ?? matching?.count ?? 0
+    missing += Math.max(0, required - population.size) * (each ? 1 + (matching?.repeats ?? 0) : 1)
+    const declared = scope.scope === 'specified' ? assignments.map(ref => ref.id) : scope.caseIds
+    if (declared) missing = Math.max(missing, declared.filter(id => !source.some(item => item.caseId === id)).length)
+    const result: EfficiencyComparison = {
+      metric, scope: target ? 'commission' : 'all', role: target?.role ?? 'observation',
+      status: 'unverified', pairs: selected ? 0 : sample.length, missing,
+      ...(selected && { comparison: 'selected', side, samples: sample.length }),
+      ...(excluded && { excluded }),
+      ...(target && { comparison: target.comparison, statistic: target.statistic,
+        ...(target.percentile && { percentile: target.percentile }),
+        ...(target.includeFailures !== undefined && { includeFailures: target.includeFailures }) }),
+      ...(target?.normalized && { target: target.normalized.value + units[target.normalized.unit] }),
+    }
+    summarize(result, sample, target)
+    if (target && (target.scope === 'unknown' || target.window !== 'answer' ||
+        target.includeFailures === undefined || (!candidate && (!selected || side === 'candidate')) ||
+        (candidate === undefined && target.side !== 'original'))) result.status = 'unverified'
+    return result
+  }
+
+  return metrics.flatMap(metric => {
+    const requested = targets?.filter(item => item.metric === metric)
+    return requested?.length ? requested.map(target => measure(metric, target)) : [measure(metric)]
   })
 }

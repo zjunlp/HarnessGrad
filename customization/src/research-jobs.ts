@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { failedOperation, jobOperation, refused } from './tool-operations.ts'
 import type { ResearchAccess, ResearchCache, ResearchJob } from '../contract.ts'
 import type { AgentTool } from './planner.ts'
 import { researchSecret } from './research-privacy.ts'
@@ -20,6 +21,7 @@ type Options = {
   onError?: (error: unknown) => void
   cache?: ResearchCache
   runId?: string
+  canReadResult?: (value: unknown) => boolean
   restore?: (job: ResearchJob, value: unknown) => unknown
 }
 type Pending = {
@@ -28,6 +30,7 @@ type Pending = {
   settled: Promise<void>
   result?: unknown
   progress?: ResearchAccess
+  operation?: ReturnType<typeof jobOperation>
 }
 
 // A live request is visible to the owning session only. Job events and the
@@ -50,12 +53,6 @@ function invalidWait(value: unknown) {
   )
 }
 
-function failed(result: unknown) {
-  return (
-    result && typeof result === 'object' && ('error' in result || ('ok' in result && result.ok === false))
-  )
-}
-
 // Save only tool results, never request arguments, stderr or incomplete output.
 // The private cache is written before onJob persists the terminal job status.
 function retain(job: ResearchJob, value: unknown) {
@@ -63,11 +60,11 @@ function retain(job: ResearchJob, value: unknown) {
   if (job.status === 'error' && !('error' in value)) return { error: '上次计算未完成，未保存部分输出。' }
   const fields =
     job.status === 'error'
-      ? ['error', 'access', 'routes', 'provider', 'reason', 'httpStatus', 'retryAfterSeconds', 'retryAt', 'next']
+      ? ['error', 'access', 'routes', 'provider', 'reason', 'httpStatus', 'retryAfterSeconds', 'retryAt', 'next', 'detailsWithheld']
       : job.tool === 'analyze_python'
-        ? ['ok', 'stdout', 'evidenceId', 'file']
+        ? ['ok', 'stdout', 'evidenceId', 'file', 'files', 'packages', 'analysisInputs']
         : job.tool === 'search_web' || job.tool === 'search_public_web'
-          ? ['provider', 'results', 'nextOffset', 'related']
+          ? ['provider', 'results', 'nextOffset', 'related', 'omitted', 'notice']
           : [
               'id',
               'title',
@@ -120,7 +117,7 @@ export function researchJobs(input: Options) {
     input.onError?.(error)
   }
 
-  async function report(item: Pending, ms?: number) {
+  async function report(item: Pending, ms?: number, submission = false) {
     if (ms === undefined) await item.settled
     else if (ms > 0 && item.job.status === 'running') {
       let timer: NodeJS.Timeout | undefined
@@ -137,8 +134,11 @@ export function researchJobs(input: Options) {
     }
     if (hasFatalError) throw fatalError
     signal.throwIfAborted()
-    const { result } = item
-    return { job: snapshot(item), ...(result !== undefined && { result }) }
+    const result = input.canReadResult && !input.canReadResult(item.result)
+      ? { withheld: true, error: '该计算的输入已不可用，不能取回原结果。' }
+      : item.result
+    const envelope = { job: snapshot(item), ...(result !== undefined && { result }) }
+    return item.operation?.report(envelope, submission) ?? envelope
   }
 
   function schedule(tool: CancellableTool): AgentTool {
@@ -155,7 +155,8 @@ export function researchJobs(input: Options) {
         if (hasFatalError) throw fatalError
         signal.throwIfAborted()
         if ((background !== undefined && typeof background !== 'boolean') || invalidWait(ms))
-          return { error: '请使用布尔值 background 和有效的非负整数 waitMs。' }
+          return refused({ error: '请使用布尔值 background 和有效的非负整数 waitMs。' }, 'job',
+            [invalidWait(ms) ? 'waitMs' : 'background'])
         if (!background && ms === undefined) {
           const active = tool.execute(args, signal)
           foreground.add(active)
@@ -173,7 +174,8 @@ export function researchJobs(input: Options) {
           status: 'running',
           startedAt: Date.now(),
         }
-        const item: Pending = { job, cancel, settled: Promise.resolve() }
+        const operation = jobOperation(job.id)
+        const item: Pending = { job, cancel, settled: Promise.resolve(), operation }
         jobs.set(job.id, item)
         try {
           await input.onJob?.({ ...job })
@@ -183,22 +185,28 @@ export function researchJobs(input: Options) {
           throw error
         }
         item.settled = (async () => {
+          let value: unknown
+          let status: ResearchJob['status']
           try {
-            const value = await tool.execute(args, stop, (access) => { item.progress = access })
+            value = await tool.execute(args, stop, (access) => { item.progress = access })
             stop.throwIfAborted()
-            item.result = value
-            job.status = failed(value) ? 'error' : 'done'
+            status = failedOperation(value) ? 'error' : 'done'
           } catch {
-            job.status = stop.aborted ? 'cancelled' : 'error'
-            if (job.status === 'error') item.result = { error: '研究任务未完成，未获取可用结果。' }
+            status = stop.aborted ? 'cancelled' : 'error'
+            value = status === 'error' ? { error: '研究任务未完成，未获取可用结果。' } : undefined
           }
-          job.endedAt = Date.now()
-          if (archive && job.status !== 'cancelled') {
-            const result = retain(job, item.result)
-            if (result) (archive.results ??= []).push({ job: { ...job }, result })
+          // A short wait may expire while the owner is still saving the job.
+          // Publish the final result and its dispatch decision together.
+          const completed = { ...job, status, endedAt: Date.now() }
+          if (archive && status !== 'cancelled') {
+            const result = retain(completed, value)
+            if (result) (archive.results ??= []).push({ job: { ...completed }, result })
           }
           try {
-            await input.onJob?.({ ...job }, item.result, args.query)
+            await input.onJob?.({ ...completed }, value, args.query)
+            Object.assign(job, completed)
+            item.result = value
+            if (!signal.aborted) operation.complete(value, status !== 'done')
           } catch (error) {
             failBackground(error)
             throw error
@@ -206,7 +214,7 @@ export function researchJobs(input: Options) {
         })()
         // Keep rejections observable via report()/onError/signal without crashing Node as unhandledRejection.
         void item.settled.catch(() => {})
-        return report(item, typeof ms === 'number' ? ms : 0)
+        return report(item, typeof ms === 'number' ? ms : 0, true)
       },
     }
   }
@@ -225,6 +233,8 @@ export function researchJobs(input: Options) {
     },
     ...[false, true].map((cancel): AgentTool => ({
       name: cancel ? 'cancel_research_job' : 'wait_research_job',
+      operationKey: ({ id }) => id,
+      repeatable: () => !cancel,
       description: cancel
         ? '取消指定的后台任务。已完成的结果不受影响。'
         : '读取后台任务的状态和结果。默认等到完成，waitMs=0 只检查当前状态。',
@@ -238,7 +248,8 @@ export function researchJobs(input: Options) {
         if (hasFatalError) throw fatalError
         signal.throwIfAborted()
         const item = typeof id === 'string' && jobs.get(id)
-        if (!item || invalidWait(ms)) return { error: '请检查本会话的任务编号和等待时间。' }
+        if (!item || invalidWait(ms))
+          return refused({ error: '请检查本会话的任务编号和等待时间。' }, 'job', [!item ? 'id' : 'waitMs'])
         if (cancel && item.job.status === 'running') item.cancel.abort()
         return report(item, !cancel && typeof ms === 'number' ? ms : undefined)
       },

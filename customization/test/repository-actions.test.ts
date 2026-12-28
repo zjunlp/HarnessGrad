@@ -11,7 +11,7 @@ import { ComponentInputError } from '../src/environments/component.ts'
 import { repositoryProvider } from '../src/environments/repository-component.ts'
 import { runPublicEntry } from '../src/environments/repository-verifier.ts'
 import { readWorkspaceRecord, runTask } from '../src/environments/workspace.ts'
-import { beforeGrading, observedEnvironment, restoredChecks } from '../src/field/observed-environment.ts'
+import { observedEnvironment, restoredChecks } from '../src/field/observed-environment.ts'
 
 const answer = { output: 'tests passed', skillRead: null, durationMs: 1 }
 const fix = 'def boxes(n,size): return (n+size-1)//size\n'
@@ -196,8 +196,8 @@ test('native Pi on an offline relay separates a shell event from a sealed actor 
   assert.doesNotMatch(JSON.stringify([evidence.events, answer]), /test_pack|operator-input|hidden-check|task-client|python3/)
   const report = answer.environment!
   assert.deepEqual(report.components[0].calls.map(c => c.ok), [false, true, true])
-  const visible = beforeGrading(observedEnvironment(report, true))
-  assert.doesNotMatch(JSON.stringify(visible), /test_pack|operator-input|hidden-check|task-client|python3|programs|checks":/)
+  const visible = observedEnvironment(report)
+  assert.doesNotMatch(JSON.stringify(visible), /test_pack|operator-input|hidden-check|task-client|python3|programs/)
   const checks = [
     { runner: 'unittest', originalEntry: true, sameSubmission: false, state: 'nonzero' },
     { runner: 'python', originalEntry: true, sameSubmission: true, state: 'zero' },
@@ -210,5 +210,5 @@ test('native Pi on an offline relay separates a shell event from a sealed actor 
   })
   assert.equal(answer.commands?.filter(c => c.command === 'shell').length, 1)
   report.components[0].details!.actorChecks = [{ ...checks[0], runner: 'sensitive' }, checks[1]]
-  assert(!('actorChecks' in beforeGrading(observedEnvironment(report, true))[0].repository!))
+  assert(!('actorChecks' in observedEnvironment(report)[0].repository!))
 })

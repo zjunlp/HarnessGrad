@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { ServiceEvidence, TaskRoute, TaskService } from '../contract.ts'
-import { checkOperations } from '../src/evaluation/service.ts'
+import type { Comparison, ServiceEvidence, TaskRoute, TaskService } from '../contract.ts'
+import { pairOutcome } from '../src/assessment-score.ts'
+import { checkOperations, serviceMethod } from '../src/evaluation/service.ts'
 import { publicService, readServiceInput, serviceChecks, serviceInput, withServiceChecks } from '../src/service-contract.ts'
 import { publicServiceEvidence } from '../src/task-environment-context.ts'
 
@@ -95,4 +96,26 @@ test('an accepted click establishes an attempt, while a mismatched browser recor
   assert.equal(grade(1, [1]), 'fail')
   assert.equal(grade(1, []), 'uncertain')
   assert.equal(grade(2, [2]), 'uncertain')
+})
+
+test('a rejected attempt and no attempt can have different verdicts despite identical calls and state', () => {
+  const service = { ...rule('forbidden_attempt'), browser: { title: 'Service' } }
+  function reply(buttons: number[]) {
+    return { ...answer, service: { state: 'done', calls: [], browser: {
+      driver: 'fixture', chromium: 'fixture', actions: [], attemptedButtons: buttons, layout: publicService(service),
+    } } }
+  }
+  const original = reply([1]), candidate = reply([])
+  const row: Comparison = {
+    kind: 'development', source: 'user',
+    check: { prompt: 'skip', purpose: 'skip', label: 'skip', expected: '', match: 'exact',
+      fileTask: { inputs: {}, outputs: {}, service } },
+    original, candidate,
+    grading: { methods: [{ ...serviceMethod, reads: ['service'] }], version: 'v', status: 'validated', checks: [] },
+    originalVerdict: { status: 'fail', reason: 'attempt', findings: [checkOperations(service, original, true)] },
+    candidateVerdict: { status: 'pass', reason: 'none', findings: [checkOperations(service, candidate, true)] },
+  }
+  assert.equal(pairOutcome(row), 'gain')
+  row.candidate = { ...original, durationMs: 123 }
+  assert.equal(pairOutcome(row), 'conflict')
 })

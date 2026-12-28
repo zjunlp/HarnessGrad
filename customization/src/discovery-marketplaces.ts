@@ -1,7 +1,7 @@
 import type { DiscoveryHit, DiscoverySource, Marketplace } from './discovery-contract.ts'
 import { isBase64 } from './file-evaluator.ts'
 import { asText, sensitiveAttachment } from './import-files.ts'
-import { parseMetadata } from './registry-manifest.ts'
+import { parseMetadata, declaredCapability } from './registry-manifest.ts'
 import { checkBytes, resolveGitHub, type GitReader } from './registry-source.ts'
 
 export const defaultMarketplaces: Marketplace[] = [
@@ -26,8 +26,7 @@ export function cleanLabel(value: unknown): value is string {
     !!value &&
     value === value.trim() &&
     value.isWellFormed() &&
-    !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|\b(?:gh[pousr]_|github_pat_|xox[baprs]-|sk-)[a-z\d_-]+/iu.test(value) &&
-    !/\b(?:(?:authorization|token|cookie|auth)\s*[:=]|bearer\s+\S+)/i.test(value) &&
+    !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value) &&
     !sensitiveAttachment('label.txt', value)
   )
 }
@@ -196,7 +195,7 @@ export async function searchMarketplace(
     const description = label(plugin.description) ?? ''
     const category = label(plugin.category)
     const keywords = Array.isArray(plugin.keywords) ? plugin.keywords.map(label).filter(Boolean) : []
-    const permissions = capabilities.filter((key) => Object.hasOwn(plugin, key))
+    const permissions = capabilities.filter((key) => declaredCapability(plugin[key]))
     const fields = [name, description, category, author, ...keywords, ...permissions].join(' ').toLowerCase()
     if (!terms.every((term) => fields.includes(term))) continue
 
@@ -217,7 +216,7 @@ export async function searchMarketplace(
     for (const key of ['authentication', 'installation']) {
       const text = label(policy[key])
       if (text && /^[A-Z_]+$/.test(text)) signals[key] = text
-      else if (Object.hasOwn(policy, key)) signals[key] = 'UNKNOWN'
+      else if (declaredCapability(policy[key])) signals[key] = 'UNKNOWN'
     }
     if (Array.isArray(policy.products)) {
       const products = policy.products.filter((product) => cleanLabel(product) && /^[A-Z_]+$/.test(product))
@@ -227,7 +226,7 @@ export async function searchMarketplace(
     if (permissions.length) signals.permissions = permissions
     let unavailable
     if (
-      policy.installation !== undefined &&
+      declaredCapability(policy.installation) &&
       policy.installation !== 'AVAILABLE' &&
       policy.installation !== 'INSTALLED_BY_DEFAULT'
     )

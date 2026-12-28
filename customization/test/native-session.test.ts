@@ -1,3 +1,4 @@
+import { refused } from '../src/tool-operations.ts'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
@@ -113,14 +114,14 @@ async function harness(t: TestContext, responses: boolean, script: (index: numbe
 function sse(...chunks: object[]) {
   return chunks.map((chunk) => 'data: ' + JSON.stringify(chunk) + '\n\n').join('') + 'data: [DONE]\n\n'
 }
-function response(index: number, terminal = 'completed', withCall = true) {
+function response(index: number, terminal = 'completed', withCall = true, tool?: { name: string; args: object }) {
   const hosted = { id: 'ws_' + index, type: 'web_search_call', status: 'completed', action }
   const fn = {
     type: 'function_call',
     id: 'fc_' + index,
     call_id: 'call_' + index,
-    arguments: JSON.stringify({ item: index + 1 }),
-    name: index === 0 ? name : 'finish',
+    arguments: JSON.stringify(tool?.args ?? { item: index + 1 }),
+    name: tool?.name ?? (index === 0 ? name : 'finish'),
     status: 'completed',
   }
   const start = { id: 'resp_' + index, status: 'in_progress', output: [] }
@@ -307,14 +308,46 @@ for (const responses of [true, false]) {
     assert.deepEqual(observed, [])
   })
 }
+for (const role of ['author', 'acceptance'] as const) {
+  test('catalog Responses preserves Pi script results and native search for ' + role, realPi, async t => {
+    const finish = role === 'author' ? 'finish' : 'submit_assessment'
+    const names = role === 'author' ? ['prepare_trial', 'propose_candidate', 'read_candidate'] : ['inspect_records']
+    const { input, bodies, observed, lookup } = await harness(t, true, index =>
+      response(index, 'completed', true, index === 0
+        ? { name: 'codemode', args: { code: 'return {observed:12+5}' } }
+        : { name: finish, args: { item: 2 } }))
+    const model = { ...input.model, model: 'gpt-6.2-sol', thinkingLevel: 'high' as const }
+    let finished = false
+    await runSession({
+      ...input, model, finish, isDone: () => finished,
+      ...(role === 'acceptance' && { checkpoint: {
+        schema: 1, identity: 'fixture', role, revision: 1, candidate: 1, confirmed: {},
+      } }),
+      tools: [...names.map(name => ({ ...lookup, name })), {
+        ...lookup, name: finish, async execute() { finished = true },
+      }],
+    })
+    assert.equal(finished, true)
+    assert.equal(bodies.length, 2)
+    for (const body of bodies) {
+      assert.equal(body.tools.find(tool => tool.name === 'codemode')?.type, 'function')
+      assert.ok(body.tools.some(tool => tool.type === 'web_search'))
+      assert.equal(body.reasoning?.effort, 'high')
+    }
+    const result = bodies[1].input.find(item => item.type === 'function_call_output')
+    assert.match(result?.output ?? '', /"observed":\s*17/)
+    assert.ok(bodies[1].input.some(item => item.type === 'web_search_call'))
+    assert.equal(observed[0]?.status, 'completed')
+  })
+}
+
 test('unchanged business refusals stop Pi turns even with distinct call IDs and changed arguments', realPi, async t => {
   const { input, bodies, lookup } = await harness(t, false, i => i > 3 ? chat(i) : chat(i + 1).replace('"finish"', '"' + name + '"'))
   let count = 0
-  lookup.precondition = () => ['needs-input']
-  lookup.execute = async () => { count++; return { error: 'provide the missing field' } }
+  lookup.execute = async () => { count++; return refused({ error: 'provide the missing field' }, 'lookup', ['input']) }
   await assert.rejects(runSession(input), PlannerStalled)
-  assert.equal(count, 1)
-  assert.equal(bodies.length, 3)
+  assert.equal(count, 2)
+  assert.equal(bodies.length, 2)
 })
 
 test('real Pi refuses a Responses tool call without a terminal response event', realPi, async (t) => {

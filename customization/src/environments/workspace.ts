@@ -20,7 +20,7 @@ export const workspaceManifest = {
   capabilities: ['text', 'files'],
   evidence: {
     source: 'actor-adapter',
-    fields: ['output', 'artifacts', 'artifactEncodings', 'extraArtifactCount', 'executions'],
+    fields: ['output', 'artifacts', 'artifactEncodings', 'extraArtifactCount', 'artifactOmissions', 'executions'],
     granularity: 'final answer and adapter-observed artifacts',
     coverage: 'declared outputs in one isolated actor workspace',
   },
@@ -78,11 +78,11 @@ function projectInput({ prompt, files }: WorkspaceInput, service?: TaskService, 
   if (!files) return { prompt }
   if (!service && (files.service || files.browser)) throw new Error('缺少工作区的任务服务配置。')
   if (!Array.isArray(files.outputs)) throw new Error('工作区交付路径无效。')
-  const { inputs, outputs, reply, encodings, actorView } = files
-  validateFileTask({ inputs, outputs: {}, deliverables: outputs, reply, encodings, service, environment, actorView })
+  const { inputs, outputs, reply, encodings, actorView, outputMode } = files
+  validateFileTask({ inputs, outputs: {}, deliverables: outputs, reply, encodings, service, environment, actorView, outputMode })
   return {
     prompt, files: structuredClone({
-      inputs, outputs, ...(actorView && { actorView }), ...(reply && { reply }), ...(encodings && { encodings }),
+      inputs, outputs, ...(outputMode && { outputMode }), ...(actorView && { actorView }), ...(reply && { reply }), ...(encodings && { encodings }),
       ...(service && (service.browser
         ? { browser: { controls: publicService(service).length } }
         : { service: publicService(service) })),
@@ -210,13 +210,13 @@ function workspaceAnswer(evidence: EvidenceManifest<AnswerBody>) {
   return evidence.result
 }
 
-function workspaceRequest(request: WorkspaceInput & { service?: TaskService; plan?: EnvironmentPlan }) {
+type WorkspaceRequest = WorkspaceInput & { service?: TaskService; plan?: Pick<EnvironmentPlan, 'id' | 'digest'> }
+function workspaceRequest(request: WorkspaceRequest) {
   // The service configuration is private to the platform. Bind its behavior
   // to this attempt, independently of any grading expectations.
   const service = request.service && serviceInput(request.service)
   const { plan } = request
   const input = projectInput(request, service, plan?.id)
-  if (plan) checkEnvironmentOutputs(plan, input.files?.outputs ?? [])
   const initial = { ...input, ...(service && { service }), ...(plan && { profile: plan.digest }) }
   const manifest = plan ? compositionManifest : service?.browser ? browserManifest : service ? interactiveManifest : workspaceManifest
   return { input, service, initial, manifest }
@@ -224,7 +224,7 @@ function workspaceRequest(request: WorkspaceInput & { service?: TaskService; pla
 
 // Re-create the public request bound into the receipt without starting a workspace.
 export function matchesWorkspaceRequest(
-  projectId: string, receipt: WorkspaceReceipt, request: WorkspaceInput & { service?: TaskService },
+  projectId: string, receipt: WorkspaceReceipt, request: WorkspaceRequest,
 ) {
   const { initial, manifest } = workspaceRequest(request)
   const { attemptId, version, requestDigest } = receipt
@@ -237,6 +237,7 @@ export async function runTask(
 ) {
   const { plan } = request
   const { input, service, initial, manifest } = workspaceRequest(request)
+  if (plan) checkEnvironmentOutputs(plan, input.files?.outputs ?? [])
   const { receipt, evidence } = await runEnvironment(
     { ...request, initial, manifest },
     async session => {

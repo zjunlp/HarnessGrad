@@ -1,7 +1,11 @@
+import { skillField } from './bundle-files.ts'
 import { createHash } from 'node:crypto'
 import { registerDiscovery } from './discovery-api.ts'
 import type { discoveryTransport } from './discovery-http.ts'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import { componentUses, componentLicenseIssue, currentOrigin, declaredUseIssue, licenseKey, type LicenseReview } from './component-license.ts'
+import { componentDigest, sourceComponentDigest } from './components.ts'
+import { researchSecret } from './research-privacy.ts'
 import { catalog, readSkill } from './catalog.ts'
 import { isHarness } from './harness.ts'
 import { supportsHarness } from './component-selection.ts'
@@ -11,10 +15,13 @@ import {
   Registry,
   checkEntrySourcePermission,
   importsRoot,
+  projectLibraryUse,
   readPublished,
   registryCatalog,
   registryId,
+  registryScope,
 } from './registry-store.ts'
+import { stagingStatus } from './registry-inventory.ts'
 import { packageSnapshot } from './dependency-runtime.ts'
 import { previewAvailability } from './dependency-check.ts'
 import { fromIndex, release, readIndex, type ReleaseReader } from './registry-release.ts'
@@ -47,18 +54,109 @@ export function registerRegistry(
     return run.projectId ?? run.id
   }
   registerDiscovery(app, flow, registry, project, transport)
-  const list = (projectId?: string) => ({ projectId, entries: registry().list(projectId) })
+  const list = (projectId?: string) => ({ projectId, projectUse: projectLibraryUse(), entries: registry().list(projectId) })
   function get(key: string, projectId?: string) {
     const item = registry().get(key, projectId)
     if (!item) throw new RequestError(404, '没有找到该组件版本。')
     return item
   }
+  // Only the local user can submit a review. The browser supplies a selector
+  // and the expected identity from GET, never a replacement skill or origin.
+  function licenseTarget(req: FastifyRequest) {
+    const { key, runId, catalogId, name } = req.query as Record<string, string>
+    const projectId = project(req)
+    if ([key, catalogId, name].filter(Boolean).length !== 1)
+      throw new RequestError(400, '请选择库中版本 key、运行中的 catalogId 或已选组件 name。')
+    const run = !key && runId ? flow.records.get(runId) : undefined
+    let discovery: RegistryEntry['discovery']
+    const resolve = () => {
+      if (key) {
+        const { skill, entry } = get(key, projectId)
+        // A revoked permission must remain inspectable by the local reviewer.
+        checkInspection(entry)
+        discovery = entry.discovery
+        if (componentDigest(skill) !== entry.componentSha256) throw new RequestError(409, '组件摘要不一致。')
+        return skill
+      }
+      if (!run) return
+      if (name) return (run.skills ?? (run.skill ? [run.skill] : [])).find(s => s.name === name)
+      if (run.discoveries?.some(d => d.catalogId === catalogId))
+        return flow.records.savedComponent(run.id, catalogId)
+    }
+    const skill = resolve()
+    const original = skill?.origin ?? skill?.derivedFrom
+    if (!skill || !original) throw new RequestError(404, '找不到对应的组件来源。')
+    const origin = currentOrigin(original, run)
+    const sha256 = sourceComponentDigest(skill)
+    const target = licenseKey(origin, sha256)
+    const notices = Object.fromEntries(Object.entries(skill.files ?? {}).filter(([path]) =>
+      /^(?:licen[sc]e|notice|copying|copyright)(?:\.(?:md|txt))?$/i.test(path),
+    ))
+    const declarations: Record<string, string> = {}
+    const manifest = skillField(skill.markdown, 'license')
+    if (manifest) declarations['SKILL.md'] = manifest
+    discovery ??= run?.discoveries?.find(d => d.catalogId === origin.id &&
+      d.version === origin.version && d.source === origin.source)?.candidate
+    discovery?.listings.forEach(({ provider, id, license }, i) => {
+      if (license) declarations[(i + 1) + ' · ' + provider + ' · ' + id] = license
+    })
+    if (origin.license && (!discovery || origin.license !== 'CONFLICT')) declarations.source = origin.license
+    if (skill.derivedFrom?.license) declarations.upstream = skill.derivedFrom.license
+    const origins = [origin, skill.origin, skill.derivedFrom].filter(item => item !== undefined)
+    const allowedUses = componentUses.filter(use => !componentLicenseIssue([skill], flow.records, use, run))
+    const restrictedUses = componentUses.filter(use => origins.some(item => declaredUseIssue(item, use)))
+    const canReview = !!origin.licensePending && !restrictedUses.includes('self')
+    const attachedTerms = Object.keys(notices).filter(path => {
+      const text = notices[path].trim()
+      return /^(licen[sc]e|copying)\b/i.test(path) && /\s/u.test(text) &&
+        !Object.values(declarations).some(label => text === label.trim()) &&
+        !/^(?:\S+ license|Apache(?: License)?[ -]2\.0|SPDX-License-Identifier:\s*.+)$/i.test(text)
+    })
+    return { target, sha256, origin, notices, declarations, attachedTerms, canReview, allowedUses, restrictedUses,
+      review: flow.records.componentLicense(target) }
+  }
+  const licensePath = '/api/customization/component-license'
+  app.get(licensePath, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store')
+    return licenseTarget(req)
+  })
+  app.post<{ Body: Pick<LicenseReview, 'uses'> & { target: string; basis?: string } }>(licensePath, {
+    schema: { body: {
+      type: 'object', additionalProperties: false, required: ['target', 'uses'],
+      properties: {
+        target: { type: 'string', pattern: '^[0-9a-f]{64}$' },
+        basis: { type: 'string', minLength: 1 },
+        uses: { type: 'array', uniqueItems: true, items: { type: 'string', enum: componentUses } },
+      },
+    } },
+  }, async (req, reply) => {
+    const { target, notices, attachedTerms, restrictedUses, canReview } = licenseTarget(req)
+    if (target !== req.body.target) throw new RequestError(409, '组件或来源已变化，请重新核对。')
+    if (!canReview || req.body.uses.some(use => restrictedUses.includes(use)))
+      throw new RequestError(409, '只能为许可待核实的组件补充依据，不能覆盖已知限制。')
+    const { uses } = req.body
+    const previous = flow.records.componentLicense(target)
+    const covered = previous && uses.every(use => previous.uses.includes(use))
+    // A reference to the frozen original is sufficient when actual terms
+    // accompany the release. A listing label alone cannot supply evidence.
+    const basis = req.body.basis ?? (covered ? previous.basis : !uses.length ? '本人已停止使用该版本。' :
+      attachedTerms.map(path => path + ' SHA-256 ' + createHash('sha256').update(notices[path]).digest('hex')).join('\n'))
+    if (!basis.trim() || researchSecret(basis) || (uses.length && !uses.includes('trial')))
+      throw new RequestError(400, '请提供不含凭据的有效条款依据和允许的用途。禁止试用时用途应为空数组。')
+    const same = covered && previous.basis === basis.trim() && previous.uses.length === uses.length
+    const review = same ? previous : { basis: basis.trim(), uses, at: Date.now() }
+    if (!same) flow.records.recordComponentLicense(target, review)
+    reply.header('Cache-Control', 'no-store')
+    return { target, review }
+  })
+
   function requireReady(entry: RegistryEntry) {
     if (entry.availability?.status !== 'ready')
       throw new RequestError(409, entry.availability?.reasons.join(' ') || '请先核验组件和运行依赖。')
   }
   function requireToolNetwork() {
-    if (!effectiveOutboundPolicy(undefined, flow.records).toolNetwork) {
+    const policy = effectiveOutboundPolicy(undefined, flow.records)
+    if (!policy.toolNetwork || policy.research === false) {
       throw new RequestError(403, '当前外发策略已停用联网检索与远程下载，无法访问远端索引或仓库。')
     }
   }
@@ -68,10 +166,15 @@ export function registerRegistry(
   }
   function requireSourcePermission(
     entry: RegistryEntry,
-    targetScope: 'private' | 'project' | 'public',
+    targetScope: 'private' | 'download' | 'project' | 'public',
   ) {
     const gate = checkEntrySourcePermission(entry, flow.records, targetScope)
     if (!gate.allowed) throw new RequestError(409, gate.reason)
+  }
+  function checkInspection(entry: RegistryEntry) {
+    if (entry.scope === 'project' && entry.state !== 'draft' && projectLibraryUse() === 'project')
+      requireSourcePermission(entry, 'project')
+    else if (entry.kind === 'run') requireSourcePermission(entry, 'private')
   }
   function attachArchiveHeaders(
     reply: FastifyReply,
@@ -99,11 +202,11 @@ export function registerRegistry(
     let archive: Buffer | undefined
     if (input.kind === 'run') {
       const run = flow.records.get(input.source)
-      if (run?.stage !== 'ready' || !run.restored || !(archive = flow.records.archive(run.id)))
+      if (run?.stage !== 'ready' || !run.restored || !(archive = flow.records.archive(run.id, run.delivery?.archiveSha256)))
         throw new RequestError(409, '请选择已通过重装检查的交付版本。')
       const targetScope = input.scope ?? 'private'
       const gate =
-        targetScope === 'private'
+        registryScope(targetScope) !== 'project'
           ? canSelfDownload(run, flow.records)
           : canShareOrRelease(run, flow.records, 'project')
       if (!gate.allowed) throw new RequestError(409, gate.reason)
@@ -122,6 +225,16 @@ export function registerRegistry(
           items[0].skill.plugin?.id !== prior.plugin?.id)
       )
         throw new RequestError(409, '上游插件来源或组件名发生变化，请重新导入。')
+      // Unpacking and dependency inspection yield before the write.
+      if (input.kind === 'run') {
+        const run = flow.records.get(input.source)
+        if (!run || (run.projectId ?? run.id) !== sourceProject || run.stage !== 'ready' ||
+            !flow.records.archive(run.id, run.delivery?.archiveSha256)?.equals(archive!))
+          throw new RequestError(409, '交付包或项目已变更，请重新核实来源。')
+        const permission = registryScope(input.scope ?? 'private') === 'project' ? canShareOrRelease(run, flow.records, 'project')
+          : canSelfDownload(run, flow.records)
+        if (!permission.allowed) throw new RequestError(409, permission.reason)
+      }
       const created = registry().draft(input, items, projectId, sourceProject)
       return { ...list(projectId), created }
     } catch (error) {
@@ -174,7 +287,7 @@ export function registerRegistry(
         const detail = get(key, projectId)
         requireSourcePermission(detail.entry, 'public')
         return detail
-      })
+      }, flow.records)
       attachArchiveHeaders(reply, zip, 'public')
       return reply
         .type('application/zip')
@@ -190,7 +303,14 @@ export function registerRegistry(
       )
     }
   })
-  app.get<ByKey>(byKey, async (req) => get(req.params.key, project(req)))
+  app.get<ByKey>(byKey, async (req) => {
+    const detail = get(req.params.key, project(req))
+    checkInspection(detail.entry)
+    const allowedUses = componentUses.filter(use =>
+      !componentLicenseIssue([detail.skill], flow.records, use) &&
+      checkEntrySourcePermission(detail.entry, flow.records, use === 'trial' ? 'private' : use === 'self' ? 'download' : use).allowed)
+    return { ...detail, allowedUses }
+  })
   const schema = {
     body: {
       type: 'object',
@@ -240,14 +360,13 @@ export function registerRegistry(
     return load({ kind, source, scope, ref, subdir, name: entry.name }, projectId, entry)
   })
   for (const action of ['publish', 'withdraw'] as const) {
-    app.post<ByKey & { Body: { reviewed?: boolean } }>(byKey + '/' + action, async (req) => {
+    app.post<ByKey>(byKey + '/' + action, async (req) => {
       const projectId = project(req)
       const { entry } = get(req.params.key, projectId)
-      if (action === 'publish' && req.body?.reviewed !== true)
-        throw new RequestError(400, '请先审核完整内容、脚本和分发许可。')
       if (action === 'publish') {
-        requireReady(entry)
-        requireSourcePermission(entry, entry.scope === 'project' ? 'project' : 'private')
+        const status = stagingStatus(entry)
+        if (status.status !== 'ready') throw new RequestError(409, status.reasons.join(' '))
+        requireSourcePermission(entry, registryScope(entry.scope))
       }
       if (!registry().change(entry.key, action === 'publish' ? 'published' : 'withdrawn', projectId))
         throw new RequestError(409, '当前版本状态已改变，请刷新后重试。')
@@ -260,7 +379,7 @@ export function registerRegistry(
     const projectId = project(req)
     const current = registry().get(req.params.key, projectId)
     if (!current) throw new RequestError(404, '该版本没有可在当前私有库下载的原件。')
-    requireSourcePermission(current.entry, current.entry.scope === 'project' ? 'project' : 'private')
+    requireSourcePermission(current.entry, 'download')
     const result = registry().originals(req.params.key, projectId)
     if (!result) throw new RequestError(404, '该版本没有可在当前私有库下载的原件。')
     const { entry, archive } = result
@@ -277,7 +396,7 @@ export function registerRegistry(
     const { entry, skill } = get(req.params.key, project(req))
     if (entry.state !== 'published') throw new RequestError(409, '只能下载已发布的版本。')
     requireReady(entry)
-    requireSourcePermission(entry, entry.scope === 'project' ? 'project' : 'private')
+    requireSourcePermission(entry, 'download')
     const { harness } = req.query
     if (harness !== undefined && !isHarness(harness)) throw new RequestError(400, '请选择有效的目标底座。')
     if (harness && !supportsHarness(skill, harness)) throw new RequestError(409, '该组件不支持所选底座。')

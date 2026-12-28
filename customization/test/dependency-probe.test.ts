@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import type { Skill } from '../contract.ts'
-import { authorComponent } from '../src/designer-components.ts'
 import { probeScript, probeScriptTool } from '../src/dependency-probe.ts'
 import { DependencyError, resolveDependencies, skillPackageMounts } from '../src/dependency-runtime.ts'
 import { modelJSON } from '../src/planner-data.ts'
+import { dispatchTool } from '../src/session-tools.ts'
 
 const native = { skip: process.env.HG_BWRAP_BIN || process.env.HG_CODEX_BIN ? false : 'Set HG_BWRAP_BIN for Bubblewrap' }
 const path = 'scripts/main.py'
@@ -83,20 +83,6 @@ test('package inventory cannot grant unlisted files through links or traversal',
   }
 })
 
-test('author may request pre-provisioned packages for a new tool without invoking an installer', t => {
-  fixture(t)
-  const sample = skill('import other_name')
-  const draft = { kind: sample.kind, files: sample.files, entry: path }
-  const author = (name: string) => authorComponent(
-    sample, 'Run scripts/main.py', 'sample', { ...draft, runtime: { packages: [name] } }, new Map(), () => sample,
-  )
-  assert.deepEqual(author('sample-data==2').runtime, { packages: ['sample-data==2'] })
-  assert.throws(() => author('unknown'), /未核验/)
-  assert.throws(() => author('sample-data'), /未核验.*多个预供包.*1、2.*==/)
-  assert.throws(() => author('sample-data>=3'), /版本要求不匹配.*1、2/)
-  assert.throws(() => author('sample-data[extra]'), /只支持发行包名和数字版本要求/)
-})
-
 test('script probes identify valid entries and dependency conflicts without listing operator paths', async t => {
   const { root } = fixture(t)
   const sample = skill('raise RuntimeError("never run")', 'sample', 'sample-data')
@@ -123,6 +109,28 @@ test('script probes reject invalid deadlines and forged observations before laun
     assert.equal(result.timing, undefined)
     assert.equal(result.componentSha256, undefined)
   }
+})
+
+test('a completed failed probe can be recomputed without replaying a prior call', native, async t => {
+  fixture(t)
+  let attempts = 0
+  const sample = skill('import sys\nassert sys.argv[1:] == ["correct"]\nprint("done")')
+  const tool = probeScriptTool({ signal: t.signal, skills: () => [sample], onActivity: () => attempts++ })
+  const session = {
+    tools: [tool], finish: 'finish', signal: t.signal, isDone: () => false, instructions: 'offline', context: {},
+    model: { apiKey: 'fixture-private', model: 'fixture', baseUrl: 'https://fixture.invalid' },
+  }
+  const send = (id: string, arg = 'wrong') => dispatchTool(session, {
+    kind: 'tool', name: tool.name, id, args: { ...request, candidate: 0, argv: [arg] },
+  })
+  const first = await send('one')
+  assert.equal(JSON.parse(first.output).ok, false)
+  const count = attempts
+  assert.equal((await send('one')).output, first.output)
+  assert.equal(attempts, count)
+  assert.equal((await send('two')).blocked, undefined)
+  assert.ok(attempts > count)
+  assert.equal(JSON.parse((await send('three', 'correct')).output).ok, true)
 })
 
 test('script deadlines respect operator limits, discard partial output and never persist', native, async t => {
@@ -186,7 +194,10 @@ from pathlib import Path
 import other_name
 assert other_name.release == 2
 assert os.getcwd() == '/work'
-assert sys.argv[1:] == ['--public', 'argument with spaces']
+assert sys.argv == ['.agents/skills/sample/scripts/main.py', '--public', 'argument with spaces']
+os.chdir('/tmp')
+assert Path(__file__).with_name('rate.txt').read_text() == '5'
+os.chdir('/work')
 assert not Path('/run/model.sock').exists()
 assert not Path('.agents/skills/unrelated').exists()
 assert not Path('/opt/skill-packages/undeclared.py').exists()
@@ -201,6 +212,7 @@ for action in (lambda: Path('in.txt').write_text('overwrite'), lambda: Path(__fi
 Path('out.txt').write_text(sys.stdin.read() + Path('in.txt').read_text())
 Path('ignored').write_text('unrequested text')
 print('complete')`, 'sample', 'sample-data==2')
+  sample.files!['scripts/rate.txt'] = '5'
   const skills = [sample, skill('print(1)', 'unrelated', 'sample-data==1')]
   const tool = probeScriptTool({ signal: t.signal, skills: (n) => n === 1 ? skills : undefined })
   const args = {
@@ -217,6 +229,10 @@ print('complete')`, 'sample', 'sample-data==2')
     assert.equal(result.dependencies?.sha256, resolveDependencies([sample]).sha256)
     assert.doesNotMatch(JSON.stringify(result), /unrequested text|unrelated|developer/)
   }
+  const stdoutOnly = await tool.execute({ ...args, outputs: [] }) as Awaited<ReturnType<typeof probeScript>>
+  assert.equal(stdoutOnly.stdout, 'complete\n')
+  assert.deepEqual(stdoutOnly.artifacts, {})
+  assert.equal(stdoutOnly.extraArtifactCount, 2)
   for (const changes of [{ candidate: 2 }, { path: '../private.py' }, { inputs: { '../secret': 'x' } },
     { outputs: ['.agents/file'] }, { stdin: 1 }, { expected: 'hidden' }])
     assert.equal((await tool.execute({ ...args, ...changes }) as { ok: boolean }).ok, false)
@@ -323,4 +339,23 @@ Path('report.txt').write_text(str(len(data)))`)
   const blocked = await tool.execute(args)
   assert.partialDeepStrictEqual(blocked, { ok: false, error: '输入文件含受保护内容，未运行脚本。' })
   assert.doesNotMatch(modelJSON(blocked), /private-canary-123/)
+})
+
+test('script trial follows the live license of the components actually mounted', native, async t => {
+  fixture(t)
+  const selected = skill('print(7)')
+  selected.origin = { id: 'third-party/sample', version: '1', licensePending: true }
+  const other = skill('print(0)', 'other')
+  other.origin = { id: 'third-party/other', version: '1', licensePending: true }
+  const blocked = { uses: [], basis: 'No evaluation permitted.', at: Date.now() }
+  let denied = false
+  const records = { componentLicense: () => denied ? blocked : undefined }
+  const trial = () => probeScript([selected, other], request, t.signal, undefined, records)
+  assert.equal((await trial()).stdout, '7\n')
+  denied = true
+  const refused = await trial()
+  assert.match(refused.error!, /隔离试用/)
+  assert.equal(refused.timing, undefined)
+  delete selected.origin
+  assert.equal((await trial()).stdout, '7\n')
 })

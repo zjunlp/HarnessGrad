@@ -34,6 +34,7 @@ export function usageMeter(harness: Harness, selection?: ActorWire) {
   const wire = actorWire(harness, selection)
   const requests: (Tokens | undefined)[] = []
   return {
+    get requests() { return requests.length },
     begin(inspect?: InspectEvent) {
       const index = requests.push(undefined) - 1
       const decoder = new TextDecoder()

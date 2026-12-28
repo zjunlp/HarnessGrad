@@ -72,7 +72,7 @@ function fixture(t: TestContext, github?: GitReader, remote?: ReleaseReader, arc
       github ?? (async () => assert.fail('unexpected network call')),
       remote ?? (async () => assert.fail('unexpected request')),
     )
-    return app
+    return Object.assign(app, { records: records as unknown as Workflow['records'] })
   }
   const app = start()
   t.after(async () => {
@@ -85,6 +85,53 @@ function fixture(t: TestContext, github?: GitReader, remote?: ReleaseReader, arc
   const projectPost = (path: string, payload: object = {}) => post(path + '?runId=completed', payload)
   return { app, post, projectPost, root, start }
 }
+
+test('reviewing a private trial-only ZIP permits local selection and withholds both archive downloads', async t => {
+  const { app, post } = fixture(t)
+  const origin = { id: 'demo/route', version: '1.0.0', source: 'https://example.org/local', author: 'Demo', trialOnly: true } as const
+  const archive = exportSkill({ name: 'route', summary: 'Sort records', markdown: md('route'), origin })
+  const response = await post('import', { kind: 'zip', source: Buffer.from(archive).toString('base64') })
+  assert.equal(response.statusCode, 200, response.body)
+  const [entry] = response.json().entries
+  assert.equal((await post(entry.key + '/publish')).statusCode, 200)
+  assert.equal(readSkill(entry.id).origin?.trialOnly, true)
+  for (const path of ['/download', '/originals'])
+    assert.equal((await app.inject(base + '/' + entry.key + path)).statusCode, 409)
+  const release = await post('release', {
+    confirmedPublic: true,
+    selected: [{ key: entry.key, source: origin.source, author: origin.author, license: 'Demo license' }],
+  })
+  assert.equal(release.statusCode, 409)
+})
+
+test('uploading an external label in place of the license does not grant export rights', async t => {
+  const { app, post } = fixture(t)
+  const origin = { id: 'upstream/route', version: '1.0.0', source: 'https://example.org/route', license: 'MIT' }
+  const archive = exportSkill({ name: 'route', summary: 'Sort records', markdown: md('route'), origin,
+    files: { LICENSE: 'MIT' } })
+  const draft = await post('import', { kind: 'zip', source: Buffer.from(archive).toString('base64') })
+  assert.equal(draft.statusCode, 200, draft.body)
+  const [entry] = draft.json().entries
+  assert.equal(entry.licensePending, true)
+  assert.equal((await post(entry.key + '/publish')).statusCode, 200)
+  assert.equal((await app.inject(base + '/' + entry.key + '/download')).statusCode, 409)
+})
+
+test('an explicit upstream license conflict survives an attempted release under another license', async t => {
+  const { post } = fixture(t)
+  const origin = { id: 'demo/team', version: '1.0.0', source: 'https://example.org/team', author: 'Demo',
+    license: 'CONFLICT' }
+  const archive = exportSkill({ name: 'team', summary: 'Sort records', markdown: md('team'), origin })
+  const draft = await post('import', { kind: 'zip', source: Buffer.from(archive).toString('base64') })
+  assert.equal(draft.statusCode, 200, draft.body)
+  const [entry] = draft.json().entries
+  assert.equal((await post(entry.key + '/publish', { reviewed: true })).statusCode, 200)
+  const release = await post('release', {
+    confirmedPublic: true,
+    selected: [{ key: entry.key, source: origin.source, author: origin.author, license: 'MIT' }],
+  })
+  assert.equal(release.statusCode, 409, release.body)
+})
 
 test('a private draft enters discovery after review, preserves historical revisions and rolls back on withdrawal', async (t) => {
   const { root, app, post, start } = fixture(t)
@@ -99,12 +146,11 @@ test('a private draft enters discovery after review, preserves historical revisi
   assert.equal(first.state, 'draft')
   assert.equal(first.license, 'MIT')
   assert.throws(() => readSkill(first.id))
-  assert.equal((await post(first.key + '/publish')).statusCode, 400)
   assert.equal((await app.inject(base + '/' + first.key + '/download')).statusCode, 409)
   const detail = (await app.inject(base + '/' + first.key)).json()
   assert.equal(detail.skill.files.LICENSE, notice)
   assert.equal(detail.skill.files['references/order.md'], 'Stable sort')
-  assert.equal((await post(first.key + '/publish', { reviewed: true })).statusCode, 200)
+  assert.equal((await post(first.key + '/publish')).statusCode, 200)
   assert.equal(readSkill(first.id).markdown, md('order'))
   assert.equal((await post(first.key + '/publish', { reviewed: true })).statusCode, 409)
   assert.deepEqual((await post(first.key + '/update')).json().created, [])
@@ -151,7 +197,7 @@ test('project drafts stay private, published versions are shared and never inclu
     assert.deepEqual((await peer.inject(base + '?runId=completed')).json().entries, [])
     assert.equal((await post(one.key + '/publish', { reviewed: true })).statusCode, 200)
     assert.equal((await peer.inject(base + '?runId=completed')).json().entries.length, 1)
-    assert.equal(readSkill(one.id, 'completed').files!['scripts/math.py'], 'raise Exception("not executed")')
+    assert.equal(readSkill(one.id, 'completed', peer.records).files!['scripts/math.py'], 'raise Exception("not executed")')
     const detail = await peer.inject(base + '/' + one.key + '?runId=completed')
     assert.doesNotMatch(detail.body, /private-goal|private-manifest/)
   } finally {
@@ -272,8 +318,8 @@ test('project peers can review matching versions concurrently without replacing 
       200,
     )
     const secondId = first.id.replace('@1.0.0', '@1.0.1')
-    assert.equal(readSkill(secondId, 'completed').origin!.id, secondId)
-    assert.equal(readSkill(first.id, 'completed').origin!.id, first.id)
+    assert.equal(readSkill(secondId, 'completed', peer.records).origin!.id, secondId)
+    assert.equal(readSkill(first.id, 'completed', peer.records).origin!.id, first.id)
   } finally {
     await peer.close()
   }
@@ -421,7 +467,7 @@ test('project context is mandatory for every project operation, including direct
   assert.equal((await app.inject(requested)).statusCode, 404)
   assert.equal((await app.inject(requested + '&runId=another')).statusCode, 404)
   const detail = (await app.inject(requested + '&runId=child')).json()
-  assert.equal(detail.markdown, readSkill(entry.id, 'completed').markdown)
+  assert.equal(detail.markdown, readSkill(entry.id, 'completed', app.records).markdown)
   assert.deepEqual(Object.keys(detail).sort(), ['files', 'markdown'])
   assert.ok(
     (await app.inject(catalog + '?runId=child')).json().some((row: { id: string }) => row.id === entry.id),
@@ -455,10 +501,13 @@ test('project context is mandatory for every project operation, including direct
     assert(!searchSkills('', project).some((r) => r.id === entry.id))
     assert.throws(() => readSkill(entry.id, project))
   }
-  assert.equal(readSkill(entry.id, 'completed').name, 'one')
-  assert(searchSkills('one', 'completed').some((r) => r.id === entry.id))
+  assert.throws(() => readSkill(entry.id, 'completed'), /无法核实来源版本或原包/)
+  assert.throws(() => readSkill(entry.id, 'completed', { get: app.records.get }), /无法核实来源版本或原包/)
+  assert(!searchSkills('one', 'completed').some((r) => r.id === entry.id))
+  assert.equal(readSkill(entry.id, 'completed', app.records).name, 'one')
+  assert(searchSkills('one', 'completed', { records: app.records }).some((r) => r.id === entry.id))
   assert.equal((await projectPost(entry.key + '/withdraw')).statusCode, 200)
-  assert.throws(() => readSkill(entry.id, 'completed'))
+  assert.throws(() => readSkill(entry.id, 'completed', app.records))
   assert.equal((await app.inject(requested + '&runId=child')).statusCode, 404)
 })
 
@@ -543,7 +592,7 @@ test('delivery import retains upstream origin, derivation, dependency pins and t
     entries.find((e: { name: string }) => e.name === name),
   )
   assert.deepEqual(provider.upstream, upstream)
-  const restored = readSkill(provider.id, 'completed')
+  const restored = readSkill(provider.id, 'completed', app.records)
   assert.equal(restored.origin?.upstreamId, upstream.id)
   assert.equal(restored.origin?.author, upstream.author)
   assert.equal(restored.origin?.license, upstream.license)
@@ -552,12 +601,12 @@ test('delivery import retains upstream origin, derivation, dependency pins and t
   assert.equal(restored.entry, tool.entry)
   assert.deepEqual(restored.runtime, tool.runtime)
   assert.equal(provider.componentSha256, componentDigest(tool))
-  const report = readSkill(consumer.id, 'completed')
+  const report = readSkill(consumer.id, 'completed', app.records)
   assert.deepEqual(report.requires, [{ name: tool.name, sha256: componentDigest(tool) }])
   assert.deepEqual(report.derivedFrom, derivedFrom)
   assert.deepEqual(report.history, [{ name: 'report', sha256: 'a'.repeat(64) }])
   assert.deepEqual(
-    searchSkills('sort-report', 'completed').find((r) => r.id === consumer.id)?.component?.requires,
+    searchSkills('sort-report', 'completed', { records: app.records }).find((r) => r.id === consumer.id)?.component?.requires,
     report.requires,
   )
   const download = await app.inject(base + '/' + consumer.key + '/download?runId=completed')

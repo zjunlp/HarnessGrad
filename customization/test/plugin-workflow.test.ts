@@ -67,7 +67,7 @@ function checkDelivery(run: Run, archive: Uint8Array) {
   assert.equal(run.delivery?.remove, 'pass')
   const zip = unzipSync(archive)
   const files = Object.fromEntries(Object.entries(zip).map(([path, data]) => [path, strFromU8(data)]))
-  assert.doesNotMatch(Object.values(files).join('\n'), /HOLD-|PUBLIC-|offline-fixture-key|method-probe/)
+  assert.doesNotMatch(Object.values(files).join('\n'), /PUBLIC-|offline-fixture-key|method-probe/)
   const manifest = JSON.parse(files['manifest.json'])
   assert.equal(manifest.harness, run.harness)
   assert.equal(receipts(files['manifest.json']).size, run.skills!.length)
@@ -87,15 +87,14 @@ function checkDelivery(run: Run, archive: Uint8Array) {
     assert.equal(files[path + 'SKILL.md'], skill.markdown)
     if (skill.entry) assert.equal(files[path + skill.entry], skill.files![skill.entry])
   }
-  if (run.omitSkill) {
+  if (run.variant?.remove?.includes('routing-policy')) {
     assert.equal(files['AGENTS.md'], undefined)
     assert.equal(files['skills/routing-policy/SKILL.md'], undefined)
   } else {
     assert.ok(files['AGENTS.md'].includes(policy))
     assert.doesNotMatch(files['AGENTS.md'], /description:|---/)
-    assert.equal(run.delivery?.smoke, 'pass')
-    assert.equal(run.delivery?.trial?.check.prompt, run.trial)
-    assert.equal(run.decision, 'no_selection')
+    assert.equal(run.delivery?.smoke, run.installationTrials?.length ? 'pass' : undefined)
+    assert.equal(run.delivery?.trial?.check.prompt, run.installationTrials?.length ? run.trial : undefined)
   }
 }
 
@@ -142,7 +141,7 @@ test(
       return async (input) => {
         const { prompt, skills = [] } = input
         assert.ok(!skills.some(s => s.origin?.id === id))
-        assert.doesNotMatch(JSON.stringify(input), /(?:HOLD|PUBLIC)-\d+\||method-probe/)
+        assert.doesNotMatch(JSON.stringify(input), /PUBLIC-\d+\||method-probe/)
         answered[harness].push(prompt)
         const [ticket, tier] = prompt.split(' ')
         const rule = skills.find((s) => s.kind === 'instruction')?.markdown.includes(policy)
@@ -205,7 +204,7 @@ test(
           const blocked = await call('propose_candidate', { ...draft, ...reuse, author })
           assert.match(blocked.error, /撤回/)
         }
-        await call('prepare_trial')
+        await call('prepare_trial', { baseline: true })
         const result = await call('propose_candidate', {
           reason: 'Missing tier mapping and label format',
           hypothesis:{candidate:0,examples:[1],cause:'Missing tier mapping',prediction:'Return the matching tier label.'},
@@ -260,18 +259,15 @@ test(
       })
       assert.equal(run.stage, 'ready', run.error ?? visible.at(-1))
       assert.equal(run.harness, input.harness ?? 'codex')
-      if (input.validation) assert.equal(records.userVerificationReport(run.id)?.status, 'passed')
       checkDelivery(run, records.archive(run.id)!)
       return run
     }
-    const validation = { prompt: 'HOLD-09 pickup', expected: 'HOLD-09|P4', exact: true }
     const first = await completed({
       goal,
       trial,
       expected: 'PUBLIC-07|H5',
+      installationTrials: [{}],
       exact: true,
-      validation,
-      validationPurpose: 'user_only',
       harness: 'codex',
     })
     assert.deepEqual(scores(first), [
@@ -285,38 +281,28 @@ test(
       first.skills![0].requires,
       first.skills!.slice(1).map((skill) => ({ name: skill.name, sha256: componentDigest(skill) })),
     )
-    assert.deepEqual(
-      answered.codex.filter((prompt) => prompt.startsWith('HOLD-')),
-      [validation.prompt],
-    )
     assert.ok(visible.some((item) => item.includes(trial)))
-    assert.doesNotMatch(visible.join('\n'), /HOLD-/)
 
     const reuse = { goal, parentId: first.id, reuseSkill: true }
-    // Separate holdouts keep one run's evidence out of the other's assessment.
-    for (const [harness, ticket, holdout] of [
-      ['pi', 'PUBLIC-08', 'HOLD-13'],
-      ['opencode', 'PUBLIC-15', 'HOLD-21'],
-      ['deepseek-harness', 'PUBLIC-16', 'HOLD-22'],
+    for (const [harness, ticket] of [
+      ['pi', 'PUBLIC-08'],
+      ['opencode', 'PUBLIC-15'],
+      ['deepseek-harness', 'PUBLIC-16'],
     ] as const) {
       const next = await completed({
         ...reuse,
         harness,
         trial: ticket + ' home',
+        trialSide: 'both',
         expected: ticket + '|H5',
         exact: true,
-        validation: { prompt: holdout + ' pickup', expected: holdout + '|P4', exact: true },
-        validationPurpose: 'user_only',
       })
       assert.deepEqual(next.skills, first.skills)
+      assert.equal(next.delivery?.business, undefined)
       assert.deepEqual(scores(next), [
         ['development', next.trial, 'fail', 'pass'],
-        ['regression', trial, 'fail', 'pass'],
       ])
-      assert.deepEqual(
-        answered[harness].filter((prompt) => prompt.startsWith('HOLD-')),
-        [holdout + ' pickup'],
-      )
+      assert.ok(!answered[harness].includes(trial), 'a replacement does not replay the retired trial')
     }
 
     assert.throws(
@@ -329,7 +315,6 @@ test(
     assert.deepEqual(scores(reduced), [
       ['ablation', trial, 'pass', 'fail'],
     ])
-    assert.equal(reduced.decision, 'no_selection')
     assert.equal(reduced.delivery?.trial, undefined)
     assert.deepEqual(records.get(first.id)?.skills, first.skills)
     assert.equal(sessions, 1)

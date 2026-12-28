@@ -1,6 +1,6 @@
 import type { Comparison } from '../contract.ts'
 import type { RequirementChange } from './acceptance-contract.ts'
-import { comparablePair, conflicts, effectiveStatus, invalidFor } from './assessment-score.ts'
+import { comparablePair, conflicts, effectiveStatus } from './assessment-score.ts'
 import { sameCheck } from './evidence-overlap.ts'
 import { caseKey } from './records.ts'
 
@@ -42,7 +42,9 @@ export function comparisonRequirements(row: Comparison) {
     (row.grading?.explicit ? row.grading.methods.filter(m => !m.id.startsWith('@')).map(m => m.requirement) : [])
 }
 
-export function requirementChanges(cases: Comparison[], disputed = disputedRows(cases), singles?: Set<Comparison>) {
+export function requirementChanges(
+  cases: Comparison[], disputed = disputedRows(cases), singles?: Set<Comparison>, status = effectiveStatus,
+) {
   const result = new Map<string, Changes>()
   for (const [i, row] of cases.entries()) {
     if ((singles?.has(row) ?? Boolean((row.candidateOnly && !row.original) || (row.originalOnly && !row.candidate))) ||
@@ -51,9 +53,8 @@ export function requirementChanges(cases: Comparison[], disputed = disputedRows(
     const requirements = comparisonRequirements(row)
     const pair = !disputed.has(row) && comparablePair(row)
     for (const title of new Set(requirements)) {
-      if (invalidFor(row, title)) continue
-      const before = effectiveStatus(row, 'original', title)
-      const after = effectiveStatus(row, 'candidate', title)
+      const before = status(row, 'original', title)
+      const after = status(row, 'candidate', title)
       if (pair && before === undefined && after === undefined) continue
       const change: RequirementChange =
         !pair || !before || !after || before === 'uncertain' || after === 'uncertain' ||

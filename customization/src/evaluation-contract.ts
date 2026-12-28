@@ -35,16 +35,3 @@ export interface RequirementCoverage extends RequirementLink {
 export function requiresIndependentCase(row: RequirementCoverage) {
   return !row.kinds?.length || row.kinds.includes('behavior')
 }
-
-// Persist the public assessment separately from reserved cases so a resume
-// does not replan half of a test suite. No generated answers belong here.
-export interface EvaluationPlan {
-  requirements: {
-    requirement: string
-    source: 'goal' | 'reference'
-    publicChecks: number[]
-  }[]
-  targets: { purpose: string; requirements: string[]; status?: 'verified' | 'unverified' }[]
-  unavailable?: boolean
-  contextDigest?: string
-}

@@ -8,8 +8,8 @@ import type { Answer, Check, Comparison, Run, Skill } from '../contract.ts'
 import { componentDigest } from '../src/components.ts'
 import { type Runtime } from '../src/config.ts'
 import { consoleSnapshot } from '../src/console-snapshot.ts'
-import { canSelfDownload, canShareOrRelease } from '../src/controls.ts'
-import { continuation, messageForAgent, recipientMessages, undeliveredMessages } from '../src/conversation.ts'
+import { canSelfDownload, canShareOrRelease, resolveComparisonSource } from '../src/controls.ts'
+import { continuedMessages, messageForAgent, recipientMessages, undeliveredMessages } from '../src/conversation.ts'
 import { publicEvidenceTool, reviewChannel } from '../src/cooperation-review.ts'
 import { exchangeDigest } from '../src/cooperation-text.ts'
 import { coordinate } from '../src/coordinator.ts'
@@ -22,14 +22,11 @@ import { publicText } from '../src/knowledge-filter.ts'
 import type { SessionInput } from '../src/planner.ts'
 import { plannerSession, resumeProjection, type PlannerNotice } from '../src/planner-checkpoint.ts'
 import { plannerCompaction } from '../src/planner-compaction.ts'
-import { modelJSON } from '../src/planner-data.ts'
-import { ToolDelivery } from '../src/planner-delivery.ts'
 import { plannerNotices } from '../src/planner-notices.ts'
-import { PlannerAccessChanged } from '../src/planner-tools.ts'
+import { MaterialRevoked } from '../src/planner-tools.ts'
 import { recallProject } from '../src/project-memory.ts'
-import { readSharedOriginal } from '../src/public-evidence.ts'
 import { Records } from '../src/records.ts'
-import { checkEntrySourcePermission, Registry, registryCatalog } from '../src/registry-store.ts'
+import { checkEntrySourcePermission, Registry, registryCatalog, registryComponentSources } from '../src/registry-store.ts'
 import { safeOutbound } from '../src/research-privacy.ts'
 import { RunCatalog } from '../src/run-catalog.ts'
 import { dispatchTool } from '../src/session-tools.ts'
@@ -161,13 +158,13 @@ test('read messages await delivery confirmation across compaction', async (t) =>
     'recipientMessages.pendingConfirmation must have no state gap for state=read without delivery=delivered',
   )
   assert.deepEqual(
-    rec.unrepliedIds,
+    rec.pendingMessageIds,
     [mReceived, mReadUnconfirmed],
-    'recipientMessages.unrepliedIds must include both received and unconfirmed read messages',
+    'recipientMessages.pendingMessageIds must include both received and unconfirmed read messages',
   )
 
   // plannerCompaction reads live messages consistently, drops stale initial pendingMessages,
-  // preserves state=read without delivery=delivered in pendingConfirmationIds & pendingReplyIds,
+  // preserves state=read without delivery=delivered in pendingConfirmationIds & pendingMessageIds,
   // and drops answered/post-cutoff IDs.
   const liveMsgs = [
     {
@@ -214,68 +211,17 @@ test('read messages await delivery confirmation across compaction', async (t) =>
     (summaryAfterReply.task.pendingConfirmationIds as { id: string }[]).map((m) => m.id),
     [mReadUnconfirmed],
   )
-  assert.deepEqual(summaryAfterReply.task.pendingReplyIds, [mReadUnconfirmed])
+  assert.deepEqual(summaryAfterReply.task.pendingMessageIds, [mReadUnconfirmed])
 })
 
-test('continuation keeps each earlier message once across multiple hops', async (t) => {
+test('editing carries exact messages across multiple hops without turning them into a new goal', t => {
   const { convRun, mReceived } = conversationFixture(t)
-  const hop1 = continuation(convRun, [
-    {
-      id: mReceived,
-      runId: 'conv-1',
-      revision: 1,
-      sequence: 2,
-      text: 'Rule update 1',
-      createdAt: 2,
-      state: 'received',
-    },
-  ])
-  const run2: Run = {
-    ...convRun,
-    id: 'conv-2',
-    goal: hop1.goal,
-    conversation: {
-      revision: 2,
-      messages: [
-        {
-          id: randomUUID(),
-          runId: 'conv-2',
-          revision: 2,
-          sequence: 1,
-          text: 'Background detail A',
-          createdAt: 3,
-          state: 'answered',
-          delivery: 'delivered',
-        },
-      ],
-    },
-  }
-  const hop2 = continuation(run2, [
-    {
-      id: randomUUID(),
-      runId: 'conv-2',
-      revision: 2,
-      sequence: 2,
-      text: 'Rule update 2',
-      createdAt: 4,
-      state: 'received',
-    },
-  ])
-  const run3: Run = { ...run2, id: 'conv-3', goal: hop2.goal, conversation: { revision: 3, messages: [] } }
-  const hop3 = continuation(run3, [
-    {
-      id: randomUUID(),
-      runId: 'conv-3',
-      revision: 3,
-      sequence: 1,
-      text: 'Rule update 1',
-      createdAt: 5,
-      state: 'received',
-    },
-  ])
-  assert.equal(hop3.goal.split('Base order goal.').length - 1, 1, 'base goal must appear once')
-  assert.equal(hop3.goal.split('用户补充（与之前的要求冲突时以本次说明为准）').length - 1, 1, 'update header must not stack')
-  assert.ok(hop3.goal.endsWith('Rule update 1'), 're-stated newest update moves to the end without duplication')
+  convRun.stage = 'waiting'
+  const next = { ...convRun, id: 'conv-2', conversation: { revision: 2, messages: continuedMessages(convRun, 'conv-2', 2) } }
+  const last = continuedMessages(next, 'conv-3', 3)
+  assert.equal(next.goal, convRun.goal)
+  assert.deepEqual(last.filter(m => m.id === mReceived).map(m => [m.text, m.originRunId, m.revision]),
+    [['Pending detail B', convRun.id, 3]])
 })
 
 test('the closing cutoff limits which messages can be answered', async (t) => {
@@ -283,10 +229,12 @@ test('the closing cutoff limits which messages can be answered', async (t) => {
   const cutoffRun: Run = {
     ...convRun,
     id: 'cutoff-run',
+    trialId: 'submitted',
     trial: 't1',
     expected: 't1 OK',
     exact: true,
-    policy: 'specified',
+    trialMode: 'grade',
+    trialMandatory: true,
     conversation: {
       revision: 1,
       closingCutoffSequence: 1,
@@ -298,7 +246,7 @@ test('the closing cutoff limits which messages can be answered', async (t) => {
           sequence: 1,
           text: 'Before cutoff',
           createdAt: 1,
-          state: 'received',
+          state: 'read', delivery: 'delivered',
         },
         {
           id: mCutoff,
@@ -329,7 +277,8 @@ test('the closing cutoff limits which messages can be answered', async (t) => {
         assert.ok(rejected.error, 'reply_to_user must reject post-cutoff message')
         const accepted = await call('reply_to_user', { messageId: mReceived, reply: 'Replied to pre-cutoff' })
         assert.equal(accepted.answered, true)
-        await call('finish', { candidate: 0, reason: 'Done', recommendation: 'keep' })
+        const result = await call('finish', { candidate: 0, reason: 'Done', recommendation: 'keep' })
+        assert.ok(session.isDone(), JSON.stringify(result))
       },
     },
     tasks: {
@@ -337,6 +286,7 @@ test('the closing cutoff limits which messages can be answered', async (t) => {
       trial: async () => ({
         kind: 'development',
         source: 'user',
+        caseId: 'submitted', materialGroupId: 'development-inputs',
         check: { label: 't', purpose: 't', prompt: 't1', expected: 't1 OK', match: 'exact' },
       }),
       probe: async () => assert.fail('unexpected probe'),
@@ -412,7 +362,7 @@ test('a pending user reply reaches the first turn after resume', async (t) => {
     (projectedCtx.pendingConfirmationIds as { id: string }[]).map((m) => m.id),
     [answerMsgId],
   )
-  assert.deepEqual(projectedCtx.pendingReplyIds, [answerMsgId])
+  assert.deepEqual(projectedCtx.pendingMessageIds, [answerMsgId])
 
   // 2. plannerNotices emits mode: 'initial' with NO duplicate 'steer', and does NOT mark delivery='delivered' prematurely.
   const notices = plannerNotices(run, records, 'author', { ...baseInput, ...projected })
@@ -510,7 +460,6 @@ test('peer discovery exposes usable inputs and prevents replay of external opera
         id: 'development-inputs',
         label: 'Dev',
         purpose: 'development',
-        releaseTiming: 'immediate',
         mandatory: false,
         allowOutboundSearch: true,
         allowDistribution: true,
@@ -589,110 +538,7 @@ test('peer discovery exposes usable inputs and prevents replay of external opera
   assert.equal((byName.get('read_review_material') as { replay?: string })?.replay, 'safe')
 })
 
-test('delivery credits only complete records covered by verified byte ranges', () => {
-  const delivery = new ToolDelivery()
-  delivery.stage({ model: 'offline', stream: false, messages: [] }) // mark connected
-  const rec1 = { cite: 'E1C', data: 'x'.repeat(120) }
-  const rec2 = { cite: 'E2C', data: 'y'.repeat(120) }
-  const fullPayload = modelJSON({ records: [rec1, rec2] })
-  const fullBytes = Buffer.byteLength(fullPayload)
-  const fullSha = createHash('sha256').update(fullPayload).digest('hex')
-  const credited: string[] = []
-  delivery.expect(rec1, () => credited.push('E1C'))
-  delivery.expect(rec2, () => credited.push('E2C'))
-
-  // Truncated output never credits delivery.
-  delivery.stage({
-    model: 'offline',
-    stream: false,
-    messages: [{ role: 'tool', tool_call_id: 'call-trunc', content: JSON.stringify({ ...rec1, truncated: true }) }],
-  })
-  delivery.finish(true)
-  assert.deepEqual(credited, [])
-
-  // Jump-read slice covering ONLY complete rec2 credits ONLY E2C (not partial E1C).
-  const rec2Start = Buffer.byteLength(fullPayload.slice(0, fullPayload.indexOf('{"cite":"E2C"')))
-  const jumpContent = Buffer.from(fullPayload, 'utf8').subarray(rec2Start).toString('utf8')
-  const ref = randomUUID()
-  delivery.stage({
-    model: 'offline',
-    stream: false,
-    messages: [
-      {
-        role: 'tool',
-        tool_call_id: 'call-jump',
-        content: JSON.stringify({
-          resultRef: ref,
-          sourceTool: 'inspect_records',
-          sha256: fullSha,
-          offset: rec2Start,
-          bytes: fullBytes,
-          content: jumpContent,
-        }),
-      },
-    ],
-  })
-  delivery.finish(true)
-  assert.deepEqual(credited, ['E2C'])
-  assert.deepEqual(delivery.deliveredRanges(ref, fullSha), [[rec2Start, fullBytes]])
-
-  // Remaining prefix completes [0, fullBytes) with matching sha256 -> credits E1C too.
-  const prefixContent = Buffer.from(fullPayload, 'utf8').subarray(0, rec2Start).toString('utf8')
-  delivery.stage({
-    model: 'offline',
-    stream: false,
-    messages: [
-      {
-        role: 'tool',
-        tool_call_id: 'call-prefix',
-        content: JSON.stringify({
-          resultRef: ref,
-          sourceTool: 'inspect_records',
-          sha256: fullSha,
-          offset: 0,
-          nextOffset: rec2Start,
-          bytes: fullBytes,
-          content: prefixContent,
-        }),
-      },
-    ],
-  })
-  delivery.finish(true)
-  assert.deepEqual(credited, ['E2C', 'E1C'])
-  assert.deepEqual(delivery.deliveredRanges(ref, fullSha), [[0, fullBytes]])
-
-  // Tampered sha256 covering [0, bytes) never credits delivery.
-  const deliveryBad = new ToolDelivery()
-  deliveryBad.stage({ model: 'offline', stream: false, messages: [] })
-  const recBad = { cite: 'E3C', data: 'z'.repeat(80) }
-  const badPayload = modelJSON({ records: [recBad] })
-  let badCredited = false
-  deliveryBad.expect(recBad, () => {
-    badCredited = true
-  })
-  deliveryBad.stage({
-    model: 'offline',
-    stream: false,
-    messages: [
-      {
-        role: 'tool',
-        tool_call_id: 'call-bad-sha',
-        content: JSON.stringify({
-          resultRef: randomUUID(),
-          sourceTool: 'inspect_records',
-          sha256: '0'.repeat(64),
-          offset: 0,
-          bytes: Buffer.byteLength(badPayload),
-          content: badPayload,
-        }),
-      },
-    ],
-  })
-  deliveryBad.finish(true)
-  assert.equal(badCredited, false, 'mismatched sha256 on full byte range must never credit delivery')
-})
-
-test('paged reads bind public evidence, review materials and originals to their digest', async (t) => {
+test('paged reads bind public evidence and review materials to their digest', async (t) => {
   const runtime = makeRuntime()
   const dir = tempDir(t, 'hg-digest-')
   const records = new Records(join(dir, 'runs.sqlite'))
@@ -713,20 +559,8 @@ test('paged reads bind public evidence, review materials and originals to their 
     activities: [],
     conversation: { revision: 1, messages: [] },
     collaboration: { exchanges: [] },
-    materialGroups: [
-      {
-        id: 'group-u',
-        label: 'User Private',
-        purpose: 'user_only',
-        releaseTiming: 'explicit_user_share',
-        mandatory: false,
-        allowOutboundSearch: false,
-        allowDistribution: false,
-        caseCount: 1,
-      },
-    ],
   }
-  const exId = '1/0/ex-digest'
+  const exId = '1/ex-digest'
   const exchange = {
     id: exId,
     revision: 1,
@@ -740,41 +574,7 @@ test('paged reads bind public evidence, review materials and originals to their 
   exchange.exchangeDigest = exchangeDigest(reviewRun, exchange)
   reviewRun.collaboration!.exchanges.push(exchange)
 
-  const shareId = 'share-orig-1'
-  const longOutput = 'HEAD-' + 'B'.repeat(900) + '-TAIL-MARKER-99'
-  reviewRun.sharedUserMaterials = [
-    {
-      id: shareId,
-      sourceRunId: reviewRun.id,
-      groupId: 'group-u',
-      caseId: 'u-case-1',
-      sharedAt: 5,
-      sharedBy: 'user',
-      includeResult: true,
-      case: { prompt: 'Private check prompt', expected: 'OK', exact: true },
-      originalAvailable: true,
-    },
-  ]
   records.put(reviewRun)
-  records.saveSharedOriginal({
-    shareId,
-    sourceRunId: reviewRun.id,
-    groupId: 'group-u',
-    caseId: 'u-case-1',
-    sharedAt: 5,
-    sharedBy: 'user',
-    includeResult: true,
-    case: { prompt: 'Private check prompt', expected: 'OK', exact: true },
-    result: {
-      status: 'fail',
-      reason: 'Mismatch at tail',
-      method: 'deterministic',
-      targetKind: 'candidate',
-      targetCandidate: 1,
-      checkedAt: 5,
-      candidate: { output: longOutput, durationMs: 3, skillRead: true },
-    },
-  })
 
   const evidenceReader = publicEvidenceTool({ run: reviewRun, records, log() {} }, runtime.planner.apiKey)
   const page1 = (await evidenceReader.execute({ candidate: 0, offset: 0, length: 1000 })) as {
@@ -824,29 +624,6 @@ test('paged reads bind public evidence, review materials and originals to their 
   assert.equal(rBad.isError, true, 'read_review_material must reject mismatched digest')
   const rGood = await (reviewTool as { execute: Function }).execute({ offset: parsedR1.next, digest: parsedR1.digest, length: 1000 }, mockApi, {})
   assert.equal(rGood.isError, false)
-
-  const sPage1 = readSharedOriginal(reviewRun, records, { shareId, part: 'output', offset: 0, length: 500 }, runtime.planner.apiKey)
-  assert.equal(sPage1.ok, true)
-  if (!sPage1.ok) assert.fail('expected page 1 ok')
-  const sSha = String(sPage1.data.sha256)
-  const sNext = Number(sPage1.data.next)
-  assert.ok(sSha.length === 64 && sNext === 500)
-
-  const sBad = readSharedOriginal(
-    reviewRun,
-    records,
-    { shareId, part: 'output', offset: sNext, length: 600, digest: 'a'.repeat(64) },
-    runtime.planner.apiKey,
-  )
-  assert.equal(sBad.ok, false)
-  if (!sBad.ok) assert.equal(sBad.statusCode, 409, 'readSharedOriginal must reject mismatched digest with 409')
-
-  const sGood = readSharedOriginal(reviewRun, records, { shareId, part: 'output', offset: sNext, length: 600, digest: sSha }, runtime.planner.apiKey)
-  assert.equal(sGood.ok, true)
-  if (sGood.ok) {
-    assert.match(String(sGood.data.text), /TAIL-MARKER-99/, 'paginated readSharedOriginal must return exact tail')
-    assert.equal(sGood.data.next, null)
-  }
 })
 
 test('revoking a parent material changes child visibility, live access and resume state', async (t) => {
@@ -872,12 +649,14 @@ test('revoking a parent material changes child visibility, live access and resum
       const call = async (name: string, args: Record<string, unknown> = {}) =>
         JSON.parse((await dispatchTool(session, { kind: 'tool', name, args })).output)
       if (++sessionCount === 1) {
+        session.subscribeNotices?.(m => session.onNoticeDelivered?.(m.id))
         await readyToRevise.promise
         await call('request_revision', { messageIds: [msgId], reply: 'Advancing revision.' })
         return
       }
       await call('prepare_trial', {})
-      await call('finish', { candidate: 0, reason: 'Done', recommendation: 'keep' })
+      const result = await call('finish', { candidate: 0, reason: 'Done', recommendation: 'keep' })
+      assert.ok(session.isDone(), JSON.stringify(result))
     },
   })
   const flow = new Workflow(runtime, records, engines)
@@ -896,63 +675,52 @@ test('revoking a parent material changes child visibility, live access and resum
       {
         id: 'group-a',
         label: 'Group A',
-        purpose: 'user_only',
-        cases: [{ prompt: 'UA-1', expected: 'OK', exact: true }],
+        purpose: 'development',
+        cases: [{ id: 'case-a', prompt: 'UA-1', expected: 'OK', exact: true }],
       },
       {
         id: 'group-b',
         label: 'Group B',
-        purpose: 'user_only',
+        purpose: 'development',
         cases: [{ prompt: 'UB-1', expected: 'OK', exact: true }],
       },
     ],
   })
-  const groupACases = records.userVerificationCases(parent.id).filter((c) => c.groupId === 'group-a')
+  const groupACases = parent.developmentCases!.filter((c) => c.groupId === 'group-a')
   assert.equal(groupACases.length, 1)
-  flow.updateRunControls(parent.id, {
-    action: 'share_user_cases',
-    caseIds: [groupACases[0]!.id],
-    includeResult: false,
-    note: 'Share UA-1 directly',
-  })
   flow.message(parent.id, { operationId: msgId, text: 'Minor rule clarification for revision 2.' })
   readyToRevise.resolve()
 
-  let settledParent = records.get(parent.id)!
-  for (let i = 0; i < 100 && !settledParent.conversation?.nextRunId; i++) {
-    await new Promise((r) => setTimeout(r, 20))
-    settledParent = records.get(parent.id)!
+  for (let i = 0; i < 100 && records.get(parent.id)?.stage !== 'waiting'; i++) {
+    await new Promise(r => setTimeout(r, 20))
   }
-  const childId = settledParent.conversation?.nextRunId
-  assert.ok(childId, 'request_revision must spawn child run')
+  assert.equal(records.get(parent.id)?.replyMode, 'revision')
+  assert.equal(records.get(parent.id)?.conversation?.nextRunId, undefined)
+  const childId = flow.start({ parentId: parent.id, goal: 'Confirmed change for revision 2.' }).id
+  assert.equal(records.get(parent.id)?.conversation?.nextRunId, childId)
   // Wait for child run to settle before mutating for field assembly test.
   for (let i = 0; i < 100 && !['ready', 'unchanged', 'failed', 'paused'].includes(records.get(childId)!.stage); i++) {
     await new Promise((r) => setTimeout(r, 20))
   }
   const child = records.get(childId)!
   assert.equal(
-    child.materialGroups?.some((g) => g.id === 'shared-user-materials'),
-    false,
-    'must never create synthetic shared-user-materials group',
-  )
-  assert.ok(
-    child.developmentCases?.some(
-      (d) => d.sharedFromUserVerification?.sourceRunId === parent.id && d.sharedFromUserVerification?.sourceGroupId === 'group-a',
-    ),
-    'shared case carries direct upstream provenance',
+    child.materialGroups?.find(g => g.id === 'group-a')?.sourceRunId,
+    parent.id,
+    'inherited development material carries direct upstream provenance',
   )
 
   // Attach a sealed cross-run comparison referencing parent's unrevoked group-a onto a field-ready copy of child.
   const envRoot = tempDir(t, 'hg-obs-env-')
-  const sharedCheck: Check = { label: 'shared-ua', purpose: 'shared', prompt: 'UA-1', match: 'exact', expected: 'OK' }
+  const inheritedCheck: Check = { label: 'shared-ua', purpose: 'shared', prompt: 'UA-1', match: 'exact', expected: 'OK' }
   const crossRow: Comparison = {
     kind: 'development',
     source: 'user',
     materialGroupId: 'group-a',
+    caseId: groupACases[0].id,
     sourceRunId: parent.id,
-    check: sharedCheck,
+    check: inheritedCheck,
   }
-  const execVersion = digest(['candidate', sharedCheck.prompt])
+  const execVersion = digest(['candidate', inheritedCheck.prompt])
   const savedWork = await runWorkspace(
     {
       root: envRoot,
@@ -960,7 +728,7 @@ test('revoking a parent material changes child visibility, live access and resum
       version: execVersion,
       operationId: 'exec-x-1',
       attemptId: 'exec-x-1',
-      prompt: sharedCheck.prompt,
+      prompt: inheritedCheck.prompt,
     },
     () => ({ output: 'OK', skillRead: true }),
   )
@@ -985,8 +753,8 @@ test('revoking a parent material changes child visibility, live access and resum
         receipt: savedWork.receipt,
         scope: 'development',
         revision: child.conversation?.revision ?? 1,
-        input: taskInput(sharedCheck),
-        task: sharedCheck.label,
+        input: taskInput(inheritedCheck),
+        task: inheritedCheck.label,
         at: 1,
         environment: digest('env'),
         status: 'completed',
@@ -997,16 +765,18 @@ test('revoking a parent material changes child visibility, live access and resum
   }
   records.put(fieldChild)
 
-  // Unrevoked cross-run shared material MUST stay visible in assemble() (verifying no fail-closed regression!).
+  // Unrevoked cross-run development material MUST stay visible in assemble() (verifying no fail-closed regression!).
   const snapBefore = assemble(fieldChild, { root: envRoot, baseline: [], records })
-  assert.equal(snapBefore.index.list[0]?.inspectable, true, 'unrevoked cross-run shared material must stay visible in assemble()')
+  assert.equal(snapBefore.index.list[0]?.inspectable, true, 'unrevoked cross-run development material must stay visible in assemble()')
   assert.equal(snapBefore.index.list[0]?.revoked, undefined)
   assert.equal(snapBefore.index.list[0]?.status, 'pass')
   const inspectedBefore = await snapBefore.inspect('E1C', ['input', 'answer'])
   assert.equal((inspectedBefore.answer as { output: string }).output, 'OK')
 
   // Checkpoint identity before revocation + live plannerSession beforeSend check.
-  const projInput = makeSessionInput(runtime, t.signal)
+  const projInput = makeSessionInput(runtime, t.signal, {
+    context: { goal: fieldChild.goal, resume: { selectedAttempt: fieldChild.selectedAttempt } },
+  })
   const cpBefore = resumeProjection(fieldChild, 'author', projInput, records)
   assert.ok(cpBefore.checkpoint?.identity)
 
@@ -1034,70 +804,23 @@ test('revoking a parent material changes child visibility, live access and resum
   assert.equal(
     childViewAfterRevoke.developmentCases?.some((d) => d.case.prompt === 'UA-1') ?? false,
     false,
-    'live upstream revocation must hide carried shared case on child view',
+    'live upstream revocation must hide inherited case on child view',
   )
 
   const cpAfter = resumeProjection(fieldChild, 'author', projInput, records)
   assert.notEqual(cpAfter.checkpoint?.identity, cpBefore.checkpoint?.identity, 'upstream revocation must change resumeProjection checkpoint identity')
-  assert.throws(() => midSessionBeforeSend?.(), PlannerAccessChanged, 'upstream revocation must trigger PlannerAccessChanged on live session')
+  assert.throws(() => midSessionBeforeSend?.(), MaterialRevoked)
   gateSession.resolve()
-  await runningSession
+  await assert.rejects(runningSession, MaterialRevoked)
 
-  const parent2: Run = {
-    ...records.get(parent.id)!,
-    id: 'inherit-parent',
-    projectId: 'inherit-proj',
-    stage: 'unchanged',
-    conversation: { revision: 1, messages: [] },
+  const parent2 = flow.start({
+    goal: 'Keep the other group on revision', trial: 'initial', expected: 'OK', policy: 'specified',
     materialGroups: [
-      {
-        id: 'development-inputs',
-        label: 'Dev',
-        purpose: 'development',
-        releaseTiming: 'immediate',
-        mandatory: false,
-        allowOutboundSearch: false,
-        allowDistribution: true,
-        caseCount: 1,
-      },
-      {
-        id: 'group-a',
-        label: 'Group A',
-        purpose: 'user_only',
-        releaseTiming: 'explicit_user_share',
-        mandatory: true,
-        allowOutboundSearch: false,
-        allowDistribution: false,
-        caseCount: 1,
-      },
-      {
-        id: 'group-b',
-        label: 'Group B',
-        purpose: 'user_only',
-        releaseTiming: 'explicit_user_share',
-        mandatory: true,
-        allowOutboundSearch: false,
-        allowDistribution: false,
-        caseCount: 1,
-      },
+      { id: 'group-a', purpose: 'development', cases: [{ prompt: 'OLD-A', expected: 'OK' }] },
+      { id: 'group-b', purpose: 'development', cases: [{ prompt: 'KEEP-B', expected: 'OK' }] },
     ],
-  }
-  records.enqueue(undefined, () => parent2, undefined, [
-    {
-      id: 'group-a#1',
-      groupId: 'group-a',
-      index: 1,
-      mandatory: true,
-      case: { prompt: 'OLD-A', expected: 'OK', exact: true },
-    },
-    {
-      id: 'group-b#1',
-      groupId: 'group-b',
-      index: 2,
-      mandatory: true,
-      case: { prompt: 'KEEP-B', expected: 'OK', exact: true },
-    },
-  ])
+  })
+  await flow.cancel(parent2.id)
   const contChild = flow.start({
     parentId: parent2.id,
     goal: 'Replace group-a only',
@@ -1109,13 +832,13 @@ test('revoking a parent material changes child visibility, live access and resum
       {
         id: 'group-a',
         label: 'Group A v2',
-        purpose: 'user_only',
+        purpose: 'development',
         cases: [{ prompt: 'NEW-A', expected: 'OK', exact: true }],
       },
     ],
   })
   assert.deepEqual(
-    records.userVerificationCases(contChild.id).map((c) => [c.groupId, c.case.prompt]),
+    contChild.developmentCases?.map((c) => [c.groupId, c.case.prompt]).sort(),
     [
       ['group-a', 'NEW-A'],
       ['group-b', 'KEEP-B'],
@@ -1176,7 +899,6 @@ async function registrySource(t: TestContext) {
         id: 'development-inputs',
         label: 'Dev',
         purpose: 'development',
-        releaseTiming: 'immediate',
         mandatory: false,
         allowOutboundSearch: false,
         allowDistribution: true,
@@ -1228,19 +950,27 @@ test('revocation takes effect in the catalog, registry and project memory', asyn
     const initialEntries = registryCatalog('reg-proj', { records })
     assert.ok(initialEntries.some((e) => e.id === publishedId))
     const runCatalog = new RunCatalog(initialEntries, 'reg-proj', 'codex', undefined, records)
-    assert.equal(runCatalog.read(publishedId).name, demoSkill.name)
+    const selected = runCatalog.read(publishedId)
+    assert.equal(selected.name, demoSkill.name)
+    const child = { ...consumerRun, skills: [selected],
+      reusedComponentSources: registryComponentSources([selected], 'reg-proj', records) }
+    assert.equal(canSelfDownload(child, records).allowed, true)
     assert.equal(
       recallProject(consumerRun, records, { runId: sourceRun.id }).records.length,
       1,
       'unrevoked completed source run must be visible in project memory',
     )
 
-    // Revoke source run's development-inputs -> Registry, RunCatalog, and project-memory block immediately!
+    // Memory includes task inputs. The selected skill contains no such attachments.
     flow.updateRunControls(sourceRun.id, {
       action: 'revoke_material',
       groupId: 'development-inputs',
       reason: 'revoked source',
     })
+    assert.equal(checkEntrySourcePermission(publishedEntry, records, 'private').allowed, true)
+    assert.equal(canSelfDownload(child, records).allowed, true)
+    assert.equal(recallProject(consumerRun, records, { runId: sourceRun.id }).records.length, 0)
+    flow.updateRunControls(sourceRun.id, { action: 'block_publication', reason: 'stop export' })
     assert.equal(checkEntrySourcePermission(publishedEntry, records, 'private').allowed, false)
     assert.equal(
       registryCatalog('reg-proj', { records }).some((e) => e.id === publishedId),
@@ -1251,6 +981,9 @@ test('revocation takes effect in the catalog, registry and project memory', asyn
       false,
     )
     assert.throws(() => runCatalog.read(publishedId))
+    assert.throws(() => registryComponentSources([selected], 'reg-proj', records))
+    assert.equal(canSelfDownload(child, records).allowed, false)
+    assert.equal(canSelfDownload(consumerRun, records).allowed, true)
     assert.equal(
       recallProject(consumerRun, records, { runId: sourceRun.id }).records.length,
       0,
@@ -1271,7 +1004,6 @@ test('release respects licenses on both the source and derived components', asyn
         id: 'development-inputs',
         label: 'Dev',
         purpose: 'development',
-        releaseTiming: 'immediate',
         mandatory: false,
         allowOutboundSearch: true,
         allowDistribution: true,
@@ -1433,7 +1165,6 @@ test('cross-run evidence is available only while its source permits reuse', asyn
         label: 'dev',
         allowOutboundSearch: false,
         allowDistribution: true,
-        releaseTiming: 'immediate',
         mandatory: false,
         caseCount: 1,
       },
@@ -1453,6 +1184,7 @@ test('cross-run evidence is available only while its source permits reuse', asyn
       field: {},
     },
   }
+  priorRun.materialGroups = structuredClone(activeRun.materialGroups)
   const origTicket = execution(priorRun, runtime, receiptRow, 'original', [])
   const origSaved = await runWorkspace(
     {
@@ -1512,11 +1244,13 @@ test('cross-run evidence is available only while its source permits reuse', asyn
   const activeArchive = Buffer.from('active-receipt-zip')
   priorRun.delivery = { status: 'ready', archiveSha256: createHash('sha256').update(priorArchive).digest('hex') }
   activeRun.delivery = { status: 'ready', archiveSha256: createHash('sha256').update(activeArchive).digest('hex') }
+  priorRun.comparisons = [{ ...receiptRow, candidate: undefined, candidateVerdict: undefined,
+    reusedExecutions: undefined, executionIds: { original: origTicket.id } }]
   records.put(priorRun, priorArchive)
   records.put(activeRun, activeArchive)
 
   const assembled = assemble(activeRun, { root: records.environmentRoot, baseline: [], records })
-  assert.equal(assembled.index.paired.length, 1, 'cross-run original + locally recovered candidate must pair cleanly in assemble()')
+  assert.equal(assembled.index.paired.length, 0, 'reused submissions are inspectable but cannot establish a new gain')
   assert.equal(assembled.index.list.find((item) => item.cite === 'E1O')?.status, 'fail')
   assert.equal(assembled.index.list.find((item) => item.cite === 'E1C')?.status, 'pass')
   const inspected = await assembled.inspect('E1O', ['answer'])
@@ -1535,10 +1269,16 @@ test('cross-run evidence is available only while its source permits reuse', asyn
     execution?: string
   }
   assert.equal(diagView.execution, diagExec.id)
+  // An answer copy still depends on the producing run even without a material pointer.
+  delete receiptRow.sourceRunId
+  assert.equal(resolveComparisonSource(activeRun, receiptRow, records).usable, true)
+  priorRun.materialGroups![0].revokedAt = Date.now()
+  records.put(priorRun, priorArchive)
+  assert.equal(resolveComparisonSource(activeRun, receiptRow, records).usable, false)
 })
 
 test('public text and outbound requests preserve technical examples and withhold credentials', () => {
-  for (const secret of ['Bearer abcdefgh123456', '-----BEGIN PRIVATE KEY-----', 'password=RealP@ssw0rd2026!']) {
+  for (const secret of ['Authorization: Bearer abcdefgh123456', '-----BEGIN PRIVATE KEY-----', 'password=sk-0123456789abcdef']) {
     assert.equal(publicText(secret), undefined)
     assert.equal(safeOutbound(secret), false)
   }

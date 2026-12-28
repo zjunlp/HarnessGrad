@@ -46,9 +46,10 @@ test('offline script and execution checks can refer to public tasks without a co
       trial,
       {
         ...validation,
+        check: { ...validation.check, requirements: ['PRIVATE task.（answer）'] },
         review: {
           status: 'accept',
-          reason: 'The new input checks the expected answer.',
+          reason: 'The new input checks the expected answer.', literalBasis: 'PRIVATE',
           covers: ['PRIVATE task.（answer）'],
           novelCoverage: [],
         },
@@ -96,19 +97,17 @@ test('offline script and execution checks can refer to public tasks without a co
   assert.deepEqual(coverage[0].independent, [])
   assert.deepEqual(coverage[0].kinds, ['artifact', 'execution'])
   assert.deepEqual(coverage[1].independent, [2])
-  const summary = resultSummary(run.comparisons!, 'independent', coverage)
-  assert.ok(summary.eligible.includes('adopt'))
+  const summary = resultSummary(run.comparisons!, coverage)
   assert.doesNotMatch(JSON.stringify(summary), /已有场景|缺少独立验证|PRIVATE/)
 
   space.conditions[1].status = 'unverified'
-  const incomplete = resultSummary(run.comparisons!, 'independent', acceptanceCoverage(run, space))
-  assert.ok(!incomplete.eligible.includes('adopt'))
+  const incomplete = resultSummary(run.comparisons!, acceptanceCoverage(run, space))
   assert.match(incomplete.limitations.join(''), /1 项要求缺测或未能核实/)
   assert.match(incomplete.conclusion, /首答通过.*1 项要求缺测或未能核实，涉及交付物或实现、执行过程/)
   assert.doesNotMatch(JSON.stringify(incomplete), /PRIVATE/)
 })
 
-test('case warnings apply to behavior requirements and mixed requirements that include behavior', () => {
+test('applicable behavior checks and artifact inspections state their respective scope', () => {
   const coverage: RequirementCoverage[] = [
     { ...linked, kinds: ['behavior'] },
     { ...linked, kinds: ['source'] },
@@ -119,10 +118,9 @@ test('case warnings apply to behavior requirements and mixed requirements that i
     { ...linked, kinds: ['behavior'], checks: [2], independent: [2] },
   ]
   for (const summarize of [originalSummary, resultSummary]) {
-    const summary = summarize([trial, validation], 'independent', coverage)
-    assert.match(summary.limitations.join(''), /2 项行为要求只在已有场景核对过/)
-    const filesOnly = summarize([trial], 'independent', [{ ...linked, kinds: ['artifact'] }])
-    assert.equal(filesOnly.decision, 'no_selection')
+    const summary = summarize([trial, validation], coverage)
+    assert.match(summary.limitations.join(''), /结果仅覆盖本次任务/)
+    const filesOnly = summarize([trial], [{ ...linked, kinds: ['artifact'] }])
     assert.equal(filesOnly.assessment.fulfillment, summarize === originalSummary ? 'unmet' : 'met')
     assert.match(filesOnly.limitations.join(''), /核对范围限于所列实物或记录/)
     assert.doesNotMatch(filesOnly.limitations.join(''), /只在已有场景核对过/)
@@ -131,17 +129,16 @@ test('case warnings apply to behavior requirements and mixed requirements that i
 
 test('verified non-behavior conditions need no invented task but cannot hide a counterexample', () => {
   const coverage = [{ ...linked, kinds: ['source', 'artifact', 'execution'] }] satisfies RequirementCoverage[]
-  const inspected = resultSummary([], 'independent', coverage)
+  const inspected = resultSummary([], coverage)
   assert.equal(inspected.assessment.fulfillment, 'met')
   assert.equal(inspected.assessment.comparison, 'inconclusive')
-  assert.ok(inspected.eligible.includes('adopt'))
   assert.equal(inspected.assessment.gains, 0)
   const failed = { ...trial, candidateVerdict: { status: 'fail' as const, reason: 'wrong' } }
-  assert.equal(resultSummary([failed], 'independent', coverage).assessment.fulfillment, 'unmet')
+  assert.equal(resultSummary([failed], coverage).assessment.fulfillment, 'unmet')
   const pending = { ...trial, candidateVerdict: undefined }
-  assert.equal(resultSummary([pending], 'independent', coverage).assessment.fulfillment, 'unverified')
+  assert.equal(resultSummary([pending], coverage).assessment.fulfillment, 'unverified')
   const behavior = [{ ...linked, kinds: ['behavior'] }] satisfies RequirementCoverage[]
-  assert.equal(resultSummary([], 'independent', behavior).assessment.fulfillment, 'unverified')
+  assert.equal(resultSummary([], behavior).assessment.fulfillment, 'unverified')
 })
 
 test('unrelated independent improvement cannot supply independent gain credit for another condition', () => {
@@ -149,10 +146,8 @@ test('unrelated independent improvement cannot supply independent gain credit fo
     ...validation,
     review: { status: 'accept', reason: 'different requirement', covers: [] },
   }
-  assert.equal(resultSummary([trial, unrelated]).assessment.independentGains, 0)
-  assert.match(resultSummary([trial, unrelated]).limitations.join(''), /未追加独立新验证任务/)
-  assert.equal(resultSummary([trial, unrelated], 'independent', [linked]).assessment.independentGains, 0)
-  assert.match(resultSummary([trial, unrelated], 'independent', [linked]).limitations.join(''), /只在已有场景核对过/)
+  assert.match(resultSummary([trial, unrelated]).limitations.join(''), /结果仅覆盖本次任务/)
+  assert.doesNotMatch(resultSummary([trial, unrelated], [linked]).limitations.join(''), /独立新任务验证/)
   const checked = { ...linked, checks: [2], independent: [2] }
-  assert.equal(resultSummary([trial, unrelated], 'independent', [checked]).assessment.independentGains, 0)
+  assert.equal('independentGains' in resultSummary([trial, unrelated], [checked]).assessment, false)
 })

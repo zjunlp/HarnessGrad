@@ -7,6 +7,12 @@ export type NativeSearchEvent = {
   requests?: number
 }
 
+export function nativeActivity({ label, status, sourceCount, requests }: NativeSearchEvent) {
+  const action = { reported: '返回检索记录', completed: '检索完成', failed: '检索失败' }[status]
+  return label + ' ' + action + (requests === undefined ? '' : '，报告 ' + requests + ' 次请求') +
+    '，返回 ' + sourceCount + ' 个来源链接'
+}
+
 type Item = Record<string, unknown>
 function record(value: unknown): Item {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Item) : {}

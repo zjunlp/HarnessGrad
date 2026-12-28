@@ -16,14 +16,14 @@ import { isDeepStrictEqual, parseArgs } from 'node:util'
 import type { Run } from '../contract.ts'
 import { acceptanceCoverage } from '../src/acceptance-evidence.ts'
 import { consoleSnapshot } from '../src/console-snapshot.ts'
-import { applyDeliveryEvidence } from '../src/delivery-attempt.ts'
+import { needsDeliveryReview } from '../src/review-policy.ts'
 import { summarizeField } from '../src/field/session.ts'
-import { components, originalSummary, resultSummary } from '../src/decision.ts'
+import { components, commissionSummary } from '../src/decision.ts'
 import { executions } from '../src/project-journal.ts'
 
 type Entry = { file: string; run: Run; baseline: Run | undefined }
-type Pin = { file: string; stage: string; decision: string; scores: unknown[] }
-type Summary = ReturnType<typeof originalSummary | typeof resultSummary> | (ReturnType<typeof summarizeField> & { eligible: never[] })
+type Pin = { file: string; stage: string; candidate: number; scores: unknown[] }
+type Summary = ReturnType<typeof commissionSummary | typeof summarizeField>
 
 function signature(file: string) {
   const stat = statSync(file, { throwIfNoEntry: false, bigint: true })
@@ -71,96 +71,70 @@ function scores(run: Run) {
   return run.comparisons?.map(c => (run.stage === 'ready' ? c.candidateVerdict : c.originalVerdict)?.status ?? null)
 }
 
-function decide({ file, run, baseline }: Entry, coverage: Run['coverage']): Summary {
+function measure({ file, run, baseline }: Entry): Summary {
   if (!run.comparisons || (run.baselineId && !components(baseline).length))
     throw new Error('missing comparisons or baseline')
-  if (run.acceptance?.field) {
-    const summary = summarizeField(run, join(dirname(file), 'environments'), components(baseline))
-    return { ...summary, eligible: [] }
-  }
-  if (run.stage === 'unchanged') return originalSummary(run.comparisons, run.policy, coverage, run)
-  const candidate = components(run)
-  if (!candidate.length) throw new Error('missing candidate')
-  return resultSummary(run.comparisons, run.policy, coverage, { baseline: components(baseline), candidate }, run)
+  if (run.stage === 'ready' && !components(run).length) throw new Error('missing candidate')
+  return run.acceptance?.field
+    ? summarizeField(run, join(dirname(file), 'environments'), components(baseline))
+    : commissionSummary(run, components(baseline))
 }
 
 // Never serialize the original summary, error text, assessment, paths, or Console responses.
 // Only service-defined enums and counts may leave this process.
-const decision = (value: unknown) =>
-  ['recommend', 'review', 'adopt', 'keep', 'no_selection', 'alternatives'].find(k => k === value) ?? 'unknown'
-function facts({ assessment, decision: choice, eligible }: Summary) {
-  const { baseline, fulfillment, comparison, next } = assessment
+function facts({ assessment }: Summary) {
+  const { baseline, fulfillment, comparison, gains, losses, paired, efficiency } = assessment
   return {
-    decision: decision(choice), eligible: eligible.map(decision), baseline, fulfillment, comparison,
+    baseline, fulfillment, comparison, gains, losses, paired,
     gaps: assessment.gaps?.length ?? 0,
-    ...(next && { action: next.action, owner: next.owner }),
+    ...(efficiency && { efficiency: efficiency.filter(item => item.role === 'objective').map(item => item.status) }),
   }
 }
 
 function publicReport(run: Run, summary: Summary, coverage: Run['coverage']) {
   const model = { model: '', apiKey: '', baseUrl: '' }
-  const { decision, conclusion, limitations, assessment } = summary
-  const view = consoleSnapshot({ ...run, decision, conclusion, limitations, assessment, coverage }, {
+  const { conclusion, limitations, assessment } = summary
+  const view = consoleSnapshot({ ...run, conclusion, limitations, assessment, coverage }, {
     planner: model, actor: model,
     status: { available: false, harnesses: [], mode: 'offline', planner: '', actor: '', example: { goal: '', trial: '' } },
   })
-  if (view.decision !== summary.decision || !isDeepStrictEqual(view.assessment, summary.assessment) ||
+  if (!isDeepStrictEqual(view.assessment, summary.assessment) ||
       view.conclusion !== summary.conclusion || !isDeepStrictEqual(view.coverage, coverage)) return 'mismatch'
-  for (const space of [view.acceptance, ...(view.rounds ?? []).map(r => r.acceptance)]) {
-    if (space && ('resources' in space || 'notes' in space || 'recoveryKey' in space || 'materials' in space || space.proofs.some(p => 'detail' in p) ||
-        space.cases.some(c => 'draft' in c))) return 'private-fields'
-  }
-  const rounds = [run.comparisons, ...(run.rounds ?? []).map(r => r.comparisons)]
-  const projected = [view.comparisons, ...(view.rounds ?? []).map(r => r.comparisons)]
-  for (const [index, rows] of rounds.entries()) {
-    for (const [i, row] of (rows ?? []).entries()) {
-      void index
-      void i
-      void row
-    }
-  }
+  const space = view.acceptance
+  if (space && ('resources' in space || 'notes' in space ||
+      space.proofs.some(p => 'detail' in p) || space.cases.some(c => 'draft' in c))) return 'private-fields'
   return 'ok'
-}
-
-// Include any recorded reinstall failures in the public choice without rebuilding a package.
-// The action shown in facts() belongs to the assessment, before the delivery check.
-function publication(run: Run, summary: Summary, coverage: Run['coverage']) {
-  const published = run.stage === 'ready' ? { ...summary, ...applyDeliveryEvidence(run, summary) } : summary
-  return {
-    deliveryRecorded: !!run.delivery,
-    afterDelivery: decision(published.decision),
-    report: publicReport(run, published, coverage),
-  }
 }
 
 function replay(entry: Entry) {
   const { run } = entry
-  const stored = decide(entry, run.coverage)
+  const stored = measure(entry)
   const selected = scores(run)!
   const data = {
-    historical: decision(run.decision), stage: run.stage,
+    stage: run.stage, deliveryRecorded: !!run.delivery,
+    leadOpinionRecorded: !!run.selectionRationale?.decision,
     firstAnswers: { passed: selected.filter(v => v === 'pass').length, total: selected.length },
     fromSavedCoverage: facts(stored),
   }
   const space = run.acceptance
-  if (!space) return { ...data, compatibility: 'summary-only', ...publication(run, stored, run.coverage) }
+  if (!space) return { ...data, compatibility: 'summary-only', report: publicReport(run, stored, run.coverage) }
   if (space.status !== 'completed' || space.candidate !== (run.selectedAttempt ?? 0) ||
       (!space.field && !space.conditions?.length) || !space.proofs || !space.cases) throw new Error('inconsistent acceptance')
   // This derivation updates comparison annotations. Never run it on the source object.
   const copy = structuredClone(entry)
   const coverage = acceptanceCoverage(copy.run, copy.run.acceptance!)
   copy.run.coverage = coverage
-  const rebuilt = decide(copy, coverage)
+  const rebuilt = measure(copy)
   return {
     ...data,
     compatibility: 'recomputed',
-    opinionRecorded: !!space.field?.report,
+    reviewerOpinions: space.field?.report?.findings.length ?? 0,
     savedPassed: run.coverage?.filter(r => r.status === 'passed').length,
     savedRequirements: run.coverage?.length,
     recomputedPassed: coverage.filter(r => r.status === 'passed').length,
     requirements: coverage.length,
     fromEvidence: facts(rebuilt),
-    ...publication(copy.run, rebuilt, coverage),
+    report: publicReport(copy.run, rebuilt, coverage),
   }
 }
 
@@ -176,11 +150,11 @@ export function replayAcceptance(files: string[], root = process.cwd()) {
   for (const input of files) {
     const path = resolve(root, input)
     if (input.endsWith('.json')) {
-      // Audit summaries contain [time, run ID, database, stage, decision, selected scores, ...].
-      for (const [, id, name, stage, choice, scores] of JSON.parse(readFileSync(path, 'utf8'))) {
+      // Audit summaries contain [time, run ID, database, stage, candidate number, selected scores, ...].
+      for (const [, id, name, stage, candidate, scores] of JSON.parse(readFileSync(path, 'utf8'))) {
         if (typeof id !== 'string' || !Array.isArray(scores) || pins.has(id)) throw new Error('invalid audit index')
         const file = resolve(root, name)
-        pins.set(id, { file, stage, decision: choice, scores })
+        pins.set(id, { file, stage, candidate, scores })
         paths.add(file)
       }
       if (!pins.size) throw new Error('empty audit index')
@@ -195,7 +169,7 @@ export function replayAcceptance(files: string[], root = process.cwd()) {
     try {
       const runs = readRuns(file)
       for (const [id, run] of runs) {
-        if (run.policy !== 'independent' || (run.stage !== 'ready' && run.stage !== 'unchanged')) continue
+        if (!needsDeliveryReview(run) || (run.stage !== 'ready' && run.stage !== 'unchanged')) continue
         completed++
         if (run.mode !== 'live' || run.parentId || run.comparisons?.some(c => c.kind === 'ablation')) {
           excluded++
@@ -226,7 +200,7 @@ export function replayAcceptance(files: string[], root = process.cwd()) {
       continue
     }
     const { run } = entry
-    if (pin && (run.stage !== pin.stage || run.decision !== pin.decision || !isDeepStrictEqual(scores(run), pin.scores))) {
+    if (pin && (run.stage !== pin.stage || (run.selectedAttempt ?? 0) !== pin.candidate || !isDeepStrictEqual(scores(run), pin.scores))) {
       issues.push({ id: ref, code: 'audit-mismatch' })
       continue
     }
@@ -242,10 +216,8 @@ export function replayAcceptance(files: string[], root = process.cwd()) {
   return {
     databases: paths.size, completed, excluded, duplicates, audited: pins.size,
     runs: rows.length, distinctGoals: goals.size,
-    historical: distribution(rows.map(r => r.historical)),
-    fromSavedCoverage: distribution(rows.map(r => r.fromSavedCoverage.decision)),
-    fromEvidence: distribution(rows.flatMap(r => 'fromEvidence' in r ? [r.fromEvidence.decision] : [])),
-    afterDelivery: distribution(rows.map(r => r.afterDelivery)),
+    fromSavedCoverage: distribution(rows.map(r => r.fromSavedCoverage.fulfillment)),
+    fromEvidence: distribution(rows.flatMap(r => 'fromEvidence' in r ? [r.fromEvidence.fulfillment] : [])),
     compatibility: distribution(rows.map(r => r.compatibility)),
     reports: distribution(rows.map(r => r.report)),
     issues, rows,

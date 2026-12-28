@@ -46,8 +46,8 @@ export const traceGaps = {
 
 export type TraceGap = keyof typeof traceGaps
 
-// IDs are local to one execution receipt. Native IDs, arguments and output
-// are transient. Times describe when the adapter observed each event.
+// IDs are local to one execution receipt. Native IDs and raw arguments are
+// transient. Only authorized public trials can retain diagnostic excerpts.
 export interface TrialCall {
   id: number
   kind: 'shell' | 'python' | 'node' | 'mcp' | 'read' | 'write' | 'edit' | 'skill' | 'patch'
@@ -68,6 +68,8 @@ export interface TrialCall {
 
 export interface ExecutionTrace {
   usage?: import('../contract.ts').AnswerUsage
+  // Requests observed even when no response included a complete usage report.
+  requests?: number
   source: import('./harness.ts').Harness
   capture: 'complete' | 'partial' | 'unavailable'
   gaps: string[]

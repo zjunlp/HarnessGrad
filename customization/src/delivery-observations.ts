@@ -21,6 +21,14 @@ export function recordedRows(entry: DeliveryAttempt, archived: boolean) {
   })
 }
 
+// The installed scripts and the managed project receipt are bound to the ZIP.
+export function sameInstallation(a: DeliveryAttempt | undefined, b: DeliveryAttempt | undefined) {
+  return a?.install === 'pass' && b?.install === 'pass' &&
+    !!a.configuration && a.configuration === b.configuration &&
+    !!a.archiveSha256 && a.archiveSha256 === b.archiveSha256 &&
+    !!a.environmentSha256 && a.environmentSha256 === b.environmentSha256
+}
+
 // This describes previously recorded work. It neither authorizes access to
 // submissions nor replaces the installer's checks before dispatch or reuse.
 export function deliveryOrigins(run: Run, delivery: Delivery) {
@@ -38,12 +46,6 @@ export function deliveryOrigins(run: Run, delivery: Delivery) {
       item.version === executionVersion(row.check, item, run.browserEnvironment)
   }
 
-  function sameInstallation(before: number, after: number) {
-    const a = attempts[before - 1], b = attempts[after - 1]
-    return a?.install === 'pass' && b?.install === 'pass' && a.configuration === b.configuration &&
-      a.packageSha256 === b.packageSha256 && a.environmentSha256 === b.environmentSha256
-  }
-
   // A restart during grading may happen more than once. Follow only
   // earlier matching installation tickets back to the actual workspace.
   function regraded(ticket: Execution, attempt: number, sample: number, row: Comparison): Origin {
@@ -56,7 +58,7 @@ export function deliveryOrigins(run: Run, delivery: Delivery) {
           (prior.answerDigest && prior.answerDigest !== ticket.answerDigest) ||
           (prior.receipt && (prior.receipt.evidenceDigest !== receipt.evidenceDigest ||
             prior.receipt.attemptId !== receipt.attemptId))) return unknown
-      if (!sameInstallation(i, attempt)) continue
+      if (!sameInstallation(attempts[i - 1], attempts[attempt - 1])) continue
       const sources = rows[i - 1].filter(r => r.row.executionIds?.candidate === prior.id)
       // An interruption can lose the old row but leave a bound dispatch and
       // a workspace seal. The old ticket must still identify this exact task.
@@ -78,7 +80,7 @@ export function deliveryOrigins(run: Run, delivery: Delivery) {
     const receipt = ticket.receipt
     if (!receipt?.complete || receipt.attemptId !== ticket.id || ticket.reusedFrom) return unknown
     for (let i = attempt - 1; i > 0; i--) {
-      if (!sameInstallation(i, attempt)) continue
+      if (!sameInstallation(attempts[i - 1], attempts[attempt - 1])) continue
       const sources = rows[i - 1].filter(r => r.row.executionIds?.candidate === ticket.id)
       if (sources.length > 1 || sources[0]?.row.candidateVerdict) return unknown
       const targetSample = sources[0]?.sample ?? sample
@@ -95,31 +97,30 @@ export function deliveryOrigins(run: Run, delivery: Delivery) {
     const links = entry.reused?.filter(r => r.sample === sample) ?? []
     const from = links[0]?.from
     if (links.length > 1 || (links.length && (!Number.isSafeInteger(from) || from < 1 || from >= attempt ||
-        !sameInstallation(from, attempt))))
+        !sameInstallation(attempts[from - 1], attempts[attempt - 1]))))
       return unknown
     const row = rows[attempt - 1].find(r => r.sample === sample)?.row
     // An archived grade reference has no local row. Its source is still
     // available by the explicit attempt and the original sample binding.
     if (!row && from && attempt < attempts.length) {
       const prior = rows[from - 1].find(r => r.sample === sample)?.row
-      if (!prior || prior.candidateVerdict?.status !== 'pass' || origin(from, sample).kind === 'unknown')
+      if (!prior?.candidateVerdict || origin(from, sample).kind === 'unknown')
         return unknown
       return { kind: 'reusedGrade', fromAttempt: from }
     }
-    if (!row?.candidate || !row.check || (row.kind !== 'development' && row.kind !== 'ablation') || row.error ||
-        row.observeOnly) return unknown
+    if (!row?.candidate || !row.check || (row.kind !== 'development' && row.kind !== 'ablation') || row.error) return unknown
     const id = row.executionIds?.candidate
     const ticket = id && tickets.get(id)
     if (!ticket || !ticket.receipt?.complete || ticket.receipt.version !== ticket.version ||
         ticket.receipt.operationId !== ticket.receipt.attemptId || ticket.answerDigest !== digest(row.candidate))
       return unknown
     const verdict = row.candidateVerdict
-    if (verdict && (verdict.version !== ticket.grading || verdict.binding?.integrity !== 'verified' ||
+    if (verdict && !verdict.ungraded && (verdict.version !== ticket.grading || verdict.binding?.integrity !== 'verified' ||
         verdict.binding.executionId !== id || verdict.binding.side !== 'candidate' ||
         verdict.binding.answerSha256 !== ticket.answerDigest)) return unknown
     if (from) {
       const source = rows[from - 1].filter(r => r.row.executionIds?.candidate === id)
-      if (source.length !== 1 || verdict?.status !== 'pass' || !source[0].row.candidateVerdict ||
+      if (source.length !== 1 || source[0].sample !== sample || !verdict || !source[0].row.candidateVerdict ||
           digest(source[0].row.candidateVerdict) !== digest(verdict) ||
           (!bound(ticket, from, source[0].sample, row) && regradedFromRef(ticket, from, source[0].sample, source[0].row).kind === 'unknown') ||
           origin(from, source[0].sample).kind === 'unknown')
@@ -141,16 +142,16 @@ export function deliveryOrigin(run: Run, attempt: number, sample: number, delive
 }
 
 export function deliveryReplay(run: Run, delivery = run.delivery) {
-  if (delivery?.eligibleTrials === undefined) return
+  if (!delivery) return
   const attempt = (delivery.history?.length ?? 0) + 1
   const origin = deliveryOrigins(run, delivery)
   const sources = (delivery.trials ?? []).map((_, i) => ({ sample: i + 1, ...origin(attempt, i + 1) }))
   const count = (kind: Origin['kind']) => sources.filter(r => r.kind === kind).length
   return {
-    eligible: delivery.eligibleTrials, recorded: sources.length,
+    requested: delivery.business?.cases.reduce((sum, item) => sum + item.samples, 0) ?? 0, recorded: sources.length,
     // Count all grade references here, including those with unverified origins.
     reused: delivery.reused?.length ?? 0,
-    ...(delivery.eligibleTrials === 0 && { skipped: 'no_passing_public_case' }),
+    ...(!delivery.business && { skipped: 'not_requested' }),
     fresh: count('fresh'), regraded: count('regraded'), reusedGrades: count('reusedGrade'),
     unknown: count('unknown'), sources,
   }

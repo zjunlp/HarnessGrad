@@ -37,9 +37,15 @@ export interface Control {
 export interface ScoringPlan {
   criteria: Criterion[]
   scripts?: Record<string, string>
+  // Private provenance for the snapshotted source. Inline scripts have no
+  // such identity, even if their text and local names happen to match.
+  scriptRefs?: Record<string, { spaceId: string; id: string; version: number }>
   tests?: Control[]
 }
 export interface FindingDetails {
+  // The inventory suffices only for a nonempty explicit presence-only scope.
+  presenceOnly?: true
+  modelInput?: 'supplied' | 'skipped'
   // A successful host check can document context without testing a user goal.
   contextOnly?: true
   id?: string
@@ -57,8 +63,8 @@ export interface GradeEvidenceBinding {
   answerSha256: string
   receiptSha256?: string
   traceCoverage?: 'observed' | 'none_observed'
-  // File model checks record the supplied view. [] denotes a host-side
-  // result without a model call, an absent field is unknown or inapplicable.
+  // Reproducible input projection. Only a finding records whether the view
+  // was supplied. Neither a projection nor a retained finding counts calls.
   observations: { id: string; sha256: string; modelReads?: string[] }[]
   integrity: 'verified' | 'unverified'
   startedAt?: number
@@ -66,8 +72,10 @@ export interface GradeEvidenceBinding {
 }
 export interface GradingRecord {
   version: string
+  /** Frozen model route and projection used by the old plan, without credentials. */
+  judgeDigest?: string
   // Private links to controls are frozen independently of the scoring plan.
-  riskBinding?: string
+  reviewBinding?: string
   status: 'validated' | 'invalid' | 'error'
   explicit?: boolean
   methods: (Pick<Criterion, 'id' | 'requirement' | 'path' | 'trace'> & {
@@ -94,27 +102,4 @@ export interface GradingRecord {
     reason?: string
   }[]
   reason?: string
-}
-export interface GradeRevision {
-  at: number
-  reason: string
-  // The snapshot below is the prior measurement. A completed revision
-  // points to its replacement by version, including a same-plan rescore.
-  version?: string
-  status?: 'reviewing' | 'upheld' | 'unresolved' | 'approved' | 'applied'
-  dispute?: {
-    kind: 'grade' | 'program'
-    reason: string
-    criterion?: string
-    inputLines?: number[]
-  }
-  basis?: string
-  affected?: string[]
-  retained?: string[]
-  authority?: 'user' | 'reviewer'
-  pendingScript?: { id: string; code: string }
-  scoring?: ScoringPlan
-  grading?: GradingRecord
-  original?: Verdict
-  candidate?: Verdict
 }

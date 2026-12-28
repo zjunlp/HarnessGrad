@@ -6,7 +6,8 @@ import { targetChoices } from './plugin-inventory.ts'
 import { checkSelection, searchSkills } from './catalog.ts'
 import { RunCatalog } from './run-catalog.ts'
 import type { Model } from './config.ts'
-import { privateContent, securitySecret } from './planner-data.ts'
+import { privateContent } from './planner-data.ts'
+import { effectiveFileTask } from './file-contract.ts'
 import { assembleSelection, authorComponent, authorSchema } from './designer-components.ts'
 import { supportsHarness } from './component-selection.ts'
 import { isHarness } from './harness.ts'
@@ -25,7 +26,7 @@ export interface Design {
 // The plugin writer and implementation reviewer can see public trial facts,
 // including the file contract, but never the evaluator's code or test answers.
 export function publicExample(check: Check): Check {
-  const { label, purpose, prompt, expected, match, fileTask, protocol, requirements, inputSource, requestedMatch } =
+  const { label, purpose, prompt, expected, match, fileTask, protocol, requirements, inputSource } =
     check
   return {
     label,
@@ -33,15 +34,15 @@ export function publicExample(check: Check): Check {
     prompt,
     expected,
     match,
-    ...(fileTask && { fileTask }),
+    ...(fileTask && { fileTask: effectiveFileTask(fileTask) }),
     ...(protocol && { protocol }),
     ...(requirements && { requirements }),
     ...(inputSource && { inputSource }),
     ...(check.serviceSource && { serviceSource: check.serviceSource }),
+    ...(check.trialMaterials && { trialMaterials: check.trialMaterials }),
     ...(check.provenance && { provenance: check.provenance }),
     ...(check.conditions && { conditions: check.conditions }),
     ...(check.doubts && { doubts: check.doubts }),
-    ...(requestedMatch && { requestedMatch }),
   }
 }
 
@@ -85,12 +86,11 @@ function choices(input: ToolInput, entries: CatalogEntry[], harness: Harness) {
   const ids = new Set([...entries.map((entry) => entry.id), ...(input.selected ?? [])])
   const { incompatible, packages } = targetChoices(entries, harness)
   const catalog = input.runCatalog ?? new RunCatalog(entries, input.projectId, harness)
-  const reserved = new Set(entries.map((entry) => entry.name))
   function load(id: string) {
     if (typeof id !== 'string' || !ids.has(id)) throw new Error('技能不在可用目录中。')
     return catalog.read(id)
   }
-  return { ids, incompatible, packages, reserved, entries, load }
+  return { ids, incompatible, packages, entries, load }
 }
 
 function proposal(input: ToolInput, baseline?: Skill[]) {
@@ -157,12 +157,11 @@ function proposal(input: ToolInput, baseline?: Skill[]) {
       throw new Error('此工具只能提交候选方案。')
     if (
       Object.keys(result).some((key) => !Object.hasOwn(properties, key)) ||
-      privateContent(result, model.apiKey) ||
-      securitySecret(result, model.apiKey)
+      privateContent(result, model.apiKey)
     )
       throw new Error('候选方案包含无效字段或内容。')
     const reason = text(result.reason)
-    const { entries, packages, incompatible, reserved, load } =
+    const { entries, packages, incompatible, load } =
       fixed ?? choices(input, runCatalog!.entries(), harness)
     const available = new Map(
       input.previous.filter((skill) => supportsHarness(skill, harness)).map((skill) => [skill.name, skill]),
@@ -198,7 +197,7 @@ function proposal(input: ToolInput, baseline?: Skill[]) {
     }
     for (const id of selected) selectedSkills.push(load(text(id)))
     for (const edit of edits) {
-      const skill = editComponent(edit, available, reserved, load)
+      const skill = editComponent(edit, available, load)
       if (group) skill.plugin = group
       if (privateContent(skill, model.apiKey)) throw new Error('编辑内容可能包含敏感信息。')
       selectedSkills.push(skill)
@@ -214,7 +213,6 @@ function proposal(input: ToolInput, baseline?: Skill[]) {
       const draft = item as Record<string, string>
       if (
         available.get(draft.name)?.origin ||
-        reserved.has(draft.name) ||
         selectedSkills.some((skill) => skill.name === draft.name && skill.origin)
       )
         throw new Error('不能覆盖目录技能，请为补充规则使用独立名称。')
@@ -234,6 +232,7 @@ function proposal(input: ToolInput, baseline?: Skill[]) {
       selectedSkills.push(skill)
     }
     const assembled = assembleSelection(selectedSkills, available, entries, load, harness)
+    if (privateContent(assembled, model.apiKey)) throw new Error('候选组件含受保护的字段或凭据。')
     // Remote origin is attribution, not evidence of script review. Include
     // previous remote selections even if this run only inherited their bytes.
     await checkScripts(
@@ -244,7 +243,7 @@ function proposal(input: ToolInput, baseline?: Skill[]) {
     )
     input.signal?.throwIfAborted()
 
-    const skills = checkSelection(assembled, runCatalog?.projectId ?? input.projectId)
+    const skills = checkSelection(assembled, runCatalog?.projectId ?? input.projectId, runCatalog?.read)
     // Derive the visible changes from the resolved bundle.
     const before = baseline ? new Map(baseline.map((skill) => [skill.name, skill])) : available
     const changes = skills.map((skill) => {

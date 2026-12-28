@@ -7,21 +7,8 @@ import { containsRealCredential, securitySecret } from './planner-data.ts'
 // control-char / percent-escape structural validation before any network operation.
 const controlCharPattern = /[\p{Cc}\p{Cf}]/u
 
-function runtimeOutboundSecrets(): string[] {
-  const secrets: string[] = []
-  const proxy = process.env.HG_CUSTOMIZATION_WEB_PROXY?.trim()
-  if (proxy && proxy.length >= 8) secrets.push(proxy)
-  for (const [name, raw] of Object.entries(process.env)) {
-    if (!/^HG_CUSTOMIZATION_.*API_KEY$/i.test(name)) continue
-    const trimmed = raw?.trim()
-    if (trimmed && trimmed.length >= 8) secrets.push(trimmed)
-  }
-  return secrets
-}
-
 export function researchSecret(value: unknown) {
-  if (securitySecret(value)) return true
-  return runtimeOutboundSecrets().some((key) => securitySecret(value, key))
+  return securitySecret(value, process.env.HG_CUSTOMIZATION_WEB_PROXY?.trim())
 }
 
 function hasOutboundSecret(value: string): boolean {
@@ -48,13 +35,13 @@ export function safeOutbound(value: string) {
 }
 
 const withheld = '已阻止外发。请移除凭据、密钥、令牌或控制字符。'
-const format = '请提供公开关键词，不要填写网址、路径或结构化参数。'
+const format = '请提供公开关键词或技术表达式。公开网址请使用按地址下载。'
 
 export function checkPublicTerms(value: unknown): { terms: string } | { error: string } {
   if (typeof value !== 'string') return { error: format }
   if (hasOutboundSecret(value)) return { error: withheld }
-  const terms = value.normalize('NFKC').trim()
-  if (!terms || /[%=\\/]|:\/\/|\b(?:file|https?|ftp):|[{}\[\]]/iu.test(terms)) return { error: format }
+  const terms = value.trim()
+  if (!terms || /:\/\/|\b(?:file|https?|ftp):/iu.test(terms.normalize('NFKC'))) return { error: format }
   return { terms }
 }
 

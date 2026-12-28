@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Check, Comparison } from '../contract.ts'
-import type { ReviewRisk } from '../src/evidence.ts'
 import { originContrasts } from '../src/evidence-overlap.ts'
 import { fileControls } from '../src/file-controls.ts'
 import { prepareGrading } from '../src/evaluation/engine.ts'
@@ -17,12 +16,10 @@ const check: Check = {
     outputs: { 'paid.csv': 'id\nB\nC\n', 'total.csv': 'paid\n5\n' },
   },
 }
-const risk: ReviewRisk = {
-  id: 'H1', requirement: 1, purpose: 'required', scope: 'joint', hypothesis: 'count open orders as paid',
-}
+const error = { requirement: 1, hypothesis: 'count open orders as paid' }
 const request = {
   model: { model: 'offline', apiKey: 'offline-fixture-key', baseUrl: '' }, signal: new AbortController().signal,
-  goal: 'report paid orders and total', previous: [], check, risks: [risk], requirements: ['paid', 'total'],
+  goal: 'report paid orders and total', previous: [], check, requirements: ['paid', 'total'],
 }
 const source = 'inputs/orders.csv'
 const accepted = {
@@ -38,13 +35,13 @@ const changes = [
   { path: 'paid.csv', find: 'B\nC', replace: 'A\nB\nC' },
   { path: 'total.csv', replace: 'paid\n10\n' },
 ]
-const joint = { riskId: 'H1', changes, derivation: 'A adds five to the total.' }
-const isolated = { riskId: 'H1', changes: changes.slice(0, 1), derivation: 'Isolate A in the list.' }
+const joint = { ...error, changes, derivation: 'A adds five to the total.' }
+const isolated = { ...error, changes: changes.slice(0, 1), derivation: 'Isolate A in the list.' }
 
 test('review projects keyed conditions and gathers actual input lines only once', async () => {
   const review = await reviewFileProbe(request, async ({ tool }) => {
     const schema = JSON.stringify(tool.parameters)
-    assert.doesNotMatch(schema, /additionalContrasts|independentCoverage|novelCoverage|"covers"/)
+    assert.doesNotMatch(schema, /riskId|additionalContrasts|independentCoverage|novelCoverage|"covers"/)
     assert.match(schema, /"changes"/)
     return accepted
   })
@@ -57,6 +54,7 @@ test('review projects keyed conditions and gathers actual input lines only once'
   for (const bad of [
     { quote: 'paid' }, { source: 'outputs/paid.csv', lines: [1] }, { source: 'reply', lines: [1] },
     { source: 'previous/1/prompt', lines: [1] }, { source, lines: [42] }, { source, lines: [5] },
+    { source, quote: 'paid,C', lines: [2] },
   ]) await assert.rejects(reviewFileProbe(request, async () => ({
     ...accepted, origins: [{ ...accepted.origins[0], records: [bad] }],
   })), (error) => {
@@ -73,9 +71,9 @@ test('two edits for one error generate a complete pair, a second observation sha
   }))
   assert.deepEqual(check, before)
   const links = originContrasts(review.origins![0])
-  assert.deepEqual(links.map(({ riskId, positive, negative, criterion }) =>
-    [riskId, positive, negative, criterion]), [
-    ['H1', 1, 2, 'Q1'], ['H1', 1, 3, '@file:paid.csv'], ['H1', 1, 1, 'Q1'],
+  assert.deepEqual(links.map(({ positive, negative, criterion }) =>
+    [positive, negative, criterion]), [
+    [1, 2, 'Q1'], [1, 3, '@file:paid.csv'], [1, 1, 'Q1'],
   ])
   assert.equal(review.controls?.length, 3)
   assert.deepEqual(review.controls![0].artifacts, check.fileTask!.outputs)
@@ -111,7 +109,7 @@ test('an unresolved attachment is isolated after repair, a broken required answe
   })
   const broken = { ...isolated, changes: [{ ...changes[0], find: 'nonexistent' }] }
   const result = await review({ ...accepted, contrasts: [broken, joint] })
-  assert.deepEqual(result.pendingEvidence, [{ code: 'find', path: 'contrasts.0.changes.0.find', riskId: 'H1' }])
+  assert.deepEqual(result.pendingEvidence, [{ code: 'find', path: 'contrasts.0.changes.0.find' }])
   assert.equal(result.status, 'accept')
   assert.equal(result.controls?.length, 2)
   assert.deepEqual(originContrasts(result.origins![0]).map(c => c.criterion), ['Q1'])

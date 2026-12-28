@@ -103,6 +103,36 @@ test('a sealed but unpublished answer stays interrupted after a service restart'
   assert.equal(reopened.state(project).selected?.state, 'interrupted')
 })
 
+test('open tryouts recover arbitrary text, empty and binary originals after restart', async t => {
+  const { store, restart } = fixture(t)
+  const id = randomUUID()
+  const text = '上海,2\r\n'
+  const binary = Buffer.of(255, 0, 124)
+  store.begin(project, id, prompt, false, [])
+  const { receipt } = await runWorkspace({
+    ...run(store, id), files: { inputs: {}, outputs: [], outputMode: 'open' },
+  }, () => ({
+    ...response,
+    artifacts: { '报表/不定名.csv': text, 'figure.dat': binary.toString('base64'), empty: '' },
+    artifactEncodings: { 'figure.dat': 'base64' }, extraArtifactCount: 2, artifactOmissions: { private: 2 },
+  }))
+  store.complete(project, id, receipt)
+  const reopened = restart()
+  const { selected } = reopened.state(project)
+  assert.equal(selected?.open, true)
+  assert.equal(selected.extraFiles, 2)
+  assert.deepEqual(selected.artifactOmissions, { private: 2 })
+  assert.deepEqual(selected.missing, [])
+  assert.deepEqual(selected.files, [
+    { path: 'empty', size: 0 }, { path: 'figure.dat', size: binary.length },
+    { path: '报表/不定名.csv', size: Buffer.byteLength(text) },
+  ])
+  assert.deepEqual(reopened.download(project, id, '报表/不定名.csv'), Buffer.from(text))
+  assert.deepEqual(reopened.download(project, id, 'figure.dat'), binary)
+  assert.deepEqual(reopened.download(project, id, 'empty'), Buffer.alloc(0))
+  rejects(() => reopened.download(project, id, '../history.sqlite'), 404)
+})
+
 test('the sealed answer exposes declared file sizes, missing paths and a count of extras without their names', async t => {
   const { store, restart } = fixture(t)
   const id = randomUUID()

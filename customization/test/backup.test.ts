@@ -325,6 +325,32 @@ function modify(path: string, sql: string) {
   }
 }
 
+function updateEntry(snapshot: string, path: string) {
+  const file = join(snapshot, 'manifest.json')
+  const manifest = JSON.parse(readFileSync(file, 'utf8'))
+  const entry = manifest.entries.find((row: { path: string }) => row.path === path)
+  const bytes = readFileSync(join(snapshot, 'data', path))
+  Object.assign(entry, { bytes: bytes.length, sha256: digest(bytes) })
+  writeFileSync(file, JSON.stringify(manifest, null, 2) + '\n')
+}
+
+test('backup, verification and restore always resolve every original, including an unused attachment', t => {
+  const { home, snapshot, restored, ok, fail } = sandbox(t)
+  const path = 'customization.sqlite'
+  const records = new Records(join(home, path))
+  records.put({ ...project(ticket), executionHistory: undefined,
+    fileTask: { inputs: { 'sample.txt': 'sample data\n'.repeat(2000) }, outputs: {} } })
+  records.close()
+  ok('create', snapshot)
+  modify(join(home, path), 'DELETE FROM run_files')
+  assert.match(fail('create', snapshot + '-broken'), /文件缺失/)
+  modify(join(snapshot, 'data', path), "UPDATE run_files SET bytes=x'20'")
+  updateEntry(snapshot, path)
+  assert.match(fail('verify', snapshot), /文件缺失/)
+  assert.match(fail('restore', snapshot, restored), /文件缺失/)
+  assert.equal(existsSync(restored), false)
+})
+
 test('an intact evidence file cannot replace a matching operation and execution receipt', async (t) => {
   const { home, snapshot, fail, database, dir } = await sealed(t)
   const before = readFileSync(database)
@@ -352,12 +378,7 @@ test('verification catches an inconsistent session even after recomputing the ba
     `UPDATE operations SET record=json_set(record,
     '$.sessionId', 'wrong', '$.seal.sessionId', 'wrong')`,
   )
-  const file = join(snapshot, 'manifest.json')
-  const manifest = JSON.parse(readFileSync(file, 'utf8'))
-  const entry = manifest.entries.find((row: { path: string }) => row.path === path)
-  const bytes = readFileSync(journal)
-  Object.assign(entry, { bytes: bytes.length, sha256: digest(bytes) })
-  writeFileSync(file, JSON.stringify(manifest, null, 2) + '\n')
+  updateEntry(snapshot, path)
   assert.match(fail('verify', snapshot), /任务环境/)
   assert.match(fail('restore', snapshot, restored), /任务环境/)
   assert.equal(existsSync(restored), false)
@@ -448,7 +469,7 @@ test('private snapshot restores records, research, knowledge and both libraries 
   ok('verify', snapshot)
 })
 
-test('private research in active and historical acceptance workspaces is verified on backup and restore', (t) => {
+test('backup and restore verify private review sources for each run in a project', (t) => {
   const { home, snapshot, restored, ok, fail } = fixture(t)
   const attachment = {
     id: 'ace-dead-beef',
@@ -456,32 +477,31 @@ test('private research in active and historical acceptance workspaces is verifie
     sha256: digest(file),
     textSha256: digest(extracted),
   }
-  const space = (id: string) => ({ id, resources: { sources: [attachment] } })
   const db = new DatabaseSync(join(home, 'customization.sqlite'))
-  db.prepare('INSERT INTO runs(id,data) VALUES (?,?)').run(
-    'audit',
-    JSON.stringify({
-      acceptance: space('current'),
-      rounds: [{ acceptance: space('prior') }, {}],
-    }),
-  )
-  db.close()
-  for (const id of ['current', 'prior']) {
-    const path = join(home, 'sources', 'acceptance-audit-' + id, attachment.id)
+  const insert = db.prepare('INSERT INTO runs(id,data) VALUES (?,?)')
+  const runs = ['prior', 'current']
+  const reviewSource = (root: string, id: string) => join(root, 'sources', 'acceptance-' + id + '-review', attachment.id)
+  for (const id of runs) {
+    insert.run(id, JSON.stringify({
+      projectId: 'prior', ...(id === 'current' && { parentId: 'prior' }),
+      acceptance: { id: 'review', resources: { sources: [attachment] } },
+    }))
+    const path = reviewSource(home, id)
     mkdirSync(path, { mode: 0o700, recursive: true })
     writeFileSync(join(path, 'original'), file)
     writeFileSync(join(path, 'text.txt'), extracted)
   }
-  for (const id of ['current', 'prior']) {
-    const path = join(home, 'sources', 'acceptance-audit-' + id, attachment.id)
+  db.close()
+  for (const id of runs) {
+    const path = reviewSource(home, id)
     writeFileSync(join(path, 'text.txt'), 'incorrect')
     assert.match(fail('create', snapshot), /研究材料/)
     writeFileSync(join(path, 'text.txt'), extracted)
   }
   ok('create', snapshot)
   ok('restore', snapshot, restored)
-  for (const id of ['current', 'prior']) {
-    const path = join(restored, 'sources', 'acceptance-audit-' + id, attachment.id)
+  for (const id of runs) {
+    const path = reviewSource(restored, id)
     assert.deepEqual(readFileSync(join(path, 'original')), file)
     assert.equal(readFileSync(join(path, 'text.txt'), 'utf8'), extracted)
   }
@@ -622,4 +642,20 @@ test('cooperation checkpoints survive offline backup with a pending peer submiss
   } finally {
     saved.close()
   }
+})
+
+test('named calculation outputs restore with their run and fail verification on byte drift', t => {
+  const { home, snapshot, restored, ok, fail } = fixture(t)
+  const path = 'sources/first-run/12345678'
+  mkdirSync(join(home, path))
+  writeFileSync(join(home, path, 'original'), file)
+  const db = new DatabaseSync(join(home, 'customization.sqlite'))
+  const outputs = [{ id: '12345678', name: 'table.bin', encoding: 'base64', bytes: file.length, sha256: digest(file) }]
+  db.prepare("UPDATE runs SET data=json_insert(data, '$.evidence', json(?))").run(JSON.stringify([{ kind: 'analysis', outputs }]))
+  db.close()
+  ok('create', snapshot)
+  ok('restore', snapshot, restored)
+  assert.deepEqual(readFileSync(join(restored, path, 'original')), file)
+  writeFileSync(join(home, path, 'original'), Buffer.alloc(file.length))
+  assert.match(fail('create', snapshot + '-damaged'), /计算文件/)
 })

@@ -3,12 +3,12 @@ import { test } from 'node:test'
 import type { Comparison, Run } from '../contract.ts'
 import { conditionTitle, type AcceptanceCondition, type AcceptanceSpace } from '../src/acceptance-contract.ts'
 import { acceptanceCoverage, assessConditions, proofIndex, recordResults } from '../src/acceptance-evidence.ts'
-import { createPlan, planGaps } from '../src/case-plan.ts'
+import { repeatEvidence } from '../src/repeat-evidence.ts'
 import { consoleSnapshot } from '../src/console-snapshot.ts'
 import type { Runtime } from '../src/config.ts'
 import { resultSummary } from '../src/decision.ts'
 import { evaluateAnswers, prepareGrading, type GradingContext } from '../src/evaluation/engine.ts'
-import { digest } from '../src/execution.ts'
+import { digest, taskInput } from '../src/execution.ts'
 import type { Execution } from '../src/project-contract.ts'
 
 async function fixture() {
@@ -16,14 +16,9 @@ async function fixture() {
     id, kind: 'behavior', requirement: 'Copy ' + id, description: 'Exact value', method: 'Compare text', status: 'missing',
   }))
   const covers = conditions.map(conditionTitle)
-  const plan = createPlan({
-    rationale: 'Check both files and repeat once',
-    items: [{ category: 'routine', capability: 'copy', purpose: 'new files', evidence: 'compare each output',
-      count: 1, method: 'paired', repeats: 1, conditionIds: ['A', 'B'] }],
-  }, conditions)
   const space: AcceptanceSpace = {
     id: 'test', startedAt: 1, updatedAt: 1, status: 'running', notes: [], candidate: 1, conditions,
-    proofs: [], cases: [], casePlan: plan,
+    proofs: [], cases: [],
   }
   const receipts: Execution[] = []
   const ctx: GradingContext = {
@@ -33,7 +28,7 @@ async function fixture() {
   async function measure(n: number, partial: boolean, wrongRepeat: boolean) {
     const outputs: Record<string, string> = { 'a.txt': 'A' + n, 'b.txt': 'B' + n }
     const row: Comparison = {
-      kind: 'validation', source: 'agent', planId: 'V1', planSample: 1,
+      kind: 'validation', source: 'agent',
       check: {
         purpose: 'copy', label: 'copy' + n, prompt: 'Copy A and B into their respective files.',
         match: 'rubric', expected: '', fileTask: { inputs: { 'data.txt': Object.values(outputs).join('\n') }, outputs },
@@ -53,7 +48,7 @@ async function fixture() {
       ;(item.executionIds ??= {})[side] = id
       receipts.push({
         id, side, status: 'completed', scope: 'validation', task: 'file', revision: 1, version: 'actor', components: 'demo',
-        input: digest(row.check), environment: 'demo', at: 10, endedAt: 20, answerDigest: digest(item[side]),
+        input: taskInput(row.check), environment: 'demo', at: 10, endedAt: 20, answerDigest: digest(item[side]),
       })
       const [v] = await evaluateAnswers(item, [side], ctx)
       assert.equal(v.status, wrong ? 'fail' : 'pass')
@@ -63,18 +58,18 @@ async function fixture() {
     await answer(row, 'candidate', n + '-candidate', false)
     await answer(repeat, 'candidate', n + '-repeat', wrongRepeat)
     row.repetitions = [repeat]
-    space.cases.push({ id: 'T' + n, comparison: n, planId: 'V1', planSample: 1,
+    space.cases.push({ id: 'T' + n, comparison: n,
       conditionIds: ['A', 'B'], purpose: 'copy', draft: {} })
     return row
   }
   const rows = [await measure(1, true, true), await measure(2, false, false)]
   const run = { stage: 'validating', comparisons: rows, acceptance: space, selectedAttempt: 1 } as Run
   recordResults(run, space)
-  return { plan, space, rows, run }
+  return { space, rows, run }
 }
 
 test('partial coverage and a passing replacement never hide a measured repeat failure', async () => {
-  const { plan, space, rows, run } = await fixture()
+  const { space, rows, run } = await fixture()
   const claims = space.conditions.map(({ id }) => ({
     id, status: 'passed', reason: 'latest first answer passed', proofIds: [space.proofs[1].id],
   }))
@@ -86,43 +81,27 @@ test('partial coverage and a passing replacement never hide a measured repeat fa
   ], 'complete').error, undefined)
   const coverage = acceptanceCoverage(run, space)
   assert.deepEqual(coverage.map(x => x.status), ['failed', 'passed'])
-  for (const together of [false, true]) {
-    plan.items[0].together = together
-    const { progress, repeatFailed, failed } = planGaps(plan, rows, 1, space)
-    assert.equal(progress.measured, 1)
-    assert.equal(progress.observedInputs, 2)
-    assert.equal(progress.measuredRepeats, 1)
-    assert.equal(progress.observedRepeats, 2)
-    assert.equal(progress.failedRepeats, 1)
-    assert.equal(repeatFailed, true)
-    assert.deepEqual([...failed], ['A'])
-    const result = resultSummary(rows, 'independent', coverage, undefined, { acceptance: space })
-    assert.equal(result.assessment.fulfillment, 'unmet')
-    assert.equal(result.decision, 'no_selection')
-  }
+  const readings = [...repeatEvidence(rows, 'candidate', 'validation', space.conditions).values()].flat()
+  assert.equal(readings.length, 2)
+  assert.equal(readings.filter(item => item.status === 'fail').length, 1)
+  assert.deepEqual(readings[0].failedFor, ['A'])
+  const result = resultSummary(rows, coverage, undefined, { acceptance: space })
+  assert.equal(result.assessment.fulfillment, 'unmet')
   const runtime = { actor: { apiKey: 'offline-actor' }, planner: { apiKey: 'offline-planner' } } as Runtime
-  const live = consoleSnapshot(run, runtime).acceptance!.casePlan!.progress!
-  assert.equal(live.observedRepeats, 2)
-  assert.equal(live.failedRepeats, undefined)
-  assert.equal(live.readings, undefined)
+  const live = consoleSnapshot(run, runtime)
+  assert.equal(live.acceptance?.conditions?.length ?? 0, 0)
   run.stage = 'ready'
   space.status = 'completed'
-  assert.deepEqual(consoleSnapshot(run, runtime).acceptance!.casePlan!.progress!.readings![0].failedFor, ['A'])
+  assert.equal(consoleSnapshot(run, runtime).acceptance!.conditions[0].status, 'failed')
 })
 
-test('a withdrawal removes only the affected verdict and conflicting outputs cannot supply a pass', async () => {
-  const { plan, space, rows } = await fixture()
+test('conflicting repeat verdicts for identical outputs cannot supply a pass', async () => {
+  const { space, rows } = await fixture()
   const first = rows[0]
   const repeat = first.repetitions![0]
-  const gaps = () => planGaps(plan, rows, 1, space)
-  first.reassessment = { outcome: 'invalid', reason: 'Invalid check', affected: [conditionTitle(space.conditions[0])] }
-  assert.equal(gaps().repeatFailed, false)
-  assert.deepEqual(gaps().readings[0].measuredFor, ['B'])
-  delete first.reassessment
   repeat.candidate = first.candidate
-  assert.equal(gaps().repeatUncertain, true)
-  assert.equal(gaps().repeatFailed, false)
-  assert.equal(gaps().progress.uncertainRepeats, 1)
-  assert.deepEqual(gaps().readings[0].unresolvedFor, ['A'])
-  assert.equal(resultSummary(rows, 'independent', undefined, undefined, { acceptance: space }).decision, 'no_selection')
+  const readings = [...repeatEvidence(rows, 'candidate', 'validation', space.conditions).values()].flat()
+  assert.equal(readings[0].status, 'uncertain')
+  assert.deepEqual(readings[0].unresolvedFor, ['A'])
+  assert.equal(resultSummary(rows, undefined, undefined, { acceptance: space }).assessment.fulfillment, 'unverified')
 })

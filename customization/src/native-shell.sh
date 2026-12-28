@@ -6,6 +6,9 @@ case "$workdir" in
   /work|/work/*|/tmp|/tmp/*|/repo|/repo/*) ;;
   *) exit 1 ;;
 esac
+# Keep only the project interpreter path inherited from an installed launcher.
+terminal_path=/bin
+if [[ :$PATH: =~ :(/work/\.agents/\.hgpy-[a-f0-9]{64}/bin): ]]; then terminal_path="${BASH_REMATCH[1]}:/bin"; fi
 flags=()
 if [[ "$HG_DISABLE_USERNS" == 1 ]]; then flags+=(--disable-userns); fi
 if [[ -d /repo ]]; then
@@ -26,5 +29,5 @@ exec /run/bwrap --unshare-user "${flags[@]}" --unshare-pid --unshare-net --unsha
   --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink ../bin /usr/bin \
   --ro-bind /bin /bin --bind /scratch/home /home/actor --bind /tmp /tmp \
   --bind /work /work --ro-bind /work/.agents /work/.agents --remount-ro / --chdir "$workdir" \
-  --setenv HOME /home/actor --setenv PATH /bin --setenv LANG C.UTF-8 --setenv SHELL /bin/bash \
+  --setenv HOME /home/actor --setenv PATH "$terminal_path" --setenv LANG C.UTF-8 --setenv SHELL /bin/bash \
   --setenv PYTHONDONTWRITEBYTECODE 1 --setenv PYTHONNOUSERSITE 1 -- /bin/bash "$@"

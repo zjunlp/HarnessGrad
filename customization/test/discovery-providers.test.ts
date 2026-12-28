@@ -6,7 +6,7 @@ const term = 'csv & 数据?source=private'
 const repo = 'example/reports'
 const sha = 'd'.repeat(40)
 const github = 'https://github.com/' + repo
-const credential = 'secret=must-stay-private'
+const credential = 'secret=sk-must-stay-private'
 const search = (provider: Parameters<typeof searchProvider>[0], body: unknown) =>
   searchProvider(provider, term, async () => body)
 

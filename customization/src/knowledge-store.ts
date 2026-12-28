@@ -1,11 +1,11 @@
 import { initializeStore } from './store-schema.ts'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, hash, randomUUID } from 'node:crypto'
 import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { Run } from '../contract.ts'
 import type { KnowledgeFeedback, KnowledgeItem, KnowledgeKind, KnowledgeText } from './knowledge-contract.ts'
-import { cleanText, safeSummary, visibleText } from './knowledge-filter.ts'
+import { canRecallSession, cleanText, projectRecordAccess, runKnowledgeRestrictions, publicText } from './knowledge-filter.ts'
 import { evaluator } from './knowledge-evidence.ts'
 import { accessGeneration, accessTables, archiveEntry, resetAccess, retiredReceipts } from './knowledge-access.ts'
 import { evidenceTables, methodTables, observe, rules, state, type Observation } from './knowledge-state.ts'
@@ -13,7 +13,6 @@ import {
   isMaterialGroupRevokedLive,
   isRootDevelopmentRevoked,
   isSnapshotArchived,
-  resolveRunAuthority,
 } from './controls.ts'
 import type { Records } from './records.ts'
 
@@ -62,7 +61,7 @@ function open() {
       PRIMARY KEY(id,version)
     ) STRICT;
     CREATE TABLE IF NOT EXISTS applications(
-      id TEXT NOT NULL, version INTEGER NOT NULL, run TEXT NOT NULL,
+      id TEXT NOT NULL, version INTEGER NOT NULL, run TEXT NOT NULL, project TEXT NOT NULL,
       PRIMARY KEY(id,version,run), FOREIGN KEY(id,version) REFERENCES revisions(id,version) ON DELETE CASCADE
     ) STRICT;
     CREATE TABLE IF NOT EXISTS receipts(
@@ -76,33 +75,14 @@ function open() {
       FROM entries e JOIN revisions r ON e.id=r.id;
     ${methodTables}
     ${evidenceTables}
-    CREATE TABLE application_context(
-      id TEXT NOT NULL, version INTEGER NOT NULL, run TEXT NOT NULL, project TEXT NOT NULL, rules TEXT NOT NULL,
-      PRIMARY KEY(id,version,run,project,rules),
-      FOREIGN KEY(id,version,run) REFERENCES applications(id,version,run) ON DELETE CASCADE
-    ) STRICT;
     ${accessTables}
     ${provenanceTable}
     `)
-    db.exec(provenanceTable)
   } catch (error) {
     db.close()
     throw error
   }
   return db
-}
-
-function runKnowledgeRestrictions(run: Run, records: Records) {
-  const live = records.get(run.id) ?? run
-  const auth = resolveRunAuthority(live, records)
-  const rootRevoked =
-    isRootDevelopmentRevoked(live) ||
-    isMaterialGroupRevokedLive(live, 'development-inputs', records)
-  return {
-    outboundRestricted: auth.outboundRestricted,
-    trialOnly: Boolean(live.trialOnly || auth.distributionRestrictions.length > 0),
-    revoked: rootRevoked || auth.revokedBlocks.length > 0,
-  }
 }
 
 function compatibleKnowledge(
@@ -111,15 +91,7 @@ function compatibleKnowledge(
   scope: Run,
   records: Records,
 ) {
-  if (!source || isSnapshotArchived(source)) return false
-  const src = runKnowledgeRestrictions(source, records)
-  if (src.revoked) return false
-  const target = runKnowledgeRestrictions(scope, records)
-  const itemRestricted = Boolean(item.outboundRestricted || src.outboundRestricted)
-  const itemTrialOnly = Boolean(item.trialOnly || src.trialOnly)
-  if (itemRestricted && !target.outboundRestricted) return false
-  if (itemTrialOnly && !target.trialOnly) return false
-  return true
+  return !!source && canRecallSession(source, scope, records, item)
 }
 
 type Change =
@@ -180,7 +152,6 @@ class KnowledgeStore {
       ORDER BY updatedAt DESC, id, version DESC`,
       )
       .all(Number(history), id ?? null, id ?? null, project ?? null, project ?? null, project ?? null)
-    const projects = scope ? [] : this.records.list()
     const contexts = new Map<string, string>()
     const items: KnowledgeItem[] = []
     for (const { latest: _, shared, ...row } of rows) {
@@ -193,9 +164,9 @@ class KnowledgeStore {
       if (prov?.outbound_restricted || srcRestrictions?.outboundRestricted) item.outboundRestricted = true
       if (prov?.trial_only || srcRestrictions?.trialOnly) item.trialOnly = true
       if (scope && !compatibleKnowledge(item, source, scope, this.records)) continue
-      const target = scope ? undefined : projects.find((run) => (run.projectId ?? run.id) === item.projectId)
-      const current = scope ?? this.records.get(target?.id ?? item.runId)
-      if (current && !contexts.has(current.id)) contexts.set(current.id, rules(current, this.records))
+      const current = scope ?? source
+      if (current && (current.projectId ?? current.id) === item.projectId && !contexts.has(current.id))
+        contexts.set(current.id, rules(current, this.records))
       if (!scope || project === item.projectId) {
         item.sharedWith = this.db.prepare(
           'SELECT project FROM method_access WHERE id=? AND version=? AND readable=1 ORDER BY project',
@@ -203,11 +174,11 @@ class KnowledgeStore {
         item.agentCanDelete = item.author === 'agent' && !this.db.prepare(`
           SELECT 1 FROM method_access WHERE id=? AND project!=?
           UNION ALL SELECT 1 FROM method_feedback WHERE id=?
-          UNION ALL SELECT 1 FROM application_context WHERE id=? AND project!=?
+          UNION ALL SELECT 1 FROM applications WHERE id=? AND project!=?
           UNION ALL SELECT 1 FROM method_observations WHERE id=? AND project!=? LIMIT 1
         `).get(item.id, item.projectId, item.id, item.id, item.projectId, item.id, item.projectId)
       }
-      items.push(state(this.db, item, current, source, current && contexts.get(current.id)))
+      items.push(state(this.db, item, current, current && contexts.get(current.id)))
     }
     return items
   }
@@ -233,11 +204,6 @@ class KnowledgeStore {
     return undefined
   }
 
-  // Enforce real credential hygiene and live source-run authorization without
-  // censoring ordinary prose or restoring revoked/unavailable permissions.
-  projectText(run: Run) {
-    return visibleText([run], this.records)
-  }
   visibility(scope?: Run) {
     return (item: KnowledgeItem) => {
       if (!cleanText(item)) return false
@@ -288,21 +254,23 @@ class KnowledgeStore {
     return retiredReceipts(this.db, run)
   }
 
-  feedback(run: Run, id: string, version: number, result: KnowledgeFeedback | 'clear') {
+  feedback(run: Run, id: string, version: number, result: KnowledgeFeedback | 'clear', reason?: string) {
     this.transaction(() => {
       const project = run.projectId ?? run.id
-      // A user can withdraw their own rating even after the source disappears.
-      if (result === 'clear' && this.db
-        .prepare('DELETE FROM method_feedback WHERE id=? AND version=? AND project=? AND run=?')
-        .run(id, version, project, run.id).changes) return
-      const item = this.read(id, run)
-      latest(item, version)
-      if (!this.visibility(run)(item)) missing()
-      if (result !== 'clear') {
-        this.db
-          .prepare('INSERT OR REPLACE INTO method_feedback VALUES(?,?,?,?,?)')
-          .run(id, version, project, run.id, result)
+      const previous = this.db.prepare(
+        'SELECT result,reason FROM method_feedback WHERE id=? AND version=? AND project=? AND run=? ORDER BY seq DESC LIMIT 1',
+      ).get(id, version, project, run.id)
+      // Users can withdraw a rating even when the shared version is gone.
+      if (result !== 'clear' || !previous) {
+        const item = this.read(id, run)
+        latest(item, version)
+        if (!this.visibility(run)(item)) missing()
       }
+      if (reason && !publicText(reason)) unsafe()
+      if (result === 'clear' && (!previous || previous.result === 'clear')) return
+      if (previous?.result === result && previous.reason === (reason ?? null)) return
+      this.db.prepare(`INSERT INTO method_feedback(id,version,project,run,at,result,reason)
+        VALUES(?,?,?,?,?,?,?)`).run(id, version, project, run.id, Date.now(), result, reason ?? null)
     })
   }
 
@@ -314,7 +282,7 @@ class KnowledgeStore {
       missing()
     }
     latest(item, version)
-    if (item.state !== 'active') throw new KnowledgeError(409, '此条目已失效或规则已更改，请用户重新确认。')
+    if (item.state !== 'active') throw new KnowledgeError(409, '此版本已停用。')
     return item
   }
 
@@ -323,16 +291,12 @@ class KnowledgeStore {
     if (item.kind !== 'method') throw new KnowledgeError(400, '只有方法 Skill 可以试用或应用。')
     if (testing && !item.script) throw new KnowledgeError(400, '此方法没有可试用的脚本。')
     if (item.script && !item.authorized) throw new KnowledgeError(403, '当前项目尚未获准执行这个版本的脚本。')
-    if (!testing && item.script && item.lastTest?.result !== 'pass')
-      throw new KnowledgeError(409, '请先用 test_method 在本项目试用当前版本，核对结果后再应用。')
     return item
   }
 
   private reference(run: Run, id: string, version: number) {
-    this.db.prepare('INSERT OR IGNORE INTO applications VALUES(?,?,?)').run(id, version, run.id)
-    this.db
-      .prepare('INSERT OR IGNORE INTO application_context VALUES(?,?,?,?,?)')
-      .run(id, version, run.id, run.projectId ?? run.id, rules(run, this.records))
+    this.db.prepare('INSERT OR IGNORE INTO applications VALUES(?,?,?,?)')
+      .run(id, version, run.id, run.projectId ?? run.id)
   }
 
   citeExperience(run: Run, id: string, version: number) {
@@ -352,10 +316,7 @@ class KnowledgeStore {
     return this.transaction(() => {
       const item = this.ready(run, id, version, result?.operation === 'test')
       if (generation !== undefined && generation !== this.generation(run, id, version))
-        throw new KnowledgeError(409, '执行期间授权发生变更，请重新试用。')
-      if (result?.operation === 'test')
-        this.db.prepare('UPDATE method_access SET tested=1 WHERE id=? AND version=? AND project=?')
-          .run(id, version, run.projectId ?? run.id)
+        throw new KnowledgeError(409, '执行期间授权发生变更，已丢弃结果。')
       if (result) observe(this.db, run, item, result, generation)
       if (item.script ? result?.operation === 'apply' && result.result === 'completed' : !result)
         this.reference(run, id, version)
@@ -375,27 +336,15 @@ class KnowledgeStore {
       }
       if (action === 'authorize') {
         if (!item.script) throw new KnowledgeError(400, '此条目没有脚本。')
-        if (enabled && item.state !== 'active') throw new KnowledgeError(409, '请先确认当前规则适用。')
+        if (enabled && item.state !== 'active') throw new KnowledgeError(409, '此版本已停用。')
         if (!enabled) resetAccess(this.db, item, project, project !== item.projectId)
         this.db
           .prepare('INSERT OR REPLACE INTO method_grants VALUES(?,?,?,?)')
           .run(id, version, project, Number(enabled))
       } else {
-        const context = rules(run, this.records)
-        if (enabled && item.appliesTo !== 'general' && !context)
-          throw new KnowledgeError(409, '当前候选的引用资料缺失或不一致，请先核对引用。')
-        this.db
-          .prepare('INSERT OR REPLACE INTO method_reviews VALUES(?,?,?,?,?,?,?)')
-          .run(id, version, project, run.id, context, Number(enabled), Date.now())
-        if (!enabled) {
-          if (item.projectId === project) this.unshare(item)
-          if (item.script) {
-            resetAccess(this.db, item, project, project !== item.projectId)
-            // Local scripts default to authorized. Do not lift a user's ban.
-            if (project === item.projectId && !item.authorized)
-              this.db.prepare('INSERT INTO method_grants VALUES(?,?,?,0)').run(id, version, project)
-          }
-        }
+        if (enabled && item.disabledByOwner) throw new KnowledgeError(409, '来源项目已停用此版本。')
+        this.db.prepare('INSERT OR REPLACE INTO method_reviews VALUES(?,?,?,?,?,?)')
+          .run(id, version, project, run.id, Number(enabled), Date.now())
       }
     })
   }
@@ -426,13 +375,12 @@ class KnowledgeStore {
           throw new KnowledgeError(409, '来源运行的材料授权已被撤回，不能跨项目共享该知识条目。')
         if (item.trialOnly || src.trialOnly)
           throw new KnowledgeError(409, '仅限内部试验的知识条目不能跨项目共享。')
-        if (
-          (item.outboundRestricted || src.outboundRestricted) &&
-          targetRuns.some((target) => !runKnowledgeRestrictions(target, this.records).outboundRestricted)
-        )
-          throw new KnowledgeError(409, '包含禁止外发检索材料来源的知识条目不能共享给未受限的目标项目。')
-        if (item.state !== 'active') throw new KnowledgeError(409, '请先确认此条目对当前规则仍然适用。')
-        if (!safeSummary(item, this.records, run, true)) unsafe()
+        // A project grant is useful if a live session there can receive it.
+        // Every lookup and invocation rechecks the actual recipient independently.
+        if (!targetRuns.some((target) => compatibleKnowledge(item, run, target, this.records)))
+          throw new KnowledgeError(409, '目标项目当前没有符合此版本外发与处理限制的会话。')
+        if (item.state !== 'active') throw new KnowledgeError(409, '此版本已停用。')
+        if (!cleanText(item)) unsafe()
       }
       if (targets.has(targetProjectId) === shared) return
       resetAccess(this.db, item, targetProjectId, shared)
@@ -482,7 +430,7 @@ class KnowledgeStore {
           throw new KnowledgeError(409, '历史快照归档不能写入新知识条目。')
         if (change.text.script && ('kind' in change ? change.kind : existing?.kind) !== 'method')
           throw new KnowledgeError(400, '只有方法 Skill 能附带脚本。')
-        if (!safeSummary(change.text, this.records, run, author === 'user')) unsafe()
+        if (!cleanText(change.text)) unsafe()
         version++
         if ('kind' in change) {
           this.db
@@ -525,4 +473,36 @@ export function knowledgeStore(records: Records) {
 export function closeKnowledge(records: Records) {
   stores.get(records)?.close()
   stores.delete(records)
+}
+
+// Pending decisions keep access to quoted revisions while those revisions
+// remain readable. Explicit withdrawal rotates the access generation.
+export function accessStamp(run: Run, records: Records, item: KnowledgeItem) {
+  return hash('sha256', JSON.stringify([run.projectId ?? run.id, item.id, item.version,
+    knowledgeStore(records).generation(run, item.id, item.version)]))
+}
+
+export function currentKnowledgeGrants(run: Run, records: Records) {
+  const store = knowledgeStore(records)
+  return new Set(store.list(run, undefined, true).filter(store.visibility(run)).map(item => accessStamp(run, records, item)))
+}
+
+// An explicit empty list means the decision used no shared material.
+// A new grant for the same item never restores the original discussion.
+export function authorizedReview(run: Run, records: Records | undefined, grants?: Iterable<string>) {
+  if (!Array.isArray(grants) && !(grants instanceof Set)) return false
+  const required = [...grants]
+  if (!required.length) return true
+  if (!records) return false
+  const project = run.projectId ?? run.id
+  let current: Set<string> | undefined
+  return required.every(tag => {
+    if (typeof tag !== 'string') return false
+    const record = tag.startsWith('record/')
+    if (!record && !tag.startsWith('history/')) return (current ??= currentKnowledgeGrants(run, records)).has(tag)
+    const id = tag.slice(record ? tag.indexOf('/', 'record/'.length) + 1 : 'history/'.length)
+    const source = records.get(id, project)
+    if (!source || source.id !== id || (source.projectId ?? source.id) !== project) return false
+    return record ? projectRecordAccess(source, run, records)?.grant === tag : canRecallSession(source, run, records)
+  })
 }

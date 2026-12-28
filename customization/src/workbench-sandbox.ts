@@ -10,9 +10,8 @@ import { responsesUrl } from './actor.ts'
 import type { Model } from './config.ts'
 import { skillPackageMounts } from './dependency-runtime.ts'
 import { answerSystemCommands } from './answer-commands.ts'
-import { codexMcpConfig } from './mcp.ts'
+import { installedCodexMcp } from './mcp.ts'
 import { projectInstructions } from './project-instructions.ts'
-import { stageComponents } from './stage-components.ts'
 import { withThinking } from './thinking.ts'
 
 // Bind a single model and a single operation to a private socket. The Web UI,
@@ -61,7 +60,7 @@ type Session = {
   launcher: string
   model: Model
   skills: Skill[]
-  dependencySha256?: string
+  projectLauncher?: string
   signal: AbortSignal
   beforeSend?: () => void
 }
@@ -95,23 +94,15 @@ export async function prepareWorkbenchSandbox(opts: Session) {
     '[model_providers.customization]', 'name = "customization"',
     'base_url = "http://127.0.0.1:7240/v1"', 'wire_api = "responses"',
     'request_max_retries = 0', 'stream_max_retries = 0', '',
+    installedCodexMcp(project, skills),
   ].join('\n'), { mode: 0o400, flag: 'wx' })
-  // The portable ZIP intentionally delegates approvals to its recipient.
-  // Inside the managed sandbox generate the same read-only, networkless
-  // component servers as in Codex trials. Never authorize user-supplied
-  // TOML, change the ZIP or relax command approvals for the project.
-  const managed = codexMcpConfig(skills, '/work')
-  const projectConfig = join(root, 'codex-project')
-  await mkdir(projectConfig, { mode: 0o700 })
-  if (managed) await writeFile(join(projectConfig, 'config.toml'), managed, { mode: 0o400, flag: 'wx' })
   const instructions = projectInstructions(skills)
-  await stageComponents(root, skills, instructions)
   const args = [
     '--unshare-user', '--unshare-net', '--unshare-pid', '--unshare-ipc', '--unshare-uts',
     '--cap-drop', 'ALL', '--new-session', '--die-with-parent', '--clearenv',
     '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
     '--ro-bind', '/usr/lib', '/usr/lib', '--ro-bind', '/usr/lib64', '/usr/lib64',
-    ...(await skillPackageMounts(root, skills, opts.dependencySha256, '/work')),
+    ...(await skillPackageMounts(root, [])),
     '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64', '--symlink', '../bin', '/usr/bin',
     ...[...answerSystemCommands,
       'cp', 'mv', 'diff', 'find', 'sort', 'cut', 'tr', 'pwd', 'date', 'rm', 'touch', 'awk', 'printf']
@@ -138,15 +129,16 @@ export async function prepareWorkbenchSandbox(opts: Session) {
     // Tools operate on project copies, never on the private UI storage.
     '--ro-bind', empty, '/codex-home/web-ui',
     '--bind', project, '/work',
-    '--ro-bind', join(root, 'agents'), '/work/.agents',
-    '--ro-bind', projectConfig, '/work/.codex',
-    ...(instructions ? ['--ro-bind', join(root, 'AGENTS.md'), '/work/AGENTS.md'] : []),
+    '--ro-bind', join(project, '.agents'), '/work/.agents',
+    // Only the checked servers in the private configuration above are active.
+    '--ro-bind', empty, '/work/.codex',
+    ...(instructions ? ['--ro-bind', join(project, 'AGENTS.md'), '/work/AGENTS.md'] : []),
     '--remount-ro', '/', '--chdir', '/work',
     '--setenv', 'PATH', '/bin', '--setenv', 'SHELL', '/bin/bash',
     '--setenv', 'HOME', '/home', '--setenv', 'CODEX_HOME', '/codex-home',
     '--setenv', 'LANG', 'C.UTF-8', '--setenv', 'PYTHONDONTWRITEBYTECODE', '1',
     '--setenv', 'PYTHONNOUSERSITE', '1',
-    '--', '/bin/node', '/run/bridge.ts', '--workbench',
+    '--', ...(opts.projectLauncher ? [opts.projectLauncher] : []), '/bin/node', '/run/bridge.ts', '--workbench',
   ]
   await writeFile(executable, '#!/bin/sh\nexec ' + [launcher, ...args].map(quote).join(' ') + '\n',
     { mode: 0o700, flag: 'wx' })

@@ -13,7 +13,7 @@ The planner submits a full combination with `propose_candidate`. Every component
 
 ## Project rules, reference data and templates
 
-This proposal uses no Python. The planner names each dependency in the consuming component. For a single data file, the writer infers the entry and adds the installed path to its component's instructions. With several files, select the primary file explicitly with `entry`. Use UTF-8 text such as Markdown, CSV, JSON or YAML. Supply reusable material that can travel with the package. Exclude private case records and expected answers.
+This proposal uses no Python. The planner names each dependency in the consuming component. For a single data file, the writer infers the entry and adds the installed path to its component's instructions. With several files, select the primary file explicitly with `entry`. Use UTF-8 text such as Markdown, CSV, JSON or YAML. Supply reusable material that can travel with the package. Exclude sensitive case records and expected answers.
 
 ```json
 {
@@ -87,11 +87,11 @@ The host appends project instruction bodies in proposal order and manages their 
 
 When using `author`, submit Python files at Skill-relative `scripts/*.py` paths. Nested directories are allowed. Explain how to provide input, interpret output and handle errors. Prefer a direct `python3 .agents/skills/<name>/scripts/<file>.py` command and use a scratch input file for large data. The writer adds a missing install path when the entry is clear. It never invents CLI arguments. For a shared tool with several scripts, declare the public `entry` explicitly.
 
-Imported Skills can also include Python sources under `lib/`, `src/` and `helpers/`, plus dependency declarations such as `scripts/requirements.txt`. These files remain read-only in `author`. Keep their original layout and use the invocation documented by the Skill. The host does not add these directories to `PYTHONPATH`. During trials, declared third-party packages must already be available in the [approved package directory](library.md). Independent `probe_locked_script` (and development `probe_candidate_script`) checks have only the standard library and the selected component files.
+Imported Skills can also include Python sources under `lib/`, `src/` and `helpers/`, plus dependency declarations such as `scripts/requirements.txt`. These files remain read-only in `author`. Keep their original layout and use the invocation documented by the Skill. The host does not add these directories to `PYTHONPATH`. The host prepares declared packages before a trial. Script probes receive the selected component’s dependencies from the same lock.
 
-Imported Skills can carry self-contained `.mjs` and `.cjs` helpers under `scripts/`, `lib/`, `src/` or `helpers/`. Codex, Pi, OpenCode and DeepSeek Harness can invoke them with Node.js in the isolated trial. Use supported built-ins or explicit relative imports of included scripts. The importer checks syntax and dependency declarations without running the code or installing npm packages. These files remain read-only in derived components. Independent `probe_locked_script` (and development `probe_candidate_script`) checks support Python only.
+Imported Skills can carry self-contained `.mjs` and `.cjs` helpers under `scripts/`, `lib/`, `src/` or `helpers/`. Codex, Pi, OpenCode and DeepSeek Harness can invoke them with Node.js in the isolated trial. Use supported built-ins or explicit relative imports of included scripts. The importer checks syntax and dependency declarations without running the code or installing npm packages. These files remain read-only in derived components. Use `probe_script` for isolated Python checks during development or independent review.
 
-Write for fresh inputs. Use the standard library or explicitly provisioned packages. Keep credentials, host paths, network calls, subprocesses, example records and answers out of source.
+Write for fresh inputs. Use the standard library or declare the packages you need. Keep credentials, host paths, network calls, subprocesses, example records and answers out of source.
 
 ## Local MCP services
 
@@ -138,25 +138,54 @@ Omit `sha256` in a new dependency to pin the resolved component automatically. T
 
 Optional dependencies are included only when selected or required elsewhere. A consumer must describe its fallback. In the example, removing `batch-add` while `batch-report` remains fails because that consumer requires the tool. After removing `batch-report`, the reviewer can run with or without the tool. Removal normally keeps all other components. With `pruneUnusedTools` enabled, removal also discards tools that lose their last user in that operation. Originally independent tools stay installed.
 
-Set `runtime.harness` to `codex`, `pi`, `opencode` or `deepseek-harness` only when the component depends on that harness. The `python` setting accepts major, exact minor or minimum minor versions such as `3`, `3.10` and `>=3.9`. The host uses the fixed system Python. New Python Skills and tools may declare third-party packages already available in the [approved package stores](library.md). Derived versions keep upstream requirements. Local MCP servers use the standard library. No installation or download is attempted.
+Set `runtime.harness` to `codex`, `pi`, `opencode` or `deepseek-harness` only when the component depends on that harness. The `python` setting accepts major, exact minor or minimum minor versions such as `3`, `3.10` and `>=3.9`. The host uses the fixed system Python. Python Skills and tools may declare third-party dependencies. Derived versions keep upstream requirements. Local MCP servers use the standard library only.
 
 ### Dependency scope and probes
 
-Declare each package, including transitive requirements, in `runtime.packages`. For example, `{"packages":["sample-data==2"]}` selects exactly one matching distribution. An operator may supply a colon-separated list of absolute paths in `HG_CUSTOMIZATION_SKILL_PACKAGES` on Linux. Put conflicting versions in separate stores and pin each consumer. Ambiguous matches are rejected. Use a dedicated store containing reviewed files with no hard links, symbolic links, startup hooks or credentials.
+Declare distributions and version constraints in `runtime.packages`, for example `{"packages":["sample-data>=2,<3"]}`, or in a PEP 723 script block using `dependencies` and `requires-python`. The host combines these with component declarations and supported requirements files. Replacing a script changes only its own requirements. A package independently declared by the component remains required. The host prepares a separate set for each component. A missing package can prevent execution while leaving the component available for inspection. The analysis tool accepts its own `packages` list and uses the configured analysis interpreter. Preparing one of these environments does not install packages into the baseline harness or the evaluator.
 
-The author sees which requested package is unavailable, has an incompatible version, matches multiple stores, or conflicts with another requirement in the same component. Diagnostics list applicable versions of that package while keeping store paths and unrelated inventory private. If `sample-data` matches versions 1 and 2, check compatibility before requesting `sample-data==2`. Two copies of version 2 still require the operator to resolve the duplicate.
+By default the host checks the operator's preinstalled packages first, then the verified cache and an explicitly enabled wheel source. Wheel resolution uses trusted `uv` on the host PATH and accepts compatible wheels and their transitive dependencies. It skips source builds and component installation commands. The scripts themselves have no network or installation privileges.
+
+To check installation before a full trial, pass `test: false` to `propose_candidate`. With third-party Python packages, the host prepares a clean temporary project with the installer and verifies the dependency and launcher files. It uses declared packages and checked cache entries, without importing research directories or executing the plugin. Read `prerequisites` in the result or use `list_candidates` with the saved candidate number.
+
+If the result lists a preinstallation, the target machine needs the same package files at install time. To try a wheel for one component, include its name in `wheelComponents`. For example, a candidate containing only `table-export` can be checked again with the following request.
+
+```json
+{
+  "retain": ["table-export"],
+  "wheelComponents": ["table-export"],
+  "test": false,
+  "reason": "Check whether the exporter can be installed using wheels alone."
+}
+```
+
+List all unchanged components in `retain`. List only the ones that require wheels in `wheelComponents`. This selection grants no permission to query an index. A refresh of a wheel selection continues to use wheels. A usable installation still needs a script or harness trial to establish actual behavior.
+
+| Operator setting | Scope |
+| --- | --- |
+| `HG_CUSTOMIZATION_SKILL_PACKAGES` | Optional colon-separated absolute paths to dedicated directories of **installed** distributions for the system Python. Declare every required distribution explicitly, including indirect dependencies. Keep conflicting versions in separate stores and pin the desired one. Ambiguous matches cannot select a store. |
+| `HG_CUSTOMIZATION_WHEELHOUSE` | Absolute path to a trusted directory of **wheel files**. Resolution is offline. This takes precedence over the public index. Include compatible wheels for the complete dependency tree. |
+| `HG_CUSTOMIZATION_WHEEL_INDEX=https://pypi.org/simple` | Opt in to the public index and wheel files from `files.pythonhosted.org`. Each index query and download, including indirect ones, requires outbound permission. No redirect, third-party index, custom authentication or component-specified URL is accepted. |
+
+Enabling a public source does not authorize disclosure of package names. A session restricted by internal material may use local resources. The host may look up the original package requests of a fixed public download from a supported discovery provider, GitHub or a public index. It verifies the stored version and declarations before each request. For a deployment-managed catalog, set `"allowPackageLookup": true` on a specific entry in `HG_CUSTOMIZATION_CATALOG_DIR/index.json` to permit lookup of its original declarations. Local directory imports and uploaded ZIPs use local resources only. Editing a component does not transfer a lookup grant to new requests. Disabling tool network access stops all online lookup. The deployment command needs an explicit [download option](delivery.md) to fetch missing wheels.
+
+If preparation fails, `propose_candidate` returns a draft with a `preparationError`. Inspect or edit the draft, or use `retain` on a new proposal to retry with the same declarations. An unprepared draft cannot answer a task, run a script probe, or become the selected installation. Changing instructions alone keeps the previously tested dependencies. A direct replacement comparison uses preinstalled packages or a verified local cache. It never fetches a new package set for an existing version.
+
+The lightweight archive carries the dependency lock. It identifies the interpreter, script entries, exact installed payload digests and, for wheels, the source, platform and resolved versions. A new resolution can be requested with `refreshDependencies` on `propose_candidate`. A change to the dependency lock requires a separate trial. Rebuilding an existing version checks the actual bytes against the original lock. A local wheelhouse can restore a matching public-index lock offline. A local wheelhouse lock does not authorize sending package names to a public index.
+
+The host stores wheel resolutions in `wheel-cache/` under its customization data directory. Treat it as private runtime data. The offline backup excludes this cache. Keep the exact wheels or the installed package stores available for restoration. A cache miss during execution does not start a download. Prepare the original dependencies before retrying.
 
 During a trial the runner copies selected files from each distribution's `RECORD` into a private read-only snapshot, checking file content, relative paths and the interpreter against the execution lock. The supported records describe installed files within the store. Paths outside the store fail validation. Bytecode, hooks, and installer metadata other than `METADATA` stay out. Without a `RECORD`, provide a pure Python module or package directory named after the normalized distribution with underscores. Use `RECORD` for other import names. Record the content hash of the selected bytes even when an upstream version is unchanged.
 
-A service-written Python site hook selects a search path for the installed file in a direct `python3 .agents/skills/<name>/<path>` call. Standalone Python snippets do not inherit package paths. The shared terminal can read the staged files of other approved components. Put mutually untrusted components in separate environments. A matching metadata record alone cannot establish importability, ABI compatibility or correct answers.
+After automatic installation, use the project launcher shown in the installation receipt to start the harness. A direct `python3 .agents/skills/<name>/<path>` call selects that component's packages. An absolute interpreter such as `/usr/bin/python3` bypasses the PATH selector. Standalone Python snippets get no component search path. The shared terminal can read other approved components' staged files. Keep mutually untrusted components in separate environments. Matching metadata alone cannot establish importability or correct answers.
 
-After saving a public candidate with `test: false`, the planner can run `probe_candidate_script` before a full trial. For the example above, the request below prints the sum. Candidate 0 denotes the original.
+After saving a public candidate with `test: false`, the planner can run `probe_script` before a full trial. For the example above, the request below prints the sum. Candidate 0 denotes the original.
 
 ```json
 {"candidate":1,"component":"batch-add","path":"scripts/add.py","argv":["2","5"]}
 ```
 
-For a public development case with text or binary files, pass `example: 1` for the first case, or its one-based number. The tool supplies the public inputs, requested output paths and declared encodings. Omit `inputs` and `outputs` in that mode. Pass any filenames required by the script in `argv`. Private cases, reference files and graders remain inaccessible. This probe only stages the files. Run a full trial for interactions with a live task environment.
+For a public development case with text or binary files, pass `example: 1` for the first case, or its one-based number. The tool supplies the public inputs, requested output paths and declared encodings. Omit `inputs` and `outputs` in that mode. Pass any filenames required by the script in `argv`. The probe does not receive reference files or graders. This probe only stages the files. Run a full trial for interactions with a live task environment.
 
 An invalid component or entry returns `availableEntries` with valid component and path pairs for this candidate. Text outputs appear in `artifacts`. Each declared binary output in `binaryArtifacts` exposes only its byte count and SHA-256 digest. A script can print a short diagnostic when a format-specific check is needed.
 
@@ -175,7 +204,7 @@ plan = Plan()
 entry = dict(candidate=1, component="batch-add", path="scripts/add.py")
 for name, counts in [("first", [2, 5]), ("swapped", [5, 2]), ("larger", [2, 5] * 100)]:
     args = dict(entry, argv=list(map(str, counts)), timeout=2.5)
-    plan.add("probe_candidate_script", args, save_as=name + ".json")
+    plan.add("probe_script", args, save_as=name + ".json")
 plan.emit()
 ```
 
@@ -204,9 +233,9 @@ A listing of available Skills establishes discovery. To check use, look for a co
 
 For MCP, check `executions` for `kind: "mcp"`, the expected component and tool, and `status: "succeeded"`. Only a successful native call to an advertised tool confirms use. A listing, a read of `SKILL.md`, a direct Python invocation or a model's claim is insufficient. OpenCode records the tool suffix it exposed, which can differ from the server's original spelling. Check the returned answer separately.
 
-A successful compile establishes syntax only. During a trial the answering agent can run the installed script inside its isolated workspace. A recorded command such as `python3 batch-add/scripts/add.py` with exit code zero establishes that invocation completed successfully. Generic command labels, a Skill read or an answer alone leave script use unconfirmed. Check the result against the expected output and test new inputs independently.
+A successful compile establishes syntax only. During a trial the answering agent can run the installed script in the isolated workspace. A recorded `python3 .agents/skills/batch-add/scripts/add.py` invocation with exit code zero confirms successful execution of that command. Generic command labels, a Skill read or an answer alone leave script use unconfirmed. Check the result against the expected output and test new inputs independently.
 
-The selected candidate ZIP includes `skills/<name>/SKILL.md`, the script files and the component file list in `manifest.json`. Delivery verifies the archived bytes and checks Skill discovery in a clean project. **An MCP installation check starts the server to inspect its tools.** The public task replay can call those tools and run scripts. Review every file and confirm the [target project's permissions and runtime](delivery.md#安装本地-mcp-服务) before installing elsewhere.
+The selected candidate ZIP includes `skills/<name>/SKILL.md`, scripts and the component file list in `manifest.json`. Check the delivery record for installation, Skill discovery, actual invocations and removal. An MCP installation check starts the server to inspect its tools. A separate task on the installed version can call tools and run scripts. Review every file and confirm the [target project's permissions and runtime](delivery.md#安装本地-mcp-服务) before installing elsewhere.
 
 To exercise the offline fixtures from a temporary directory outside the checkout, set `repo` to the checkout path. Use Bash with Node.js 26. For native tests, set [the runtime paths](README.md#checks) and check the summary for skips. The fixtures serve synthetic model responses on loopback.
 

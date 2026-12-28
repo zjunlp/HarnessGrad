@@ -24,7 +24,16 @@ export type DiscoverySource =
   | { kind: 'clawhub'; owner: string; slug: string; version?: string }
   | { kind: 'opensauce'; id: string; version: string; sha256?: string }
   | { kind: 'metadata' }
-export type Listing = { provider: Provider; id: string; url: string }
+
+export type Listing = {
+  provider: Provider
+  id: string
+  url: string
+  license?: string
+  authentication?: string
+  installation?: string
+  permissions?: string[]
+}
 export interface DiscoveryHit {
   name: string
   description: string
@@ -37,7 +46,6 @@ export interface DiscoveryHit {
 export interface DiscoveryCandidate extends DiscoveryHit {
   id: string
   listings: Listing[]
-  feedback?: string
 }
 export type DiscoveryReader = (url: URL) => Promise<unknown>
 export type BinaryReader = (url: URL) => Promise<Buffer>

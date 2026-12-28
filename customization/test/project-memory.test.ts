@@ -1,11 +1,15 @@
+import { packageFixture } from './native-fixture.ts'
 import { bindTrial, publicRef } from './public-trial-fixture.ts'
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import type { Answer, Comparison, Run, Skill } from '../contract.ts'
 import { digest, taskInput } from '../src/execution.ts'
-import { visibleText } from '../src/knowledge-filter.ts'
+import { cleanText, publicText } from '../src/knowledge-filter.ts'
+import { authorDigest } from '../src/decision-material.ts'
 import { memoryTool } from '../src/project-memory.ts'
 import { Records } from '../src/records.ts'
+import { selectionReview } from '../src/selection-review.ts'
+import { selectionTarget } from '../src/selection-target.ts'
 import { citedDocuments } from './knowledge-rules-fixture.ts'
 
 function run(id: string, extras: Partial<Run> = {}): Run {
@@ -53,6 +57,99 @@ function fixture(t: TestContext, current = run('current', { stage: 'designing' }
   return { db, query }
 }
 
+test('project recall preserves authorized corrections, reasons and limitations without private revisions', async t => {
+  const { db, query } = fixture(t)
+  const prior = run('prior', {
+    selectionRationale: { decision: 'keep', revision: 1, candidate: 0, reason: 'initial advice' },
+    stopReason: 'One edge case was not tested.',
+    opinionRevisions: [{ id: 'revision', author: 'user',
+      rebuts: 'lead-selection', audience: 'private', at: 2, basis: 'PRIVATE correction', limitations: [] }],
+  })
+  db.put(prior)
+  assert.deepEqual(((await query({ runId: 'prior' })).records[0].opinions as any[]).map(op => op.decision), ['keep'])
+  const correction = prior.opinionRevisions![0]
+  correction.audience = 'shared'
+  correction.basis = 'Evidence missing for the new format'
+  correction.limitations = ['Only one format tested']
+  db.put(prior)
+  const updated = (await query({ runId: 'prior' })).records[0]
+  assert.deepEqual((updated.opinions as any[]).map(op => op.decision), ['keep', undefined])
+  assert.deepEqual((updated.opinions as any[]).map(op => [op.author, op.text, op.rebuts]), [
+    ['planner', 'initial advice', undefined], ['user', correction.basis, 'lead-selection'],
+  ])
+  assert.deepEqual((updated.opinions as any[])[0].rebuttedBy, [correction.id])
+  assert.deepEqual((updated.opinions as any[])[1].limitations, correction.limitations)
+  assert.equal((updated.opinions as any[])[0].authorNote, prior.stopReason)
+  const [search] = (await query({ query: 'Evidence missing' })).records
+  assert.deepEqual((search.opinions as any[]).map(item => [item.id, item.at]), [['lead-selection', undefined], ['revision', 2]])
+  prior.opinionRevisions!.push({ id: 'later', author: 'user', audience: 'shared', at: 3,
+    supersedes: correction.id, basis: 'Only one case is missing.', limitations: [] })
+  db.put(prior)
+  const revised = (await query({ runId: 'prior' })).records[0].opinions as any[]
+  assert.equal(revised[1].supersededBy, 'later')
+  assert.equal(revised[1].text, correction.basis)
+  assert.equal(revised[2].supersedes, correction.id)
+  prior.stopReason = 'PRIVATE stop reason'
+  prior.stopReasonGrants = ['history/deleted']
+  db.put(prior)
+  const restricted = (await query({ runId: 'prior' })).records[0].opinions as any[]
+  assert.equal(restricted[0].authorNote, undefined)
+  assert.equal(restricted[0].text, 'initial advice')
+  assert.equal(db.get(prior.id)!.selectionRationale?.decision, 'keep')
+})
+
+test('selection rechecks failures, signed recommendations and explicit replies, ignoring ordinary notes', t => {
+  const { db } = fixture(t)
+  const archive = Uint8Array.of(1)
+  const row = comparison('development', 'PRIVATE order')
+  const saved = run('pick', {
+    stage: 'ready', restored: true, delivery: packageFixture(archive), skills: [skill('route')],
+    selectedAttempt: 1, comparisons: [row],
+  })
+  db.put(saved, archive)
+  const first = db.selectionReview(saved)!
+  assert.deepEqual(first.advice[0].opinions, [])
+  row.candidateVerdict!.status = 'fail'
+  db.put(saved, archive)
+  const changed = db.selectionReview(saved)!
+  assert.match(changed.limitations.join(' '), /#1 候选版计分首答未通过/)
+  assert.notEqual(first.fingerprint, changed.fingerprint)
+  assert.doesNotMatch(JSON.stringify(changed), /PRIVATE/)
+  assert.ok('conflict' in db.selectChecked(saved, { expectedReview: first.fingerprint, expectedSelection: null })!)
+  saved.opinionRevisions = [{ id: 'comment', author: 'user', at: 20, audience: 'private',
+    target: { kind: 'candidate', candidate: 1, side: 'candidate' },
+    basis: 'Avoid this candidate at all costs!', limitations: ['Ordinary comment'] }]
+  db.put(saved, archive)
+  assert.equal(db.selectionReview(saved)!.fingerprint, changed.fingerprint)
+  saved.selectionRationale = { candidate: 1, revision: 1, reason: 'Use this version.', decision: 'adopt', at: 21 }
+  db.put(saved, archive)
+  const signed = db.selectionReview(saved)!
+  assert.notEqual(signed.fingerprint, changed.fingerprint)
+  saved.attempts = [
+    { skills: saved.skills!, changes: [], reason: 'Selected', comparisons: [row] },
+    { skills: [], changes: [], reason: 'Unrelated', comparisons: [{ ...row, candidateVerdict: { status: 'fail', reason: 'Other' } }] },
+  ]
+  saved.opinionRevisions.push({ id: 'other', author: 'user', at: 21, audience: 'shared',
+    target: { kind: 'candidate', candidate: 2, side: 'candidate' }, basis: 'Different version.', limitations: [] })
+  db.put(saved, archive)
+  assert.equal(db.selectionReview(saved)!.fingerprint, signed.fingerprint)
+  saved.opinionRevisions.push({ id: 'counter', author: 'user', at: 22, audience: 'shared',
+    rebuts: 'lead-selection', basis: 'Keep the original.', limitations: [] })
+  db.put(saved, archive)
+  const disputed = db.selectionReview(saved)!
+  assert.notEqual(disputed.fingerprint, signed.fingerprint)
+  saved.opinionRevisions.push({ id: 'amendment', author: 'user', at: 23, audience: 'shared',
+    supersedes: 'counter', basis: 'Keep it only in some cases.', limitations: [] })
+  db.put(saved, archive)
+  const last = db.selectionReview(saved)!
+  assert.notEqual(last.fingerprint, disputed.fingerprint)
+  assert.deepEqual(last.advice[0].opinions.map(op => op.id), ['lead-selection', 'counter', 'amendment'])
+  assert.ok('conflict' in db.selectChecked(saved, { expectedReview: disputed.fingerprint, expectedSelection: null })!)
+  assert.equal(db.selectionReceipts(saved.projectId!).length, 0)
+  const selected = db.selectChecked(saved, { expectedReview: last.fingerprint, expectedSelection: null })
+  assert.ok(selected && !('conflict' in selected) && selected.active)
+})
+
 test('host scope gates all lookups before a record body is fetched, including guessed IDs', async t => {
   const { db, query } = fixture(t)
   db.put(run('current'))
@@ -68,22 +165,24 @@ test('host scope gates all lookups before a record body is fetched, including gu
 test('index omits original text, search excludes all private fields, detail projects only public evidence', async t => {
   const { db, query } = fixture(t)
   const hidden = comparison('validation', 'PRIVATE holdout')
+  const archive = Uint8Array.of(1)
   const prior = run('prior', {
-    trial: '公开工单', decision: 'recommend', question: 'PRIVATE question',
+    stage: 'ready', restored: true, delivery: packageFixture(archive),
+    trial: '公开工单', question: 'PRIVATE question',
     conclusion: 'PRIVATE conclusion', limitations: ['PRIVATE limitation'], criteria: ['PRIVATE rubric'],
     error: 'PRIVATE diagnostic', original: answer('PRIVATE alias'), candidate: answer('PRIVATE alias'),
-    validation: { prompt: 'PRIVATE question', expected: 'PRIVATE key' },
-    additionalValidations: [{ prompt: 'PRIVATE second', expected: 'PRIVATE second key' }],
     skills: [skill('route')], attempts: [{ reason: 'PRIVATE reason', changes: ['PRIVATE change'],
       answer: answer('PRIVATE prior attempt'), comparisons: [hidden], skills: [skill('old'), skill('route')] }],
     comparisons: [comparison('development', '公开工单'), hidden, comparison('regression', '另一道公开工单')],
   })
-  db.put(prior)
-  db.select(prior)
+  db.put(prior, archive)
+  const target = selectionTarget(prior, db)
+  assert.ok(target.allowed)
+  assert.ok(db.select({ ...prior, selectionReview: selectionReview(prior, target, null, db) }))
   const index = await query({ query: 'ROUTE' })
   assert.equal(index.records.length, 1)
   assert.equal(index.records[0].active, true)
-  assert.equal(index.records[0].decision, 'recommend')
+  assert.deepEqual(index.records[0].opinions, [])
   assert.equal(index.records[0].candidateStatus, 'pass')
   assert.deepEqual(index.records[0].skills, ['route', 'old'])
   assert.doesNotMatch(JSON.stringify(index), /工单|A ->|after|expected/)
@@ -122,50 +221,58 @@ test('project scope follows parent and baseline lookups and stays fixed for the 
 
 test('unpublished task service fields remain private via structural exclusion and credential filtering', async t => {
   const { db, query } = fixture(t)
-  const reserved = comparison('validation', '保留题')
-  reserved.check.scoring = {
+  const review = comparison('validation', '独立验收题')
+  review.check.scoring = {
     criteria: [{ id: 'S', kind: 'python', requirement: 'test', params: { parameters: [{ name: 'private-parameter' }] } }],
     tests: [{ name: 'control', serviceCalls: [{ method: 'POST', path: '/private-call', status: 200 }], expected: { S: 'pass' } }],
   }
-  reserved.check.fileTask = { inputs: {}, outputs: {}, service: {
+  review.check.fileTask = { inputs: {}, outputs: {}, service: {
     initial: 'private-initial', browser: { title: 'private-title', intro: 'private-intro' },
     routes: [{ path: '/private-path', method: 'POST', response: 'private-response',
       label: 'private-label', from: 'private-from', to: 'private-to', expect: 'required' }],
     checks: [{ finalState: 'private-final' }, { method: 'POST', path: '/private-check', count: 2 }],
   } }
-  db.put(run('reserved-run', { comparisons: [reserved] }))
-  const [detail] = (await query({ runId: 'reserved-run' })).records
+  db.put(run('review-run', { comparisons: [review] }))
+  const [detail] = (await query({ runId: 'review-run' })).records
   assert.deepEqual(detail.examples, [])
   for (const field of ['initial', 'title', 'intro', '/path', 'response', 'label', 'from', 'to', 'final', '/check', 'parameter', '/call']) {
     const value = field.startsWith('/') ? '/private-' + field.slice(1) : 'private-' + field
     assert.deepEqual((await query({ query: value })).records, [])
     assert.ok(!JSON.stringify(detail).includes(value))
   }
-  const visible = visibleText([run('validating', { stage: 'validating', comparisons: [reserved] })])
-  assert.equal(visible('POST required 2'), 'POST required 2')
-  assert.equal(visible('Authorization: Bearer secret-token'), undefined)
+  assert.equal(publicText('POST required 2'), 'POST required 2')
+  assert.equal(publicText('Authorization: Bearer secret-token'), undefined)
 })
 
-test('a change in either rule source blocks old examples, grades and trial search', async t => {
+test('rule changes preserve searchable examples and separate first answers from repeats', async t => {
   const { db, query } = fixture(t)
   for (const [id, changed] of [['goal', { goal: '新规则' }], ['reference', { reference: 'A -> 02' }]] as const) {
-    db.put(run(id, { ...changed, comparisons: [comparison('development', 'PRIVATE obsolete')] }))
+    const row = comparison('development', 'obsolete')
+    row.repetitions = [{
+      kind: row.kind, source: row.source, check: row.check, review: row.review,
+      executionIds: { candidate: 'repeat-' + id },
+      candidate: answer('changed reply'), candidateVerdict: { status: 'fail', reason: 'failed repeat' },
+    }]
+    db.put(run(id, { ...changed, comparisons: [row] }))
     const [detail] = (await query({ runId: id })).records
     assert.equal(detail.sameRules, false)
     assert.equal(detail[id + 'Changed'], true)
     assert.match(String(detail.warning), /不可直接套用/)
-    assert.ok(!('examples' in detail || 'candidateStatus' in detail))
+    assert.equal(detail.candidateStatus, 'pass')
+    assert.partialDeepStrictEqual((detail.examples as unknown[])[0], {
+      candidate: 'obsolete after', candidateStatus: 'pass', repeats: { candidate: { fail: 1 } },
+    })
   }
-  assert.deepEqual((await query({ query: 'obsolete' })).records, [])
+  assert.equal((await query({ query: 'obsolete' })).records.length, 2)
 })
 
 test('ablation distinguishes full and reduced combinations without exposing validation answers', async t => {
   const { db, query } = fixture(t)
-  db.put(run('smaller', { trial: 'AB', omitSkill: 'route', skills: [skill('format')],
+  db.put(run('smaller', { trial: 'AB', variant: { remove: ['route'] }, skills: [skill('format')],
     comparisons: [comparison('ablation', 'AB'), comparison('validation', 'PRIVATE future')] }))
   const [detail] = (await query({ runId: 'smaller', query: 'route' })).records
   assert.equal(detail.comparison, 'ablation')
-  assert.equal(detail.omitted, 'route')
+  assert.deepEqual(detail.variant, { remove: ['route'] })
   assert.equal(detail.originalStatus, 'fail')
   assert.equal(detail.candidateStatus, 'pass')
   assert.equal((detail.examples as unknown[]).length, 1)
@@ -202,16 +309,16 @@ test('project memory paginates each run once and rejects malformed selectors', a
   }
 })
 
-test('cited snapshots invalidate earlier cases without exposing the external material', async t => {
+test('cited snapshot changes preserve earlier cases under their historical conditions', async t => {
   const { db, query } = fixture(t)
   db.put(run('past', {
     ...citedDocuments('earlier'),
-    comparisons: [comparison('development', 'PRIVATE outdated')],
+    comparisons: [comparison('development', 'outdated')],
   }))
   const [detail] = (await query({ runId: 'past' })).records
   assert.equal(detail.sameRules, false)
   assert.equal(detail.referenceChanged, true)
-  assert.ok(!('examples' in detail))
+  assert.equal((detail.examples as any[])[0].prompt, 'outdated')
 })
 
 test('recall compares the requested candidate with the current choice and ignores unrelated downloads', async t => {
@@ -221,7 +328,7 @@ test('recall compares the requested candidate with the current choice and ignore
   past.attempts[1].comparisons = [comparison('development', 'same version')]
   db.put(run('past', {
     ...past,
-    comparisons: [comparison('development', 'PRIVATE obsolete case')],
+    comparisons: [comparison('development', 'obsolete case')],
   }))
   assert.equal((await query({ runId: 'past' })).records[0].sameRules, false)
   const [matching] = (await query({ runId: 'past', candidate: 2 })).records
@@ -233,15 +340,12 @@ test('recall compares the requested candidate with the current choice and ignore
   assert.equal((await query({ runId: 'past', candidate: 2 })).records[0].sameRules, false)
 })
 
-test('validation comparisons stay excluded while prior public development examples are not retroactively censored by wording overlap', async t => {
-  const { db, query } = fixture(t, run('current', {
-    validation: { prompt: 'Holdout B', expected: 'unpublished' },
-    additionalValidations: [{ prompt: 'Holdout C', expected: 'unpublished' }],
-  }))
+test('project memory includes prior development and regression examples while excluding independent checks', async t => {
+  const { db, query } = fixture(t)
   db.put(run('past', {
     comparisons: [
-      comparison('development', 'Holdout  Ｂ'),
-      comparison('regression', 'Holdout\nC'),
+      comparison('development', 'Example B'),
+      comparison('regression', 'Example C'),
       comparison('validation', 'PRIVATE old'),
       comparison('development', 'ordinary development example'),
     ],
@@ -249,11 +353,28 @@ test('validation comparisons stay excluded while prior public development exampl
   assert.deepEqual((await query({ query: 'PRIVATE' })).records, [])
   const [detail] = (await query({ runId: 'past' })).records
   const rows = detail.examples as Record<string, unknown>[]
-  // validation rows stay structurally excluded, while prior public examples
-  // keep their original access even if a later run reserves similar wording.
   assert.equal(rows.length, 3)
   assert.ok(rows.every((r) => r.kind !== 'validation'))
   assert.ok(rows.some((r) => r.prompt === 'ordinary development example'))
+})
+
+test('lookup by pinned version identifies the tested candidate and its authenticated reason', async t => {
+  const { db, query } = fixture(t)
+  const origin = { id: 'rules/route', version: 'v1.2', source: 'team/route' }
+  const prior = run('pinned', { attempts: [
+    { id: 'a', reason: 'Test the routing example.', changes: [], skills: [{ ...skill('route'), origin }] },
+  ] })
+  const draft = prior.attempts![0]
+  draft.authorDigest = authorDigest(prior, draft)
+  db.put(prior)
+  assert.equal((await query({ query: origin.version })).records[0].runId, prior.id)
+  const [detail] = (await query({ runId: prior.id, query: origin.id })).records
+  const [candidate] = detail.candidates as Record<string, unknown>[]
+  assert.deepEqual(candidate.versions, [{ catalogId: origin.id, version: origin.version, name: 'route', source: origin.source }])
+  assert.equal(candidate.reason, draft.reason)
+  draft.reason = 'PRIVATE changed'
+  db.put(prior)
+  await query({ runId: prior.id })
 })
 
 test('specific candidate numbers select their own public comparisons without exposing hidden or final answers', async t => {
@@ -261,7 +382,7 @@ test('specific candidate numbers select their own public comparisons without exp
   const chosen = comparison('development', 'case')
   const first = { ...chosen, candidate: answer('first answer') }
   db.put(run('multi', {
-    decision: 'recommend', selectedAttempt: 2, comparisons: [chosen], skills: [skill('format')],
+    selectedAttempt: 2, comparisons: [chosen], skills: [skill('format')],
     attempts: [
       { reason: 'PRIVATE first', changes: [], skills: [skill('format'), skill('route')],
         comparisons: [first, comparison('validation', 'PRIVATE holdout')] },
@@ -278,7 +399,7 @@ test('specific candidate numbers select their own public comparisons without exp
   const examples = earlier.examples as Record<string, unknown>[]
   assert.equal(examples.length, 1)
   assert.equal(examples[0].candidate, 'first answer')
-  assert.equal(earlier.decision, undefined)
+  assert.equal(earlier.opinions, undefined)
   assert.deepEqual((await query({ runId: 'multi', candidate: 3 })).records[0].examples, [])
   for (const args of [{ candidate: 1 }, { runId: 'multi', candidate: 4 }, { runId: 'multi', candidate: 1.2 }]) {
     assert.deepEqual(await query(args), { records: [] })
@@ -334,7 +455,7 @@ test('file comparisons use produced files even when the text answers match', asy
   assert.doesNotMatch(JSON.stringify(detail), /out\.txt|incorrect/)
 })
 
-test('reserved checks, private rounds, delivery trials and search credentials stay out of project memory', async t => {
+test('independent checks, delivery trials and search credentials stay out of project memory', async t => {
   const previous = process.env.HG_CUSTOMIZATION_SEARCH_API_KEY
   process.env.HG_CUSTOMIZATION_SEARCH_API_KEY = 'PRIVATE search-credential-fixture'
   t.after(() => {
@@ -342,9 +463,7 @@ test('reserved checks, private rounds, delivery trials and search credentials st
     else process.env.HG_CUSTOMIZATION_SEARCH_API_KEY = previous
   })
   const { db, query } = fixture(t, run('current', {
-    comparisons: [{ ...comparison('validation', 'PRIVATE pending'), reservedIndex: 1 }],
-    rounds: [{ candidate: 1, at: 5, feedback: 'PRIVATE pending feedback',
-      comparisons: [comparison('validation', 'PRIVATE round')] }],
+    comparisons: [{ ...comparison('validation', 'PRIVATE pending'), source: 'agent' }],
   }))
   db.put(run('past', {
     delivery: {
@@ -389,20 +508,16 @@ test('experiment memory retains a refutation separately from measurements and re
   const report = (await query(args)).records[0]
   assert.match(JSON.stringify(report.experiments ?? []), /refuted/)
   assert.match(JSON.stringify(report.experiments), /gain/)
-  const archived = structuredClone(prior)
-  archived.rounds = [{ at: 2, candidate: 1, feedback: '', comparisons: [structuredClone(row)] }]
-  db.put(archived)
-  const restored = (await query(args)).records[0]
-  assert.deepEqual(restored.publicPairs, report.publicPairs)
-  assert.equal((restored.examples as unknown[]).length, 1)
-  archived.comparisons![0].executionIds = { original: 'different', candidate: 'different' }
-  db.put(archived)
+  assert.equal((report.examples as unknown[]).length, 1)
+  const mismatched = structuredClone(prior)
+  mismatched.comparisons![0].executionIds = { original: 'different', candidate: 'different' }
+  db.put(mismatched)
   assert.equal((await query(args)).records[0].experiments, undefined)
   db.put(prior)
   assert.equal((await query({ query: '无需增加库存' })).records.length, 1)
   const changed = fixture(t, run('changed', { executionEnvironment: 'new-engine' }))
   changed.db.put(prior)
-  assert.equal((await changed.query(args)).records[0].experiments, undefined)
+  assert.deepEqual((await changed.query(args)).records[0].experiments, report.experiments)
   const tampered = fixture(t)
   prior.executionHistory![0].answerDigest = 'invalid'
   tampered.db.put(prior)
@@ -443,13 +558,6 @@ test('recall binds each experiment to its explicit control, case and pair of sub
   assert.deepEqual(experiments.map(e => [e.control, e.measurements[0].outcome, e.lessons.length]),
     [[0, 'gain', 0], [1, 'bothPass', 1]])
   assert.equal(experiments[1].lessons[0].lesson, lesson)
-  const disputed = structuredClone(prior)
-  disputed.comparisons = [{ ...row, reassessment: { outcome: 'unresolved', reason: 'pending grade' } }]
-  db.put(disputed)
-  assert.equal((await query({ query: lesson })).records.length, 0)
-  const recheck = (await query({ runId: prior.id, candidate: 2 })).records[0]
-  assert.equal(recheck.publicPairs, undefined)
-  assert.doesNotMatch(JSON.stringify(recheck.experiments), /gain|bothPass/)
   const stale = fixture(t)
   prior.attempts![1].lessons![0].evidence[0].checkDigest = 'old-rules'
   stale.db.put(prior)
@@ -457,22 +565,14 @@ test('recall binds each experiment to its explicit control, case and pair of sub
 })
 
 test('knowledge summaries enforce credential and secret hygiene without word-overlap censorship', async t => {
-  const { safeSummary } = await import('../src/knowledge-filter.ts')
   const prompt = '从 input.json 读取批次，交付 report.json'
-  const row = comparison('development', prompt)
-  row.check.expected = '交付 report.json'
-  row.check.fileTask = { inputs: { 'input.json': 'protected-input' }, outputs: { 'report.json': 'protected-reference' } }
-  const saved = run('files', { comparisons: [row] })
-  const db = new Records(':memory:')
-  t.after(() => db.close())
-  db.put(saved)
   const note = (body: string) => ({ title: '通用规则', body, basis: '总结经验' })
-  assert.equal(safeSummary(note('核对交付结构与字段类型。'), db, saved), true)
-  assert.equal(safeSummary(note('token: 512, password: required, <think>ok</think>, /tmp/out.csv'), db, saved), true)
-  for (const secret of ['Bearer sk-secret-token', '-----BEGIN PRIVATE KEY-----', 'sk-1234567890abcdef'])
-    assert.equal(safeSummary(note('内容 ' + secret), db, saved), false, secret)
-  const visible = visibleText([saved])
-  assert.equal(visible(prompt), prompt)
-  assert.equal(visible('inspect report.json'), 'inspect report.json')
-  assert.equal(visible('api_key=secret-value'), undefined)
+  assert.equal(cleanText(note('核对交付结构与字段类型。')), true)
+  assert.equal(cleanText(note('token: 512, password: required, <think>ok</think>, /tmp/out.csv')), true)
+  assert.equal(cleanText(note('token = line.strip()')), true)
+  for (const secret of ['Authorization: Bearer sk-secret-token', '-----BEGIN PRIVATE KEY-----', 'sk-1234567890abcdef'])
+    assert.equal(cleanText(note('内容 ' + secret)), false, secret)
+  assert.equal(publicText(prompt), prompt)
+  assert.equal(publicText('inspect report.json'), 'inspect report.json')
+  assert.equal(publicText('api_key=sk-synthetic-value-9876'), undefined)
 })

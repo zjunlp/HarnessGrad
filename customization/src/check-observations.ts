@@ -1,5 +1,5 @@
 import type { Comparison } from '../contract.ts'
-import { invalidFor, unavailable } from './assessment-score.ts'
+import { unavailable } from './assessment-score.ts'
 import type { Finding } from './evaluation/types.ts'
 import type { Execution } from './project-contract.ts'
 
@@ -11,8 +11,8 @@ function category(kind: Finding['kind']) {
   }
 }
 
-function status(row: Comparison, f: Finding) {
-  if (f.invalidCriterion || invalidFor(row, f.requirement)) return 'invalid'
+function status(f: Finding) {
+  if (f.invalidCriterion) return 'invalid'
   if (f.outcome === 'not_applicable') return 'not_applicable'
   if (f.outcome && f.outcome !== f.status) return 'uncertain'
   if (f.contextOnly && f.status === 'pass') return 'context'
@@ -34,7 +34,7 @@ export function checkObservations(row: Comparison, ticket: Execution) {
   return v.findings.map((f, i) => ({
     number: i + 1,
     kind: category(f.kind),
-    status: status(row, f),
+    status: status(f),
     ...(f.requirement && { requirement: f.requirement }),
     ...(f.reason && { reason: f.reason }),
     ...(f.invalidCriterion && { invalidCriterion: f.invalidCriterion }),

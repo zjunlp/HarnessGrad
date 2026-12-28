@@ -1,3 +1,4 @@
+import { sealReviewAnswers } from './review-receipt-fixture.ts'
 import { summarizeField } from '../src/field/session.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -5,8 +6,6 @@ import type { Run } from '../contract.ts'
 import { verifyAcceptance } from '../src/acceptance.ts'
 import { conditionTitle } from '../src/acceptance-contract.ts'
 import { acceptanceCoverage, addConditions, workspace } from '../src/acceptance-evidence.ts'
-import { NeedsClarification } from '../src/checks.ts'
-import { resultSummary } from '../src/decision.ts'
 import { requirementLink } from '../src/protocol.ts'
 import type { SessionInput } from '../src/planner.ts'
 import { dispatchTool } from '../src/session-tools.ts'
@@ -45,10 +44,10 @@ function fixture(): Run {
   }
 }
 
-function verify(run: Run, session: (s: SessionInput) => Promise<void>, baseline?: Run['skills']) {
+function verify(run: Run, session: (s: SessionInput) => Promise<void>, baseline?: Run['skills'], environmentRoot?: string) {
   const model = { model: 'fixture', baseUrl: '', apiKey: 'offline-fixture-key' }
   const request = { model, signal: new AbortController().signal }
-  return verifyAcceptance({ run, request, session, baseline, log: () => {} }, runner)
+  return verifyAcceptance({ run, request, session, baseline, environmentRoot, log: () => {} }, runner)
 }
 
 function tools(session: SessionInput) {
@@ -62,7 +61,7 @@ function tools(session: SessionInput) {
 
 async function review(session: SessionInput) {
   const call = tools(session)
-  await call('add_conditions', { conditions: [condition] })
+  await call('record_assessment', { conditions: [condition] })
   const result = await call('inspect_component', { component: 'format', conditionIds: ['C1'] })
   assert.ok(result.proof && !('operationId' in result.proof))
   const receipt = await call('acceptance_state', { proofId: result.proof.id })
@@ -121,8 +120,8 @@ test('an unknown baseline cannot attest absence, and a locked existing installat
       const call = tools(session)
       const implementation = { ...condition, artifactScope: 'implementation' }
       const optional = { ...condition, description: '若有新增组件', artifactScope: 'new' }
-      await call('add_conditions', { conditions: [implementation, optional] })
-      const changed = await call('add_conditions', { conditions: [{ ...implementation, artifactScope: 'new' }] })
+      await call('record_assessment', { conditions: [implementation, optional] })
+      const changed = await call('record_assessment', { conditions: [{ ...implementation, artifactScope: 'new' }] })
       assert.match(changed.error, /适用范围/)
       const list = await call('inspect_component', { conditionIds: ['C1', 'C2'] })
       assert.equal(list.inventoryKnown, visible)
@@ -187,9 +186,8 @@ test('finite behavior can stop at public observations without inventing a case o
     const call = tools(session)
     const required = { requirement: run.goal, scope: 'required', kind: 'behavior', description: '两种状态', method: '逐字核对' }
     const diagnostic = { ...required, kind: 'artifact', scope: 'diagnostic', description: '偏好使用查表脚本' }
-    const added = await call('add_conditions', { conditions: [required, diagnostic] })
+    const added = await call('record_assessment', { conditions: [required, diagnostic] })
     assert.equal(added.conditions.length, 1)
-    assert.equal(added.diagnostics, 1)
     const state = await call('acceptance_state', {})
     assert.match(state.notes[0], /偏好使用查表脚本/)
     assert.equal(state.proofs[0].priorContext, true)
@@ -208,12 +206,11 @@ test('finite behavior can stop at public observations without inventing a case o
     { ...requirementLink(run, 'goal', run.goal), requirement: run.goal, source: 'goal', checks: [1, 2], independent: [], status: 'unverified' },
   ])
   const summary = summarizeField(run, '', [])
-  assert.equal(summary.decision, 'no_selection')
   assert.deepEqual(run.acceptance?.field?.report?.findings, [])
   assert.doesNotMatch(JSON.stringify(summary), /偏好|甲|乙/)
 })
 
-test('an answer inspection links existing public and private answers to a later behavior condition', async () => {
+test('an answer inspection links existing public and private answers to a later behavior condition', async t => {
   const run = fixture()
   run.goal = '输入甲、乙时分别只答 A、B。'
   run.comparisons = ['甲', '乙'].map((prompt, i) => ({
@@ -233,7 +230,7 @@ test('an answer inspection links existing public and private answers to a later 
       description: '无多余文字',
       method: '逐字核对',
     }
-    await call('add_conditions', { conditions: [required] })
+    await call('record_assessment', { conditions: [required] })
     const proofIds = []
     for (const comparison of [1, 2]) {
       const observed = await call('inspect_records', { comparison, conditionIds: ['C1'] })
@@ -244,7 +241,7 @@ test('an answer inspection links existing public and private answers to a later 
     const results = [{ ...item, status: 'unverified', stopReason: '已穷尽输入' }]
     assert.deepEqual((await call('record_assessment', { results })).saved, ['C1'])
     await call('submit_assessment', abstain)
-  })
+  }, undefined, await sealReviewAnswers(t, run))
   const { conditions, proofs } = run.acceptance!
   assert.deepEqual(
     proofs.slice(0, 2).map((p) => p.conditionIds),
@@ -257,7 +254,7 @@ test('an answer inspection links existing public and private answers to a later 
   ])
 })
 
-test('an inspection cannot transfer a failed grade to a condition discovered after grading', async () => {
+test('an inspection cannot transfer a failed grade to a condition discovered after grading', async t => {
   const run = fixture()
   run.goal = '保留前导零，末尾换行。答题时读取组件。'
   const item = (requirement: string, kind = 'behavior') => ({
@@ -273,7 +270,8 @@ test('an inspection cannot transfer a failed grade to a condition discovered aft
     {
       kind: 'validation',
       source: 'user',
-      check: { label: '编号', prompt: 'private-input', purpose: '编号', expected: '001\n', match: 'exact' },
+      check: { label: '编号', prompt: 'private-input', purpose: '编号', expected: '001\n', match: 'exact',
+        requirements: [conditionTitle(zeros)] },
       review: { status: 'accept', reason: '核对编号', covers: [conditionTitle(zeros)] },
       originalVerdict: { status: 'fail', reason: '不一致' },
       candidate: { output: '001', skillRead: true, durationMs: 1 },
@@ -290,7 +288,7 @@ test('an inspection cannot transfer a failed grade to a condition discovered aft
     const first = await call('record_assessment', { results: [unsure] })
     assert.deepEqual(first.saved, ['C1'])
     assert.equal(space.conditions[0].status, 'unverified')
-    await call('add_conditions', { conditions: [item('末尾换行'), item('答题时读取组件', 'execution')] })
+    await call('record_assessment', { conditions: [item('末尾换行'), item('答题时读取组件', 'execution')] })
     const read = await call('inspect_records', { comparison: 1, conditionIds: ['C1', 'C2', 'C3'] })
     assert.equal(read.output, '001')
     assert.equal(read.skillRead, true)
@@ -306,43 +304,48 @@ test('an inspection cannot transfer a failed grade to a condition discovered aft
     assert.deepEqual(record.saved, ['C1', 'C3'])
     assert.deepEqual(record.pending, ['C2'])
     await call('submit_assessment', { ...abstain, results: [{ ...unsure, id: 'C2', proofIds }] })
-  })
+  }, undefined, await sealReviewAnswers(t, run))
   assert.deepEqual(space.proofs[0].conditionIds, ['C1'])
   assert.deepEqual(space.conditions[1].proofIds, [space.proofs[1].id, space.proofs[0].id])
   assert.deepEqual(
     run.coverage?.map((c) => [c.status, c.independent]),
     [
-      ['unverified', [1]],
+      // The exact whole-answer mismatch is not a check of the leading zeros.
+      ['unverified', []],
       ['unverified', []],
       ['passed', []],
     ],
   )
-  assert.ok(!resultSummary(run.comparisons, 'independent', run.coverage).eligible.includes('adopt'))
 })
 
-test('diagnostics cannot replace user requirements or create gates from punctuation', async () => {
+test('diagnostics and unsupported interpretations cannot replace or extend user requirements', async () => {
   const run = fixture()
   await verify(run, async (session) => {
     const call = await review(session)
-    const downgrade = await call('add_conditions', { conditions: [{ ...condition, scope: 'diagnostic' }] })
+    const downgrade = await call('record_assessment', { conditions: [{ ...condition, scope: 'diagnostic' }] })
     assert.match(downgrade.error, /不能.*替换/)
-    const invalid = await call('add_conditions', {
-      conditions: [{ ...condition, requirement: '。', description: '必须使用脚本' }],
+    const advisory = await call('record_assessment', {
+      conditions: [
+        { ...condition, origin: 'agent', requirement: '。', description: '检查句末标点' },
+        { ...condition, requirement: '必须使用脚本', description: '检查技术选型' },
+      ],
     })
-    assert.match(invalid.error, /具体要求|有效的要求内容/)
+    assert.equal(advisory.error, undefined)
+    assert.equal(run.acceptance?.conditions.length, 1)
     const pending = await call('submit_assessment', { proposal: adopt })
-    assert.match(pending.error, /findings/)
+    assert.ok(pending.error)
     assert.equal(session.isDone(), false)
     await call('submit_assessment', abstain)
   })
   assert.equal(run.acceptance?.conditions.length, 1)
   assert.equal(run.acceptance?.conditions[0].status, 'passed')
   assert.deepEqual(run.acceptance?.field?.report?.findings, [])
-  assert.deepEqual(run.acceptance?.notes, [])
+  assert.equal(run.acceptance?.notes.length, 2)
+  assert.ok(run.acceptance?.notes.every(note => note.includes('仅供诊断')))
   assert.ok(run.acceptance?.proofs[0].operationId)
 })
 
-test('the evaluator sees what an earlier task tested without receiving a previous answer key', async () => {
+test('the evaluator sees the earlier input without being primed by its interpretation or answer key', async () => {
   const run = fixture()
   run.comparisons = [
     {
@@ -359,7 +362,7 @@ test('the evaluator sees what an earlier task tested without receiving a previou
   ]
   await verify(run, async (session) => {
     assert.deepEqual((session.context as { comparisons: unknown[] }).comparisons, [
-      { index: 1, kind: 'validation', source: 'history', prompt: '已签 5000', purpose: '等于门槛' },
+      { index: 1, kind: 'validation', source: 'history', prompt: '已签 5000' },
     ])
     const call = await review(session)
     await call('submit_assessment', abstain)
@@ -386,8 +389,10 @@ test('a correction survives restart and only condition outcomes determine the su
   await verify(restored, async (session) => {
     const state = session.context as { conditions: unknown[] }
     const { scope: _, ...stored } = condition
+    const registeredAt = run.acceptance!.conditions[0].registeredAt
+    assert.ok(registeredAt)
     assert.deepEqual(state.conditions[0], {
-      ...stored, ...correction, source: 'goal', ...requirementLink(restored, 'goal', goal),
+      registeredAt, ...stored, ...correction, source: 'goal', ...requirementLink(restored, 'goal', goal),
       passages: [{ source: 'goal', first: 1, last: 1 }],
     })
     await dispatchTool(session, { kind: 'tool', name: 'submit_assessment', args: { ...abstain, summary: '全部通过' } })
@@ -401,7 +406,7 @@ test('a correction survives restart and only condition outcomes determine the su
   assert.doesNotMatch(restored.acceptance!.summary!, /全部通过/)
 })
 
-test('a rejected correction reopens the opinion before completion', async () => {
+test('a rejected correction remains unresolved when submitting without further opinions', async () => {
   const run = fixture()
   await verify(run, async (session) => {
     const call = await review(session)
@@ -409,55 +414,43 @@ test('a rejected correction reopens the opinion before completion', async () => 
       results: [{ ...pass, proofIds: ['V1P999'] }],
     })
     assert.deepEqual(rejected.pending, ['C1'])
-    const retry = await call('submit_assessment', abstain)
-    assert.deepEqual(retry.pending, ['C1'])
-    assert.equal(session.isDone(), false)
-    await call('submit_assessment', {
-      findings: [], limitations: [], disputes: [],
-      results: [{ id: 'C1', status: 'unverified', proofIds: [], reason: '格式未核实' }],
-    })
+    await call('submit_assessment', abstain)
+    assert.equal(session.isDone(), true)
   })
-  assert.equal(run.coverage?.[0].status, 'unverified')
+  assert.equal(run.coverage?.[0].status, 'missing')
 })
 
-test('a missing question keeps the clarification pending until the reviewer supplies it', async () => {
+test('a locked review publishes its current opinion, limitations and unresolved question without waiting', async () => {
   const run = fixture()
-  await assert.rejects(
-    verify(run, async (session) => {
-      const call = await review(session)
-      const clarify = await call('submit_assessment', { findings: [], limitations: [], disputes: [],
-        results: [{ id: 'C1', status: 'clarify', proofIds: [], reason: '缺少格式说明' }],
-      })
-      assert.match(clarify.error, /question/)
-      assert.deepEqual(clarify.saved, ['C1'])
-      assert.equal(session.isDone(), false)
-      await call('submit_assessment', { findings: [], limitations: [], disputes: [], question: '请确认是否有固定位数要求？' })
-    }),
-    NeedsClarification,
-  )
-  assert.equal(run.acceptance?.status, 'waiting')
-  assert.equal(run.acceptance?.conditions[0].status, 'clarify')
-  assert.equal(run.acceptance?.question, '请确认是否有固定位数要求？')
+  const question = '是否另有固定位数要求？'
+  await verify(run, async session => {
+    const call = tools(session)
+    await call('submit_assessment', {
+      ...abstain, text: '已确认组件处理编号。', limitations: ['未检验超长编号。'], question,
+    })
+    assert.equal(session.isDone(), true)
+  })
+  assert.equal(run.acceptance?.status, 'completed')
+  assert.equal(run.acceptance?.field?.report?.findings[0]?.text, '已确认组件处理编号。')
+  assert.deepEqual(run.acceptance?.field?.report?.limitations, ['未检验超长编号。', '待核对问题：' + question])
 })
 
-test('a failure cannot satisfy other conditions or silently send the assessment back for revision', async () => {
+test('a failed condition is saved while remaining checks stay pending across sessions', async () => {
   const run = fixture()
   await verify(run, async session => {
     const call = await review(session)
-    await call('add_conditions', { conditions: [{ ...condition, description: '另查输出顺序' }] })
+    await call('record_assessment', { conditions: [{ ...condition, description: '另查输出顺序' }] })
     const failed = { ...pass, status: 'failed', reason: '未规定前导零' }
-    const partial = await call('submit_assessment', { ...abstain, results: [failed] })
+    const partial = await call('record_assessment', { results: [failed] })
     assert.deepEqual(partial.saved, ['C1'])
     assert.deepEqual(partial.pending, ['C2'])
-    const invalid = await call('submit_assessment', { ...abstain, returnForRevision: true })
-    assert.ok(invalid.error)
     assert.equal(session.isDone(), false)
   }).catch(error => assert.match(error.message, /尚未提交/))
   assert.equal(run.acceptance?.status, 'running')
   assert.equal(run.acceptance?.field?.report, undefined)
   await verify(run, async session => {
     const call = tools(session)
-    assert.deepEqual((await call('acceptance_state', {})).pendingOpinions, ['C2'])
+    assert.equal((await call('acceptance_state', {})).conditions[1].reason, undefined)
     const { proof } = await call('inspect_component', { component: 'format', conditionIds: ['C2'] })
     await call('submit_assessment', { ...abstain, results: [{ ...pass, id: 'C2', proofIds: [proof.id] }] })
     assert.ok(session.isDone())
@@ -466,15 +459,13 @@ test('a failure cannot satisfy other conditions or silently send the assessment 
   assert.equal(run.coverage?.[0].status, 'failed')
 })
 
-test('a fixed installation cannot request a revision to skip remaining checks', async () => {
+test('a failed check on a fixed installation is recorded in coverage', async () => {
   const run = { ...fixture(), reuseSkill: true }
   await verify(run, async session => {
     const call = await review(session)
     const failed = { ...pass, status: 'failed', reason: '前导零处理有误' }
-    const rejected = await call('submit_assessment', { ...abstain, results: [failed], repair: [] })
-    assert.ok(rejected.error)
-    assert.equal(session.isDone(), false)
     await call('submit_assessment', { ...abstain, results: [failed] })
+    assert.ok(session.isDone())
   })
   assert.equal(run.coverage?.[0].status, 'failed')
 })

@@ -30,7 +30,7 @@ function target(entry: CatalogEntry, available: boolean) {
 // project identifiers, scripts, examples or other knowledge fields cross it.
 function method(item: KnowledgeItem) {
   const { id, title, version } = item
-  const available = !item.script || (!!item.authorized && item.lastTest?.result === 'pass')
+  const available = !item.script || !!item.authorized
   return {
     purpose: 'method' as const,
     select: 'apply_method' as const,
@@ -39,7 +39,7 @@ function method(item: KnowledgeItem) {
     components: [{
       id, name: title, version, available,
       kind: item.script ? 'python' : 'skill',
-      ...(item.script && { authorized: !!item.authorized, test: item.lastTest?.result }),
+      ...(item.script && { authorized: !!item.authorized, test: item.lastTest?.result ?? 'untested' }),
     }],
   }
 }

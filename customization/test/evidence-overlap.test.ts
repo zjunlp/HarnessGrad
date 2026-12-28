@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Comparison } from '../contract.ts'
-import { conditionTitle, type AcceptanceCondition, type AcceptanceSpace } from '../src/acceptance-contract.ts'
-import { registerRisks, riskPreflight, riskState, validateRiskControl } from '../src/acceptance-risks.ts'
-import { independentCases, independentRequirements } from '../src/evidence-overlap.ts'
-import { diagnosticControls, evaluateAnswers, prepareGrading } from '../src/evaluation/engine.ts'
-import type { Control } from '../src/evaluation/types.ts'
+import { conditionTitle, type AcceptanceCondition } from '../src/acceptance-contract.ts'
+import { contrastStatus, independentCases, independentRequirements } from '../src/evidence-overlap.ts'
+import { evaluateAnswers, prepareGrading } from '../src/evaluation/engine.ts'
 import { reviewFileProbe } from '../src/file-probes.ts'
 
 const context = {
@@ -19,17 +17,12 @@ const condition: AcceptanceCondition = {
 const title = conditionTitle(condition)
 const path = 'picks.json'
 const outputs = { [path]: '[]', 'exceptions.json': '["A"]' }
-const missing = {
-  conditionId: condition.id, purpose: 'required', scope: 'isolated',
-  hypothesis: 'Omit the picking file when the queue is empty', targetFiles: [path],
-}
 const removal = {
-  riskId: 'H1', derivation: 'A cannot ship, so the queue is empty.', changes: [{ path, remove: true }],
+  requirement: 1, hypothesis: 'omit the empty list',
+  derivation: 'A cannot ship, so the queue is empty.', changes: [{ path, remove: true }],
 }
 
-async function measured(contrasts: object[], plan: object = missing) {
-  const space = { conditions: [condition] } as AcceptanceSpace
-  space.risks = registerRisks(space, [plan])
+async function measured(contrasts: object[]) {
   const row: Comparison = {
     kind: 'validation', source: 'user',
     check: {
@@ -38,11 +31,10 @@ async function measured(contrasts: object[], plan: object = missing) {
     },
   }
   row.review = await reviewFileProbe({
-    ...context, goal: title, previous: [], check: row.check, requirements: [title],
-    risks: space.risks.map(risk => ({ ...risk, requirement: 1 })),
+    ...context, goal: title, previous: [], check: row.check, requirements: [title], fixedRequirements: [1],
   }, async () => ({
     issues: [],
-    origins: [{ requirement: 1, method: 'original', records: [{ source: 'inputs/order.csv', lines: [2] }] }],
+    origins: [{ requirement: 1, method: 'original', delivery: '@delivery', records: [{ source: 'inputs/order.csv', lines: [2] }] }],
     contrasts,
   }))
   const grading = await prepareGrading(row, context)
@@ -50,114 +42,25 @@ async function measured(contrasts: object[], plan: object = missing) {
   row.candidate = { output: '', artifacts: { ...outputs }, durationMs: 1, skillRead: null }
   ;[row.candidateVerdict] = await evaluateAnswers(row, ['candidate'], context)
   assert.equal(row.candidateVerdict.status, 'pass')
-  return { row, space, state: () => riskState([row], 'candidate', space)[0] }
+  return { row }
 }
 
-test('omitting a pinned path exercises inventory, and recording an error hypothesis requires an explicit judgment', async () => {
-  const plan = { ...missing, criterion: '@delivery', change: 'missing' }
-  const { row, state } = await measured([removal], plan)
-  assert.equal(state().status, 'verified')
-  assert.equal(state().hypothesisStatus, 'unassessed')
-  assert.equal(state().checks[0].criterion, '@delivery')
-  assert.deepEqual(state().checks[0].changes, [{ path, kind: 'missing' }])
-  assert.equal(row.grading!.checks[1].actual['@file:' + path], 'fail')
-  assert.equal(row.grading!.checks[1].actual['@delivery'], 'fail')
-  for (const supportsHypothesis of [true, false]) {
-    const explicit = await measured([{ ...removal, supportsHypothesis }], plan)
-    assert.equal(explicit.state().hypothesisStatus, supportsHypothesis ? 'supported' : 'unsupported')
-    explicit.row.candidate!.artifacts![path] = 'altered'
-    assert.equal(explicit.state().hypothesisStatus, 'unassessed')
+test('inventory, empty and unchanged content exercise only the actual comparison', async () => {
+  for (const [changes, criterion, kind, status] of [
+    [removal.changes, '@delivery', 'missing', 'verified'],
+    [[{ path, replace: '' }], '@file:' + path, 'empty', 'verified'],
+    [[], 'Q1', undefined, 'indistinguishable'],
+  ] as const) {
+    const { row } = await measured([{ ...removal, changes }])
+    const origin = row.review!.origins![0]
+    const link = origin.contrasts![0]
+    assert.equal(link.criterion, criterion)
+    assert.equal(link.changes?.[0]?.kind, kind)
+    assert.equal(contrastStatus(row, origin, link), status)
+    assert.equal(row.candidateVerdict!.status, 'pass')
+    delete row.grading!.reviewBinding
+    assert.equal(contrastStatus(row, origin, link), 'unverified')
   }
-  const conflict = await measured([{ ...removal, hypothesis: 'Other error', supportsHypothesis: true }], plan)
-  assert.equal(conflict.state().hypothesis, missing.hypothesis)
-  assert.equal(conflict.state().hypothesisStatus, 'unassessed')
-  const revised = await measured([
-    { ...removal, changes: [{ path, replace: '' }], supportsHypothesis: false },
-    { ...removal, supportsHypothesis: true },
-  ])
-  assert.deepEqual(revised.state().checks.map(c => c.supportsHypothesis), [false, true])
-  assert.equal(revised.state().hypothesisStatus, 'supported')
-  delete revised.row.grading!.riskBinding
-  assert.equal(revised.state().hypothesisStatus, 'unassessed')
-})
-
-test('a zero-byte file only demonstrates a content rejection when the author has not specified the type of error', async () => {
-  const { row, state } = await measured([{ ...removal, changes: [{ path, replace: '' }] }])
-  assert.deepEqual(state().checks[0].changes, [{ path, kind: 'empty' }])
-  assert.equal(row.grading!.checks[1].actual['@delivery'], 'pass')
-  assert.equal(state().hypothesisStatus, 'unassessed')
-  assert.equal(state().checks[0].criterion, '@file:' + path)
-})
-
-test('a post-answer inventory check may start without a prior control and cannot create a blind observation', async () => {
-  const { row, space, state } = await measured([])
-  const saved = structuredClone(row)
-  validateRiskControl(space, row, 'H1', '@delivery')
-  const tests: Control[] = [
-    { name: 'complete', artifacts: outputs, expected: { '@delivery': 'pass' } },
-    { name: 'missing', artifacts: { 'exceptions.json': outputs['exceptions.json'] }, expected: { '@delivery': 'fail' } },
-  ]
-  const diagnostic = {
-    comparison: 1, version: row.grading!.version, at: 1, riskId: 'H1', criterion: '@delivery',
-    positive: 1, negative: 2, derivation: removal.derivation, tests, status: 'validated' as const,
-    checks: await diagnosticControls(row, tests, context),
-  }
-  space.resources = {
-    projectId: 'offline', runId: 'offline', spaceId: 'offline', sources: [], evidence: [], findings: [],
-    jobs: [], files: [], methods: [], applications: [], diagnostics: [diagnostic],
-  }
-  assert.deepEqual(state().checks.map(c => [c.source, c.status]), [['diagnostic', 'verified']])
-  assert.equal(state().status, 'unverified')
-  assert.equal(state().hypothesisStatus, 'unassessed')
-  assert.deepEqual(row, saved)
-  const other = structuredClone(tests)
-  other[1].artifacts = { [path]: outputs[path] }
-  space.resources.diagnostics = [{ ...diagnostic, tests: other, checks: await diagnosticControls(row, other, context) }]
-  assert.equal(state().checks[0].status, 'unverified')
-  space.resources.diagnostics = [{ ...diagnostic, version: 'replaced' }]
-  assert.deepEqual(state().checks, [])
-})
-
-test('an inventory diagnosis on one of two allowed outputs preserves the earlier inconclusive control', async () => {
-  const { row, state, space } = await measured([{ ...removal, changes: [] }], {
-    ...missing, targetFiles: Object.keys(outputs),
-  })
-  const before = state()
-  assert.equal(before.status, 'indistinguishable')
-  const tests: Control[] = [
-    { name: 'submitted', artifacts: { ...row.candidate!.artifacts }, expected: { '@delivery': 'pass' } },
-    { name: 'omitted', artifacts: { ...row.candidate!.artifacts }, expected: { '@delivery': 'fail' } },
-  ]
-  delete tests[1].artifacts![path]
-  const checks = await diagnosticControls(row, tests, context)
-  const extra = {
-    comparison: 1, version: row.grading!.version, at: 1, riskId: 'H1', criterion: '@delivery',
-    positive: 1, negative: 2, derivation: removal.derivation, tests, checks, status: 'validated' as const,
-  }
-  space.resources = {
-    projectId: 'offline', runId: 'offline', spaceId: 'offline', sources: [], evidence: [], findings: [],
-    jobs: [], files: [], methods: [], applications: [], diagnostics: [extra],
-  }
-  const after = state()
-  assert.deepEqual(after.checks.map(c => [c.source, c.status]), [
-    ['review', 'indistinguishable'], ['diagnostic', 'verified'],
-  ])
-  assert.deepEqual(after.checks[1].changes, [{ path, kind: 'missing' }])
-  assert.deepEqual({ ...after, checks: after.checks.slice(0, 1) }, before)
-  assert.equal(independentCases([row]).size, 1)
-  space.resources.diagnostics = [{ ...extra, changes: [{ path, kind: 'empty' }] }]
-  assert.equal(state().checks[1].status, 'unverified')
-})
-
-test('a requested risk check reports indistinguishable controls without blind beforeReveal gating', async () => {
-  const { row, space } = await measured([{ ...removal, changes: [] }], {
-    ...missing, change: 'missing',
-  })
-  assert.equal(riskState([row], 'candidate', space)[0].status, 'indistinguishable')
-  delete row.candidate
-  delete row.candidateVerdict
-  assert.deepEqual(riskPreflight(row, space, ['H1']), { conflicts: [], missing: [] })
-  assert.equal(riskState([row], 'candidate', space)[0].status, 'unverified')
 })
 
 test('binary metadata does not prove the contents, erase a readable observation or make a repeated input novel', () => {

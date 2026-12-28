@@ -1,7 +1,7 @@
 import { publicRef } from './public-trial-fixture.ts'
 import { sha256 } from '../src/environments/store.ts'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -15,6 +15,7 @@ import { runtimeLock } from '../src/environments/runtime-component.ts'
 import { runtimeTree } from '../src/environments/runtime-files.ts'
 import { expandedArchive } from '../src/delivery-export.ts'
 import { fixedNativeDigest } from '../src/fixed-runtime.ts'
+import { installedProject } from '../src/deploy-files.ts'
 import { inspectZip } from '../src/deploy.ts'
 import { grade } from '../src/checks.ts'
 import { example, type Runtime } from '../src/config.ts'
@@ -24,8 +25,11 @@ import { consoleSnapshot } from '../src/console-snapshot.ts'
 import { evaluateAnswers, prepareGrading } from '../src/evaluation/engine.ts'
 import { digest, execution } from '../src/execution.ts'
 import { runExperiment, type Engines } from '../src/experiment.ts'
-import { packageRestriction } from '../src/delivery-report.ts'
-import { applyDeliveryEvidence, beginDelivery, retryDeliverySummary } from '../src/delivery-attempt.ts'
+import { packageRestriction, summarizeEntries } from '../src/delivery-report.ts'
+import { selectionTarget } from '../src/selection-target.ts'
+import { deliveryEvidenceStatus } from '../src/delivery-status.ts'
+import { beginDelivery, retryDeliverySummary } from '../src/delivery-attempt.ts'
+import { installationCase, selectInstallations } from '../src/delivery-scope.ts'
 import { launchGovernanceBlocked } from '../src/delivery-launch.ts'
 import { resolveDefaultBaseline } from '../src/baseline.ts'
 import { deliveryOrigin, deliveryReplay } from '../src/delivery-observations.ts'
@@ -55,12 +59,16 @@ async function sample(prompt: string, signal: AbortSignal): Promise<Comparison> 
   return row
 }
 
-async function fixture(t: TestContext, path = ':memory:') {
+async function fixture(t: TestContext, path = ':memory:', skill?: Run['skill']) {
   const db = new Records(path)
   t.after(() => db.close())
   const pending: Run = {
     id: 'delivery', goal: 'test', title: 'test', createdAt: 1, updatedAt: 2, activities: [],
-    stage: 'paused', phase: 'packaging', policy: 'specified', recommendation: 'adopt', mode: 'offline',
+    stage: 'paused', phase: 'packaging', mode: 'offline', trialMandatory: true,
+    selectionRationale: { decision: 'adopt', revision: 1, candidate: 1, reason: 'Recorded before installation.' },
+    installationTrials: [{ caseId: 'case-1' }, { caseId: 'case-2' }],
+    trial: 'first', expected: 'A', exact: true, trialId: 'case-1', primaryCaseId: 'case-1', selectedAttempt: 1,
+    developmentCases: [{ groupId: 'development-inputs', id: 'case-2', case: { prompt: 'second', expected: 'A', exact: true, mandatory: true } }],
     harness: 'codex', harnessVersion: 'fixture', actor: model.model, planner: model.model,
     actorWireApi: actorWire('codex'), actorThinkingLevel: 'default', plannerThinkingLevel: 'default',
     comparisons: [
@@ -68,7 +76,7 @@ async function fixture(t: TestContext, path = ':memory:') {
       await sample('second', t.signal),
       { ...await sample('private', t.signal), kind: 'validation' },
     ],
-    skills: [{
+    skills: [skill ?? {
       name: 'demo', summary: 'demo',
       markdown: '---\nname: demo\ndescription: demo\n---\nUse A.\n',
     }],
@@ -76,7 +84,10 @@ async function fixture(t: TestContext, path = ':memory:') {
   pending.skill = pending.skills![0]
   pending.executionHistory = []
   for (const [i, row] of pending.comparisons!.entries()) {
-    if (row.kind === 'development') row.publicCase = publicRef(i + 1)
+    if (row.kind === 'development') {
+      row.publicCase = publicRef(i + 1)
+      row.materialGroupId = 'development-inputs'
+    }
     row.executionIds = {}
     for (const side of ['original', 'candidate'] as const) {
       const ticket = execution({ ...pending, phase: 'evaluation' }, runtime, row, side,
@@ -100,6 +111,7 @@ async function fixture(t: TestContext, path = ':memory:') {
   const calls = { installs: 0, removes: 0 }
   async function attempt(options: {
     fail?: string; interrupt?: string; install?: boolean; remove?: boolean; pending?: string; late?: string
+    executions?: NonNullable<Comparison['candidate']>['executions']
   } = {}, run = db.get(pending.id)!) {
     const controller = new AbortController()
     delete run.error
@@ -108,14 +120,21 @@ async function fixture(t: TestContext, path = ':memory:') {
       designTool: unexpected, designChecks: unexpected, session: unexpected, acceptanceSession: unexpected,
       reviewTask: unexpected, createTask: unexpected, grade,
       actors: { codex: {
-        answer: async ({ prompt }) => {
+        answer: async ({ prompt, skills, [installedProject]: installed }) => {
+          assert.ok(installed)
+          assert.ok(skills?.length)
+          for (const component of skills) {
+            const path = join(installed.project, '.agents/skills', component.name, 'SKILL.md')
+            assert.equal(readFileSync(path, 'utf8'), component.markdown)
+          }
           assert.notEqual(prompt, 'private')
           answers.push(prompt)
           if (options.pending === prompt) throw new EnvironmentPending()
           if (options.late === prompt) controller.abort(new DOMException('Pause', 'PauseError'))
           if (options.interrupt === prompt)
             throw new UnconfirmedArtifacts('中断', { artifacts: { 'report.txt': 'unconfirmed-file' } })
-          return { output: prompt === options.fail ? 'B' : 'A', skillRead: true }
+          return { output: prompt === options.fail ? 'B' : 'A', skillRead: true,
+            ...(options.executions && { executions: options.executions }) }
         },
         verify: Object.assign(async () => {
           calls.installs++
@@ -134,59 +153,175 @@ async function fixture(t: TestContext, path = ':memory:') {
   return { db, attempt, answers, calls }
 }
 
-test('delivery retains failed and interrupted public answers after retries and flags contradictory results', async (t) => {
+test('retrying removal reuses failed and successful business observations without hiding counterevidence', async (t) => {
   const { db, attempt, answers } = await fixture(t)
   const failed = await attempt({ fail: 'second', remove: true })
   assert.equal(failed.stage, 'failed', failed.error)
   assert.equal(failed.delivery?.smoke, 'fail')
-  assert.equal(failed.delivery?.assessment?.decision, 'adopt')
+  assert.equal(failed.selectionRationale?.decision, 'adopt')
   assert.equal(failed.delivery?.status, 'failed')
-  assert.equal(failed.decision, 'no_selection')
   assert.deepEqual(failed.delivery?.counterevidence, [{ attempt: 1, sample: 2, caseId: 'case-2' }])
-  assert.match(failed.conclusion!, /复测曾未通过/)
+  assert.match(deliveryEvidenceStatus(failed.delivery)?.reason ?? '', /复测曾未通过/)
   assert.equal(db.archive(failed.id), undefined)
-  const interrupted = await attempt({ interrupt: 'second' })
-  assert.equal(interrupted.stage, 'failed')
-  assert.equal(interrupted.delivery?.smoke, 'uncertain')
-  assert.equal(interrupted.delivery?.trials?.[1]?.candidate, undefined)
-  assert.equal(interrupted.executionHistory?.at(-1)?.unconfirmed?.artifacts?.['report.txt'], 'unconfirmed-file')
-  assert.doesNotMatch(JSON.stringify(consoleSnapshot(interrupted, runtime)), /unconfirmed-file/)
-  assert.equal(db.archive(interrupted.id), undefined)
   const done = await attempt()
   assert.equal(done.stage, 'ready', done.error)
-  assert.deepEqual(answers, ['first', 'second', 'second', 'second'])
-  assert.equal(done.delivery?.smoke, 'pass')
-  assert.equal(done.delivery?.trials?.[1]?.candidate?.output, 'A')
+  assert.deepEqual(answers, ['first', 'second'])
+  assert.equal(done.delivery?.smoke, 'fail')
+  assert.equal(done.delivery?.trials?.[1]?.candidate?.output, 'B')
   assert.equal(done.delivery?.history?.[0]?.trials?.[1]?.candidate?.output, 'B')
-  assert.equal(done.delivery?.history?.[1]?.trials?.length, 1)
-  assert.equal(done.delivery?.history?.[1]?.smoke, 'uncertain')
-  assert.deepEqual(done.delivery?.reused, [{ sample: 1, from: 1 }])
+  assert.deepEqual(done.delivery?.reused, [{ sample: 1, from: 1 }, { sample: 2, from: 1 }])
   assert.deepEqual(deliveryReplay(done), {
-    eligible: 2, recorded: 2, reused: 1, fresh: 1, regraded: 0, reusedGrades: 1, unknown: 0,
-    sources: [{ sample: 1, kind: 'reusedGrade', fromAttempt: 1 }, { sample: 2, kind: 'fresh' }],
+    requested: 2, recorded: 2, reused: 2, fresh: 0, regraded: 0, reusedGrades: 2, unknown: 0,
+    sources: [{ sample: 1, kind: 'reusedGrade', fromAttempt: 1 }, { sample: 2, kind: 'reusedGrade', fromAttempt: 1 }],
   })
   assert.deepEqual(deliveryOrigin(done, 1, 2), { kind: 'fresh' })
-  assert.deepEqual(deliveryOrigin(done, 2, 2), { kind: 'unknown' })
-  assert.equal(done.decision, 'no_selection')
-  assert.match(done.conclusion!, /复测曾未通过/)
+  assert.deepEqual(deliveryOrigin(done, 2, 2), { kind: 'reusedGrade', fromAttempt: 1 })
+  assert.match(deliveryEvidenceStatus(done.delivery)?.reason ?? '', /复测曾未通过/)
   assert.deepEqual(done.delivery?.counterevidence, failed.delivery?.counterevidence)
   assert.deepEqual(done.assessment?.fulfillment, failed.assessment?.fulfillment)
+  const flow = new Workflow(runtime, db, {} as Engines, { deferDispatch: true })
+  const app = api(flow)
+  try {
+    const report = await app.inject('/api/customization/runs/' + done.id + '/download?format=report')
+    assert.equal(report.statusCode, 200)
+    const { history, trialLinks } = report.json().delivery
+    assert.equal(history[0].trials, undefined)
+    assert.equal(history[0].trialLinks[1].status, 'fail')
+    assert.equal(trialLinks[1].origin, 'reusedGrade')
+    assert.equal(history[0].trialLinks[1].reinstallExecutionId, trialLinks[1].reinstallExecutionId)
+  } finally {
+    await app.close()
+    await flow.close()
+  }
   const manifest = JSON.parse(strFromU8(unzipSync(db.archive(done.id)!)['manifest.json']))
   // Stable ZIP omits mutable decision/limitations; those belong to the run & delivery report.
-  assert.equal(manifest.decision, undefined)
   assert.equal(manifest.limitations, undefined)
-  assert.equal(done.decision, 'no_selection')
-  assert.ok(done.limitations?.some((item) => item.includes('复测曾未通过')))
+  const visible = consoleSnapshot(done, runtime, db)
+  assert.equal(visible.delivery?.report?.task.status, 'fail')
+  assert.equal(visible.delivery?.report?.remove.status, 'pass')
+  assert.deepEqual(visible.delivery?.counterevidence, failed.delivery?.counterevidence)
+  assert.deepEqual(done.selectionRationale, failed.selectionRationale)
   const historical = done.delivery!.history![0].trials![0]
   historical.check.scoring = { criteria: [], scripts: { 'test.py': 'PRIVATE' } }
   historical.review = { status: 'accept', reason: 'ok', controls: [{ name: 'test', output: 'PRIVATE', expected: {} }] }
   assert.doesNotMatch(JSON.stringify(consoleSnapshot(done, runtime)), /PRIVATE|test\.py/)
 })
 
+test('an interrupted business trial leaves a gap and retry only dispatches missing work', async t => {
+  const { db, attempt, answers } = await fixture(t)
+  const interrupted = await attempt({ interrupt: 'second' })
+  assert.equal(interrupted.stage, 'failed')
+  assert.equal(interrupted.delivery?.smoke, 'uncertain')
+  assert.equal(interrupted.delivery?.trials?.[1]?.candidate, undefined)
+  assert.ok(interrupted.delivery?.business?.cases[1].gap)
+  assert.equal(interrupted.executionHistory?.at(-1)?.unconfirmed?.artifacts?.['report.txt'], 'unconfirmed-file')
+  assert.doesNotMatch(JSON.stringify(consoleSnapshot(interrupted, runtime)), /unconfirmed-file/)
+  assert.equal(db.archive(interrupted.id), undefined)
+  const done = await attempt()
+  assert.equal(done.stage, 'ready', done.error)
+  assert.deepEqual(answers, ['first', 'second', 'second'])
+  assert.equal(done.delivery?.smoke, 'pass')
+  assert.equal(done.delivery?.history?.[0]?.smoke, 'uncertain')
+  assert.deepEqual(done.delivery?.reused, [{ sample: 1, from: 1 }])
+})
+
+test('passing public trials alone do not request more answers', async t => {
+  const { db, attempt, answers, calls } = await fixture(t)
+  const run = db.get('delivery')!
+  delete run.installationTrials
+  const done = await attempt({}, run)
+  assert.equal(done.stage, 'ready', done.error)
+  assert.deepEqual(calls, { installs: 1, removes: 1 })
+  assert.deepEqual(answers, [])
+  assert.equal(done.delivery?.business, undefined)
+  assert.equal(done.delivery?.report?.task.status, 'not-applicable')
+})
+
+test('case IDs survive reordering and repeated samples stay distinct through business failures and technical retries', async t => {
+  const { db, attempt, answers } = await fixture(t)
+  const run = db.get('delivery')!
+  run.comparisons!.reverse()
+  run.installationTrials = [{ caseId: 'case-2', samples: 2 }, { caseId: 'case-1' }]
+  const failed = await attempt({ fail: 'second', remove: true }, run)
+  const links = failed.delivery!.trialLinks!
+  assert.deepEqual(links.map(l => [l.caseId, l.repetition, l.status]), [
+    ['case-2', 1, 'fail'], ['case-2', 2, 'fail'], ['case-1', 1, 'pass'],
+  ])
+  const ids = links.map(l => l.reinstallExecutionId)
+  assert.equal(new Set(ids).size, 3)
+  assert.ok(links.every(l => l.origin === 'fresh' && l.originalExecutionId !== l.reinstallExecutionId))
+  const done = await attempt()
+  assert.deepEqual(answers, ['second', 'second', 'first'])
+  assert.equal(done.delivery?.counterevidence?.length, 2)
+  assert.deepEqual(done.delivery?.trialLinks?.map(l => l.reinstallExecutionId), ids)
+  assert.ok(done.delivery?.trialLinks?.every(l => l.origin === 'reusedGrade'))
+})
+
+test('an optional supplied task can be observed without a prior answer or a claimed business pass', async t => {
+  const { db, attempt, answers } = await fixture(t)
+  const run = db.get('delivery')!
+  run.materialGroups = [{ id: 'optional', purpose: 'development', label: 'optional', mandatory: false,
+    allowOutboundSearch: false, allowDistribution: false, caseCount: 1 }]
+  run.developmentCases!.push({ groupId: 'optional', id: 'untested', case: { prompt: 'just look' } })
+  run.installationTrials = [{ caseId: 'untested' }]
+  const first = await attempt({ remove: true }, run)
+  assert.equal(first.delivery?.report?.task.status, 'uncertain', first.error)
+  assert.equal(first.delivery?.trialLinks?.[0].status, 'observed')
+  assert.equal(first.delivery?.trialLinks?.[0].originalExecutionId, undefined)
+  assert.equal(first.delivery?.business?.cases[0].gap, undefined)
+  const done = await attempt()
+  assert.deepEqual(answers, ['just look'])
+  assert.equal(done.delivery?.trialLinks?.[0].origin, 'reusedGrade')
+  assert.equal(done.delivery?.trialLinks?.[0].status, 'observed')
+})
+
+test('a removed source and a denied material leave separate gaps without authorizing replacement cases', async t => {
+  const { db } = await fixture(t)
+  const run = db.get('delivery')!
+  run.developmentCases = []
+  const deliver = beginDelivery(run, {
+    checked: 1, passed: 1, conclusion: 'test', limitations: [],
+  }, runtime, db.environmentRoot)
+  const blocked = (): never => assert.fail('no permitted case')
+  await deliver({
+    signal: t.signal, verify: Object.assign(async () => {}, { verifyRemoved: async () => {} }),
+    ask: blocked, evaluate: blocked, prepare: blocked, trialAccess: () => false, log: () => {},
+  })
+  const delivery = run.delivery!
+  assert.equal(delivery.install, 'pass')
+  assert.equal(delivery.remove, 'pass')
+  assert.equal(delivery.report?.task.status, 'uncertain')
+  assert.equal(delivery.trialLinks?.length, 0)
+  assert.match(delivery.business!.cases[0].gap!, /权限/)
+  assert.match(delivery.business!.cases[1].gap!, /无法核实/)
+})
+
+test('an agent can bind a public case to a candidate only within the current revision and user scope', async t => {
+  const { db } = await fixture(t)
+  const run = db.get('delivery')!
+  run.attempts = [{ skills: run.skills!, reason: 'test', changes: [] }]
+  const rows = run.comparisons!
+  const select = () => selectInstallations(run, rows, 1, [{ example: 2, samples: 3 }])
+  assert.throws(select, /用户已指定/)
+  run.installationTrials = []
+  assert.throws(select, /用户已指定/)
+  delete run.installationTrials
+  assert.throws(() => selectInstallations(run, rows, 1, [{ example: 3 }]), /公开候选案例/)
+  run.installationSelection = select()
+  rows.reverse()
+  assert.equal(installationCase(run, 'case-2')?.check.prompt, 'second')
+  assert.equal(installationCase(run, 'case-1'), undefined)
+  run.selectedAttempt = 2
+  assert.equal(installationCase(run, 'case-2'), undefined)
+  run.selectedAttempt = 1
+  rows[1].publicCase!.revision++
+  assert.equal(installationCase(run, 'case-2'), undefined)
+})
+
 test('a packaging resume cannot republish an assessment after its review grant was revoked', async t => {
   const { db, attempt, calls } = await fixture(t)
   const run = await attempt({ install: true })
-  assert.equal(run.delivery?.assessment?.decision, 'adopt')
+  assert.equal(run.selectionRationale?.decision, 'adopt')
   run.policy = 'independent'
   run.selectedAttempt = 1
   run.acceptance = { id: 'review', startedAt: 1, updatedAt: 2, status: 'completed', candidate: 1,
@@ -201,8 +336,7 @@ test('a packaging resume cannot republish an assessment after its review grant w
   assert.match(resumed.error!, /权限/)
   assert.equal(calls.installs, 1)
   assert.equal(resumed.downloadUrl, undefined)
-  assert.equal(resumed.decision, undefined)
-  assert.equal(resumed.delivery?.assessment?.decision, 'adopt', 'retain the original private record')
+  assert.equal(resumed.selectionRationale?.decision, 'adopt')
   const view = consoleSnapshot(resumed, runtime, db)
   assert.equal(view.delivery?.assessment, undefined)
   assert.equal(view.assessment, undefined)
@@ -215,12 +349,14 @@ test('an installation failure preserves the task assessment while immediately co
   assert.equal(failed.delivery?.report?.install.status, 'fail')
   assert.equal(failed.delivery?.report?.task.status, 'uncertain')
   assert.equal(failed.delivery?.counterevidence, undefined)
-  assert.equal(failed.assessment?.fulfillment, 'met')
-  assert.equal(failed.assessment?.recommendation, 'stale')
-  assert.equal(failed.delivery?.assessment?.decision, 'adopt')
-  assert.equal(failed.decision, 'no_selection')
-  assert.match(failed.conclusion ?? '', /重装交付检查未通过/)
-  assert.ok(failed.limitations?.some(item => /重装交付检查未通过/.test(item)))
+  assert.ok(failed.assessment)
+  assert.deepEqual(failed.comparisons?.map(row => row.candidateVerdict?.status), ['pass', 'pass', 'pass'])
+  assert.equal(failed.selectionRationale?.decision, 'adopt')
+  assert.match(deliveryEvidenceStatus(failed.delivery)?.reason ?? '', /重装交付检查未通过/)
+  const visible = consoleSnapshot(failed, runtime, db)
+  assert.equal(visible.delivery?.report?.install.status, 'fail')
+  assert.equal(visible.operationPermissions?.selectForProject.allowed, false)
+  assert.equal(visible.operationPermissions?.selfDownload.allowed, false)
   assert.deepEqual(answers, [])
   assert.equal(db.archive(failed.id), undefined)
 })
@@ -281,13 +417,12 @@ test('a removal retry checks the same package in a fresh installation without an
   assert.equal(deliveryReplay(done)?.fresh, 0)
   assert.deepEqual(answers, ['first', 'second'])
   assert.deepEqual(calls, { installs: 2, removes: 2 })
-  assert.equal(failed.delivery?.assessment?.decision, 'adopt')
-  assert.equal(failed.decision, 'no_selection')
-  assert.equal(done.delivery?.assessment?.decision, 'adopt')
-  assert.equal(done.delivery?.status, 'unverified')
-  assert.equal(done.decision, 'no_selection')
-  assert.match(failed.conclusion ?? '', /重装交付检查未通过/)
-  assert.match(done.conclusion ?? '', /尚未全部核实/)
+  assert.equal(failed.selectionRationale?.decision, 'adopt')
+  assert.equal(done.selectionRationale?.decision, 'adopt')
+  assert.equal(done.delivery?.status, 'ready')
+  assert.deepEqual(done.assessment, failed.assessment)
+  assert.match(deliveryEvidenceStatus(failed.delivery)?.reason ?? '', /重装交付检查未通过/)
+  assert.equal(deliveryEvidenceStatus(done.delivery), undefined)
   assert.equal(failed.delivery?.counterevidence, undefined)
   assert.equal(done.delivery?.counterevidence, undefined)
 })
@@ -297,7 +432,7 @@ test('a cached smoke verdict is scoped to the package, environment, check and gr
     const { attempt, answers } = await fixture(t)
     const interrupted = await attempt({ remove: true })
     const delivery = interrupted.delivery!
-    if (change === 'package') delivery.packageSha256 = 'earlier package'
+    if (change === 'package') delivery.archiveSha256 = sha256('earlier package')
     if (change === 'environment') delivery.environmentSha256 = 'different'
     if (change === 'case') delivery.trials![0].check.prompt = 'old input'
     if (change === 'case identity') delete delivery.trials![0].publicCase
@@ -331,7 +466,7 @@ test('resuming while awaiting a verdict reuses the completed answer without chan
   assert.equal(done.delivery?.trials?.[1]?.candidateVerdict?.status, 'pass')
   const replay = deliveryReplay(done)!
   assert.deepEqual(replay, {
-    eligible: 2, recorded: 2, reused: 1,
+    requested: 2, recorded: 2, reused: 1,
     fresh: 0, regraded: 1, reusedGrades: 1, unknown: 0,
     sources: [{ sample: 1, kind: 'reusedGrade', fromAttempt: 1 }, { sample: 2, kind: 'regraded', fromAttempt: 1 }],
   })
@@ -372,7 +507,7 @@ test('missing, conflicting and stale installation receipts cannot establish a ne
     (run: Run) => { ticket(run).status = 'interrupted' },
     (run: Run) => { ticket(run).revision++ },
     (run: Run) => { run.executionHistory!.push(structuredClone(ticket(run))) },
-    (run: Run) => { run.delivery!.packageSha256 = 'different' },
+    (run: Run) => { run.delivery!.archiveSha256 = sha256('different') },
     (run: Run) => { run.delivery!.trials![1].candidate!.output = 'changed' },
   ]) {
     const run = structuredClone(saved)
@@ -417,22 +552,80 @@ test('HTTP download and selection refuse a damaged archive even after reopening 
   }
 })
 
+const extractor = {
+  name: 'demo', summary: 'demo', kind: 'tool' as const, entry: 'scripts/extract.py',
+  files: { 'scripts/extract.py': 'print("ok")' },
+  markdown: '---\nname: demo\ndescription: demo\n---\nUse scripts/extract.py.\n',
+}
+
+test('attributed installed calls survive a removal retry without creating new output or business evidence', async t => {
+  const { attempt, answers } = await fixture(t, ':memory:', extractor)
+  const first = await attempt({ remove: true, fail: 'second', executions: [
+    { component: extractor.name, kind: 'python', entry: extractor.entry, status: 'succeeded' },
+  ] })
+  const retry = await attempt()
+  assert.deepEqual(answers, ['first', 'second'])
+  for (const run of [first, retry]) {
+    const report = run.delivery!.report!
+    assert.equal(report.task.status, 'fail')
+    assert.equal(report.entries[0].invocation?.status, 'pass')
+    assert.equal(report.entries[0].tool.status, 'uncertain')
+    assert.deepEqual(report.entries[0].replay, { succeeded: 2, failed: 0, unknown: 0 })
+  }
+})
+
+test('missing installed calls prevent project selection but allow a personal copy', async t => {
+  const { db, attempt, answers } = await fixture(t, ':memory:', extractor)
+  const pending = db.get('delivery')!
+  delete pending.installationTrials
+  const run = await attempt({}, pending)
+  assert.equal(run.stage, 'ready', run.error)
+  const bytes = db.archive(run.id)!
+  const archiveSha256 = sha256(bytes)
+  const report = run.delivery!.report!
+  const pass = { status: 'pass' as const, detail: 'shared terminal fixture' }
+  report.terminal = report.permissions = report.entries[0].permissions = pass
+  summarizeEntries(report)
+  db.put(run, bytes)
+  const retained: Run = { ...run, id: 'retained', stage: 'unchanged', projectId: run.id, baselineId: run.id,
+    selectedAttempt: undefined, versionKind: 'baseline', delivery: undefined, skill: undefined, skills: undefined }
+  const flow = new Workflow(runtime, db, {} as Engines, { deferDispatch: true })
+  const app = api(flow)
+  try {
+    const url = '/api/customization/runs/' + run.id
+    const read = async () => (await app.inject(url)).json()
+    const select = (expectedReview: string) => app.inject({ method: 'POST', url: url + '/activate',
+      payload: { expectedSelection: null, expectedArchiveSha256: archiveSha256, expectedReview } })
+    const first = await read()
+    assert.equal(first.delivery.status, 'unverified')
+    assert.equal(first.delivery.report.entries[0].invocation.status, 'uncertain')
+    assert.equal(first.operationPermissions.selfDownload.allowed, true)
+    assert.equal(first.operationPermissions.isolatedUse.allowed, true)
+    assert.equal(first.operationPermissions.shareProject.allowed, false)
+    assert.equal(first.operationPermissions.selectForProject.allowed, false)
+    assert.match(first.operationPermissions.selectForProject.reason, /extract\.py/)
+    assert.equal(first.selectionReview, undefined)
+    assert.deepEqual((await app.inject(url + '/download')).rawPayload, bytes)
+    assert.equal((await select('0'.repeat(64))).statusCode, 409)
+    assert.equal(selectionTarget(retained, db).allowed, false)
+    assert.equal(db.get(run.id)?.active, false)
+    assert.equal((await app.inject({ method: 'POST', url: url + '/delivery-checks', payload: {} })).statusCode, 404)
+    assert.deepEqual((await read()).delivery, first.delivery)
+    assert.deepEqual(answers, [])
+  } finally {
+    await app.close()
+    await flow.close()
+  }
+})
+
 test('download selects a frozen delivery format explicitly, keeps the original ZIP and separates its report', async t => {
   const { db, attempt } = await fixture(t)
   const run = await attempt()
-  // Offline attempt without native probes remains unverified -> release halted.
   assert.equal(run.stage, 'ready', run.error)
-  assert.equal(run.delivery?.status, 'unverified')
-  assert.equal(run.decision, 'no_selection')
-  assert.equal(run.downloadUrl, undefined)
+  assert.equal(run.delivery?.status, 'ready')
+  assert.equal(run.delivery?.report?.terminal.status, 'not-applicable')
+  assert.ok(run.downloadUrl)
   const original = db.archive(run.id)!
-  // Mark verified to test frozen format download routes on a published archive.
-  run.delivery!.status = 'ready'
-  delete run.delivery!.distributionRestricted
-  run.delivery!.report!.terminal = { status: 'pass', detail: 'Verified' }
-  run.delivery!.report!.permissions = { status: 'pass', detail: 'Verified' }
-  run.downloadUrl = '/api/customization/runs/' + run.id + '/download'
-  db.put(run, original)
   const flow = new Workflow(runtime, db, {} as Engines, { deferDispatch: true })
   const app = api(flow)
   try {
@@ -451,6 +644,10 @@ test('download selects a frozen delivery format explicitly, keeps the original Z
     const env = await app.inject(route + '?format=environment')
     assert.equal(env.statusCode, 200)
     assert.notEqual(env.headers['x-harnessgrad-sha256'], run.delivery?.archiveSha256)
+    assert.equal(env.headers['x-harnessgrad-delivery-format'], 'environment')
+    const scope = JSON.parse(decodeURIComponent(String(env.headers['x-harnessgrad-scope'])))
+    assert.equal(scope.verification, 'integrity-only')
+    assert.equal(scope.lightweightSha256, run.delivery?.archiveSha256)
     const files = unzipSync(env.rawPayload)
     assert.equal(strFromU8(files['project/.agents/skills/demo/SKILL.md']), run.skill?.markdown)
     assert.deepEqual(Buffer.from(files['lightweight.zip']), original)
@@ -479,16 +676,18 @@ function authorizedHarness(t: TestContext, root: string, grants = {}) {
 }
 
 async function packageWithoutReplay(t: TestContext, run: Run, db: Records, bin: string) {
+  delete run.installationTrials
   run.harness = 'opencode'
   run.actorWireApi = actorWire('opencode')
   const deliver = beginDelivery(run, {
-    decision: 'no_selection', checked: 0, passed: 0, conclusion: 'test', limitations: [],
+    checked: 0, passed: 0, conclusion: 'test', limitations: [],
   }, runtime, db.environmentRoot)
   const unexpected = (): never => assert.fail('no public replay authorized')
   const archive = await deliver({
     signal: t.signal, harnessBin: bin, verify: async () => {}, ask: unexpected, evaluate: unexpected, log: () => {},
   })
-  assert.equal(run.delivery?.eligibleTrials, 0)
+  assert.equal(run.delivery?.business, undefined)
+  assert.equal(run.delivery?.report?.task.status, 'not-applicable')
   return archive
 }
 
@@ -511,14 +710,15 @@ test('unmeasured or failing public inputs retain deployment locks without publis
     reserved.check.fileTask = { ...fileTask, environment: 'reserved' }
     run.comparisons = failed ? [row, reserved] : [reserved]
     const archive = await packageWithoutReplay(t, run, db, bin)
-    const { profiles, skills, files } = inspectZip(archive)
+    const bundle = inspectZip(archive)
+    const { profiles, files } = bundle
     assert.deepEqual(profiles, [{
       id: 'task', digest: plan.digest, components: [{ id: 'sink', type: 'custom' }], runtimes: [],
     }])
     assert.match(strFromU8(files['README.md']), /taskEnvironments/)
     const report = run.delivery!.report!
     assert.equal(report.formats.find(item => item.format === 'standalone')?.available, false)
-    assert.throws(() => expandedArchive(archive, skills, report, 'standalone', bin))
+    assert.throws(() => expandedArchive(bundle, report, 'standalone', bin))
   }
 })
 
@@ -540,13 +740,14 @@ test('a public runtime declared without a measured task is bound and included in
   run.taskEnvironments = { task: planEnvironment('task').digest }
   run.comparisons = []
   const archive = await packageWithoutReplay(t, run, db, bin)
-  const { profiles, skills } = inspectZip(archive)
+  const bundle = inspectZip(archive)
+  const { profiles } = bundle
   assert.deepEqual(profiles[0].runtimes, [lock])
   const report = run.delivery!.report!
-  const expanded = expandedArchive(archive, skills, report, 'standalone', bin)
+  const expanded = expandedArchive(bundle, report, 'standalone', bin)
   assert.equal(strFromU8(unzipSync(expanded.bytes)['runtime/tools/table/payload']), 'synthetic data')
   writeFileSync(source, 'changed')
-  assert.throws(() => expandedArchive(archive, skills, report, 'standalone', bin))
+  assert.throws(() => expandedArchive(bundle, report, 'standalone', bin))
 })
 
 test('environment export requires the public profile for the configured task', async t => {
@@ -586,9 +787,8 @@ test('HTTP resume retries delivery only and preserves the original task decision
   assert.equal(failed.resumable, true)
   assert.equal(failed.delivery?.status, 'failed')
   assert.ok(failed.delivery.error)
-  assert.equal(failed.delivery.assessment?.decision, 'adopt')
-  assert.equal(failed.decision, 'no_selection')
-  assert.match(failed.conclusion ?? '', /重装交付检查未通过/)
+  assert.equal(failed.selectionRationale?.decision, 'adopt')
+  assert.match(deliveryEvidenceStatus(failed.delivery)?.reason ?? '', /重装交付检查未通过/)
   assert.equal(db.archive(failed.id), undefined)
   const unexpected = (): never => assert.fail('resuming delivery must not repeat planning, review, answers or grading')
   let installs = 0
@@ -619,17 +819,14 @@ test('HTTP resume retries delivery only and preserves the original task decision
     assert.equal(done.delivery?.history?.[0]?.status, 'failed')
     assert.equal(done.delivery?.error, undefined)
     assert.equal(done.delivery?.reused?.length, 2)
-    assert.equal(done.delivery?.assessment?.decision, 'adopt')
-    assert.equal(done.decision, 'no_selection')
-    assert.match(done.conclusion ?? '', /尚未全部核实/)
-    const { next: before, ...assessment } = failed.assessment!
-    const { next: after, ...restored } = done.assessment!
-    assert.equal(before?.action, 'repair_execution')
-    assert.equal(after?.action, 'finish')
-    assert.deepEqual(restored, assessment)
+    assert.equal(done.selectionRationale?.decision, 'adopt')
+    assert.equal(deliveryEvidenceStatus(done.delivery), undefined)
+    assert.equal(failed.nextAction?.action, 'repair_execution')
+    assert.equal(done.nextAction?.action, 'finish')
+    assert.deepEqual(done.assessment, failed.assessment)
     assert.deepEqual(done.comparisons, failed.comparisons)
     assert.deepEqual(done.executionHistory, failed.executionHistory)
-    assert.equal((await app.inject(route + '/download')).statusCode, 409)
+    assert.equal((await app.inject(route + '/download')).statusCode, 200)
     assert.equal((await app.inject(route + '/download?format=report')).statusCode, 200)
   } finally {
     await app.close()
@@ -640,7 +837,7 @@ test('HTTP resume retries delivery only and preserves the original task decision
 test('delivery interruption preserves task evidence and an independent retry snapshot', async t => {
   const { db } = await fixture(t)
   const run = db.get('delivery')!
-  const summary = { decision: 'adopt' as const, conclusion: 'verified', limitations: ['original'], checked: 3, passed: 3 }
+  const summary = { conclusion: 'verified', limitations: ['original'], checked: 3, passed: 3 }
   const original = structuredClone(summary)
   const delivery = beginDelivery(run, summary, runtime, db.environmentRoot)
   assert.equal(run.delivery?.status, 'running')
@@ -652,17 +849,16 @@ test('delivery interruption preserves task evidence and an independent retry sna
   }), { name: 'AbortError' })
   assert.equal(run.delivery?.status, 'interrupted')
   assert.deepEqual(summary, original)
-  assert.deepEqual(applyDeliveryEvidence(run, summary), original)
   const resumed = retryDeliverySummary(run)!
   assert.deepEqual(resumed, original)
   resumed.limitations.push('changed')
   assert.deepEqual(retryDeliverySummary(run), original)
   assert.equal(retryDeliverySummary({ ...run, phase: 'agent' }), undefined)
-  const prior = { ...run.delivery, assessment: { decision: 'recommend' as const, conclusion: 'legacy' } }
+  const prior = { ...run.delivery, candidate: 2 }
   assert.equal(retryDeliverySummary({ ...run, delivery: prior }), undefined)
 })
 
-test('only measured public task failures veto adoption, preserving original sample numbers after reuse', async t => {
+test('observed failures preserve the original sample numbers after reuse', async t => {
   const { db } = await fixture(t)
   const run = db.get('delivery')!
   const trial = structuredClone(run.comparisons![1])
@@ -671,22 +867,15 @@ test('only measured public task failures veto adoption, preserving original samp
     status: 'failed', trials: [],
     history: [{ trials: [run.comparisons![0]] }, { reused: [{ sample: 1, from: 1 }], trials: [trial] }],
   }
-  for (const decision of ['adopt', 'alternatives', 'no_selection', 'keep'] as const) {
-    const summary = { decision, conclusion: 'task result', limitations: [], checked: 1, passed: 1 }
-    const result = applyDeliveryEvidence(run, summary)
-    assert.equal(result.decision, decision === 'keep' ? 'keep' : 'no_selection')
-    assert.deepEqual(applyDeliveryEvidence(run, result), result)
-    assert.equal(summary.decision, decision)
-    assert.deepEqual(summary.limitations, [])
-  }
-  const original = { decision: 'adopt' as const, conclusion: 'task result', limitations: [], checked: 1, passed: 1 }
+  assert.equal(deliveryEvidenceStatus(run.delivery)?.kind, 'counterevidence')
+  const original = { conclusion: 'task result', limitations: [], checked: 1, passed: 1 }
   beginDelivery(run, original, runtime, db.environmentRoot)
   assert.deepEqual(run.delivery.counterevidence, [{ attempt: 2, sample: 2, caseId: 'case-2' }])
   trial.candidateVerdict.invalidCriterion = 'not measured'
-  assert.deepEqual(applyDeliveryEvidence(run, original), original)
+  assert.equal(deliveryEvidenceStatus(run.delivery), undefined)
 })
 
-test('applyDeliveryEvidence constrains recommendations and sharing requires verified technical checks', async t => {
+test('technical restrictions and missing business results remain separate', async t => {
   const { db } = await fixture(t)
   const pass = { status: 'pass' as const, detail: 'ok' }
   const fail = { status: 'fail' as const, detail: 'bad' }
@@ -697,42 +886,32 @@ test('applyDeliveryEvidence constrains recommendations and sharing requires veri
     format: 'lightweight' as const,
     target: { harness: 'codex' as const, version: 'fixture', platform: 'linux', arch: 'x64' },
     formats: [],
-    entries: [{ component: 'demo', entry: 'scripts/run.py', kind: 'python' as const, required: true, permissions: pass, tool: pass }],
+    entries: [{ component: 'demo', entry: 'scripts/run.py', kind: 'python' as const, required: true, permissions: pass, invocation: pass, tool: pass }],
     build: pass, install: pass, terminal: pass, permissions: pass, tools: pass, task: pass, remove: pass,
   })
   const baseRun = () => {
     const run = structuredClone(db.get('delivery')!)
-    run.assessment = {
-      fulfillment: 'met',
-      comparison: 'gain',
-      gains: 1,
-      losses: 0,
-      independentGains: 0,
-      contribution: 'observed',
-      recommendation: 'proposed',
-      next: { action: 'finish', owner: 'user', reason: 'done' },
-      observations: {
-        selected: {
-          first: { passed: 1, failed: 0, unverified: 0, unmeasured: 0, invalid: 0, notApplicable: 0 },
-          repeats: { passed: 0, failed: 0, unverified: 0, unmeasured: 0, invalid: 0, notApplicable: 0 },
-        },
-      },
-    }
     run.delivery = {
       status: 'ready', install: 'pass', smoke: 'pass', remove: 'pass', archiveSha256: sha,
       report: verifiedReport(),
     }
     return run
   }
-  const summary = { decision: 'adopt' as const, conclusion: 'good', limitations: [], checked: 1, passed: 1 }
-
-  // Verified delivery passes cleanly with zero constraint or release block.
   const okRun = baseRun()
-  assert.equal(packageRestriction(okRun.delivery, true), undefined)
-  assert.deepEqual(applyDeliveryEvidence(okRun, summary), summary)
-  assert.equal(okRun.assessment?.recommendation, 'proposed')
+  assert.equal(packageRestriction(okRun.delivery, 'share'), undefined)
+  assert.equal(deliveryEvidenceStatus(okRun.delivery), undefined)
 
-  // Every failure / unverified trigger constrains recommendation immediately & marks assessment stale.
+  const observation = baseRun()
+  observation.delivery!.business = { requestedBy: 'user', cases: [{ caseId: 'demo', samples: 1 }] }
+  observation.delivery!.report!.task = uncertain
+  observation.delivery!.smoke = 'uncertain'
+  observation.delivery!.trialLinks = [{ sample: 1, repetition: 1, caseId: 'demo', status: 'observed', origin: 'fresh' }]
+  assert.equal(deliveryEvidenceStatus(observation.delivery), undefined)
+  observation.delivery!.business.cases[0].gap = 'missing'
+  observation.delivery!.trialLinks = []
+  assert.equal(deliveryEvidenceStatus(observation.delivery)?.kind, 'unverified')
+  assert.equal(packageRestriction(observation.delivery), undefined)
+
   const cases: Array<[string, (r: Run) => void, boolean]> = [
     ['install fail', r => { r.delivery!.install = 'fail' }, true],
     ['remove fail', r => { r.delivery!.remove = 'fail' }, true],
@@ -741,10 +920,8 @@ test('applyDeliveryEvidence constrains recommendations and sharing requires veri
     ['report.install fail', r => { r.delivery!.report!.install = fail }, true],
     ['report.terminal fail', r => { r.delivery!.report!.terminal = fail }, true],
     ['report.permissions fail', r => { r.delivery!.report!.permissions = fail }, true],
-    ['report.tools fail', r => { r.delivery!.report!.tools = fail }, true],
     ['report.remove fail', r => { r.delivery!.report!.remove = fail }, true],
     ['required entry tool fail', r => { r.delivery!.report!.entries[0].tool = fail }, true],
-    ['status unverified + unresolvedBindings', r => { r.delivery!.status = 'unverified'; r.delivery!.report!.unresolvedBindings = 1 }, true],
     ['status unverified + required entry unverified', r => { r.delivery!.status = 'unverified'; r.delivery!.report!.entries[0].tool = uncertain }, true],
     ['status unverified + permissions unverified', r => { r.delivery!.status = 'unverified'; r.delivery!.report!.permissions = uncertain }, true],
     ['missing archiveSha256 blocks release', r => { delete r.delivery!.archiveSha256 }, false],
@@ -753,26 +930,16 @@ test('applyDeliveryEvidence constrains recommendations and sharing requires veri
   for (const [label, mutate, constrainsEvidence] of cases) {
     const run = baseRun()
     mutate(run)
-    assert.ok(packageRestriction(run.delivery, true), 'expected sharing restriction for ' + label)
-    if (constrainsEvidence) {
-      const constrained = applyDeliveryEvidence(run, summary)
-      assert.equal(constrained.decision, 'no_selection', 'expected no_selection for ' + label)
-      assert.equal(run.assessment?.recommendation, 'stale', 'expected stale recommendation for ' + label)
-      assert.ok(constrained.limitations.length > 0, 'expected limitation notice for ' + label)
-      // Baseline retention ('keep') is never overwritten to 'no_selection'.
-      const keep = applyDeliveryEvidence(run, { ...summary, decision: 'keep' })
-      assert.equal(keep.decision, 'keep', 'expected keep preserved for ' + label)
-    }
+    assert.ok(packageRestriction(run.delivery, 'share'), 'expected sharing restriction for ' + label)
+    if (constrainsEvidence) assert.ok(deliveryEvidenceStatus(run.delivery), label)
   }
 })
 
-test('launchGovernanceBlocked allows publicationBlocked for local isolated use while blocking revocation/failed supplements', async t => {
+test('a local launch tolerates publication restrictions and unrelated revocation', async t => {
   const { db } = await fixture(t)
   const run = db.get('delivery')!
   const bytes = Buffer.from('PK-fake-zip-bytes')
   const archiveSha256 = sha256(bytes)
-  const pass = { status: 'pass' as const, detail: 'ok' }
-  const fail = { status: 'fail' as const, detail: 'bad' }
   run.stage = 'ready'
   run.delivery = { status: 'ready', archiveSha256 }
   run.publicationBlocked = { at: 100, reason: 'restricted public export', by: 'user' }
@@ -780,29 +947,12 @@ test('launchGovernanceBlocked allows publicationBlocked for local isolated use w
   // public-release publicationBlocked must NOT block local isolated workbench/tryout.
   assert.equal(launchGovernanceBlocked(run, db), false)
 
-  // Active material revocation MUST still block local isolated launch.
+  // No input from this group is used to launch the isolated ZIP.
   run.materialGroups = [{
-    id: 'g1', purpose: 'development', label: 'secret', releaseTiming: 'immediate',
+    id: 'g1', purpose: 'development', label: 'secret',
     mandatory: false, allowOutboundSearch: false, allowDistribution: false, caseCount: 1, revokedAt: 100,
   }]
-  assert.equal(launchGovernanceBlocked(run, db), true)
-
-  // Failed required delivery supplement on the same package MUST still block launch.
-  delete run.materialGroups
-  db.recordSupplement(run.id, {
-    archiveSha256,
-    at: 101,
-    status: 'fail',
-    report: {
-      archiveSha256,
-      format: 'lightweight',
-      target: { harness: 'codex', version: 'fixture', platform: 'linux', arch: 'x64' },
-      formats: [],
-      entries: [{ component: 'demo', entry: 'scripts/run.py', kind: 'python', required: true, permissions: pass, tool: fail }],
-      build: pass, install: pass, terminal: pass, permissions: pass, tools: fail, task: pass, remove: pass,
-    },
-  })
-  assert.equal(launchGovernanceBlocked(run, db), true)
+  assert.equal(launchGovernanceBlocked(run, db), false)
 })
 
 test('resolveDefaultBaseline excludes snapshot-archived runs from automatic default baseline inheritance', async t => {
@@ -826,7 +976,6 @@ test('resolveDefaultBaseline excludes snapshot-archived runs from automatic defa
       backupId: 'b1',
       backupCreatedAt: 10,
       restoredAt: 20,
-      unverifiedIndependence: true,
       archived: true,
     },
   })

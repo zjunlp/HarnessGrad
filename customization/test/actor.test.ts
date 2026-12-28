@@ -174,12 +174,13 @@ test('cancellation reaps the actor and closes any in-flight upstream request', n
   await closed.promise
 })
 
-test('reasoning embedded in a provider answer is not displayed', native, async t => {
-  const answers = ['<think>private-thought</think>answer', '{"reasoning_details":"private-thought"}']
-  const { input, activities } = await fixture(t, res => reply(res, answers.shift()!))
+test('Codex preserves literal tags and JSON in answer text and rejects the model credential', native, async t => {
+  const answers = ['<think>example-tag</think>answer', '{"reasoning_details":"example-field"}']
+  let index = 0
+  const { input, activities } = await fixture(t, res => reply(res, answers[index++] ?? apiKey))
+  for (const answer of answers) assert.equal((await runActor(input)).output, answer)
   await assert.rejects(runActor(input), /敏感信息/)
-  await assert.rejects(runActor(input), /敏感信息/)
-  assert.doesNotMatch(activities.join(''), /private-thought/)
+  assert.doesNotMatch(activities.join(''), /example-tag|example-field|local-model-fixture-key/)
 })
 
 test('an already completed response does not depend on transport shutdown order', native, async t => {
@@ -346,7 +347,7 @@ with data.open(encoding='utf-8') as f:
     { kind: 'python', component: 'sum-reports', entry: 'scripts/sum.py', status: 'succeeded' },
   ])
   assert.deepEqual(result.commands, [
-    { command: 'cat colour-report/SKILL.md', exitCode: 0 },
+    { command: 'cat', exitCode: 0 },
     { command: 'python3 sum-reports/scripts/sum.py', exitCode: 0 },
     { command: 'python3', exitCode: 7 },
   ])
@@ -454,7 +455,7 @@ PY`,
 
 test('only the direct Python script operand is public, never the prompt or arguments', native, async t => {
   const { labels, activities } = await observeCommands(t, [
-    'python3 ' + helper + ' --input private-prompt-value',
+    'python3 -u ' + helper + ' --input private-prompt-value',
     'python3 "' + helper + '" --value=private-argument',
     '/bin/python3 ./.agents/skills/colour-report/scripts/check.py private-argument',
   ])
@@ -474,7 +475,7 @@ test('reading or mentioning a script cannot count as running it', native, async 
     'python3 ' + helper.replace('colour-report', 'other-colour-report'),
     'python3 ' + helper + ' && echo private-argument',
   ])
-  assert.deepEqual(labels, ['shell', 'cat', 'python3', 'python3', 'python3', 'python3', 'python3', 'python3'])
+  assert.deepEqual(labels, ['shell', 'cat', 'python3', 'python3', 'python3', 'python3', 'python3', 'shell'])
   assert.doesNotMatch(activities.join(''), /check\.py/)
 })
 

@@ -121,10 +121,17 @@ test('execution version describes the input the actor saw and never includes gra
   assert.notEqual(issue(changed).version, ticket.version)
 })
 
-test('only unambiguous public answers can be regraded across revisions in one project', () => {
+function sealed(ticket: ReturnType<typeof execution>) {
+  return {
+    operationId: ticket.id, attemptId: ticket.id, sessionId: ticket.id, version: ticket.version,
+    requestDigest: 'fixture', evidenceDigest: 'fixture', complete: true, cleanupPending: false,
+  }
+}
+
+test('only unambiguous public answers can be reused across revisions in one project', () => {
   const ticket = execution(run, runtime, row, 'original', [])
   const answer = { output: 'ok', skillRead: null, durationMs: 15 }
-  const saved = { ...ticket, status: 'completed' as const, answerDigest: digest(answer) }
+  const saved = { ...ticket, receipt: sealed(ticket), status: 'completed' as const, answerDigest: digest(answer) }
   const measured = { ...row, original: answer, executionIds: { original: ticket.id } }
   const previous = { ...run, comparisons: [measured], executionHistory: [saved] }
   const next = {
@@ -142,6 +149,15 @@ test('only unambiguous public answers can be regraded across revisions in one pr
   assert.equal(priorSubmission(next, previous, row, { ...ticket, scope: 'installation' }), undefined)
   assert.equal(priorSubmission(next, previous, row, { ...ticket, side: 'candidate' }), undefined)
   assert.equal(priorSubmission(next, previous, row, { ...ticket, scope: 'validation' }), undefined)
+  for (const changed of [
+    { source: 'agent' as const }, { caseId: 'other' }, { materialGroupId: 'other' },
+  ]) assert.equal(priorSubmission(next, previous, { ...row, ...changed }, ticket), undefined)
+  assert.equal(priorSubmission(next, { ...previous, executionHistory: [{ ...saved, receipt: undefined }] }, row, ticket), undefined)
+  const revoked = { id: 'development-inputs', label: 'Inputs', purpose: 'development' as const,
+    mandatory: true, caseCount: 1, allowOutboundSearch: false,
+    allowDistribution: false, revokedAt: 1 }
+  assert.equal(priorSubmission(next, { ...previous, materialGroups: [revoked] }, row, ticket), undefined)
+  assert.equal(priorSubmission({ ...next, materialGroups: [revoked] }, previous, row, ticket), undefined)
   previous.executionHistory.push({ ...saved, id: 'repeated' })
   previous.comparisons.push({ ...measured, executionIds: { original: 'repeated' } })
   assert.equal(priorSubmission(next, previous, row, ticket), undefined)
@@ -211,7 +227,7 @@ test('identical releases at distinct roots cannot resume or transfer an existing
   const original = { output: 'unchanged', skillRead: null, durationMs: 1 }
   const originalVerdict = { status: 'pass' as const, reason: 'checked' }
   const ticket = execution(previous, before.config, row, 'original', [])
-  const saved = { ...ticket, status: 'completed' as const, answerDigest: digest(original) }
+  const saved = { ...ticket, receipt: sealed(ticket), status: 'completed' as const, answerDigest: digest(original) }
   previous.executionHistory = [saved]
   previous.comparisons = [{ ...row, original, originalVerdict, executionIds: { original: ticket.id } }]
   const snapshot = structuredClone(previous)
@@ -320,6 +336,48 @@ test('dispatch binds components and dependencies before the actor starts', t => 
   }
 })
 
+test('a measured gain needs two fresh deployments and undisputed first answers', () => {
+  const item: Comparison = {
+    ...row, check: { ...row.check, fileTask: undefined, expected: 'ok' },
+    original: { output: 'wrong', skillRead: null, durationMs: 1 },
+    candidate: { output: 'ok', skillRead: false, durationMs: 1 },
+    originalVerdict: { status: 'fail', reason: 'wrong' },
+    // Reusing a grade for matching output does not reuse the answer.
+    candidateVerdict: { status: 'pass', reason: 'ok', reusedFrom: { executionId: 'old', side: 'candidate' } },
+  }
+  const before = execution(run, runtime, item, 'original', [])
+  const after = execution(run, runtime, item, 'candidate', [one])
+  before.status = after.status = 'completed'
+  item.executionIds = { original: before.id, candidate: after.id }
+  const sample = { ...run, comparisons: [item], executionHistory: [before, after] }
+  assert.equal(experimentSummary(sample).comparablePairs.gains, 1)
+  assert.equal(experimentSummary({ ...sample, executionHistory: [after] }).comparablePairs.comparable, 0)
+  for (const change of [
+    { status: 'reused' as const }, { reusedFrom: { runId: run.id, id: 'prior' } }, { status: 'interrupted' as const },
+    { components: before.components }, { version: before.version }, { input: 'changed' },
+    { environment: 'changed' }, { taskEnvironment: 'changed' },
+  ]) {
+    const summary = experimentSummary({ ...sample, executionHistory: [before, { ...after, ...change }] })
+    assert.equal(summary.comparablePairs.inconclusive, 1)
+    assert.equal(summary.original.failed, 1)
+  }
+  item.repetitions = [{ ...item, executionIds: { candidate: 'repeat' }, original: undefined, originalVerdict: undefined }]
+  const contested = experimentSummary({ ...sample, acceptance: {
+    id: 'review', candidate: 1, status: 'completed', startedAt: 1, updatedAt: 2,
+    conditions: [], cases: [], proofs: [], notes: [],
+    field: { disputes: [{ link: { comparison: 1, side: 'candidate', observation: 'A1' },
+      cite: 'A1', execution: after.id, reason: 'review' }] },
+  } })
+  assert.equal(contested.comparablePairs.inconclusive, 1)
+  assert.equal(contested.original.failed, 1)
+  assert.equal(contested.candidate.first.uncertain, 1)
+  assert.equal(contested.candidate.repeats.passed, 1)
+  const visible = experimentSummary({ ...sample, comparisons: [
+    { ...item, candidateVerdict: { ...item.candidateVerdict!, disputed: true } },
+  ] })
+  assert.deepEqual(visible, contested)
+})
+
 test('coverage includes unanswered slots, identifies failures and separates paid attempts from answer reuse', () => {
   const attempts = Array.from({ length: 10 }, () => execution(run, runtime, row, 'candidate', [one]))
   const rows = attempts.map((attempt, index): Comparison => {
@@ -356,6 +414,11 @@ test('coverage includes unanswered slots, identifies failures and separates paid
       withCommands: 0,
       commandFailures: 0,
       commandSuccesses: 0,
+      commandUnknown: 0,
+      withComponents: 0,
+      componentFailures: 0,
+      componentSuccesses: 0,
+      componentUnknown: 0,
       withArtifacts: 0,
       recoveredArtifactCount: 0,
       extraArtifactCount: 0,
@@ -368,8 +431,12 @@ test('coverage includes unanswered slots, identifies failures and separates paid
   const measured = { ...attempts[0], trace: { source: 'codex' as const, capture: 'partial' as const,
     reads: [], calls: [], gaps: [], usage: { input: 20, output: 1, requests: 3, reportedRequests: 2 } } }
   assert.equal(actorUsage(attempts), undefined)
+  const unmetered = { ...measured, trace: { ...measured.trace, usage: undefined, requests: 2 } }
+  assert.deepEqual(actorUsage([unmetered, unmetered]), {
+    requests: 2, reportedRequests: 0, attempts: 1, reportedAttempts: 0,
+  })
   assert.deepEqual(actorUsage([measured, { ...measured, status: 'reused' },
-    { ...attempts[9], operationId: 'failed' }, attempts[8]]), {
-    input: 20, output: 1, requests: 3, reportedRequests: 2, attempts: 2, reportedAttempts: 1,
+    { ...attempts[9], operationId: 'failed', trace: { ...measured.trace, usage: undefined, requests: 2 } }, attempts[8]]), {
+    input: 20, output: 1, requests: 5, reportedRequests: 2, attempts: 2, reportedAttempts: 1,
   })
 })

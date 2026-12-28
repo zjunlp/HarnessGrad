@@ -1,5 +1,5 @@
 import type { Answer, Comparison, FileTask, ServiceEvidence, TaskComponentReport, TaskReport } from '../contract.ts'
-import { deliveryPaths, deliveryInventory } from './file-contract.ts'
+import { deliveryInventory, fileEntry, openCollection, submittedPaths } from './file-contract.ts'
 import { orderedOperations } from './operation-order.ts'
 import { publicOperationFacts } from './environments/component.ts'
 import { reviewSignals } from './environments/simulation-signals.ts'
@@ -7,7 +7,7 @@ import { taskEnvironments } from './environments/catalog.ts'
 import { SubmissionIssue } from './planner.ts'
 
 // Only the profile selected on this task is relevant. Provider settings and
-// the existence of other profiles (including reserved tasks) stay private.
+// the existence of other profiles (including independent review tasks) stay private.
 export function environmentContext(id?: string) {
   if (id === undefined) return {}
   const environment = taskEnvironments().find(item => item.id === id)
@@ -112,21 +112,41 @@ export function publicServiceEvidence({ calls, state, browser, events }: Service
   }
 }
 
-// Legacy answers may include unrequested files. Their count is useful, but
-// their names and bytes are outside the declared deliverables.
+// The collected bytes have their own encoding. A hidden comparator cannot
+// tell us whether a free-form submission with the same name is binary.
 export function publicSubmissionFiles(
   { artifacts, artifactEncodings, extraArtifactCount }: Answer, task?: FileTask,
 ): Pick<Answer, 'artifacts' | 'artifactEncodings' | 'extraArtifactCount'> {
-  const declared = new Set(task ? deliveryPaths(task) : [])
-  const paths = Object.keys(artifacts ?? {})
-  const submitted = paths.filter(path => declared.has(path))
-  const extra = paths.length - submitted.length
-  const binary = submitted.filter(path => artifactEncodings?.[path] || task?.encodings?.[path])
+  const submitted = task ? submittedPaths(task, { artifacts }) : []
+  const extra = Object.keys(artifacts ?? {}).length - submitted.length
+  const encodings = artifactEncodings ?? (task && !openCollection(task) ? task.encodings : undefined)
+  const binary = submitted.filter(path => fileEntry(encodings, path) === 'base64')
   return {
-    ...(artifacts && { artifacts: Object.fromEntries(submitted.map(path => [path, artifacts[path]])) }),
+    // Selecting permitted paths does not itself require reading their bytes.
+    ...(artifacts && { artifacts: Object.defineProperties({}, Object.fromEntries(
+      submitted.map(path => [path, Object.getOwnPropertyDescriptor(artifacts, path)!]),
+    )) }),
     ...(binary.length > 0 && { artifactEncodings: Object.fromEntries(binary.map(path => [path, 'base64'])) }),
     ...((extra > 0 || extraArtifactCount !== undefined) && { extraArtifactCount: (extraArtifactCount ?? 0) + extra }),
   }
+}
+
+export function collectionScope(task: FileTask, answer: Answer) {
+  const inventory = deliveryInventory(task, answer)
+  const open = openCollection(task)
+  const scope = inventory.unavailable ? '缺少有效采集记录，无法确认已收取的文件。'
+    : open ? '按实际相对路径收取。未同名的参考路径不表示缺交，收取不代表已检查或正确。' +
+      (inventory.extra ? '另有未收取的项目，没有可供核对的原件。' : '')
+    : inventory.extra ? '仅收取指定路径，清单外的文件只记录数量。' : undefined
+  return { ...inventory, ...(open && { open: true as const }),
+    ...(answer.artifactOmissions && { omissions: answer.artifactOmissions }), ...(scope && { scope }) }
+}
+
+// A calculation can use the submitted bytes without seeing private reference paths.
+export function collectionNotice(task: FileTask | undefined, answer: Answer) {
+  if (!task) return
+  const { scope, unavailable, omissions } = collectionScope(task, answer)
+  return scope ? { scope, unavailable, omissions } : undefined
 }
 
 export function publicTrialAnswer(
@@ -138,17 +158,17 @@ export function publicTrialAnswer(
   if (row.kind !== 'development' && !options?.allowValidation) return
   const answer = row[side]
   if (!answer) return
-  const { service, environment, artifacts: _artifacts, artifactEncodings: _encodings, ...visible } = answer
-  const inventory = row.check.fileTask && deliveryInventory(row.check.fileTask, answer)
+  const { service, environment, artifacts: _artifacts, artifactEncodings: _encodings, extraArtifactCount: _extra, ...visible } = answer
+  const inventory = row.check.fileTask && collectionScope(row.check.fileTask, answer)
   return {
     ...visible,
-    ...(inventory && (inventory.missing.length || inventory.extra) ? {
-      collection: {
-        ...inventory,
-        ...(inventory.extra && { scope: '额外文件只记录数量，未保存路径和内容，不能确认是路径偏差还是残留文件。' }),
-      },
-    } : {}),
-    ...publicSubmissionFiles(answer, row.check.fileTask),
+    ...(inventory && (inventory.open || inventory.missing.length || inventory.extra !== 0) && { collection: inventory }),
+    // An agent receiving a trial result can request a specific file later.
+    // Do not inline a workspace full of incidental files into its context.
+    ...(inventory?.open ? {
+      ...(inventory.extra && { extraArtifactCount: inventory.extra }),
+      ...(inventory.present.length && { readFiles: '按执行编号用 inspect_trial_execution 查清单和文本，或用 recompute_records 核算原件。' }),
+    } : publicSubmissionFiles(answer, row.check.fileTask)),
     ...(service && { service: publicServiceEvidence(service) }),
     ...(environment && environment.id === row.check.fileTask?.environment && { environment: publicTaskReport(environment) }),
   }

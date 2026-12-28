@@ -182,7 +182,7 @@ test('schema, catalog selection and derivation preserve the component contract a
   const registry = new Registry()
   try {
     const drafts = (await designTool(state()).parse({ reason, author: [policy, data, layout] })).skills
-    const input = { kind: 'run', scope: 'project', source: 'synthetic-run' } as const
+    const input = { kind: 'local', scope: 'project', source: 'synthetic-run' } as const
     const keys = registry.draft(
       input,
       drafts.map((skill) => ({ source: input.source, skill })),
@@ -211,7 +211,10 @@ test('schema, catalog selection and derivation preserve the component contract a
     assert.deepEqual(derived.skills[0].derivedFrom, installed[1].origin)
     assert.equal(derived.skills[0].history![0].sha256, componentDigest(installed[1]))
     assert.equal(derived.skills[0].entry, installed[1].entry)
-    await assert.rejects(writer.parse({ reason, author: [data] }), /覆盖/)
+    const independent = await writer.parse({ reason, author: [data] })
+    assert.equal(independent.skills[0].origin, undefined)
+    assert.equal(independent.skills[0].name, installed[1].name)
+    await assert.rejects(writer.parse({ reason, catalogIds: [ids[1]], author: [data] }), /覆盖/)
   } finally {
     registry.close()
   }
@@ -324,7 +327,7 @@ test(
     assert.equal(skill.files![skill.entry!], source)
     const registry = new Registry()
     try {
-      const [key] = registry.draft({ kind: 'run', source: 'mcp-fixture' }, [{ source: 'mcp-fixture', skill }])
+      const [key] = registry.draft({ kind: 'local', source: 'mcp-fixture' }, [{ source: 'mcp-fixture', skill }])
       assert.equal(registry.change(key, 'published'), true)
       const published = registry.get(key)!.skill
       const id = published.origin!.id

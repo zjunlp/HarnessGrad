@@ -5,6 +5,8 @@ import { DatabaseSync } from 'node:sqlite'
 import type { Skill } from '../contract.ts'
 import { answerAdapters } from './answer-adapters.ts'
 import type { ChatInput } from './chat-actor.ts'
+import { installedProject } from './deploy-files.ts'
+import { LaunchError } from './delivery-launch.ts'
 import type { Model } from './config.ts'
 import type { Harness } from './harness.ts'
 import { savedActivity, workbenchActivity } from './workbench-activity.ts'
@@ -19,9 +21,9 @@ import { sendReceipts, type Send } from './workbench-operations.ts'
 import { initializeStore } from './store-schema.ts'
 import { fileVersions } from './workbench-versions.ts'
 
-export class WorkbenchPolicyError extends Error {
-  constructor(message: string) {
-    super(message)
+export class WorkbenchPolicyError extends LaunchError {
+  constructor(message: string, code: 'blocked' | 'outbound_blocked' | 'changed' = 'blocked') {
+    super(code, message)
     this.name = 'WorkbenchPolicyError'
   }
 }
@@ -29,6 +31,7 @@ export class WorkbenchPolicyError extends Error {
 export type Deployment = {
   dir: string
   project: string
+  projectLauncher?: string
   harness: Exclude<Harness, 'codex'>
   harnessVersion: string
   bin: string
@@ -184,6 +187,8 @@ export function conversations(setup: Deployment, signal: AbortSignal) {
   }
 
   function send(request: Send) {
+    if (Object.keys(request).some(field => !['prompt', 'threadId', 'operationId', 'revision'].includes(field)))
+      throw new RequestError(400, '消息仅支持正文。附件请先上传到项目文件，再使用最新项目版本发送。')
     const { prompt, threadId } = request
     if (typeof prompt !== 'string' || !prompt.trim() || !prompt.isWellFormed() || prompt.includes('\0'))
       throw new RequestError(400, '请输入非空消息，检查是否含有无效字符。')
@@ -230,7 +235,8 @@ export function conversations(setup: Deployment, signal: AbortSignal) {
       prompt, signal: AbortSignal.any([signal, current.abort.signal, ...budget]),
       skills, harnessVersion, harnessBin: bin, model, launcher, dependencySha256,
       beforeSend: setup.beforeSend,
-      [workbenchTurn]: { project, inputs, staging, history, limits },
+      [installedProject]: { project, launcher: setup.projectLauncher },
+      [workbenchTurn]: { inputs, staging, history, limits },
       onActivity: journal.onActivity, onTrace: journal.onTrace,
     }
     current.done = answer(current, staging, input).catch(() => {

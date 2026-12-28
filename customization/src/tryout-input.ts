@@ -17,7 +17,7 @@ export type Tryout = {
   compare?: boolean
   shareOutputPaths?: boolean
   inputs: Record<string, string>
-  outputs: string[]
+  outputs?: string[]
 }
 
 const digest = { type: 'string', pattern: '^[a-f0-9]{64}$' }
@@ -25,7 +25,7 @@ export const tryoutSchema = {
   oneOf: [
     {
       type: 'object', additionalProperties: false,
-      required: ['action', 'archiveSha256', 'prompt', 'inputs', 'outputs'],
+      required: ['action', 'archiveSha256', 'prompt', 'inputs'],
       properties: {
         action: { const: 'start' }, archiveSha256: digest, prompt: { type: 'string' },
         compare: { type: 'boolean' }, service: serviceInputSchema, shareOutputPaths: { type: 'boolean' },
@@ -41,7 +41,7 @@ export const tryoutSchema = {
 }
 
 export function tryoutInput(data: Tryout, apiKeys: readonly string[]) {
-  const { prompt, outputs } = data
+  const { prompt, outputs = [] } = data
   if (!prompt.trim() || !prompt.isWellFormed() || prompt.includes('\0')) throw new RequestError(400, '请输入试用任务。')
   if (![...Object.keys(data.inputs), ...outputs].every(projectFilePath))
     throw new RequestError(400, '请使用普通的项目文件相对路径，避开隐藏文件和底座配置。')
@@ -61,13 +61,12 @@ export function tryoutInput(data: Tryout, apiKeys: readonly string[]) {
     return [name, body]
   }))
   for (const name of outputs) encodings[name] = 'base64'
-  const files: ActorFiles = { inputs, outputs, actorView: 'daily', encodings }
-  if (data.service === undefined && !outputs.length && !Object.keys(inputs).length)
-    return { prompt, service: undefined, files: undefined }
+  const outputMode = outputs.length ? 'fixed' : 'open'
+  const files: ActorFiles = { inputs, outputs, actorView: 'daily', encodings, outputMode }
   let service: TaskService | undefined
   try {
     if (data.service !== undefined) service = readServiceInput(data.service)
-    validateFileTask({ inputs, outputs: {}, deliverables: outputs, service, encodings })
+    validateFileTask({ inputs, outputs: {}, deliverables: outputs, service, encodings, outputMode })
   } catch (error) {
     // Only these local schema checks have user-facing diagnostics.
     throw new RequestError(400, error instanceof Error ? error.message : '请检查文件和模拟操作设置。')

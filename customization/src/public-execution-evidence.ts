@@ -5,12 +5,16 @@ import {
 import type { Execution } from './project-contract.ts'
 import type { Records } from './records.ts'
 import { isMaterialGroupRevokedLive, resolveComparisonSource } from './controls.ts'
-import { componentDigest } from './components.ts'
+import { deployedComponentDigest } from './components.ts'
 import { digest, executionVersion, taskInput } from './execution.ts'
-import { hasFileReference } from './file-contract.ts'
-import { verifySubmission } from './sealed-submission.ts'
+import { observationConflict } from './probe-request.ts'
+import { trialScope } from './sample-operations.ts'
+import { resolveComparisonReceipt, verifySubmission } from './sealed-submission.ts'
 import { publicTrialAnswer, publicServiceEvidence, publicTaskReport, taskOperations } from './task-environment-context.ts'
 import { orderedOperations } from './operation-order.ts'
+import { publicSlots } from './public-cases.ts'
+import { matchesObservationSample, publicResult, publicTrialExecutions, trialSnapshot } from './trial-files.ts'
+import { isUngradedTrial } from './assessment-score.ts'
 import { executionOperations } from './trial-control.ts'
 
 function unavailable(reason: InteractionEvidence['reason']): InteractionEvidence {
@@ -18,28 +22,30 @@ function unavailable(reason: InteractionEvidence['reason']): InteractionEvidence
 }
 
 // Enforce live source, group revocation and seal authorization (Plan §4.1–§4.3 & §7.1).
-// Never consult held-out or user-only materials to reject or censor legitimate development trials.
+// Held-out cases stay outside the development session.
 export function isMaterialGroupRevoked(
   run: Run,
   groupId?: string,
   records?: Partial<Pick<Records, 'get'>>,
+  live = records?.get?.(run.id) ?? run,
 ): boolean {
   const target = groupId ?? 'development-inputs'
-  return isMaterialGroupRevokedLive(run, target, records)
+  return isMaterialGroupRevokedLive(run, target, records) ||
+    (live !== run && isMaterialGroupRevokedLive(live, target, records))
 }
 
 export function isPublicRowAuthorized(
   run: Run,
   row: Comparison | PublicObservation,
   records?: Partial<Pick<Records, 'get'>>,
+  live = records?.get?.(run.id) ?? run,
 ): boolean {
   if (row.error) return false
   if (row.source === 'history') return false
   if (row.kind !== 'development' && row.kind !== 'ablation') return false
-  if ('sourceRunId' in row && row.sourceRunId && row.sourceRunId !== run.id &&
-      !resolveComparisonSource(run, row, records).usable) return false
+  if (!resolveComparisonSource(run, row, records).usable) return false
   const groupId = 'materialGroupId' in row ? row.materialGroupId : undefined
-  return !isMaterialGroupRevoked(run, groupId, records)
+  return !isMaterialGroupRevoked(run, groupId, records, live)
 }
 
 export function findPublicExecutionRow(
@@ -86,22 +92,89 @@ export function publicSubmissionIntact(run: Run, ticket: Execution, answer: Answ
   }
 }
 
+export function verifiedTrialSnapshot(
+  run: Run, records: Partial<Pick<Records, 'get' | 'environmentRoot'>>, execution: string,
+) {
+  const ticket = publicTrialExecutions(run).find(t => t.id === execution)
+  if (!ticket || !isPublicExecutionAuthorized(run, ticket, records)) return
+  const saved = trialSnapshot(run, ticket, run.comparisons ?? [], run.attempts ?? [])
+  if (!saved || !isPublicRowAuthorized(run, saved.row, records) ||
+      !publicSubmissionIntact(run, ticket, saved.summary.submitted, records.environmentRoot)) return
+  return { ticket, ...saved }
+}
+
+// An evaluation is allowed on a scored trial or an ungraded observation.
+// Reused answers are authorized by the local case and the source receipt.
+export function publicEvaluationTarget(run: Run, records: Records, execution: string) {
+  const local = verifiedTrialSnapshot(run, records, execution)
+  const rows = [...run.comparisons ?? [], ...(run.attempts ?? []).flatMap(a => a.comparisons ?? [])]
+  if (local) {
+    const diagnostic = run.publicObservations?.find(o => o === local.row)
+    const candidate = diagnostic?.candidateNo ?? local.ticket.publicTrial?.candidate
+    if (candidate === undefined) return
+    const parent = rows.find(r => r.repetitions?.includes(local.row))
+    const repeat = parent ? parent.repetitions!.indexOf(local.row) + 1 : diagnostic?.repeatOf?.ordinal
+    return { ...local, candidate, repeat, sourceRunId: run.id }
+  }
+  if (run.executionHistory?.some(t => t.id === execution)) return
+  // Only follow the reuse link issued on an active local case. The previous
+  // case may have had a different rubric, which must never replace this one.
+  for (const { row: base } of publicSlots(run)) {
+    const bases = [base, ...(run.attempts ?? []).map(a => publicResult(a, base))]
+    for (const [candidate, owner] of bases.entries()) {
+      if (!owner) continue
+      const side = candidate ? 'candidate' : 'original'
+      const slots = [owner, ...owner.repetitions ?? []]
+      const repeat = slots.findIndex(slot => slot.executionIds?.[side] === execution)
+      if (repeat < 0) continue
+      const row = slots[repeat]
+      if (!row[side] || !row.reusedExecutions?.[side] ||
+          ![base, owner, row].every(slot => isPublicRowAuthorized(run, slot, records))) return
+      const resolved = resolveComparisonReceipt(run, row, side, { records, environmentRoot: records.environmentRoot })
+      if (!resolved?.crossRun) return
+      const { ticket, sourceRunId } = resolved
+      if (ticket.scope !== 'development' || ticket.side !== side || ticket.input !== taskInput(row.check) ||
+          ticket.answerDigest !== digest(row[side]) || executionVersion(row.check, ticket, run.browserEnvironment) !== ticket.version ||
+          (run.executionEnvironment && ticket.environment !== run.executionEnvironment)) return
+      const skills = candidate ? run.attempts?.[candidate - 1].skills : undefined
+      if (candidate && (!skills || digest(skills.map(deployedComponentDigest)) !== ticket.components)) return
+      const origin = records.get(sourceRunId, run.projectId ?? run.id)
+      const saved = origin && verifiedTrialSnapshot(origin, records, execution)
+      if (!saved || saved.row.caseId !== row.caseId || saved.row.source !== row.source ||
+          saved.row.materialGroupId !== row.materialGroupId) return
+      return { ...saved, row, ticket, repeat, candidate, sourceRunId }
+    }
+  }
+}
+
+export function verifiedPublicObservation(
+  run: Run, records: Partial<Pick<Records, 'get' | 'environmentRoot'>>, execution: string,
+) {
+  const saved = verifiedTrialSnapshot(run, records, execution)
+  if (!saved || !isUngradedTrial(saved.row)) return
+  const { ticket } = saved
+  const diagnostic = run.publicObservations?.find(r => r === saved.row)
+  return { row: saved.row, diagnostic, side: ticket.side, candidate: diagnostic?.candidateNo ?? ticket.publicTrial?.candidate }
+}
+
+// A trial can end with a viewable submission. Keep the observation in its
+// original collection so it never acquires a grade, quota credit or a vote.
 // An incomplete observation has no submitted answer, but its issued request
 // can still authenticate the journal of that attempt. Never grant a read based
 // on an unbound or late answer, or on another candidate's execution ID.
 export function matchesObservationAttempt(run: Run, row: PublicObservation, ticket: Execution) {
   const side = row.candidateNo ? 'candidate' : 'original'
   if (!Number.isSafeInteger(row.candidateNo) || row.candidateNo < 0 || row.kind !== 'development' ||
-      row.source !== 'agent' || !row.observeOnly || row.review || row.reservedIndex || row.planId ||
-      row.grading || row.originalVerdict || row.candidateVerdict || row.check.expected || row.check.scoring ||
-      hasFileReference(row.check.fileTask) || ticket.grading ||
+      row.source !== 'agent' || !row.observeOnly || row.review ||
+      !matchesObservationSample(row) ||
+      row.grading || row.originalVerdict || row.candidateVerdict || observationConflict(run, row.check) || ticket.grading ||
       ticket.scope !== 'development' || ticket.side !== side || row.executionIds?.[side] !== ticket.id ||
       ticket.revision !== row.revision || row.revision !== (run.conversation?.revision ?? 1) ||
       ticket.environment !== run.executionEnvironment || ticket.reusedFrom ||
       ticket.status === 'completed' || ticket.status === 'reused') return false
   const skills = row.candidateNo ? run.attempts?.[row.candidateNo - 1]?.skills : undefined
   const empty = ticket.components === digest([])
-  if (row.candidateNo ? !skills || ticket.components !== digest(skills.map(componentDigest)) :
+  if (row.candidateNo ? !skills || ticket.components !== digest(skills.map(deployedComponentDigest)) :
       run.baselineId ? empty : !empty) return false
   try {
     return taskInput(row.check) === ticket.input && executionVersion(row.check, ticket, run.browserEnvironment) === ticket.version
@@ -128,20 +201,7 @@ export function executionAudit(root: string | undefined, project: string, ticket
   }
 }
 
-// Both callers authorize the original submission first. A recheck is a
-// reading of that exact record, never a grade or another execution.
-export function serviceRechecks(run: Run, ticket: Execution, answer?: Answer) {
-  if (ticket.scope !== 'development' || !answer || !run.serviceRechecks?.length ||
-      ticket.answerDigest !== digest(answer)) return []
-  return run.serviceRechecks.filter(r => r.execution === ticket.id && r.input === ticket.input &&
-    r.answerDigest === ticket.answerDigest).map(r => ({ ...r,
-      current: r.interpretation === run.interpretationRevisions?.at(-1)?.version &&
-        digest(r.rules) === digest(run.protocol?.crossCase ?? []),
-    }))
-}
-
 export function publicExecutionEvidence(run: Run, ticket: Execution, answer?: Answer, root?: string) {
-  const rechecks = serviceRechecks(run, ticket, answer)
   const audit = executionAudit(root, run.projectId ?? run.id, ticket, answer)
   const report = answer?.environment
   const activity = report ? undefined : executionOperations(run, ticket)
@@ -150,7 +210,6 @@ export function publicExecutionEvidence(run: Run, ticket: Execution, answer?: An
     audit.coverage.length ? 'journal' : 'unavailable'
   return {
     operationSource,
-    ...(rechecks.length && { serviceRechecks: rechecks }),
     // An empty component timeline cannot establish the order of service
     // interactions. The audit reports the actual source and its coverage.
     order: report || history.operations.length ? history.order : 'unavailable' as const,
@@ -167,11 +226,12 @@ export function publicObservationResult(run: Run, row: PublicObservation, ticket
   const answer = publicTrialAnswer(row, ticket.side)
   if (!answer) return
   return {
+    scope: trialScope(row),
     observeOnly: true, diagnosticOnly: true, graded: false, candidate: row.candidateNo, execution: ticket.id, reused,
     durationMs: answer.durationMs, answer,
     capture: ticket.trace?.capture ?? 'unavailable', calls: ticket.trace?.calls,
     ...publicExecutionEvidence(run, ticket, row[ticket.side], root),
     note: (reused ? '沿用原答卷，列出原次用时。' : '本次独立运行。') +
-      '仅供观察，未验题或评分，不计计划与改善。用 inspect_trial_execution 核对回执，diagnose_trial 检查文件。',
+      '原卷仅观察，未计为判据通过。用 inspect_trial_execution 核对回执，view=check 查阅事后补判，diagnose_trial 检查文件。',
   }
 }

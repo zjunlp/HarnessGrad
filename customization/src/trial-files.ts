@@ -1,12 +1,16 @@
+import { ifFilesAvailable } from './run-files.ts'
 import { isUtf8 } from 'node:buffer'
 import type { Answer, Attempt, Comparison, PublicObservation, Run } from '../contract.ts'
 import type { Execution, TrialFileEntry } from './project-contract.ts'
+import { isUngradedTrial } from './assessment-score.ts'
 import { sameCheck, samePublicCase } from './evidence-overlap.ts'
 import { comparisonCaseId } from './opinions.ts'
 import { currentPublicCase, publicSlots } from './public-cases.ts'
-import { componentDigest } from './components.ts'
-import { digest, executionVersion, publicTrialBinding, taskInput } from './execution.ts'
-import { deliveryPaths, hasFileReference } from './file-contract.ts'
+import { deployedComponentDigest } from './components.ts'
+import { digest, executionVersion, publicTrialBinding, taskEnvironmentLock, taskInput } from './execution.ts'
+import { fileEntry } from './file-contract.ts'
+import { collectionScope } from './task-environment-context.ts'
+import { observationConflict } from './probe-request.ts'
 import { isBase64 } from './file-evaluator.ts'
 import { trialContext } from './trial-context.ts'
 import { researchSecret } from './research-privacy.ts'
@@ -23,6 +27,7 @@ export type PublicTrialSubmission = {
   submitted: Answer
   artifacts: string[]
   missing: string[]
+  collection?: ReturnType<typeof collectionScope>
   extraArtifactCount?: number
   manifest: TrialFileEntry[]
 }
@@ -45,22 +50,14 @@ export function publicResult(attempt: Attempt, row: Comparison) {
   if (!publicRow(row) || (!row.publicCase && !row.caseId)) return
   const list = attempt.comparisons
   if (!list?.length) return
-  let actual: Comparison | undefined
   const targetCaseId = comparisonCaseId(row)
-  if (targetCaseId) {
-    const matches = list.filter(
-      (item) => publicRow(item) && comparisonCaseId(item) === targetCaseId && samePublicCase(item, row),
-    )
-    if (matches.length === 1) actual = matches[0]
-    else if (matches.length > 1) return
-  }
-  if (!actual && row.publicCase) {
-    const slot = list[row.publicCase.example - 1]
-    if (slot && (!targetCaseId || !comparisonCaseId(slot) || comparisonCaseId(slot) === targetCaseId)) {
-      actual = slot
-    }
-  }
-  if (!publicRow(actual) || !samePublicCase(actual, row)) return
+  if (!targetCaseId) return
+  // Recovery can retain an earlier grading contract for this case. Only the
+  // current public reference and contract together identify its result.
+  const matches = list.filter(item =>
+    publicRow(item) && comparisonCaseId(item) === targetCaseId && samePublicCase(item, row))
+  if (matches.length !== 1) return
+  const [actual] = matches
   const original = row.executionIds?.original
   if (original && actual.executionIds?.original && original !== actual.executionIds.original) return
   return actual
@@ -72,16 +69,21 @@ export function matchesPublicTrial(run: Run, item: Execution, row: Comparison, c
   const side = candidate ? 'candidate' : 'original'
   const usableStatus =
     item.status === 'completed' || item.status === 'reused' || recoveredSameRunTicket(run, row, item, side)
-  if (!publicRow(row) || row.observeOnly || item.side !== side || row.executionIds?.[side] !== item.id ||
+  if (!publicRow(row) || item.side !== side || row.executionIds?.[side] !== item.id ||
       !usableStatus ||
       (item.receipt && (!item.receipt.complete || item.receipt.version !== item.version ||
         (item.status === 'completed' && item.receipt.attemptId !== item.id))) ||
       (run.executionEnvironment !== undefined && run.executionEnvironment !== item.environment)) return false
+  // Peer trials may be issued as ordinary public cases without a grading
+  // contract. Verify their execution, never treat them as measured grades.
+  if (isUngradedTrial(row) && (row.grading || (row.observeOnly && observationConflict(run, row.check)) ||
+      [row.originalVerdict, row.candidateVerdict].some(v =>
+        v && (!v.ungraded || v.status !== 'uncertain')))) return false
   if (!currentPublicCase(run, row) || row.publicCase.revision !== item.revision || item.grading !== row.grading?.version ||
       item.publicTrial?.candidate !== candidate ||
       item.publicTrial.binding !== publicTrialBinding(run, row, side, candidate)) return false
   const skills = candidate ? run.attempts?.[candidate - 1]?.skills : undefined
-  if (candidate && (!skills || digest(skills.map(componentDigest)) !== item.components)) return false
+  if (candidate && (!skills || digest(skills.map(deployedComponentDigest)) !== item.components)) return false
   return executionVersion(row.check, item, run.browserEnvironment) === item.version
 }
 
@@ -105,7 +107,7 @@ export function publicTrialExecutions(run: Run, includeInstallation = false) {
     const restricted = privateParent || row.kind !== 'development'
     for (const [side, id] of Object.entries(row.executionIds ?? {})) {
       const owner = owners.get(id)
-      if (restricted || observed.has(id) || local.has(id) || (owner && owner !== row && !samePublicCase(row, owner)))
+      if (restricted || observed.has(id) || local.has(id) || (owner && owner !== row && !ifFilesAvailable(() => samePublicCase(row, owner))))
         hidden.add(id)
       if (attempt && side === 'candidate') {
         if (candidates.has(id)) hidden.add(id)
@@ -131,14 +133,21 @@ export function publicTrialExecutions(run: Run, includeInstallation = false) {
     !hidden.has(item.id))
 }
 
+// Validate the saved sample against its original task.
+export function matchesObservationSample(row: PublicObservation) {
+  const { sample } = row
+  return !sample || (sample.scored === false && sample.source === row.source && sample.id === row.caseId)
+}
+
 // Public observations always use the workspace protocol. Verify the recorded request here. A
 // reader with access to the workspace store can also collect the original seal.
 function validObservation(run: Run, row: PublicObservation, item: Execution) {
   const { candidateNo, check } = row
   const { receipt, dependencies, side } = item
   if (!publicRow(row) || row.source !== 'agent' || row.observeOnly !== true || row.revision !== item.revision ||
-      row.review || row.grading || row.originalVerdict || row.candidateVerdict || row.planId || row.reservedIndex || item.grading ||
-      check.expected || check.scoring || hasFileReference(check.fileTask) || row.repetitions?.length ||
+      row.review || row.grading || row.originalVerdict || row.candidateVerdict || item.grading ||
+      !matchesObservationSample(row) ||
+      observationConflict(run, check) || row.repetitions?.length ||
       !Number.isSafeInteger(candidateNo) || candidateNo < 0 || (candidateNo ? 'candidate' : 'original') !== side ||
       row.executionIds?.[side] !== item.id || Object.keys(row.executionIds).length !== 1 ||
       row[side === 'original' ? 'candidate' : 'original']) return false
@@ -158,7 +167,7 @@ function validObservation(run: Run, row: PublicObservation, item: Execution) {
   } else if (item.reusedFrom) return false
   if (candidateNo) {
     const skills = run.attempts?.[candidateNo - 1]?.skills
-    if (!skills || item.components !== digest(skills.map(componentDigest))) return false
+    if (!skills || item.components !== digest(skills.map(deployedComponentDigest))) return false
   } else {
     // Starting with a selected installation requires a nonempty bundle. Its
     // exact fingerprints are bound into the version and workspace request.
@@ -168,6 +177,8 @@ function validObservation(run: Run, row: PublicObservation, item: Execution) {
   return executionVersion(check, item, run.browserEnvironment) === item.version &&
     matchesWorkspaceRequest(run.projectId ?? run.id, receipt, {
       prompt: check.prompt, files: publicFiles(check), service: check.fileTask?.service,
+      ...(check.fileTask?.environment && item.taskEnvironment &&
+        { plan: { id: check.fileTask.environment, digest: item.taskEnvironment } }),
     })
 }
 
@@ -250,10 +261,10 @@ export function trialSnapshot(
   if (item.status === 'interrupted' && !recoveredSameRunTicket(run, row, item, item.side)) return
   const task = row.check.fileTask
   const profile = task?.environment
-  if (!!profile !== !!submitted.environment || (profile && profile !== run.fileTask?.environment) ||
+  if (!!profile !== !!submitted.environment ||
       profile !== submitted.environment?.id ||
       submitted.environment?.digest !== item.taskEnvironment ||
-      (profile && (!item.taskEnvironment || run.taskEnvironments?.[profile] !== item.taskEnvironment))) return
+      (profile && (!item.taskEnvironment || taskEnvironmentLock(run, row) !== item.taskEnvironment))) return
 
   const manifest: TrialFileEntry[] = []
   const files: Record<string, Buffer> = {}
@@ -264,20 +275,18 @@ export function trialSnapshot(
     files[entry.path] = bytes
   }
   const artifacts: string[] = []
-  const missing: string[] = []
+  const collection = task && collectionScope(task, submitted)
+  const missing = collection?.missing ?? []
   let context: ReturnType<typeof trialContext>
   try {
     // taskInput validates the public delivery paths and encodings.
     if (taskInput(row.check) !== item.input) return
-    for (const path of task ? deliveryPaths(task) : []) {
-      if (!submitted.artifacts || !Object.hasOwn(submitted.artifacts, path)) {
-        missing.push(path)
-        continue
-      }
-      const value = submitted.artifacts[path]
-      const encoding = task?.encodings?.[path]
-      if (submittedFileIssue(submitted, path, encoding) ||
-          (encoding && (submitted.artifactEncodings?.[path] !== encoding || !isBase64(value)))) return
+    for (const path of collection?.present ?? []) {
+      const value = submitted.artifacts![path]
+      const encoding = fileEntry(submitted.artifactEncodings, path)
+      if ((!collection?.open && encoding !== fileEntry(task?.encodings, path)) ||
+          submittedFileIssue(submitted, path, encoding) ||
+          (encoding !== undefined && (encoding !== 'base64' || !isBase64(value)))) return
       add({ path: 'artifacts/' + path, source: 'artifact', kind: 'file', binary: !!encoding }, Buffer.from(value, encoding))
       artifacts.push(path)
     }
@@ -303,7 +312,8 @@ export function trialSnapshot(
   }
   const extra = Object.keys(submitted.artifacts ?? {}).length - artifacts.length
   const extraArtifactCount = extra ? extra + (submitted.extraArtifactCount ?? 0) : submitted.extraArtifactCount
-  return { summary: { submitted, artifacts, missing, manifest, extraArtifactCount, context }, files, inputs: task?.inputs, encodings: task?.encodings }
+  return { row, summary: { submitted, artifacts, missing, manifest, extraArtifactCount, context, collection },
+    files, inputs: task?.inputs, encodings: task?.encodings }
 }
 
 export function publicTrialSubmission(
@@ -311,7 +321,7 @@ export function publicTrialSubmission(
   publicCases = (run.comparisons ?? []).filter(row => row.kind === 'development'),
   attempts = run.attempts ?? [],
 ): PublicTrialSubmission | undefined {
-  return trialSnapshot(run, item, publicCases, attempts)?.summary
+  return ifFilesAvailable(() => trialSnapshot(run, item, publicCases, attempts)?.summary)
 }
 
 // The visible input digest alone does not identify a daily trial's

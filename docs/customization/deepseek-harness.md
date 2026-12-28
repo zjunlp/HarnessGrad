@@ -30,6 +30,8 @@ node customization/src/cli.ts doctor
 
 两种协议都要求 Bearer 认证、流式 SSE 和函数工具调用。Responses 请求使用 `store: false`，逐轮携带上下文，不依赖提供方的会话或上次响应 ID。模型代理只转发选定的协议，不会因报错自动切换接口。自定义模型 ID 能传给网关，具体模型可用性仍取决于网关和账号。Console 测试连接及真实试用均可能计费。
 
+新任务使用配置中的默认协议，也可以在提交时指定协议。再次试用已交付版本或打开工作台时，沿用该版本的受测协议。仅改变新任务的默认协议，不会使已测版本的配置比较显示为变化。若受测协议已不可用，服务会阻止启动并提示核对配置。
+
 ## 发起一次试用
 
 在服务运行后，用 [CLI](cli.md) 查看版本并提交任务。下面显式选择 Chat Completions。若网关提供 Responses，将 `--actor-wire-api` 的值改为 `openai-responses`。JSON 请求中的对应字段为 `actorWireApi`。

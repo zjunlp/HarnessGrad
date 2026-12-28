@@ -26,6 +26,28 @@ function setup() {
   return { run, space, covers }
 }
 
+test('the report and assessment count one repeated submission per execution ID', () => {
+  const { run, space } = setup()
+  const first: Comparison = {
+    kind: 'validation', source: 'agent', candidateOnly: true,
+    check: { prompt: request, purpose: 'check', label: 'invoice', expected: '42', match: 'exact' },
+    executionIds: { candidate: 'first' },
+    candidate: { output: '42', durationMs: 1, skillRead: true },
+    candidateVerdict: { status: 'pass', reason: 'correct' },
+  }
+  const repeated = { ...first, executionIds: { candidate: 'repeat' } }
+  first.repetitions = [repeated, structuredClone(repeated)]
+  run.comparisons = [first]
+  space.candidate = 1
+  space.status = 'completed'
+  run.stage = 'ready'
+  run.assessment = resultSummary([first], undefined, undefined, run).assessment
+  const report = evidenceReport(run)!
+  assert.equal(report.repeats?.passed, 1)
+  assert.deepEqual(report.repeats, run.assessment.observations?.selected.repeats)
+  assert.deepEqual(report.items?.[0].repeats, report.repeats)
+})
+
 test('a reused result cannot supply a missing independent measurement for an everyday request', () => {
   const { run, space, covers } = setup()
   const row: Comparison = {
@@ -40,36 +62,37 @@ test('a reused result cannot supply a missing independent measurement for an eve
       { requirement: covers[1], status: 'fail', reason: 'wrong sum' },
     ] },
     original: { output: '42', durationMs: 1, skillRead: false },
-    originalVerdict: { status: 'pass', reason: 'correct' },
+    originalVerdict: { status: 'pass', reason: 'correct',
+      findings: covers.map(requirement => ({ requirement, status: 'pass', reason: 'correct' })),
+    },
   }
   run.comparisons = [row]
   space.candidate = 1
   space.status = 'completed'
   run.stage = 'ready'
   const report = () => {
-    run.assessment = resultSummary([row], 'independent', undefined, undefined, run).assessment
+    run.assessment = resultSummary([row], undefined, undefined, run).assessment
     return evidenceReport(run)!
   }
   const unknown = report()
   assert.deepEqual(unknown.scenarios[0].tested, [1])
-  assert.deepEqual(unknown.scenarios[0].independent, [])
-  assert.equal(unknown.independent.failed, 0)
-  assert.equal(run.assessment?.independentPairs, 0)
-  // Fresh evidence of another behavior still does not verify the trigger.
+  assert.deepEqual(unknown.scenarios[0].scored, [1])
+  assert.equal(unknown.validation.failed, 1)
+  // A scope declaration cannot change an existing grade or certify transfer.
   row.review!.independentCoverage = [covers[1]]
-  assert.deepEqual(report().scenarios[0].independent, [])
-  assert.equal(run.assessment?.independentPairs, 1)
+  assert.deepEqual(report().scenarios, unknown.scenarios)
   row.review!.independentCoverage = covers
   row.candidateVerdict!.findings![0].status = 'fail'
-  assert.deepEqual(report().scenarios[0].independent, [1])
-  assert.equal(report().independent.failed, 1)
+  assert.equal(report().validation.failed, 1)
+  run.unmeasuredProbes = [{ ...row, kind: 'development' }]
+  const exposed = report()
+  assert.deepEqual(exposed.scenarios[0].tested, [1])
+  assert.equal(exposed.regression.failed, 1)
+  assert.equal(exposed.validation.failed, 0)
+  delete run.unmeasuredProbes
   delete space.conditions[0].dailyRequest
   assert.deepEqual(report().scenarios[0].tested, [1])
-  assert.deepEqual(report().scenarios[0].independent, [])
-  assert.match(run.assessment!.gaps!.join(''), /日常请求/)
 })
-
-
 test('reviewers receive the fixed daily wording only when this case can measure it', () => {
   const { run } = setup()
   const protocol = scenarioProtocol(run)!

@@ -10,6 +10,14 @@ import { supportsHarness } from './component-selection.ts'
 import { validateDependencies } from './import-dependencies.ts'
 import { privateContent } from './planner-data.ts'
 
+// Empty declarations in a marketplace listing and the plugin manifest
+// describe the same absence of extra capabilities.
+export function declaredCapability(value: unknown): boolean {
+  if (typeof value === 'string') return Boolean(value.trim())
+  if (value && typeof value === 'object') return Object.values(value).some(declaredCapability)
+  return Boolean(value)
+}
+
 // Only copy portable, component-level fields. A delivery may include an
 // evaluation summary but it must never become part of a registry record.
 type Receipt = Omit<Partial<Skill>, 'files'> & {
@@ -63,6 +71,8 @@ export function declaration(value: unknown, name: string): ComponentDeclaration 
   const declared = value as ComponentDeclaration
   if (declared.kind === undefined) throw new Error('组件声明缺少 kind。')
   validateStoredDeclaration({ name, ...declared })
+  if (declared.dependencies?.fromScripts)
+    throw new Error('清单只声明组件本身的要求，脚本要求由宿主根据实际文件读取。')
   return componentInfo(declared)
 }
 
@@ -86,12 +96,7 @@ export function checkedPlugin(raw: unknown) {
 
 function cleanOrigin(raw: Origin): Origin {
   const origin = portableOrigin(raw)
-  if (
-    ['HG_CUSTOMIZATION_API_KEY', 'HG_CUSTOMIZATION_ACTOR_API_KEY', 'HG_CUSTOMIZATION_SEARCH_API_KEY'].some(
-      (key) => privateContent(origin, process.env[key]),
-    )
-  )
-    throw new Error('请检查来源字段和授权信息。')
+  if (privateContent(origin)) throw new Error('请检查来源字段和授权信息。')
   return origin
 }
 

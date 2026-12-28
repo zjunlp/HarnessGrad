@@ -26,7 +26,7 @@ const reduced = full.slice(0, 1)
 
 function result(prompt: string, kind: Comparison['kind'] = 'development'): Comparison {
   return {
-    ...(kind === 'development' && { publicCase: publicRef(prompt === 'second' ? 2 : 1) }),
+    ...(kind === 'development' && { materialGroupId: 'development-inputs', caseId: prompt === 'second' ? 'case-2' : 'case-1', publicCase: publicRef(prompt === 'second' ? 2 : 1) }),
     kind,
     source: 'user',
     check: { prompt, expected: 'Q', label: 'routing', purpose: 'test', match: 'exact' },
@@ -105,7 +105,9 @@ test('resuming a joint removal preserves private receipts and reports new contro
     title: 'test',
     goal: 'route tickets',
     trial: 'first',
-    policy: 'specified',
+    trialId: 'case-1',
+    primaryCaseId: 'case-1',
+    trialSide: 'both',
     harness: 'codex',
     harnessVersion: 'fixture',
     stage: 'improving',
@@ -116,7 +118,7 @@ test('resuming a joint removal preserves private receipts and reports new contro
     mode: 'offline',
     activities: [],
     steps: [{ tool: 'prepare_trial', startedAt: 1, summary: 'trial' }],
-    selectedAttempt: 1,
+    editingAttempt: 2,
     attempts: [control, variant],
     comparisons: [result('first'), publicExample],
     contrasts: [{ candidate: 2, report: contrastReport(0, full, reduced, [hidden]) }],
@@ -149,7 +151,7 @@ test('resuming a joint removal preserves private receipts and reports new contro
           return JSON.parse(output)
         }
         const choice = { candidate: 2, reason: 'use routing only' }
-        await call('prepare_trial', { understanding: 'Check routing.' })
+        assert.equal((await call('prepare_trial', {})).error, undefined)
         assert.match((await call('finish', choice)).error, /check_candidate/)
         const diff = await call('compare_variant', {
           candidate: 1,
@@ -161,14 +163,15 @@ test('resuming a joint removal preserves private receipts and reports new contro
         assert.equal(diff.extra[0].check.prompt, 'second')
         assert.equal(diff.report.checks.length, 2)
         await call('check_candidate', { candidate: 1 })
-        const added = await call('add_probe', { purpose: 'handle an exception' })
+        assert.equal(run.editingAttempt, 2)
+        const added = await call('add_probe', { purpose: 'handle an exception', candidate: 1 })
+        assert.equal(run.editingAttempt, 2)
         assert.equal(added.example, 3)
         assert.equal(added.answer.output, 'Q')
         const checks = () => run.contrasts!.find((c) => c.report.control === 1)!.report.checks
         assert.deepEqual(checks().map((c) => c.outcome), ['bothPass', 'bothPass', 'unresolved'])
         assert.equal(checks()[2].beforeMs, 6)
         assert.equal(checks()[2].afterMs, undefined)
-        assert.match((await call('finish', choice)).error, /check_candidate/)
         await call('check_candidate', { candidate: 2 })
         assert.equal(checks()[2].outcome, 'loss')
         await call('finish', choice)
@@ -193,7 +196,7 @@ test('resuming a joint removal preserves private receipts and reports new contro
   })
   assert.deepEqual(calls, ['1/first', '1/second', '3/third', '1/third'])
   assert.deepEqual(tested.map((c) => c.check.prompt), ['first', 'second', 'third'])
-  assert.equal(run.pendingSelection, 2)
+  assert.equal(run.selectedAttempt, 2)
   assert.equal(run.phase, 'evaluation')
   assert.deepEqual(control.comparisons!.slice(3), [hidden])
   assert.deepEqual(variant.comparisons!.slice(3), [hidden, stale])

@@ -3,7 +3,7 @@
 // the marker view's whitespace so even a separator split over many chunks is
 // recognized without retaining an unbounded suffix.
 import { StringDecoder } from 'node:string_decoder'
-import { privateContent, credentialMarker } from './planner-data.ts'
+import { privateContent, credentialMarker, longestKnownKey } from './planner-data.ts'
 
 // Longest real-credential marker prefix (incl. quotes and separator). Retain
 // enough context for a split credential marker across arbitrary chunk boundaries.
@@ -11,6 +11,7 @@ const markerContext = 64
 
 export function contentCheck(path: string, apiKey: string) {
   const decoder = new StringDecoder('utf8')
+  const overlap = Math.max(markerContext, longestKnownKey())
   let sensitive = privateContent(path, apiKey)
   let literal = '', tail = '', initial = ''
   let size = 0
@@ -30,9 +31,10 @@ export function contentCheck(path: string, apiKey: string) {
     const joined = (tail + text).replace(/\s+/g, ' ')
     // Defer a trailing word boundary (e.g. "<think" + "er") until EOF
     // or until the next character arrives.
-    if (privateContent(joined + (end ? '' : '_'))) sensitive = true
-    if (apiKey && apiKey.length < 8 && credentialMarker(joined, apiKey)) sensitive = true
-    tail = joined.slice(-markerContext)
+    const complete = joined + (end ? '' : '_')
+    if (privateContent(complete)) sensitive = true
+    if (apiKey && apiKey.length < 8 && credentialMarker(complete, apiKey)) sensitive = true
+    tail = joined.slice(-overlap)
   }
   return {
     push(data: Buffer) {

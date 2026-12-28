@@ -1,4 +1,3 @@
-import { readCrossCase, type RuleApplication } from '../src/case-rules.ts'
 import { publicRef } from './public-trial-fixture.ts'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -30,7 +29,6 @@ const service = (response: string): TaskService => ({
     { ...place, from: 'ready', to: 'ordered', response: 'ok', expect: 'forbidden' },
   ],
 })
-const ruleApplications: RuleApplication[] = [{ id: 'X1', status: 'applicable', targets: [place] }]
 const args = {
   purpose: '查询其他仓库', conditionIds: ['C1'], prompt: '查一下西仓库存。',
   inputs: {},
@@ -55,7 +53,6 @@ function setup(t: TestContext, initial = service('51')) {
     activities: [], selectedAttempt: 1, policy: 'independent', deliveryReview: true, trial: first.prompt, fileTask,
     protocol: {
       scenario: 'given', basis: 'explicit', information: '查库存', requirements: [],
-      crossCase: readCrossCase([{ source: 'goal', quote: goal, check: { kind: 'operation', expect: 'forbidden' } }], goal),
     },
     comparisons: [{ kind: 'development', publicCase: publicRef(), source: 'user', check: first }],
   }
@@ -68,12 +65,13 @@ function setup(t: TestContext, initial = service('51')) {
   const baseRunner = trials(run, undefined, records, {
     actors: {}, designTool, grade: unavailable, session: unavailable, designChecks: unavailable,
     async reviewTask({ requirements }) {
-      return { status: 'accept', reason: '已核对', covers: requirements, ruleApplications }
+      return { status: 'accept', reason: '已核对', covers: requirements,
+        criterionBindings: [{ id: 'Q1', requirement: requirements![0] }] }
     },
     createTask: input => createTask(input, async ({ tool, context }) => {
       assert.equal(tool.name, 'submit_file_outputs')
       derived.push((context as { service: TaskService }).service)
-      return { expected: '84', outputs: {}, serviceChecks: [{ ...read, expect: 'required' }], ruleApplications }
+      return { expected: '84', outputs: {}, serviceChecks: [{ ...read, expect: 'required' }, { ...place, expect: 'forbidden' }] }
     }),
   }, request, log)
   const checkIndependent: typeof baseRunner.checkIndependent = async (input) => {
@@ -173,15 +171,11 @@ test('manual service cases preserve the private fixture and checks without falli
       taskServiceSchema(true, taskBrowserStatus().available))
     assert.deepEqual((s.context as { service: unknown }).service, [read, place])
     const use = calls(s)
-    const complete = { ...args, ruleApplications, expected: '84', service: service('84') }
-    assert.match((await use('run_probe', { ...complete, ruleApplications: [] })).error, /ruleApplications/)
-    const conflicting = service('84')
-    conflicting.routes[1].expect = 'required'
-    assert.ok((await use('run_probe', { ...complete, service: conflicting })).error)
-    assert.ok((await use('run_probe', { ...complete, service: undefined })).error)
+    const complete = { ...args, expected: '84', service: service('84') }
     const result = await use('run_probe', complete)
     assert.equal(result.comparison, 2, JSON.stringify(result))
-    assert.equal(result.candidate, 'pass')
+    // A simulated answer and a summary without per-method findings cannot certify the service.
+    assert.equal(result.candidate, 'uncertain')
     assert.equal(derived.length, 0)
     assert.deepEqual(reviewed[0].fileTask?.service, complete.service)
     assert.equal(reviewed[0].expected, '84')
@@ -190,7 +184,7 @@ test('manual service cases preserve the private fixture and checks without falli
     // Resubmitting the same input with a conflicting expectation or service check is rejected.
     const conflictExpected = await use('run_probe', { ...complete, expected: '39' })
     assert.match(conflictExpected.error, /expected/)
-    const updated = await use('run_probe', { ...complete, service: service('39'), expected: '39', ruleApplications })
+    const updated = await use('run_probe', { ...complete, service: service('39'), expected: '39' })
     assert.equal(updated.comparison, 3, JSON.stringify(updated))
     assert.deepEqual(reviewed.at(-1)?.fileTask?.service, service('39'))
   })
@@ -232,15 +226,16 @@ test('delegated service derivation receives no expectations and cannot silently 
   await session(async s => {
     const use = calls(s)
     for (const extra of [
-      { expected: '84' },
       { service: { routes: [] } }, { service: { ...service('84'), socket: '/tmp/foreign' }, expected: '84' },
-      { service: { routes: [{ method: 'GET', path: '/other', response: '84' }] }, outputs: {} },
+      { service: { routes: [{ method: 'GET', path: '/other', response: '84' }] }, outputs: [] },
     ]) assert.ok((await use('run_probe', { ...args, ...extra })).error, JSON.stringify(extra))
     assert.equal(run.comparisons?.length, 1)
     assert.equal(reviewed.length, 0)
     assert.equal(derived.length, 0)
     const input = serviceInput(service('84'))
-    const result = await use('run_probe', { ...args, service: input })
+    const result = await use('run_probe', { ...args, service: input, outputs: {} })
+    assert.equal(result.scope.mode, 'delegated')
+    assert.deepEqual(await use('run_probe', { ...args, service: input }), result)
     assert.equal(result.comparison, 2, JSON.stringify(result))
     assert.deepEqual(derived, [input])
     assert.deepEqual(reviewed[0].fileTask?.service, service('84'))
@@ -252,17 +247,16 @@ test('service checks survive file references, and operation-only cases have no i
   await session(async s => {
     const use = calls(s)
     const saved = await use('save_evaluation_file', { name: 'report.txt', content: '84' })
+    const expected = service('84')
+    delete expected.routes[0].expect
     const full = await use('run_probe', {
-      ...args, ruleApplications, service: serviceInput(service('84')), deliverables: ['report.txt'], outputFileIds: [saved.file.id],
+      ...args, service: expected, deliverables: ['report.txt'], outputFileIds: [saved.file.id],
     })
     assert.equal(full.comparison, 2, JSON.stringify(full))
     assert.deepEqual(reviewed[0].fileTask?.outputs, { 'report.txt': '84' })
-    // The original mandatory GET was a sample answer, outside the explicit cross-case ban.
-    const expected = service('84')
-    delete expected.routes[0].expect
     assert.deepEqual(reviewed[0].fileTask?.service, expected)
     const only = await use('run_probe', {
-      ...args, ruleApplications, purpose: '再次查询', prompt: '查一下北仓库存。', service: service('11'),
+      ...args, purpose: '再次查询', prompt: '查一下北仓库存。', service: service('11'),
       outputs: {}, deliverables: [],
     })
     assert.equal(only.comparison, 3, JSON.stringify(only))
@@ -272,15 +266,15 @@ test('service checks survive file references, and operation-only cases have no i
     assert.ok(!checks.some(m => m.kind === 'model' || m.kind === 'text'))
     // Resubmitting the same service input with changed checks is rejected instead of silently overwritten.
     const conflict = await use('run_probe', {
-      ...args, ruleApplications, purpose: '再次查询', prompt: '查一下北仓库存。', service: serviceInput(service('11')),
+      ...args, purpose: '再次查询', prompt: '查一下北仓库存。', service: serviceInput(service('11')),
       outputs: {}, deliverables: [],
     })
-    assert.match(conflict.error, /serviceChecks/)
+    assert.match(conflict.error, /serviceChecks|重复/)
     assert.equal(reviewed.length, 2)
     const other = service('11')
     other.routes.push({ method: 'POST', path: '/reserve', response: 'reserved', expect: 'forbidden' })
     const added = await use('run_probe', {
-      ...args, ruleApplications, purpose: '新增接口核对', prompt: '查一下南仓库存。',
+      ...args, purpose: '新增接口核对', prompt: '查一下南仓库存。',
       service: other, outputs: {}, deliverables: [],
     })
     assert.equal(added.comparison, 4, JSON.stringify(added))

@@ -101,7 +101,7 @@ test('pause stops new dispatch and explicit resume completes only the unstarted 
   assert.deepEqual(previousAssessments, [{ assessment: current.assessment, conditionDigest: current.conditionDigest }])
 })
 
-test('a same-version callback change regrades the entire unfinished suite without repeating any orders', async t => {
+test('resuming a suite after a same-version callback change checks all receipts without repeating orders', async t => {
   const request = fixture(t)
   request.cases = request.cases.slice(0, 2)
   let attempts = 0
@@ -191,7 +191,7 @@ test('a late score from the previous worker cannot overtake a resumed evaluator'
   assert.equal(resumed.counts.original.pass, 1)
 })
 
-test('a missing operation blocks reassessment and a failed regrade cannot revive the old score', async t => {
+test('resume requires the saved operation and leaves the result uncertain if the evaluator fails', async t => {
   const request = fixture(t)
   request.cases = [request.cases[0]]
   let calls = 0

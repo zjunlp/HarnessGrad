@@ -121,7 +121,7 @@ test('capability discovery uses public declarations without executing a provider
   assert.ok(!dynamic.operations.length && dynamic.limits.length)
   register({ ...custom, capabilities: { tools: {}, recovery: ['missing'] } })
   assert.throws(taskEnvironments)
-  register({ ...custom, capabilities: { tools: { check: 'password=synthetic-private' } } })
+  register({ ...custom, capabilities: { tools: { check: 'password=sk-synthetic-private' } } })
   assert.throws(taskEnvironments)
   register({ ...custom, capabilities: { tools: { check: 'Run /home/operator/private.py' } } })
   assert.throws(taskEnvironments)
@@ -181,8 +181,8 @@ test('facts reject arbitrary error text, secrets, URLs, untrusted statuses and u
       path, httpStatus: 200.5, effect: 'pass', reason: 'private-error', recovery: ['private', 2], extra: 'ignored',
     }, { observe: 'Read' }), undefined)
   }
-  assert.deepEqual(publicOperationFacts({ path: '/orders/', recovery: ['status', 'sk-private'] }),
-    { path: '/orders/', recovery: ['status'] })
+  assert.deepEqual(publicOperationFacts({ path: '/tokens/count', recovery: ['status', 'tokenize', 'sk-synthetic-private'] }),
+    { path: '/tokens/count', recovery: ['status', 'tokenize'] })
 })
 
 test('one journal binds interleaved tool calls to the final checks and never trusts actor-injected evidence', async t => {

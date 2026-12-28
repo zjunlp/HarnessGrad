@@ -1,52 +1,58 @@
 import { hasServiceChecks, serviceInput } from '../service-contract.ts'
 import type { Answer, Check, Comparison, Verdict } from '../../contract.ts'
-import { digest } from '../execution.ts'
-import { deliveryPaths } from '../file-contract.ts'
+import { digest, taskInput } from '../execution.ts'
+import { artifactEncoding, deliveryInventory, deliveryPaths, effectiveFileTask, openCollection, fileCoverage, replyMode } from '../file-contract.ts'
 import { SubmissionIssue } from '../planner.ts'
 import type { GradingContext } from './engine.ts'
 import { fileJudgeTask, fileJudgeVersion, judgeSubmission } from './model-files.ts'
-import { controlMethods, reads } from './plan.ts'
+import { controlMethods, judgmentContext, needsJudge, reads } from './plan.ts'
+import { serviceFacts } from './service-evidence.ts'
+import { sameScriptGroup } from './script.ts'
 import { serviceEvidenceMatches, serviceMethod, serviceTrace } from './service.ts'
 import { componentIds, environmentMethod, hostMethod, submissionTargets } from './environment.ts'
 import type { GradeEvidenceBinding, GradingRecord } from './types.ts'
 
 type Side = GradeEvidenceBinding['side']
 
-function judge(ctx: GradingContext, check: Check) {
+export function judgeDigest(ctx: GradingContext, check: Check) {
+  if (!needsJudge(check)) return
   const { model, baseUrl, wireApi, thinkingLevel } = ctx.model
-  return { model, baseUrl, wireApi, thinkingLevel, ...(check.fileTask && { projection: fileJudgeVersion }) }
-}
-
-function needsJudge(check: Check) {
-  return check.scoring?.criteria.some(c => c.kind === 'model') ??
-    (check.fileTask ? !deliveryPaths(check.fileTask).length && !!check.expected?.trim() : check.match === 'rubric')
+  return digest({ model, baseUrl, wireApi, thinkingLevel, ...(check.fileTask && { projection: fileJudgeVersion }) })
 }
 
 // The complete version locks the case. Method dependencies exclude controls
 // and other independent checks so a revision can retain their observations.
-export function version(row: Comparison, ctx: GradingContext) {
+export function version(row: Comparison, ctx: GradingContext, judge = judgeDigest(ctx, row.check)) {
+  return planVersion(row, judge)
+}
+
+function planVersion(row: Comparison, judge?: string) {
   const check = row.check
   const components = componentIds(row.review)
   return digest({
-    format: 2,
-    check,
+    format: 3,
+    check: { ...check, fileTask: effectiveFileTask(check.fileTask) },
     controls: row.review?.controls ?? [],
     ...(components.length && { components }),
-    judge: needsJudge(check) ? judge(ctx, check) : undefined,
+    judge,
   })
 }
 
-export function methods(check: Check, ctx: GradingContext, review?: Comparison['review']): GradingRecord['methods'] {
+export function methods(
+  check: Check, ctx: GradingContext, review?: Comparison['review'], judge = judgeDigest(ctx, check),
+): GradingRecord['methods'] {
+  return boundMethods(check, review, judge)
+}
+
+export function boundMethods(check: Check, review?: Comparison['review'], judge?: string): GradingRecord['methods'] {
   const files = check.fileTask
-  const paths = files ? deliveryPaths(files) : []
+  const active = controlMethods(check)
   const inventory = files && {
-    paths,
-    reply: files.reply,
-    checked: paths.filter(
-      (p) => Object.hasOwn(files.outputs, p) || check.scoring?.criteria.some((c) => c.path === p),
-    ),
+    ...fileCoverage(files, active),
+    open: openCollection(files),
+    reply: replyMode(files),
   }
-  const result: GradingRecord['methods'] = controlMethods(check).map((method) => {
+  const result: GradingRecord['methods'] = active.map((method) => {
     const { id, requirement, kind } = method
     const path = kind !== 'files' && method.path
     const trace = kind !== 'files' && method.trace
@@ -55,18 +61,18 @@ export function methods(check: Check, ctx: GradingContext, review?: Comparison['
     // parameters, modules or grouping therefore invalidates every sibling.
     const python = kind === 'python' && {
       code: check.scoring?.scripts?.[method.script!],
-      group: check.scoring?.criteria.filter((c) => c.script === method.script),
+      group: check.scoring?.criteria.filter((c) => sameScriptGroup(method, c)).map(c => c.id),
       prompt: check.prompt,
       inputs: files?.inputs,
       encodings: files?.encodings,
       ...(method.serviceTrace && files?.service && { service: serviceInput(files.service) }),
     }
     const model = kind === 'model' && {
-      judge: judge(ctx, check),
+      judge,
+      ...judgmentContext(check),
       prompt: check.prompt,
       protocol: check.protocol,
-      wording: check.originalRequirements?.[id],
-      label: check.label,
+      wording: check.scoring || files ? check.originalRequirements?.[id] ?? requirement : check.purpose,
       rubric: !check.scoring && check.requirements,
       ...(files && { view: fileJudgeTask(files, sources) }),
     }
@@ -76,8 +82,8 @@ export function methods(check: Check, ctx: GradingContext, review?: Comparison['
       sources,
       python,
       model,
-      delivery: kind === 'files' && (id === 'Q1' ? files : inventory),
-      optional: !path && kind !== 'python' && files?.reply === 'optional',
+      delivery: kind === 'files' && (id === 'Q1' ? effectiveFileTask(files) : inventory),
+      optional: !path && kind !== 'python' && inventory?.reply === 'optional',
       encoding: path && files?.encodings?.[path],
     })
     return {
@@ -106,15 +112,16 @@ export function methods(check: Check, ctx: GradingContext, review?: Comparison['
 // The version covers the plan, but the archived method index also drives
 // observation bindings. Do not grade or reuse with a different read scope.
 export function matchesPlan(row: Comparison, ctx: GradingContext) {
+  return matchesArchivedPlan(row) && row.grading?.judgeDigest === judgeDigest(ctx, row.check)
+}
+
+// An authorized historical reader can verify the stored plan without a live
+// model route. Dispatch and reuse additionally check the current route above.
+export function matchesArchivedPlan(row: Comparison) {
   const record = row.grading
-  if (!record || record.version !== version(row, ctx)) return false
-  const host = (items: GradingRecord['methods']) =>
-    items.filter(item => item.kind === 'environment' || item.reads?.includes('serviceTrace'))
-  if ((row.check.fileTask?.environment || row.check.scoring?.criteria.some(c => c.serviceTrace)) &&
-      digest(host(record.methods)) !== digest(host(methods(row.check, ctx, row.review)))) return false
-  if (!row.check.fileTask || !needsJudge(row.check)) return true
-  const judges = (items: GradingRecord['methods']) => items.filter(item => item.kind === 'model')
-  return digest(judges(record.methods)) === digest(judges(methods(row.check, ctx)))
+  if (!record || Boolean(record.judgeDigest) !== needsJudge(row.check)) return false
+  return record.version === planVersion(row, record.judgeDigest) &&
+    digest(record.methods) === digest(boundMethods(row.check, row.review, record.judgeDigest))
 }
 
 // Apply the same visibility rules to simulated submissions and real answers.
@@ -125,16 +132,12 @@ export function observations(check: Check, answer: Answer, methods: GradingRecor
     prompt: check.prompt,
     inputs: files?.inputs,
     output: answer.output,
-    service: answer.service,
+    service: answer.service && serviceFacts(answer.service),
     ...(methods.some(m => m.reads?.includes('serviceTrace')) && { serviceTrace: serviceTrace(files?.service, answer) }),
     environment: answer.environment,
     reply: !!answer.output.trim(),
-    inventory: {
-      present: paths.filter((p) => Object.hasOwn(answer.artifacts ?? {}, p)),
-      extra:
-        (answer.extraArtifactCount ?? 0) +
-        Object.keys(answer.artifacts ?? {}).filter((p) => !paths.includes(p)).length,
-    },
+    inventory: files && deliveryInventory(files, answer),
+    artifacts: files && openCollection(files) && [answer.artifacts, answer.artifactEncodings],
     executions: (answer.executions ?? []).map(({ kind, status }) => ({ kind, status })),
   }
   const report = answer.environment
@@ -150,11 +153,9 @@ export function observations(check: Check, answer: Answer, methods: GradingRecor
   }
   for (const path of paths)
     sources['artifact:' + path] = Object.hasOwn(answer.artifacts ?? {}, path)
-      ? [answer.artifacts![path], answer.artifactEncodings?.[path] ?? files?.encodings?.[path]]
-      : null
+      ? [answer.artifacts![path], artifactEncoding(files, answer, path)]
+      : !answer.artifacts ? 'unavailable' : null
   return methods.map(({ id, kind, path, reads }) => {
-    // Earlier file judges saw just the target. Their archived signatures
-    // must still verify before an authorized regrade can supersede them.
     if (files && kind === 'model' && reads?.includes('inventory')) {
       const task = fileJudgeTask(files, reads)
       const submission = judgeSubmission(files, answer, reads, path)
@@ -176,6 +177,7 @@ export function binding(row: Comparison, side: Side, ctx: GradingContext): Grade
     executionId &&
     (!receipt ||
       receipt.side !== side ||
+      receipt.input !== taskInput(row.check) ||
       !['completed', 'reused'].includes(receipt.status) ||
       receipt.answerDigest !== answerSha256 ||
       (receipt.receipt && (!receipt.receipt.complete || receipt.receipt.version !== receipt.version)))

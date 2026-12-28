@@ -470,13 +470,19 @@ async function open(config: Config, attempt: ComponentContext, runtime: ReturnTy
       }
       // Do not delegate redirects to the host HTTP client. Every destination
       // must satisfy this policy; the browser itself has no route to the host.
+      // Check pending messages before claiming the site. A blocked request
+      // must not leave a pending-write record that would prevent a safe retry.
+      let rejected: (() => void) | undefined
       if (acting && write) {
-        // A single click can launch parallel POSTs. Claim the session
-        // before awaiting the first response, even without a receipt page.
-        guard?.begin()
+        try {
+          if (attempt.beforeWrite) rejected = attempt.beforeWrite(() => guard?.begin())
+          else guard?.begin()
+        } catch (error) {
+          if (error instanceof ComponentInputError) return deny()
+          throw error
+        }
         awaitingReceipt = true
       }
-      const rejected = acting && write ? attempt.beforeWrite?.() : undefined
       recordExchange('dispatched')
       let response
       try {

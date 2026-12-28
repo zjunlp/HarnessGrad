@@ -4,11 +4,12 @@ import { lstatSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { sha256 } from './environments/store.ts'
-import type { ServiceEvidence } from '../contract.ts'
+import type { Answer, ServiceEvidence } from '../contract.ts'
 import type { WorkspaceReceipt } from './environments/protocol.ts'
 import { readWorkspaceRecord } from './environments/workspace.ts'
 import { interactionEvidence, readInteractionAttempt } from './environments/interaction-evidence.ts'
 import { isBase64 } from './file-evaluator.ts'
+import { deliveryInventory } from './file-contract.ts'
 import { submittedFileIssue, validateFileTask } from './file-task.ts'
 import { noAudit, tryoutAudit, type TryoutAudit } from './tryout-audit.ts'
 import { initializeStore } from './store-schema.ts'
@@ -33,6 +34,9 @@ type Selected = Summary & {
   files: { path: string; size: number }[]
   missing?: string[]
   extraFiles?: number
+  open?: true
+  collectionUnavailable?: true
+  artifactOmissions?: Answer['artifactOmissions']
   finalState?: string
   observations?: number
   audit?: TryoutAudit
@@ -204,21 +208,20 @@ export class TryoutStore {
       if ((row.standalone && answer.service) || !!answer.service?.browser !== !!row.browser) throw new Error()
       const outputs: string[] = JSON.parse(row.outputs)
       if (!Array.isArray(outputs) || outputs.some(path => typeof path !== 'string')) throw new Error()
-      const missing: string[] = []
+      const open = !outputs.length
+      const inventory = deliveryInventory({
+        inputs: {}, outputs: {}, deliverables: outputs, outputMode: open ? 'open' : 'fixed',
+      }, answer)
       const files = new Map<string, { value: string; encoding: 'utf8' | 'base64' }>()
-      for (const path of outputs) {
-        if (!answer.artifacts || !Object.hasOwn(answer.artifacts, path)) {
-          missing.push(path)
-          continue
-        }
-        const value = answer.artifacts[path]
+      for (const path of inventory.present) {
+        const value = answer.artifacts![path]
         const encoding = answer.artifactEncodings && Object.hasOwn(answer.artifactEncodings, path)
           ? answer.artifactEncodings[path] : undefined
         if (submittedFileIssue(answer, path, encoding) ||
             (encoding !== undefined && (encoding !== 'base64' || !isBase64(value)))) throw new Error()
         files.set(path, { value, encoding: encoding ?? 'utf8' })
       }
-      return { answer, files, missing, evidence }
+      return { answer, files, inventory, evidence, open }
     } catch {
       throw new RequestError(409, '试用结果缺失、损坏或与本次试用不匹配。')
     }
@@ -279,14 +282,17 @@ export class TryoutStore {
     if (row.standalone) selected.standalone = true
     if (row.pathsShown !== null) selected.pathsShown = !!row.pathsShown
     if (row.state === 'completed') {
-      const { answer, files, missing, evidence } = this.verified(projectId, row)
+      const { answer, files, inventory, evidence, open } = this.verified(projectId, row)
       initial = evidence.initialDigest
       selected.output = answer.output
       selected.files = Array.from(files, ([path, { value, encoding }]) => ({
         path, size: Buffer.byteLength(value, encoding),
       }))
-      selected.missing = missing
-      const extra = answer.extraArtifactCount
+      selected.missing = inventory.missing
+      if (open) selected.open = true
+      if (inventory.unavailable) selected.collectionUnavailable = true
+      if (open && answer.artifactOmissions) selected.artifactOmissions = answer.artifactOmissions
+      const extra = open ? inventory.extra : answer.extraArtifactCount
       if (extra && Number.isSafeInteger(extra) && extra > 0) selected.extraFiles = extra
       selected.operations = operations(answer.service)
       if (answer.service) selected.audit = tryoutAudit(interactionEvidence(evidence), selected.browser, true, answer.service)

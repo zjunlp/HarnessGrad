@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { test, type TestContext } from 'node:test'
 import type { Answer, Check, Comparison } from '../contract.ts'
 import { evaluateAnswers, prepareGrading } from '../src/evaluation/engine.ts'
-import { digest } from '../src/execution.ts'
+import { digest, taskInput } from '../src/execution.ts'
 import { readScoring } from '../src/evaluation/plan.ts'
 import { runScript } from '../src/evaluation/script.ts'
 import type { Criterion } from '../src/evaluation/types.ts'
@@ -364,10 +364,23 @@ test('service-aware controls replay real transitions without sharing service evi
   row.executionIds = { original: 'attempt' }
   const [graded] = await evaluateAnswers(row, ['original'], { ...ctx, receipts: [{
     id: 'attempt', side: 'original', task: 'test', version: 'v1', at: 1, status: 'completed', scope: 'validation',
-    revision: 1, input: 'task', environment: 'host', components: 'bundle', answerDigest: digest(reply),
+    revision: 1, input: taskInput(row.check), environment: 'host', components: 'bundle', answerDigest: digest(reply),
     receipt: { operationId: 'op', attemptId: 'attempt', sessionId: 's', version: 'v1',
       requestDigest: 'request', evidenceDigest: 'evidence', complete: true, cleanupPending: false },
   }] })
   assert.equal(graded.status, 'pass')
   assert.equal(graded.binding?.integrity, 'verified')
+})
+
+test('an isolated file check can use the actual text and binary outputs without naming them up front', native, async t => {
+  const [result] = await runScript({
+    ...base, signal: t.signal,
+    check: { ...check, fileTask: { inputs: {}, outputs: {}, outputMode: 'open' } },
+    answer: { ...answer, artifacts: { 'notes': 'A', 'folder/image': 'BAUG' }, artifactEncodings: { 'folder/image': 'base64' } },
+    code: `def grade(task, answer, params):
+    assert answer["artifacts"] == {"notes": "A", "folder/image": bytes([4, 5, 6])}
+    assert answer["extraArtifactCount"] == 2
+    return {"count": {"status": "pass", "reason": "received both outputs", "evidence": "one text file and one binary file"}}`,
+  })
+  assert.equal(result.status, 'pass', result.reason)
 })

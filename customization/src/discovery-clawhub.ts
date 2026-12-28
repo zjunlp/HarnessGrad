@@ -159,7 +159,7 @@ export async function fetchClawHub(source: Source, read: DiscoveryReader, bytes:
     (typeof license !== 'string' ||
       !license.isWellFormed() ||
       !license.trim() ||
-      /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|\bbearer\s+\S+/iu.test(license) ||
+      /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(license) ||
       sensitiveAttachment('license', license))
   )
     throw new Error('请核对 ClawHub 所选版本的许可声明。')

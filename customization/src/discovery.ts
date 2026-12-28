@@ -4,6 +4,7 @@ import { fetchClawHub } from './discovery-clawhub.ts'
 import { fetchOpenSauce, searchOpenSauce } from './discovery-opensauce.ts'
 import { githubSource, searchMarketplace, defaultMarketplaces } from './discovery-marketplaces.ts'
 import { searchProvider } from './discovery-providers.ts'
+import { mergeListings, pinnedVersion, remoteCatalogId } from './discovery-listings.ts'
 import {
   providers,
   type Provider,
@@ -48,7 +49,9 @@ function searchTarget(query: string, selected: Provider[] | undefined) {
       '斜杠可能表示仓库或关键词。请单选 GitHub 打开仓库，或选择其他平台搜索公开关键词。用空格分词可搜索全部平台。',
     )
   if (repo && (!divided || selected?.includes('github'))) return { query, direct: repo }
-  const checked = checkPublicTerms(divided ? normalized.replace('/', ' ') : query)
+  const checked = checkPublicTerms(query)
+  if (/^(?:[\\/]|[a-z]:[\\/])|(?:^|[\\/])\.\.(?:[\\/]|$)/iu.test(normalized))
+    throw new Error('请提供公开关键词，不能传入本地路径。')
   if ('error' in checked) throw new Error(checked.error)
   return { query: checked.terms, direct: undefined }
 }
@@ -117,23 +120,19 @@ export function combine(hits: DiscoveryHit[]) {
       .update(JSON.stringify(identity(hit)))
       .digest('hex')
       .slice(0, 24)
-    const prior = entries.get(id)
-    if (!prior) entries.set(id, { ...hit, id, listings: [hit.listing] })
-    else {
-      if (!prior.listings.some((x) => x.id === hit.listing.id && x.provider === hit.listing.provider))
-        prior.listings.push(hit.listing)
-      prior.description ||= hit.description
-      const left = prior.signals ?? {}
-      const right = hit.signals ?? {}
-      const signals = { ...right, ...left }
-      // An unauthenticated listing cannot cancel another market's requirements.
-      if (right.authentication && right.authentication !== 'NONE')
-        signals.authentication = right.authentication
-      const permissions = [left.permissions, right.permissions].flatMap((p) => (Array.isArray(p) ? p : []))
-      if (permissions.length) signals.permissions = [...new Set(permissions)]
-      if (left.license && right.license && left.license !== right.license) signals.license = 'CONFLICT'
-      prior.signals = signals
+    // Retain the actual declarations with the listing that supplied them.
+    // Even two rows with the same marketplace ID can disagree.
+    const { license, authentication, installation, permissions } = hit.signals ?? {}
+    const listing = {
+      ...hit.listing,
+      ...(typeof license === 'string' && { license }),
+      ...(typeof authentication === 'string' && { authentication }),
+      ...(typeof installation === 'string' && { installation }),
+      ...(Array.isArray(permissions) && { permissions }),
     }
+    const prior = entries.get(id)
+    const candidate = { ...hit, id, listing, listings: [listing] }
+    entries.set(id, prior ? mergeListings(prior, candidate) : candidate)
   }
   return [...entries.values()]
 }
@@ -152,6 +151,7 @@ export type DiscoveryContext = {
   io: DiscoveryTransport
   signal: AbortSignal
   checkOutbound?: OutboundGate
+  observe?: (catalogId: string, candidate: DiscoveryCandidate) => DiscoveryCandidate | undefined
 }
 
 // Share immutable reads across inspection and import without retaining every
@@ -189,6 +189,19 @@ class Recent<T> {
 // Both Console and Agent must first obtain a candidate, then inspect its
 // contents before selecting subdirectories. No client-supplied local paths.
 export class Discovery {
+  #inspected: Pick<Recent<DiscoveryCandidate>, 'get' | 'set'>
+  constructor(inspected: Pick<Recent<DiscoveryCandidate>, 'get' | 'set'> = new Recent()) {
+    this.#inspected = inspected
+  }
+
+  #observe(ctx: DiscoveryContext, id: string, candidate: DiscoveryCandidate) {
+    const prior = this.#inspected.get(id)
+    const known = prior ? mergeListings(candidate, prior) : candidate
+    const combined = ctx.observe?.(id, known) ?? known
+    this.#inspected.set(id, combined)
+    return combined
+  }
+
   #results = new Recent<Map<string, DiscoveryCandidate>>()
   #tickets = new Recent<Ticket>()
   #settings?: DiscoverySettings
@@ -321,12 +334,14 @@ export class Discovery {
     return { candidates, providers: groups.map((g) => g.status) }
   }
 
-  #candidate(ctx: DiscoveryContext, id: string) {
+  #candidate(ctx: DiscoveryContext, id: string, inspected?: DiscoveryCandidate) {
     const settings = this.#check(ctx)
-    let candidate: DiscoveryCandidate | undefined
-    for (const page of this.#results.values()) if (page.has(id)) candidate = page.get(id)
+    const matches = [...this.#results.values()].flatMap(page => page.get(id) ?? [])
+    const candidate = inspected ?? matches.pop()
     if (!candidate) throw new Error('请先搜索插件并使用结果中的 id。')
-    return { settings, candidate }
+    // A narrower query or an older inspection ticket must not discard known
+    // declarations for this exact release. Keep the inspected record intact.
+    return { settings, candidate: pinnedVersion(candidate.source) ? matches.reduce(mergeListings, candidate) : candidate }
   }
 
   // Read-only listings have no archive or install ticket. Recheck the session
@@ -338,7 +353,8 @@ export class Discovery {
 
   async inspect(ctx: DiscoveryContext, id: string) {
     this.#gate(ctx)
-    const { settings, candidate } = this.#candidate(ctx, id)
+    const { settings, candidate: hit } = this.#candidate(ctx, id)
+    let candidate = hit
     const s = candidate.source
     if (candidate.unavailable || s.kind === 'metadata')
       throw new Error(candidate.unavailable || '当前来源仅支持检索。')
@@ -358,6 +374,12 @@ export class Discovery {
       release =
         s.kind === 'clawhub' ? await fetchClawHub(s, read, bytes) : await fetchOpenSauce(s, read, bytes)
       input = release.input
+      input.sha256 ??= createHash('sha256').update(release.archive).digest('hex')
+      // The verified release may declare terms absent from the search card.
+      // Retain both when they differ and apply the normal per-use checks.
+      if (release.license) candidate = mergeListings(hit, {
+        ...hit, listings: [{ ...hit.listing, license: release.license }], signals: { license: release.license },
+      })
     }
     const result = await inspectSource(
       input,
@@ -373,6 +395,10 @@ export class Discovery {
     const inspectionId = randomUUID()
     const view = { ...result, candidate, inspectionId, ...(release && { ref: release.version }) }
     if (researchSecret(view)) throw new Error('插件清单包含不宜展示的内容。')
+    const root = release?.url ?? result.source.toLowerCase()
+    const version = result.commit ?? release?.version
+    if (version) for (const { subdir, name } of result.components)
+      this.#observe(ctx, remoteCatalogId(root, version, subdir, name, input.sha256), candidate)
     this.#tickets.set(
       inspectionId,
       { view, input, release },
@@ -401,16 +427,22 @@ export class Discovery {
     if (!isDeepStrictEqual(this.#check(ctx), settings)) throw new Error('来源设置已变更，请重新检查。')
     if (release)
       for (const item of items) {
-        if (item.license && release.license && item.license !== release.license)
-          throw new Error('发布包许可与登记信息不一致。')
+        item.sha256 = input.sha256
         item.upstreamSource = release.url
         item.upstreamVersion = release.version
         item.author = release.author
         item.license ??= release.license
         item.ref = release.version
       }
-    for (const item of items) item.discovery = view.candidate
+    const { candidate } = this.#candidate(ctx, view.candidate.id, view.candidate)
+    if (candidate.unavailable) throw new Error(candidate.unavailable)
+    for (const item of items) {
+      const root = release?.url ?? item.source.toLowerCase()
+      const version = item.commit ?? release?.version
+      if (!version) throw new Error('无法核对组件的固定版本。')
+      item.discovery = this.#observe(ctx, remoteCatalogId(root, version, item.subdir ?? '', item.skill.name, item.sha256), candidate)
+    }
     this.#tickets.delete(inspectionId)
-    return { input, items, candidate: view.candidate }
+    return { input, items, candidate }
   }
 }

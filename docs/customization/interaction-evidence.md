@@ -12,7 +12,7 @@
 
 ## 先核对执行身份
 
-仅在调用方已授权查看该项目、本次执行和相应材料后，由服务端读取。受保护验证材料（`user_only`）和私有验收答卷仍须遵守原有披露与授权限制。不要把底层存储、原始日志、私有验收输入或检查条件传给答题底座和开发会话。下例中的 `root` 来自调度服务的 `records.environmentRoot`，`projectId` 为 `run.projectId ?? run.id`。
+仅在调用方已授权查看该项目、本次执行和相应材料后，由服务端读取。不要把底层存储、原始日志、独立复核的未公开输入或检查条件传给答题底座和开发会话。下例中的 `root` 来自调度服务的 `records.environmentRoot`，`projectId` 为 `run.projectId ?? run.id`。
 
 ```ts
 import {

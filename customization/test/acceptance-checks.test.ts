@@ -1,3 +1,4 @@
+import { sealReviewAnswers } from './review-receipt-fixture.ts'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -178,8 +179,9 @@ test('review evidence attributes file reads only to the graded submission', asyn
   const observed = JSON.parse(modelJSON(scoringInputs(row, 'candidate')))
   const reads = ['prompt', 'inputs', 'inventory', 'reply', 'artifact:out.txt']
   assert.deepEqual(observed, {
-    deliveryPaths: ['out.txt', 'out.bin'],
-    methods: record.methods.map(m => ({ id: m.id, reads: m.reads, ...(m.id === 'number' && { modelReads: reads }) })),
+    deliveryPaths: ['out.txt', 'out.bin'], outputMode: 'fixed',
+    methods: record.methods.map(m => ({ id: m.id, reads: m.reads,
+      ...(m.id === 'number' && { modelReads: reads, modelInput: 'supplied' }) })),
   })
   assert.doesNotMatch(JSON.stringify(observed), /private-|AQIDBA|BAUGBw|old-output/)
   row.candidate!.artifacts!['out.txt'] = 'changed'
@@ -201,7 +203,7 @@ test('reads only the selected version and its answer, never certifying an observ
       {
         run,
         baseline,
-        environmentRoot: '',
+        environmentRoot: await sealReviewAnswers(t, run, baseline),
         request: { signal: t.signal, model: { model: 'fixture', baseUrl: '', apiKey: 'private-key' } },
         log: (text) => logs.push(text),
         async session(s) {
@@ -234,7 +236,7 @@ test('reads only the selected version and its answer, never certifying an observ
       {
         run: base.run,
         baseline: base.baseline,
-        environmentRoot: '',
+        environmentRoot: await sealReviewAnswers(t, base.run, base.baseline),
         request: { signal: t.signal, model: { model: 'fixture', baseUrl: '', apiKey: 'private-key' } },
         log: () => {},
         async session(s) {
@@ -330,7 +332,7 @@ test('identical observations reuse their proof across resume, independent of con
   assert.equal(logs.length, 4)
 })
 
-async function citation(t: TestContext, heading = '标题。', text = '第一句。第二句。') {
+async function citation(t: TestContext, heading = '标题。', text = '第一句。第二句。', delegatedBy?: 'planner' | 'reviewer') {
   const session = fixture(t)
   const { run } = session
   const dir = await mkdtemp(join(tmpdir(), 'hg-review-source-'))
@@ -351,7 +353,7 @@ async function citation(t: TestContext, heading = '标题。', text = '第一句
     textSha256: sha256,
     excerpt: heading,
   }
-  const research = researchEvidence({ onEvidence: (item) => run.evidence!.push(item) }, run.id)
+  const research = researchEvidence({ delegatedBy, onEvidence: (item) => run.evidence!.push(item) }, run.id)
   research.record('download_source', {}, source, [])
   run.sources!.push(source)
   const offset = Buffer.byteLength(heading)
@@ -443,6 +445,17 @@ test('research inspection lists sources but records only verified author actions
   assert.equal(space.proofs.length, 1)
 })
 
+test('research evidence identifies the delegate and gives credit only to its commissioner', async t => {
+  for (const delegatedBy of ['planner', 'reviewer'] as const) {
+    const { call, source, space } = await citation(t, undefined, undefined, delegatedBy)
+    space.conditions[0].kind = 'research'
+    const result = await call('inspect_research', { sourceId: source.id, conditionIds })
+    assert.equal(result.actor, 'researcher')
+    assert.equal(result.proof.authorActivity, delegatedBy === 'planner' ? true : undefined)
+    assert.partialDeepStrictEqual(result.records, [{ delegatedBy, tool: 'download_source' }, { delegatedBy, tool: 'read_source' }])
+  }
+})
+
 test('retained citations alone cannot establish a download or read', async (t) => {
   const { call, source, document, passage, space } = await citation(t)
   delete document.receipt
@@ -484,7 +497,7 @@ test('an inspect_records observation cannot overrule a measured answer or fabric
       {
         run,
         baseline,
-        environmentRoot: '',
+        environmentRoot: await sealReviewAnswers(t, run, baseline),
         request: { signal: t.signal, model: { model: 'fixture', baseUrl: '', apiKey: 'private-key' } },
         log: () => {},
         async session(s) {
@@ -515,7 +528,9 @@ test('an incomplete UTF-8 suffix in recompute_records is rejected as an error', 
   const { run } = fixture(t)
   run.comparisons![0].kind = 'development'
   run.comparisons![0].source = 'user'
-  const tool = publicRecomputeTool(run, { get: () => run } as unknown as Records, t.signal)
+  run.comparisons![0].candidate!.artifactEncodings = { 'out.bin': 'base64' }
+  const environmentRoot = await sealReviewAnswers(t, run)
+  const tool = publicRecomputeTool(run, { environmentRoot, get: () => run } as unknown as Records, t.signal)
   const result = (await tool.execute({
     cites: ['E1C'],
     code: 'import sys\nsys.stdout.buffer.write(b"6\\n\\xe4")',

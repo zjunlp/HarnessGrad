@@ -1,9 +1,9 @@
 import { isDeepStrictEqual } from 'node:util'
 import { samePublicCase } from './evidence-overlap.ts'
-import { invalidFor, unavailable } from './assessment-score.ts'
+import { comparisonView } from './assessment-score.ts'
 import type { Answer, Attempt, Comparison, Component, Harness, Run } from '../contract.ts'
 import { removedComponents } from './component-selection.ts'
-import { assembleComponents, componentDigest } from './components.ts'
+import { assembleComponents, assembleProposal, componentDigest } from './components.ts'
 import { checkSelection, readSkill } from './catalog.ts'
 import { skillBody } from './bundle-files.ts'
 import {
@@ -12,6 +12,7 @@ import {
   contrastScope,
   deploymentChange,
   sameDeployment,
+  usedComponent,
   type ComponentObservation,
   type ContrastReport,
   type Variant,
@@ -48,6 +49,7 @@ export function makeVariant(
   harness: Harness,
   projectId?: string,
   load: typeof readSkill = readSkill,
+  assemble: typeof assembleProposal = assembleComponents,
 ) {
   const { bare = false, remove = bare ? baseline.map(c => c.name) : [], replace = [], pruneUnusedTools } = variant
   if (
@@ -90,7 +92,7 @@ export function makeVariant(
   if (bare && kept.length) throw new Error('裸底座对照需要停用全部组件，请核对 remove 清单。')
   changes.push(...Array.from(removed, (name) => '移除 ' + name))
   if (bare) return { skills: [], versionKind: 'bare' as const, changes }
-  const skills = checkSelection(assembleComponents(kept, harness), projectId)
+  const skills = checkSelection(assemble(kept, harness), projectId, load)
   return { skills, versionKind: 'bundle' as const, changes }
 }
 
@@ -117,7 +119,8 @@ export function componentChanges(before: Component[], after: Component[]) {
       // Match the installer: e.g. reordering dependency declarations does
       // not change the execution contract. Keep attribution changes visible.
       const leftEdges = directRequirements(left), rightEdges = directRequirements(right)
-      if (componentDigest({ ...left, requires: leftEdges }) !== componentDigest({ ...right, requires: rightEdges })) {
+      const changed = componentDigest({ ...left, requires: leftEdges }) !== componentDigest({ ...right, requires: rightEdges })
+      if (changed) {
         if (left.markdown !== right.markdown) parts.push('instructions')
         if (left.entry !== right.entry || (left.kind ?? 'skill') !== (right.kind ?? 'skill'))
           parts.push('entry')
@@ -127,8 +130,9 @@ export function componentChanges(before: Component[], after: Component[]) {
           !isDeepStrictEqual(left.dependencies, right.dependencies)
         )
           parts.push('dependencies')
-        if (!isDeepStrictEqual(left.runtime, right.runtime)) parts.push('runtime')
       }
+      if (left.dependencyPin !== right.dependencyPin || (changed && !isDeepStrictEqual(left.runtime, right.runtime)))
+        parts.push('runtime')
       if (!parts.length) continue
     }
     changes.push({
@@ -177,19 +181,23 @@ function observations(
         if (!reordered.has(name) && skillBody(component.markdown) === skillBody(prior.markdown)) continue
       } else if (component.markdown === prior.markdown) continue
     }
-    // MCP successful calls also appear in skillReads. They are not file reads.
-    if (kind !== 'mcp') items.set(name, { name, access: kind === 'instruction' ? 'loaded' : 'read' })
+    // Reading a service's documentation does not establish MCP use.
+    if (kind !== 'mcp') items.set(name, { name, access: kind === 'instruction' ? 'loaded' : 'read',
+      ...(kind === 'tool' && { entry: component.entry }) })
   }
   for (const { component: name, kind, status, entry } of answer?.executions ?? []) {
     // A command that happens to execute the server script is evidence of
     // running Python. It cannot confirm a call through the MCP client.
     const component = installed.get(name)
     if (!component || (component.kind === 'mcp') !== (kind === 'mcp')) continue
+    if (component.kind === 'tool' && component.entry !== entry) continue
     const prior = opposite.get(name)
     const path = kind === 'mcp' ? component.entry : entry
-    if (prior && (kind !== 'mcp' || (prior.kind === 'mcp' && prior.entry === path)) &&
+    const changedRuntime = kind === 'python' && path && component.files?.[path] !== undefined &&
+      prior?.dependencyPin !== component.dependencyPin
+    if (prior && !changedRuntime && (kind !== 'mcp' || (prior.kind === 'mcp' && prior.entry === path)) &&
         (!path || component.files?.[path] === prior.files?.[path])) continue
-    const item: ComponentObservation = items.get(name) ?? { name }
+    const item: ComponentObservation = items.get(name) ?? { name, ...(component.kind === 'tool' && { entry }) }
     item.calls ??= {}
     item.calls[status] = (item.calls[status] ?? 0) + 1
     items.set(name, item)
@@ -206,10 +214,8 @@ export function observedChange(
   changed: Set<string>,
   reordered: ReadonlySet<string> = new Set(),
 ) {
-  return [
-    ...observations(row.original, baseline, candidate, changed, reordered),
-    ...observations(row.candidate, candidate, baseline, changed, reordered),
-  ].some((item) => item.access || item.calls?.succeeded)
+  return observations(row.original, baseline, candidate, changed, reordered).some(usedComponent) ||
+    observations(row.candidate, candidate, baseline, changed, reordered).some(usedComponent)
 }
 
 // For an in-session comparison use public observations only. Pair by the
@@ -231,16 +237,8 @@ export function contrastReport(
     const matches = (c: Comparison) => c.kind === 'development' && samePublicCase(row, c)
     const sameIndex = reference?.comparisons?.[i]
     const matched = sameIndex && matches(sameIndex) ? sameIndex : reference?.comparisons?.find(matches)
-    const usable = matched && !invalidFor(matched) && !unavailable(matched) &&
-      (!matched.review || ['accept', 'overlap'].includes(matched.review.status))
-    const before = reference ? (usable ? matched.candidate : undefined) : row.original
-    const verdict = reference ? matched?.candidateVerdict : row.originalVerdict
-    const pair: Comparison = {
-      ...row,
-      original: before,
-      originalVerdict: verdict,
-      error: row.error ?? matched?.error,
-    }
+    const pair = reference ? comparisonView(row, matched, 'candidate') : row
+    const before = pair.original
     const result = comparisonOutcome(pair)
     const metrics = metricPairs(pair)
     const details = {

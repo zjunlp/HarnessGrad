@@ -21,6 +21,7 @@ type Result = {
   sources?: Source[]
   id: string
   evidenceId: string
+  stdout?: string
   finding: ResearchFinding
   status: string
   error?: string
@@ -30,6 +31,7 @@ type Result = {
   originals: Source[]
   claims: { conflict: boolean; gaps: string[]; needsReview: boolean; invalid: string[]; supports: string[] }[]
   history: (ResearchFinding & { replacedBy?: string })[]
+  notes: { id: string; relation: string; replacedBy?: string }[]
 }
 
 async function fixture(t: TestContext) {
@@ -92,6 +94,23 @@ async function fixture(t: TestContext) {
   return { dir, remote, state, open, ...open() }
 }
 
+test('an already open workspace sees saved originals, evidence and corrections from another session', async t => {
+  const planner = await fixture(t)
+  const writer = planner.open()
+  const { id } = await writer.call('download_source', { url })
+  const { evidenceId } = await writer.call('read_source', { id })
+  assert.deepEqual((await planner.call('list_sources')).sources?.map(source => source.id), [id])
+  assert.equal((await planner.call('read_source', { id })).evidenceId, evidenceId)
+  assert.equal((await planner.check(evidenceId)).text, planner.remote.text)
+  const gap = await writer.record('gap')
+  assert.equal(await planner.checkCitation(evidenceId, claim), undefined)
+  const corrected = await writer.record('supports', { evidenceId, supersedes: gap.finding.id })
+  assert.equal((await planner.call('review_findings')).history[0].replacedBy, corrected.finding.id)
+  assert.equal(await planner.checkCitation(evidenceId, claim), undefined)
+  assert.equal(planner.state.findings.length, 2)
+  assert.equal(planner.remote.calls, 1)
+})
+
 test('revised abstracts keep both readings, opposition and correction history across a resume', async (t) => {
   const f = await fixture(t)
   await f.call('search_web', { query: 'tide gauges' })
@@ -105,10 +124,11 @@ test('revised abstracts keep both readings, opposition and correction history ac
   assert.notEqual(first.evidenceId, second.evidenceId)
   assert.equal((await f.check(first.evidenceId)).changed, true)
   assert.equal((await f.check(second.evidenceId)).changed, false)
-  await f.record('contradicts', { evidenceId: second.evidenceId, rationale: '同一观测有更正。' })
+  const opposition = await f.record('contradicts', { evidenceId: second.evidenceId, rationale: '同一观测有更正。' })
+  assert.deepEqual((await f.check(first.evidenceId)).notes, [{ id: opposition.finding.id, relation: 'contradicts' }])
   const review = await f.call('review_findings')
   assert.equal(review.claims[0].conflict, true)
-  assert.match((await f.checkCitation(first.evidenceId, claim))!, /反对/)
+  assert.equal(await f.checkCitation(first.evidenceId, claim), undefined)
   assert.equal(f.remote.calls, 3)
   await f.close()
   process.env.HG_CUSTOMIZATION_RESEARCH = 'off'
@@ -213,14 +233,14 @@ test('gaps, concurrent corrections and sensitive submissions cannot manufacture 
   }
   assert.equal(f.state.findings.length, 0)
   const gap = await f.record('gap')
-  assert.match((await f.checkCitation(evidenceId, claim))!, /缺口/)
+  assert.equal(await f.checkCitation(evidenceId, claim), undefined)
   const revise = () => f.record('supports', { evidenceId, supersedes: gap.finding.id })
   const both = await Promise.all([revise(), revise()])
   assert.equal(both.filter((r) => r.error).length, 1)
   assert.equal(f.state.findings.length, 2)
   assert.equal(await f.checkCitation(evidenceId, claim), undefined)
   await f.record('supports', { claim: '更正后的结论', evidenceId, supersedes: f.state.findings[1].id })
-  assert.match((await f.checkCitation(evidenceId, claim))!, /更正/)
+  assert.equal(await f.checkCitation(evidenceId, claim), undefined)
   assert.ok(await f.checkCitation(evidenceId, ' '))
   await f.close()
   await assert.rejects(f.record('gap'), { name: 'AbortError' })
@@ -242,7 +262,7 @@ test(
     }
     const result = await f.call('analyze_python', { sourceIds: [fresh.id], code })
     const calculation = f.state.evidence.find((e) => e.id === result.evidenceId)!
-    assert.equal(calculation.excerpt, '9')
+    assert.equal(calculation.excerpt, result.stdout)
     assert.deepEqual(calculation.sourceIds, [fresh.id])
     assert.equal((await f.check(result.evidenceId)).status, 'available')
     await unlink(join(f.dir, 'sources', 'run-1', fresh.id, 'text.txt'))

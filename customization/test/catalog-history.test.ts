@@ -6,7 +6,7 @@ import { test, type TestContext } from 'node:test'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import type { Skill } from '../contract.ts'
 import { readSkill, searchSkills } from '../src/catalog.ts'
-import { componentDigest } from '../src/components.ts'
+import { componentDigest, validateComponent } from '../src/components.ts'
 import { makeVariant } from '../src/contrast.ts'
 import { deliverBundle } from '../src/delivery.ts'
 import { inspectZip } from '../src/deploy.ts'
@@ -52,7 +52,7 @@ function fixture(t: TestContext) {
     }
     const source = 'synthetic'
     const [key] = registry.draft(
-      { kind: 'run', source, scope: projectId ? 'project' : 'private' },
+      { kind: 'local', source, scope: projectId ? 'project' : 'private' },
       [{ source, skill, componentSha256: componentDigest(skill) }],
       projectId,
     )
@@ -88,7 +88,7 @@ test('only explicit catalog history exposes superseded releases in the same proj
   assert.deepEqual(registryCatalog('alpha', history), registryCatalog('alpha'))
 })
 
-test('blocked releases are hidden without silently promoting older versions', (t) => {
+test('missing packages keep the latest release inspectable without promoting an older version', (t) => {
   const { root, release } = fixture(t)
   const packages = join(root, 'packages')
   const info = join(packages, 'example_tool-1.dist-info')
@@ -102,12 +102,14 @@ test('blocked releases are hidden without silently promoting older versions', (t
   const latest = release('New tool.', needsPackage)
   delete process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
 
-  assert.deepEqual(registryCatalog(), [])
+  assert.deepEqual(registryCatalog().map((item) => item.id), [latest.id])
   const entries = registryCatalog(undefined, history)
-  assert.equal(entries.length, 1)
-  assert.equal(entries[0].id, middle.id)
-  assert.equal(entries[0].historical, true)
-  for (const item of [first, latest]) assert.throws(() => readSkill(item.id), /example-tool/)
+  assert.deepEqual(entries.filter((item) => item.historical).map((item) => item.id), [middle.id, first.id])
+  for (const item of [first, latest]) {
+    const skill = readSkill(item.id)
+    assert.deepEqual(skill.runtime?.packages, ['example-tool'])
+    assert.throws(() => validateComponent(skill), /example-tool/)
+  }
 })
 
 test('exact IDs obey the session snapshot and a republished plugin keeps its current group', async (t) => {
@@ -188,6 +190,8 @@ test('withdrawal invalidates the selected group, inherited dependencies and new 
   assert.equal(derived.derivedFrom?.id, latest.id)
   assert.equal(derived.pluginGroup, undefined)
   const reviewed = release(derived.summary, derived, 'alpha')
+  const elsewhere = release(derived.summary, derived, 'beta', true)
+  assert.equal(registry.change(elsewhere.key, 'published', 'beta'), false)
   assert.ok(registry.change(latest.key, 'withdrawn', 'alpha'))
   assert.deepEqual(inventory()[0].components.map(c => c.id), [old.id, report.id])
   await assert.rejects(writer.parse(group), /list_plugins/)
@@ -225,8 +229,8 @@ test('same-name releases stay separate through delivery and import', async (t) =
   assert.ok(registry.change(second.key, 'withdrawn', 'alpha'))
   assert.deepEqual(pluginPlan(inspectZip(zip).skills, 'codex'), manifest.plugins)
 
-  const archive = { kind: 'run' as const, source: 'saved', batch: true }
-  const imported = await importSkills(archive, '', zip)
+  const archive = { kind: 'zip' as const, source: Buffer.from(zip).toString('base64'), batch: true }
+  const imported = await importSkills(archive, '')
   const keys = registry.draft(archive, imported)
   const ids = keys.map(key => {
     assert.ok(registry.change(key, 'published'))

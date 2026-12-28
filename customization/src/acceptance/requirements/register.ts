@@ -2,22 +2,27 @@ import { isDeepStrictEqual } from 'node:util'
 import type { RequirementLink, Run } from '../../../contract.ts'
 import type { AcceptanceCondition, AcceptanceSpace } from '../../acceptance-contract.ts'
 import { isRootDevelopmentRevoked } from '../../controls.ts'
+import { requirementMessage } from '../../conversation.ts'
 import { authoritySchema, extractPassage, passageSchema, quoteLocation, requirementLink, validQuote } from '../../protocol.ts'
 import { CheckIssue } from '../../trials.ts'
 
 export const requirementFields = {
+  messageId: {
+    type: 'string', minLength: 1,
+    description: '引用当前用户补充或更正时传该条消息编号。此时 goal 的原文和行号指向该消息 text。只将明确要求列为必检，保留问题与背景。',
+  },
   dailyRequest: {
     type: 'string', minLength: 1,
     description: '仅 behavior。专门核实日常请求能否触发工作时填写用户指定的日常原话，不可要求其他业务条件都使用同一句话。',
   },
   passages: {
     type: 'array', items: passageSchema, minItems: 1, uniqueItems: true,
-    description: '按行定位用户要求及关联前提，可跨段。首段是主引文。涉及资料条款时首段选 reference。与 requirement 二选一。',
+    description: '按行定位用户要求及关联前提，可跨段。首段是主引文。涉及资料条款时首段选 reference。可同时用 requirement 转述要核查的要求。',
   },
   authorityLines: authoritySchema,
   sameInputAs: {
     type: 'array', items: { type: 'string', minLength: 1 }, minItems: 1, uniqueItems: true,
-    description: '仅当用户要求的行为本身必须与其他行为同时发生，列出需在同一次作答实测的已登记行为条件编号。单纯合并实验请在组内用 together。',
+    description: '仅当用户要求的行为本身必须与其他行为同时发生，列出需在同一次作答实测的已登记行为条件编号。',
   },
   scope: {
     type: 'string',
@@ -27,7 +32,7 @@ export const requirementFields = {
   origin: {
     type: 'string',
     enum: ['user', 'agent'],
-    description: '默认 user（源于用户原文或授权资料）。agent 自拟的核查条件填 agent，仅记入诊断与说明，不扩大用户硬性要求。',
+    description: '默认 user（引自用户要求或授权资料，转述请附 passages）。agent 自拟的核查条件填 agent，仅记入诊断与说明，不扩大用户硬性要求。',
   },
   artifactScope: {
     type: 'string',
@@ -52,17 +57,10 @@ export function text(value: unknown) {
 }
 export const conditionKinds = ['behavior', 'source', 'artifact', 'execution', 'research']
 
-// Distinguish genuine user-grounded requirements from agent self-authored
-// statements that do not originate in the user's goal or authorized reference.
-export function isUserRequirementGrounded(material: string | undefined, quote: string): boolean {
-  if (!material || !quote) return false
-  if (material.includes(quote)) return true
-  const normalize = (value: string) => value.replace(/\s+/gu, ' ').trim()
-  const normalized = normalize(quote)
-  return normalized.length > 0 && normalize(material).includes(normalized)
-}
-
 function citation(run: Run, item: Record<string, unknown>, required: boolean) {
+  const message = requirementMessage(run, item.messageId)
+  if (item.messageId !== undefined && !message) throw new CheckIssue('请引用本版本截止前已送达的用户消息。')
+  const goal = message?.text ?? run.goal
   const passages: NonNullable<RequirementLink['passages']> = []
   let primary: string | undefined
   const refAvailable = !isRootDevelopmentRevoked(run) ? run.reference : undefined
@@ -72,7 +70,7 @@ function citation(run: Run, item: Record<string, unknown>, required: boolean) {
     for (const entry of item.passages) {
       const source = entry?.source
       if (source !== 'goal' && source !== 'reference') throw new CheckIssue('要求出处只接受 goal 或 reference。')
-      const selected = extractPassage(source === 'goal' ? run.goal : refAvailable, entry)
+      const selected = extractPassage(source === 'goal' ? goal : refAvailable, entry)
       if (!selected) throw new CheckIssue('passages 指向的来源不可用或行号越界。')
       const { first, last, quote } = selected
       if (!passages.some(p => p.source === source && p.first === first && p.last === last))
@@ -87,31 +85,34 @@ function citation(run: Run, item: Record<string, unknown>, required: boolean) {
     throw new CheckIssue('引用资料条款时首段请用 reference，并核对授权。所选 source 须与首段一致。')
   const requirement = typeof item.requirement === 'string' && item.requirement.trim() ? item.requirement.trim() : primary
   if (!requirement) throw new CheckIssue('请提供要求内容 requirement 或有效的 passages。')
-  const original = source === 'goal' ? run.goal : refAvailable
-  if (!original || !validQuote(original, requirement))
+  const original = source === 'goal' ? goal : refAvailable
+  if (!original)
     throw new CheckIssue(source === 'reference' ? '所引用的参考资料不存在或已被撤权。' : '请提供有效的要求内容。')
-  const grounded = passages.length > 0 || isUserRequirementGrounded(original, requirement)
+  // A paraphrase can accompany any cited passage. Mere assertion cannot
+  // create a binding user instruction without an identifiable source.
+  const grounded = !!primary || validQuote(original, requirement)
   if (!passages.length) {
     const lines = quoteLocation(original, requirement)
     if (lines) passages.push({ source, ...lines })
   }
-  const lines = item.authorityLines !== undefined ? extractPassage(run.goal, item.authorityLines) : undefined
+  const lines = item.authorityLines !== undefined ? extractPassage(goal, item.authorityLines) : undefined
+  if (item.authorityLines !== undefined && !lines) throw new CheckIssue('authorityLines 的授权原文行号无效。')
   const authority = typeof item.authorityQuote === 'string' && item.authorityQuote.trim()
     ? item.authorityQuote.trim()
     : lines?.quote
   if (source === 'reference' && (required || authority !== undefined) &&
-      (!validQuote(run.goal, authority) || (!lines && !isUserRequirementGrounded(run.goal, authority))))
+      !validQuote(lines?.quote ?? goal, authority))
     throw new CheckIssue('引用资料条款时，authorityQuote 或 authorityLines 须说明 goal 中授权该资料的依据。仅供参考时请用 diagnostic。')
   if (source === 'goal' && authority !== undefined)
     throw new CheckIssue('只有引用用户指定资料时才需填写 authorityQuote 或 authorityLines。')
   const authorityQuote = typeof authority === 'string' ? authority.trim() : undefined
-  const authorityLines = lines ? { first: lines.first, last: lines.last } : authorityQuote ? quoteLocation(run.goal, authorityQuote) : undefined
+  const authorityLines = lines ? { first: lines.first, last: lines.last } : authorityQuote ? quoteLocation(goal, authorityQuote) : undefined
   const link = {
-    ...requirementLink({ goal: run.goal, reference: refAvailable }, source, requirement, authorityQuote),
+    ...requirementLink({ goal: run.goal, reference: refAvailable }, source, primary ?? requirement, authorityQuote, message),
     ...(passages.length && { passages }),
     ...(authorityLines && { authorityLines }),
   }
-  return { source, requirement, link, grounded } as const
+  return { source, requirement, link, grounded, goal, original } as const
 }
 
 export function addConditions(run: Run, space: AcceptanceSpace, inputs: unknown) {
@@ -127,11 +128,11 @@ export function addConditions(run: Run, space: AcceptanceSpace, inputs: unknown)
     if (origin !== undefined && origin !== 'user' && origin !== 'agent')
       throw new CheckIssue('origin 仅支持 user 或 agent。')
     const description = text(item.description)
-    const { source, requirement, link, grounded } = citation(run, item, scope === 'required' && origin !== 'agent')
+    const { source, requirement, link, grounded, goal, original } = citation(run, item, scope === 'required' && origin !== 'agent')
     if ((scope === 'required' || item.kind !== undefined) && !conditionKinds.includes(item.kind))
       throw new CheckIssue('请指定要核对的行为、来源、交付文件、答题执行或定制查阅记录。')
     const found = next.find(
-      (c) => (c.source ?? 'goal') === source && (item.kind === undefined || c.kind === item.kind) &&
+      (c) => (c.source ?? 'goal') === source && c.messageId === link.messageId && (item.kind === undefined || c.kind === item.kind) &&
         c.requirement === requirement && c.description === description,
     )
     const joint: unknown = item.sameInputAs
@@ -146,10 +147,10 @@ export function addConditions(run: Run, space: AcceptanceSpace, inputs: unknown)
       if (found) throw new CheckIssue('不能用非强制项替换已登记的验收条件。')
       const recordedScope = selfAuthored ? ('diagnostic' as const) : scope
       const method = item.method === undefined ? undefined : text(item.method)
-      if (!considerations.some(c => c.scope === recordedScope && c.source === source &&
+      if (!considerations.some(c => c.scope === recordedScope && c.source === source && c.messageId === link.messageId &&
           c.requirement === requirement && c.description === description && c.kind === item.kind))
         considerations.push({
-          scope: recordedScope, source, requirement, description, ...link,
+          registeredAt: Date.now(), scope: recordedScope, source, requirement, description, ...link,
           ...(item.kind && { kind: item.kind }), ...(method && { method }),
         })
       if (recordedScope === 'diagnostic') {
@@ -159,21 +160,21 @@ export function addConditions(run: Run, space: AcceptanceSpace, inputs: unknown)
       }
       return []
     }
-    if (considerations.some(c => c.scope !== 'diagnostic' && c.source === source && c.requirement === requirement &&
+    if (considerations.some(c => c.scope !== 'diagnostic' && c.source === source && c.messageId === link.messageId && c.requirement === requirement &&
         c.description === description && (!c.kind || c.kind === item.kind)))
       throw new CheckIssue('此项已记为非强制项。若原文另有硬要求，请单独引用并说明其约束。')
     if (item.method === undefined) throw new CheckIssue('硬要求请填写 method，说明可核验的依据。')
     const method = text(item.method)
     const dailyRequest = item.dailyRequest
     if (dailyRequest !== undefined) {
-      const allowedDaily = [run.dailyRequest, ...(run.usageScenarios?.map((s) => s.request) ?? [])].filter(
+      const allowedDaily = [run.dailyRequest, ...(run.usageScenarios?.filter(s => s.source !== 'agent').map(s => s.request) ?? [])].filter(
         (v): v is string => typeof v === 'string' && v.trim().length > 0,
       )
       if (
         item.kind !== 'behavior' ||
         typeof dailyRequest !== 'string' ||
         !dailyRequest.trim() ||
-        !allowedDaily.includes(dailyRequest)
+        !allowedDaily.includes(dailyRequest) && !validQuote(goal, dailyRequest)
       )
         throw new CheckIssue('dailyRequest 仅适用于 behavior 条件，且须使用用户声明的日常请求原话。')
     }
@@ -185,6 +186,8 @@ export function addConditions(run: Run, space: AcceptanceSpace, inputs: unknown)
         (item.kind !== 'artifact' || !requirementFields.artifactScope.enum.includes(artifactScope)))
       throw new CheckIssue('仅 artifact 条件可以指定实现适用范围 artifactScope。')
     const applicability = item.applicability === undefined ? undefined : text(item.applicability)
+    if (applicability && !validQuote(original, applicability) && !validQuote(goal, applicability))
+      throw new CheckIssue('applicability 须逐字引用本条件对应的用户原文。')
     if (verification !== undefined &&
         (item.kind !== 'behavior' || !['fixed', 'scenario', 'stability'].includes(verification)))
       throw new CheckIssue('行为条件可选固定约定、独立场景或同题稳定性。')
@@ -205,7 +208,7 @@ export function addConditions(run: Run, space: AcceptanceSpace, inputs: unknown)
       return found
     }
     const c: AcceptanceCondition = {
-      id: 'C' + (next.length + 1),
+      id: 'C' + (next.length + 1), registeredAt: Date.now(),
       source,
       ...link,
       requirement,

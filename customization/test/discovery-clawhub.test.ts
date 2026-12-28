@@ -91,6 +91,13 @@ test('unversioned search hits resolve once and preserve authored _meta.json and 
   assert.deepEqual(Buffer.from(unzipSync(result.archive)['_meta.json']), text)
 })
 
+test('ordinary authentication instructions in the license field survive inspection', async () => {
+  const license = 'Use Bearer tokens for API auth.'
+  const result = await fetchClawHub(source, async url =>
+    url.pathname.endsWith('/route') ? details : { ...release, version: { ...version, license } }, async () => archive)
+  assert.equal(result.license, license)
+})
+
 test('rejects invalid identities, foreign listings, missing releases and moderation blocks before download', async () => {
   await assert.rejects(fetchClawHub({ ...source, slug: '../other' }, unexpected, unexpected), /标识/)
   await assert.rejects(fetchClawHub({ ...source, owner: 'x?x=y' }, unexpected, unexpected), /标识/)
@@ -113,7 +120,7 @@ test('rejects invalid identities, foreign listings, missing releases and moderat
     { ...release, version: { ...version, version: '2.0.0' } },
     { ...release, version: { ...version, security: { status: 'malicious' } } },
     { ...release, version: { ...version, license: 'MIT\nunknown' } },
-    { ...release, version: { ...version, license: 'Bearer secret' } },
+    { ...release, version: { ...version, license: 'Authorization: Bearer secret' } },
   ]) {
     await assert.rejects(
       fetchClawHub(source, async (url) => (url.pathname.endsWith('/route') ? details : response), unexpected),

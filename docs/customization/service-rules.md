@@ -19,14 +19,20 @@ Each entry is an independent obligation. `all` requires every operation, `any` a
 
 The host seals ordered attempt/success events with the answer and verifies them against the [execution history](interaction-evidence.md). Browser records without an attempt timeline cannot establish attempt counts or attempt ordering. Those checks return uncertain. Button references without a recorded layout cannot establish the corresponding operations. Success-only checks may use an otherwise verified call sequence. Missing or inconsistent records never become a pass.
 
-For `crossCase` operation declarations, explicitly set `match: "all"` or `"any"` when binding multiple required operations. Optional `before: {quote,event}` quotes the later action and ordering condition from the same user clause. `ruleApplications.beforeTargets` binds those later operations. Omitting the relation does not silently turn aliases into multiple obligations.
+Use `record_requirements` to cite the original instruction, explain its scope and record any exceptions. A correction updates the interpretation used in future work. Each trial retains its actual inputs and checks. Changing a user-specified criterion requires a revised commission.
 
-`revise_task_interpretation` accepts a new source-cited `crossCase` interpretation plus a reason after trials have begun. It appends the prior interpretation, source digest, version and observation timing. It preserves user requirements, pinned cases, original scores or previous opinions. User changes to requirements need a task revision. New interpretations do not automatically validate old advice.
+To evaluate a saved service trace, use `attach_criterion`. For example, the main agent can submit the following request with an actual public execution ID.
 
-`review_service_execution` reads an existing verified public receipt and binds the current interpretation to the original input. It appends a versioned, post-observation service check in `serviceRechecks`, without executing again or counting a new independent sample. Its result covers the current interpretation's operation obligations. File checks and the overall recommendation require separate review. Missing events remain uncertain. Private receipts and changed answers are rejected. A changed layout or execution condition requires a new execution.
+```json
+{
+  "execution": "<execution ID>",
+  "reason": "Check whether the client tried to save twice, including rejected requests.",
+  "serviceChecks": [
+    {"kind":"count","operation":{"method":"POST","path":"/save"},"event":"attempt","count":1}
+  ]
+}
+```
 
-A change to the interpretation allows the author to retry a previously rejected binding against the same execution. Authorized readers can inspect the original receipt alongside the time, reason, rule applications, scope and finding of each recheck. The `current` flag identifies checks under the active interpretation.
+The service verifies the original submission, then records the additional judgment separately. Inspect the original check, later judgments and recorded actions together. Missing events can leave a question unresolved. To change a route, layout, response or starting state, run a new trial. No new answer is generated when only the criterion changes.
 
-In formal assessment, inspect `check.serviceRechecks` and `actions` together. If a current operation recheck fails or remains uncertain, a positive recommendation citing that answer requires an explicit `batch` assessment. The reviewer explains the discrepancy and decides how it affects use, or defers the recommendation. A subsequent contrary recheck suspends an affected recommendation until review.
-
-Public probes, user supplements and delivery messages can reuse service paths and button labels stated in the public goal, request or public service contract. This permission applies to the identifiers alone. User-only verification inputs, response bodies, file contents and answer keys retain their own access checks.
+Public probes, user supplements and delivery messages can reuse service paths and button labels stated in the public goal, request or public service contract. This permission applies to the identifiers alone. Inputs, response bodies, file contents and answer keys retain their own access checks.

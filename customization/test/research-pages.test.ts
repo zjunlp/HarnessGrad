@@ -132,7 +132,7 @@ test('search tools distinguish credential hygiene, format and paging errors befo
   const topic = '订单号格式设计'
   for (const name of ['search_web', 'search_public_web']) {
     for (const [args, reason] of [
-      [{ query: 'Bearer secret-token-123456' }, /阻止外发/],
+      [{ query: 'Authorization: Bearer secret-token-123456' }, /阻止外发/],
       [{ query: 'api_key=sk_live_abc123def456' }, /阻止外发/],
       [{ query: 'https://example.org/' }, /网址/],
       [{ query: topic, offset: -1 }, /offset/],

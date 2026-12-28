@@ -1,15 +1,40 @@
 import { createHash, hash, randomUUID } from 'node:crypto'
 import { collectedProbe } from './dependency-probe.ts'
 import { publicProbeReview } from './probe-feedback.ts'
-import { modelJSON, privateContent } from './planner-data.ts'
+import { modelJSON, protectedContent } from './planner-data.ts'
 import type { AuthorEvidence } from './planner-evidence.ts'
 import type { Observation } from './planner-journal.ts'
+import type { Receipt } from './tool-operations.ts'
 import type { AgentTool } from './session-tools.ts'
 
 // A presentation size, never a storage or execution limit. Offset is a byte
 // position in the exact model-visible JSON, after binary redaction.
 export const resultPageBytes = 8192
 type RecordValue = Record<string, unknown>
+
+// A withheld response describes visibility only. The dispatcher still needs
+// the executor's own confirmation to determine whether the operation took effect.
+const replacements = new WeakSet<object>()
+
+export function protectedToolResult(tool: string, issue: 'credential' | 'invalid' | 'access', failed = false) {
+  const missing = {
+    credential: '结果含疑似凭据，已拦截原文。',
+    invalid: '结果格式无效或含保留字段，已拦截原文。',
+    access: '结果未通过来源、权限或完整性核对，已拦截原文。',
+  }[issue]
+  const receipt = {
+    withheld: true, failedStep: tool, saved: false,
+    missing: missing + '未写入工具结果历史。',
+    next: '可换用其他获准来源或修正输入。涉及写入或计费时，请先核对原作业或执行状态，勿直接重发。',
+    error: (failed ? '原工具报告错误。' : '') + missing,
+  }
+  replacements.add(receipt)
+  return receipt
+}
+
+export function isProtectedToolResult(value: unknown): value is ReturnType<typeof protectedToolResult> {
+  return !!value && typeof value === 'object' && replacements.has(value)
+}
 
 function summary(value: unknown, sourceTool: string) {
   if (Array.isArray(value)) return { count: value.length }
@@ -36,7 +61,7 @@ function summary(value: unknown, sourceTool: string) {
     }
   }
   if (job?.status === 'running') out.wait = job.wait
-  if (['add_probe', 'prepare_trial', 'check_candidate', 'propose_candidate', 'compare_variant', 'compare_without',
+  if (['add_probe', 'prepare_trial', 'check_candidate', 'propose_candidate', 'compare_variant',
     'inspect_trial_job', 'wait_trial_job', 'cancel_trial_job', 'inspect_trial_execution'].includes(sourceTool)) {
     const trial = sourceTool.endsWith('_trial_job') ? object.result as RecordValue | undefined : object
     const grouped = sourceTool === 'inspect_trial_job' && Array.isArray(object.jobs)
@@ -53,11 +78,13 @@ function summary(value: unknown, sourceTool: string) {
     }
   }
   for (const key of [
-    'ok', 'saved', 'accepted', 'status', 'error', 'truncated', 'detailsWithheld', 'next', 'evidenceId', 'execution', 'planId', 'candidate',
-    'id', 'version', 'versionKind', 'proof', 'job', 'diagnosticOnly', 'verdict', 'remainingPlanConditions', 'remainingConditions',
+    'dispatched', 'blockedBy', 'failedItemDispatched', 'interrupted', 'failedAt', 'withheld', 'ok', 'saved', 'accepted',
+    'status', 'error', 'truncated', 'detailsWithheld', 'next', 'evidenceId', 'execution', 'candidate',
+    ...(object.detailsWithheld === true ? ['missing'] : []),
+    ...(sourceTool === 'analyze_python' ? ['files', 'file'] : []),
+    'id', 'version', 'versionKind', 'proof', 'job', 'diagnosticOnly', 'verdict', 'remainingPlanConditions',
     ...(sourceTool === 'add_probe' ? ['observeOnly', 'diagnosticOnly', 'graded', 'durationMs', 'reused', 'capture', 'observation'] : []),
-    ...(sourceTool === 'probe_candidate_script' ? ['timing', 'exitCode'] : []),
-    ...(sourceTool === 'probe_locked_script' ? ['index', 'state', 'total', 'observed', 'errors', 'timeouts'] : []),
+    ...(sourceTool === 'probe_script' ? ['timing', 'exitCode', 'index', 'state', 'total', 'observed', 'errors', 'timeouts'] : []),
   ]) {
     const entry = object[key]
     if (entry === undefined) continue
@@ -126,42 +153,39 @@ export function plannerResults(
 
   function save(tool: string, value: unknown, allowed = () => true, force = false, sequence = 0) {
     signal.throwIfAborted()
-    let body = modelJSON(value ?? null)
-    const parsedInitial = JSON.parse(body)
-    const eligible = Boolean(sequence && evidence?.eligible(tool))
-    if (!eligible && privateContent(parsedInitial, apiKey)) throw new Error('工具返回的数据不适合发送给模型。')
-    if (eligible && apiKey && body.includes(apiKey) && privateContent(parsedInitial, apiKey)) {
-      throw new Error('工具返回的数据不适合发送给模型。')
+    let body: string
+    let parsed: unknown
+    try {
+      body = modelJSON(value ?? null)
+      parsed = JSON.parse(body)
+    } catch {
+      return protectedToolResult(tool, 'invalid')
     }
-    const source = tool === 'probe_candidate_script' ? collectedProbe(value) : undefined
+    const failed = !!(parsed && typeof parsed === 'object' && 'error' in parsed && parsed.error)
+    const eligible = Boolean(sequence && evidence?.eligible(tool))
+    if (!allowed()) return protectedToolResult(tool, 'access', failed)
+    const source = tool === 'probe_script' ? collectedProbe(value) : undefined
     const binding = source ? {
       probeOrigin: source.origin, probeRef: source.probeRef, probeFiles: source.files,
     } : {}
     let resolvedSequence = sequence ? reconcileSequence(sequence, eligible) : 0
     if (eligible) {
-      const permitted = allowed() && evidence!.check()({ sequence: resolvedSequence, tool, body, ...binding }, true)
+      const permitted = evidence!.check()({ sequence: resolvedSequence, tool, body, ...binding }, true)
       if (!permitted) {
-        // Never promise a page that lookup cannot authorize or retain the
-        // rejected bytes in live history.
-        const failed = !!(value && typeof value === 'object' && 'error' in value && value.error)
-        return {
-          withheld: true,
-          failedStep: tool,
-          saved: false,
-          missing: '该步骤结果未通过回查权限或敏感信息校验，未写入历史记录。',
-          next: '请先调用 read_session_history 或状态查询工具核对已有结果与当前状态，修正输入后再继续，勿直接重试。',
-          error:
-            (failed ? '原工具报告错误。' : '') +
-            `步骤 ${tool} 的结果未通过回查权限检查，未保存且未返回内容。请先核对操作状态，勿直接重试。`,
-        }
+        return protectedToolResult(tool, protectedContent(parsed, apiKey) ?? 'access', failed)
       }
       if (permitted !== true) {
         body = permitted.body
+        parsed = JSON.parse(body)
         delete binding.probeFiles
         delete binding.probeRef
       }
-      if (privateContent(JSON.parse(body), apiKey)) throw new Error('工具返回的数据不适合发送给模型。')
     }
+    const issue = protectedContent(parsed, apiKey)
+    if (issue) return protectedToolResult(tool, issue, failed)
+    // Durable evidence rechecks the complete body on lookup. Apply the same
+    // rule to session-only pages and scratch files after credential rotation.
+    const readable = eligible ? allowed : () => allowed() && !protectedContent(JSON.parse(body), apiKey)
     const resultRef = force || Buffer.byteLength(body) > resultPageBytes ? randomUUID() : undefined
     let entry: Observation = { sequence: resolvedSequence, tool, body, resultRef, ...binding }
     if (resolvedSequence) {
@@ -185,12 +209,12 @@ export function plannerResults(
           maxPersistedSequence = Math.max(maxPersistedSequence, resolvedSequence)
         }
       }
-      const live: Live = { ...entry, allowed }
+      const live: Live = { ...entry, allowed: readable }
       history.set(resolvedSequence, live)
       if (resolvedSequence !== sequence) sequenceMap.set(sequence, resolvedSequence)
       if (resultRef) saved.set(resultRef, live)
     } else if (resultRef) {
-      saved.set(resultRef, { ...entry, allowed })
+      saved.set(resultRef, { ...entry, allowed: readable })
     }
     return present(entry)
   }
@@ -338,11 +362,18 @@ export function plannerResults(
   // An ephemeral observation number may be reassigned after a restart.
   // Only journaled results can keep the same binding in a new session.
   const session = randomUUID()
+  function identity(entry: Observation) {
+    const prefix = evidence?.eligible(entry.tool) ? 'durable' : session
+    return hash('sha256', JSON.stringify([prefix, entry.sequence, entry.tool, entry.resultRef, entry.body]))
+  }
   function fingerprint(sequence: number) {
     const entry = lookup(sequence)
-    if (!entry) return
-    const prefix = evidence?.eligible(entry.tool) ? 'durable' : session
-    return hash('sha256', JSON.stringify([prefix, entry.tool, entry.body]))
+    return entry && identity(entry)
+  }
+  function readReceipt({ sequence, digest }: Receipt) {
+    const entry = lookup(sequence)
+    if (!entry || identity(entry) !== digest) return
+    return modelJSON(present(entry))
   }
   // Scratch files can be derived from several observations. Reuse a single
   // authorization view for the whole snapshot and discard it after this check.
@@ -358,5 +389,8 @@ export function plannerResults(
   function resolveSequence(requested: number) {
     return sequenceMap.get(requested) ?? requested
   }
-  return { save, reader, recall, fingerprint, permits, resolveSequence }
+  // This is the same permission-checked JSON available via read_tool_result.
+  // Only the temporary workspace gets it wholesale, never a public receipt.
+  const workspaceBody = (sequence: number) => lookup(sequence)?.body
+  return { save, reader, recall, fingerprint, readReceipt, permits, resolveSequence, workspaceBody }
 }

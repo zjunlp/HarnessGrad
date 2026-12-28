@@ -6,6 +6,8 @@ import { effectiveStatus } from '../src/assessment-score.ts'
 import { evaluateAnswers, prepareGrading, type GradingContext } from '../src/evaluation/engine.ts'
 import type { ScoringPlan } from '../src/evaluation/types.ts'
 import { readScoring } from '../src/evaluation/plan.ts'
+import { contentGap } from '../src/field/content-gap.ts'
+import { taskInput } from '../src/execution.ts'
 
 const native = { skip: process.env.HG_BWRAP_BIN || process.env.HG_CODEX_BIN ? false : 'Requires Bubblewrap' }
 const ctx: GradingContext = {
@@ -27,6 +29,113 @@ const row = (scoring: ScoringPlan): Comparison => ({
   },
   original: answer('before'),
   candidate: answer('after'),
+})
+
+test('only the manifest scope changes between a missing criterion and an explicit presence check', async () => {
+  const task = row({ criteria: [{ id: 'value', kind: 'text', expected: 'ok', path: 'report', requirement: 'report' }] })
+  const files = { inputs: {}, deliverables: ['log', 'report'], outputs: {} }
+  task.check.fileTask = files
+  task.original!.artifacts = { log: '', report: 'bad' }
+  task.candidate!.artifacts = { log: '', report: 'ok' }
+  const initial = await prepareGrading(task, ctx)
+  ;[task.originalVerdict, task.candidateVerdict] = await evaluateAnswers(task, ['original', 'candidate'], ctx)
+  assert.equal(task.originalVerdict.status, 'fail')
+  assert.equal(contentGap(task, 'original'), false)
+  assert.equal(task.candidateVerdict.status, 'uncertain')
+  assert.match(task.candidateVerdict.reason, /已交付.*report.*尚未核对.*log/)
+  assert.equal(contentGap(task, 'candidate'), true)
+  const scoped = row(task.check.scoring!)
+  scoped.check.fileTask = { ...files, presenceOnly: ['log'] }
+  scoped.candidate = task.candidate
+  assert.equal(taskInput(task.check), taskInput(scoped.check))
+  const next = await prepareGrading(scoped, ctx)
+  assert.equal(initial.methods[0].dependency, next.methods[0].dependency)
+  assert.notEqual(initial.methods[1].dependency, next.methods[1].dependency)
+  ;[scoped.originalVerdict, scoped.candidateVerdict] = await evaluateAnswers(scoped, ['original', 'candidate'], ctx)
+  assert.equal(scoped.originalVerdict.status, 'uncertain')
+  assert.equal(scoped.originalVerdict.findings?.every(f => f.outcome === 'error'), true)
+  assert.equal(contentGap(scoped, 'original'), false)
+  assert.equal(effectiveStatus(scoped, 'candidate'), 'pass')
+  assert.equal(contentGap(scoped, 'candidate'), false)
+})
+
+test('required replies cannot pass by matching an empty string, with or without attachments', async () => {
+  const tasks: Comparison['check']['fileTask'][] = [undefined, { inputs: { source: '' }, outputs: {} },
+    { inputs: {}, outputs: {}, deliverables: ['log'], presenceOnly: ['log'], reply: 'optional' }]
+  for (const fileTask of tasks) {
+    const optional = fileTask?.reply === 'optional'
+    const task = row({
+      criteria: [{ id: 'body', requirement: 'reply', kind: 'text', expected: '' }],
+      tests: [{ name: 'omitted', output: '', expected: { body: optional ? 'not_applicable' : 'fail' } }],
+    })
+    task.check.fileTask = fileTask
+    task.candidate = { ...answer(''), ...(optional && { artifacts: { log: '' } }) }
+    assert.equal((await prepareGrading(task, ctx)).status, 'validated')
+    ;[task.candidateVerdict] = await evaluateAnswers(task, ['candidate'], ctx)
+    assert.equal(task.candidateVerdict.status, optional ? 'uncertain' : 'fail')
+    assert.equal(task.candidateVerdict.findings?.[0].outcome, optional ? 'not_applicable' : undefined)
+  }
+})
+
+test('criteria and controls preserve exact file names and collected empty content', async () => {
+  const path = ' report.txt '
+  const files = { [path]: '', toString: 'ok' }
+  const task = row({
+    criteria: [{ id: 'log', requirement: 'empty report', kind: 'text', path, expected: '' }],
+    tests: [{ name: 'exact', artifacts: files, expected: { log: 'pass' } }],
+  })
+  task.check.fileTask = { inputs: {}, outputs: files, evaluators: {}, encodings: {} }
+  task.original!.artifacts = { 'report.txt': '', toString: 'ok' }
+  task.candidate!.artifacts = files
+  const record = await prepareGrading(task, ctx)
+  assert.equal(record.status, 'validated', record.reason)
+  const results = await evaluateAnswers(task, ['original', 'candidate'], ctx)
+  assert.deepEqual(results.map(v => v.status), ['fail', 'pass'])
+})
+
+test('an inapplicable model criterion adds no coverage and cannot hide an independent failure', async () => {
+  const task = row({
+    criteria: [
+      { id: 'conditional', requirement: 'special case', kind: 'model', expected: 'only on a refund' },
+      { id: 'ordinary', requirement: 'reply', kind: 'text', expected: 'after' },
+    ],
+    tests: [{ name: 'scope', output: 'after', expected: { conditional: 'not_applicable', ordinary: 'pass' } }],
+  })
+  const context: GradingContext = { ...ctx, grade: input => grade(input, async ({ context }) => ({
+    verdicts: (context as { answers: { id: string }[] }).answers.map(({ id }) =>
+      ({ id, requirement: 1, status: 'not_applicable', reason: 'no refund', lines: [1] })),
+  })) }
+  const record = await prepareGrading(task, context)
+  assert.equal(record.status, 'validated', record.reason)
+  const results = await evaluateAnswers(task, ['original', 'candidate'], context)
+  assert.deepEqual(results.map(v => v.status), ['fail', 'pass'])
+  assert.ok(results.every(v => v.findings?.[0].outcome === 'not_applicable'))
+})
+
+test('a relation checks totals only when both files are available, without assuming per-row correctness', native, async () => {
+  const paths = ['orders', 'invoices']
+  const same = { orders: '2 8', invoices: '6 4' }
+  const task = row({
+    criteria: [{ id: 'total', kind: 'python', script: 'sum', requirement: 'equal totals', requiredFiles: paths }],
+    scripts: { sum: `def grade(task, answer, params):
+    values = [sum(map(int, answer["artifacts"][p].split())) for p in ["orders","invoices"]]
+    return {"total":{"status":"pass" if values[0] == values[1] else "fail","reason":"totals","evidence":str(values)}}` },
+    tests: [
+      { name: 'equal', artifacts: same, expected: { total: 'pass', '@delivery': 'pass' } },
+      { name: 'different', artifacts: { ...same, orders: '5' }, expected: { total: 'fail' } },
+      { name: 'missing', artifacts: { orders: '2 8' }, expected: { total: 'uncertain', '@delivery': 'fail' } },
+    ],
+  })
+  task.check.fileTask = { inputs: {}, deliverables: paths, presenceOnly: paths, outputs: {} }
+  task.original = { ...answer(''), artifacts: { orders: '2 8' } }
+  task.candidate = { ...answer(''), artifacts: same }
+  const record = await prepareGrading(task, ctx)
+  assert.equal(record.status, 'validated', record.reason)
+  ;[task.originalVerdict, task.candidateVerdict] = await evaluateAnswers(task, ['original', 'candidate'], ctx)
+  assert.equal(effectiveStatus(task, 'original'), 'fail')
+  assert.equal(effectiveStatus(task, 'original', 'equal totals'), 'uncertain')
+  assert.equal(effectiveStatus(task, 'candidate'), 'pass')
+  assert.equal(effectiveStatus(task, 'candidate', 'equal entries'), 'uncertain')
 })
 
 test('the reviewed method, inputs and judge are fixed before either answer is graded', async () => {
@@ -58,8 +167,8 @@ test('exploratory rejections are retained without vetoing the formal grader', as
     ],
     origins: [{
       requirement: 'code', method: 'original', records: [],
-      contrast: { riskId: 'H1', exploratory: true, criterion: 'answer', hypothesis: 'extra text',
-        derivation: 'test the supplied spelling', positive: 1, negative: 2 },
+      contrasts: [{ criterion: 'answer', hypothesis: 'extra text',
+        derivation: 'test the supplied spelling', positive: 1, negative: 2 }],
     }],
   }
   const formal = structuredClone(task)
@@ -69,17 +178,16 @@ test('exploratory rejections are retained without vetoing the formal grader', as
   assert.deepEqual(record.checks.map(c => [c.exploratory, c.passed]), [[undefined, true], [true, true], [true, false]])
   assert.equal(record.checks[2].actual.answer, 'pass')
   assert.equal((await evaluateAnswers(task, ['original'], ctx))[0].status, 'fail')
-  delete task.review!.origins![0].contrast!.exploratory
+  delete task.review!.origins![0].contrasts
   await assert.rejects(prepareGrading(task, ctx), /锁定/)
   await assert.rejects(evaluateAnswers(task, ['original'], ctx), /固定/)
   formal.check.scoring!.tests![0].expected.answer = 'fail'
   assert.equal((await prepareGrading(formal, ctx)).status, 'invalid')
-  const origin = shared.review!.origins![0]
-  origin.additionalContrasts = [{ ...origin.contrast!, riskId: 'H2', exploratory: undefined }]
+  delete shared.review!.origins![0].contrasts
   assert.equal((await prepareGrading(shared, ctx)).status, 'invalid')
 })
 
-test('optional model errors remain observable and cannot certify required script controls', async () => {
+test('optional model errors remain observable and a script can be run without controls', async () => {
   const task = row({ criteria: [{ id: 'answer', requirement: 'code', kind: 'model', expected: 'OK' }] })
   task.review = {
     status: 'accept', reason: 'reviewed', covers: ['code'],
@@ -89,8 +197,8 @@ test('optional model errors remain observable and cannot certify required script
     ],
     origins: [{
       requirement: 'code', method: 'original', records: [],
-      contrast: { exploratory: true, criterion: 'answer', hypothesis: 'extra text',
-        derivation: 'test the supplied spelling', positive: 1, negative: 2 },
+      contrasts: [{ criterion: 'answer', hypothesis: 'extra text',
+        derivation: 'test the supplied spelling', positive: 1, negative: 2 }],
     }],
   }
   const script = structuredClone(task)
@@ -103,9 +211,11 @@ test('optional model errors remain observable and cannot certify required script
     criteria: [{ id: 'answer', requirement: 'code', kind: 'python', script: 'check' }],
     scripts: { check: 'def grade(task, answer, params): return {}' },
   }
-  const invalid = await prepareGrading(script, ctx)
-  assert.equal(invalid.status, 'invalid')
-  assert.match(invalid.reason!, /缺少预期 pass/)
+  delete script.review
+  const ready = await prepareGrading(script, ctx)
+  assert.equal(ready.status, 'validated', ready.reason)
+  assert.deepEqual(ready.checks, [])
+  assert.equal(script.candidateVerdict, undefined)
 })
 
 test('mixed criteria run only the control under test and retain pre-dispute model findings', async () => {

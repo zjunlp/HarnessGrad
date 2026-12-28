@@ -11,10 +11,9 @@ import { readInteractionEvidence } from '../src/environments/interaction-evidenc
 import { digest, taskInput } from '../src/execution.ts'
 import { assemble } from '../src/field/observations.ts'
 import { workspace } from '../src/acceptance-evidence.ts'
-import { bindReport, draftReport, matchesFieldReport } from '../src/field/advice.ts'
-import { projectChoices } from '../src/field/choices.ts'
+import { bindReport, matchesFieldReport } from '../src/field/advice.ts'
 import { checkOperations } from '../src/evaluation/service.ts'
-import { serviceGrading } from '../src/service-contract.ts'
+import { serviceChecks } from '../src/service-contract.ts'
 import type { FieldState } from '../src/field/types.ts'
 import { calculationEvidence, observedService, recompute } from '../src/field/recompute.ts'
 import { publicFiles } from '../src/file-task.ts'
@@ -45,7 +44,7 @@ function fixture(t: TestContext, browser = false) {
     ],
   }
   const row: Comparison = {
-    kind: 'validation', source: 'user', reservedIndex: 1,
+    kind: 'validation', source: 'agent',
     check: {
       label: 'stock', prompt: 'Calculate', expected: 'private-expected', match: 'exact', purpose: 'private-purpose',
       scoring: { criteria: [{ id: 'cost', kind: 'python', script: 'private-script', requirement: 'private-criterion' }] },
@@ -77,7 +76,7 @@ function fixture(t: TestContext, browser = false) {
       return {
         output: id, skillRead: null, commands: [{ command: 'private-command', exitCode: 0 }],
         executions: [{ kind: 'python', component: 'private-name', entry: 'private-path', status: 'succeeded' }],
-        artifacts: { 'total.bin': Buffer.from([total]).toString('base64'), 'id.csv': 'A', 'private-extra.txt': 'private' },
+        artifacts: { 'total.bin': Buffer.from([total]).toString('base64'), 'id.csv': 'A', '.private-extra.txt': 'private' },
         artifactEncodings: { 'total.bin': 'base64' },
       }
     })
@@ -93,7 +92,7 @@ function fixture(t: TestContext, browser = false) {
     run.executionHistory!.push({
       id, side, version, revision: 1, components: digest([]), environment: digest('env'), status: 'completed',
       task: target.check.label, at: 1, scope: target.kind, input: taskInput(target.check),
-      answerDigest: digest(answer), receipt: saved.receipt,
+      answerDigest: digest(answer), receipt: saved.receipt, grading: target.grading?.version,
     })
   }
   const logs: string[] = []
@@ -102,16 +101,14 @@ function fixture(t: TestContext, browser = false) {
   return { row, run, service, read, submit, logs, tool }
 }
 
-test('a contrary service recheck needs a delivered reading and an independent assessment', async t => {
+test('a contrary service recheck remains visible alongside a different reviewer opinion', async t => {
   const { row, run, submit, read, service } = fixture(t)
   row.kind = 'development'
-  delete row.reservedIndex
   row.candidateOnly = true
   delete row.check.scoring
   run.selectedAttempt = 1
   const space = workspace(run)
-  const access: NonNullable<FieldState['access']> = []
-  space.field = { access }
+  space.field = {}
   await submit('candidate', 15)
   row.candidateVerdict = { status: 'pass', reason: 'Original assessment' }
   const finding = checkOperations(service, row.candidate!, true)
@@ -119,76 +116,64 @@ test('a contrary service recheck needs a delivered reading and an independent as
   const ticket = run.executionHistory![0]
   const use = { area: 'reuse', action: 'use', text: 'Within the measured scope', evidence: ['E1C'] }
   const args = { findings: [use], limitations: [] }
-  assert.doesNotThrow(() => bindReport(read(), args))
-  run.serviceRechecks = [{ at: 1, reason: 'Verify the new reading', scope: 'current_interpretation_operations',
-    execution: ticket.id, input: ticket.input, answerDigest: ticket.answerDigest!, rules: [], ruleApplications: [],
-    version: 'operations', grading: serviceGrading(service), postObservation: true, finding }]
+  const before = bindReport(read(), args)
+  run.observationAssessments = [{ sourceRunId: run.id, side: 'candidate', candidate: 1, request: 'supplement',
+    execution: ticket.id, criteria: { expected: '', match: 'exact', serviceChecks: serviceChecks(service) },
+    grading: { version: 'operations', status: 'validated', methods: [], checks: [] },
+    postHocEvaluation: { attachedAt: 1, reason: 'Verify the new reading', priorBlind: false },
+    verdict: { status: finding.status, reason: finding.reason, findings: [finding] } }]
   const snap = read()
   const { check } = await snap.inspect('E1C', ['check'])
   assert.equal(check.status, 'pass')
-  assert.deepEqual(check.serviceRechecks, [{ ...run.serviceRechecks[0], current: true }])
-  assert.throws(() => bindReport(snap, args), /serviceRechecks/)
+  assert.deepEqual(check.assessments, run.observationAssessments)
+  assert.ok(!matchesFieldReport(snap, before))
+  assert.equal(bindReport(snap, args).findings[0].action, 'use')
   const batch = { area: 'batch', assessment: 'meets', text: 'Only the original scope applies here', evidence: ['E1C'] }
-  const report = draftReport(snap, { ...args, findings: [batch, use] })
-  assert.throws(() => projectChoices(snap, report), /serviceRechecks/)
-  access.push({ at: 1, revision: snap.report.revision, links: [snap.aliases.get('E1C')!],
-    sections: ['check', 'actions'], delivered: [snap.readIds.get('E1C')!] })
-  report.observations = snap.currentViews(report.findings)
-  projectChoices(snap, report)
-  assert.equal(report.choices?.reuse.find(item => item.side === 'candidate')?.action, 'use')
+  const report = bindReport(snap, { ...args, findings: [batch, use] })
+  assert.equal(report.findings[1].action, 'use')
   assert.ok(matchesFieldReport(read(), report))
-  access.length = 0
-  assert.equal(matchesFieldReport(read(), report), false)
-  assert.deepEqual(report.coverage.independent?.candidate, [])
+  assert.deepEqual(report.coverage.measured?.candidate, [1])
   assert.equal(row.candidateVerdict?.status, 'pass')
 })
 
-test('a new binary input can substantiate a fixed request only through a delivered, bound calculation', native, async t => {
+test('a calculation can be cited without counting a binary read as an independent measurement', native, async t => {
   const { row, run, read, submit, tool } = fixture(t)
   row.candidateOnly = true
   delete row.check.scoring
   run.selectedAttempt = 1
   run.dailyRequest = run.trial = row.check.prompt
-  run.validation = row.check
   const task = row.check.fileTask!
   run.fileTask = { ...task, inputs: { ...task.inputs, 'units.bin': 'AAEB' } }
   const space = workspace(run)
-  const field: FieldState = { access: [] }
+  const field: FieldState = {}
   space.field = field
+  row.grading = { version: digest(row.check), status: 'validated', checks: [],
+    methods: [{ id: 'Q1', kind: 'files', requirement: 'count' }] }
   await submit('candidate', 15)
-  row.candidateVerdict = { status: 'pass', reason: 'Original assessment' }
+  row.candidateVerdict = { status: 'pass', version: row.grading.version, reason: 'Original assessment' }
   space.proofs.push({ id: 'test', kind: 'comparison', at: 1, summary: 'comparison',
     status: 'pass', conditionIds: [], comparison: 1 })
   const cite = 'E1C'
   const snap = read()
   const link = snap.aliases.get(cite)!
-  field.access!.push({ at: 1, revision: snap.report.revision, links: [link],
-    sections: ['input', 'check'], delivered: [snap.readIds.get(cite)!] })
   const code = 'import hashlib\ndata = records["E1C"]["inputs"]["units.bin"]\nprint("units", data[-1])\nprint(hashlib.sha256(data).hexdigest())'
   const result = await tool(snap).execute({ cites: [cite], code }) as Pick<NonNullable<FieldState['calculations']>[number],
     'ok' | 'stdout' | 'stderr' | 'fileReads'>
+  assert.equal(result.ok, true, JSON.stringify(result))
   assert.match(result.stdout!, /^units 3\n[0-9a-f]{64}\n$/)
   field.calculations = [{ ...result, code, revision: snap.report.revision, entries: [{ cite, link }], at: 1 }]
   assert.ok(calculationEvidence(space, () => snap).register(1))
-  const claim = { cite, requirement: 'count', independent: true, source: 'binary',
-    attachment: 'units.bin', fact: 'units 3', calculation: 1, provenance: 'New reserved input',
-    basis: 'The third byte changes the multiplier.' }
-  const review = (overrides = {}, state = snap) => bindReport(state, { limitations: [],
-    findings: [{ area: 'reuse', action: 'use', text: 'Tested scope', evidence: [cite] }],
-    requirementEvidence: [{ ...claim, ...overrides }] })
-  assert.throws(() => review(), /recompute_records/)
-  field.deliveredCalculations = [1]
-  assert.throws(() => review({ fact: result.stdout!.split('\n')[1] }), /摘要/)
-  for (const invalid of [{ calculation: 2 }, { attachment: 'id.txt' }])
-    assert.throws(() => review(invalid), /recompute_records/)
-  const report = review()
+  const review = (id: string) => bindReport(snap, {
+    findings: [{ area: 'reuse', action: 'use', text: 'The third byte changes the multiplier.', evidence: [cite],
+      originalRefs: [{ kind: 'recomputation', id }] }],
+  })
+  assert.throws(() => review('2'), /recomputation/)
+  const report = review('1')
   assert.deepEqual(report.coverage.daily?.candidate, [1])
-  assert.deepEqual(report.coverage.independent?.candidate, [1])
+  assert.deepEqual(report.coverage.measured?.candidate, [1])
   assert.ok(matchesFieldReport(read(), report))
-  run.fileTask = { inputs: { 'other.bin': task.inputs['units.bin'] }, encodings: { 'other.bin': 'base64' }, outputs: {} }
-  assert.deepEqual(review({}, read()).coverage.independent?.candidate, [1])
-  field.calculations[0].stdout = 'units 33'
-  assert.throws(() => review(), /recompute_records/)
+  assert.equal(report.findings[0].originalRefs![0].id, '1')
+  assert.deepEqual(result.fileReads?.[0].inputs, ['units.bin'])
 })
 
 test('every cite must be inspectable, with matching bytes and no credentials, before Python starts', async t => {
@@ -220,11 +205,35 @@ test('every cite must be inspectable, with matching bytes and no credentials, be
 })
 
 test('local response reconstruction rejects contradictory calls and withholds protected bodies', () => {
-  const service: TaskService = { routes: [{ method: 'GET', path: '/read', response: 'Bearer private-value' }] }
+  const service: TaskService = { routes: [{ method: 'GET', path: '/read', response: 'Authorization: Bearer private-value' }] }
   const call = { method: 'GET' as const, path: '/read', status: 200 }
   assert.deepEqual(observedService(service, { calls: [call] }), { calls: [{ ...call, withheld: true }] })
   assert.throws(() => observedService(service, { calls: [{ ...call, status: 409 }] }), EnvironmentIntegrityError)
   assert.throws(() => observedService(service, { calls: [{ ...call, path: '/other' }] }), EnvironmentIntegrityError)
+})
+
+test('recompute reads actual text and binary filenames without disclosing hidden target paths', native, async t => {
+  const { row, submit, read, tool } = fixture(t)
+  const task = row.check.fileTask!
+  task.deliverables = ['private-missing.txt']
+  delete task.encodings!['total.bin']
+  await submit('candidate', 15)
+  const view = read()
+  const { answer, check } = await view.inspect('E1C', ['answer', 'check'])
+  assert.deepEqual(check.requiredPaths, [])
+  assert.deepEqual(Object.keys(answer.artifacts).sort(), ['id.csv', 'total.bin'])
+  assert.equal(answer.artifacts['total.bin'].encoding, 'base64')
+  const result = await tool(view).execute({ cites: ['E1C'], code: `
+record = records["E1C"]
+assert "private-" not in str(record)
+assert record["extraFiles"] == 1
+assert record["artifacts"]["id.csv"] == "A"
+value = record["artifacts"]["total.bin"]
+assert isinstance(value, bytes)
+print(value[0])
+` })
+  assert.partialDeepStrictEqual(result, { ok: true, stdout: '15\n',
+    fileReads: [{ cite: 'E1C', inputs: [], artifacts: ['id.csv', 'total.bin'] }] })
 })
 
 test('one sandbox independently checks both sides from binary inputs, results and recorded local transitions', native, async t => {

@@ -1,9 +1,11 @@
 import { withThinking } from './thinking.ts'
+import { protectedContent } from './planner-data.ts'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { json } from 'node:stream/consumers'
-import { resolvePlannerProfile, type PlannerProfile } from './planner-model.ts'
+import { isDeepStrictEqual } from 'node:util'
+import { PlannerProtocolError, resolvePlannerProfile, type PlannerProfile } from './planner-model.ts'
 import { forwardPlannerRequest, type RelayAttempt } from './planner-transport.ts'
 import type { Model } from './config.ts'
 import {
@@ -56,14 +58,54 @@ const fields = new Set([
   'thinking', 'enable_thinking', 'reasoning', 'reasoning_effort', 'tool_stream',
 ])
 
+function object(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+// Pi emits inline functions for Responses and nested functions for Chat.
+// Hosted tools are added separately, after this boundary.
+const fnFields = new Set(['name', 'description', 'parameters', 'strict'])
+function functionTool(tool: unknown, responses: boolean, profile: PlannerProfile) {
+  if (!object(tool) || tool.type !== 'function') return false
+  const fn = responses ? tool : tool.function
+  if (!object(fn) || typeof fn.name !== 'string' || !fn.name ||
+      Object.keys(fn).some(key => !(responses && key === 'type') && !fnFields.has(key))) return false
+  if (!responses && Object.keys(tool).some(key => key !== 'type' && key !== 'function' &&
+      !(key === 'cache_control' && profile.compat.cacheControlFormat === 'anthropic' &&
+        isDeepStrictEqual(tool.cache_control, { type: 'ephemeral' })))) return false
+  if (fn.name !== 'codemode') return true
+  const schema = fn.parameters
+  return object(schema) && schema.type === 'object' && object(schema.properties) &&
+    object(schema.properties.code) && schema.properties.code.type === 'string'
+}
+
+// Additional Chat controls are meaningful only for the selected catalog
+// entry. Never treat an arbitrary template or a provider field as an option.
+function catalogField(key: string, body: ModelBody, profile: PlannerProfile, level: Model['thinkingLevel']) {
+  if (profile.source.protocol !== 'pi') return false
+  const enabled = !!level && level !== 'default' && level !== 'off'
+  if (key === 'thinking_budget') {
+    const budget = body[key]
+    return enabled && profile.compat.thinkingTokenBudgetField === key && typeof budget === 'number' &&
+      Number.isSafeInteger(budget) && budget > 0 && budget <= profile.maxTokens
+  }
+  if (key === 'chat_template_args') {
+    return isDeepStrictEqual(profile.compat.chatTemplateArgs, { enable_thinking: { $var: 'thinking.enabled' } }) &&
+      isDeepStrictEqual(body[key], { enable_thinking: enabled })
+  }
+  return false
+}
+
 function plannerPayload(body: ModelBody, model: Model, wire: WireApi, profile: PlannerProfile, hosted: boolean) {
   const responses = wire === 'openai-responses'
   const items = responses ? body.input : body.messages
+  if (!Array.isArray(body.tools) || body.tools.some(tool => !functionTool(tool, responses, profile)))
+    throw new PlannerProtocolError('tools')
+  if (Object.keys(body).some(key => !fields.has(key) && (responses || !catalogField(key, body, profile, model.thinkingLevel))))
+    throw new PlannerProtocolError('options')
   if (
     body.model !== model.model || body.stream !== true ||
-    Object.keys(body).some((key) => !fields.has(key)) ||
     !Array.isArray(items) || (responses ? 'messages' in body : 'input' in body) ||
-    !Array.isArray(body.tools) || body.tools.some((tool) => tool?.type !== 'function') ||
     (body.include && (!Array.isArray(body.include) || body.include.some((field) => field !== 'reasoning.encrypted_content'))) ||
     items.some(item => item?.type === 'additional_tools' || item?.type === 'tool_search_output' ||
       (!hosted && (item?.type === 'web_search_call' || item?.server_tool_calls !== undefined)))
@@ -81,9 +123,36 @@ function plannerPayload(body: ModelBody, model: Model, wire: WireApi, profile: P
   }
   // Preserve Pi's provider-specific translation for a verified route. A
   // provider-managed default must omit the SDK's explicit off instruction.
-  if (profile.source.protocol === 'pi' && model.thinkingLevel && model.thinkingLevel !== 'default')
+  const level = model.thinkingLevel
+  if (profile.source.protocol === 'pi' && level && level !== 'default') {
+    // Check what Pi actually encoded. A route without an "off" effort may
+    // still send a separate boolean switch. Other routes omit the choice
+    // altogether or substitute a different effort for an unavailable one.
+    const effort = object(body.reasoning) ? body.reasoning.effort : body.reasoning_effort
+    if (level === 'off' || level === 'on') {
+      if (effort === undefined && body.thinking === undefined &&
+          body.enable_thinking === undefined && body.chat_template_args === undefined)
+        throw new PlannerProtocolError('thinking')
+    } else if (body.thinking_budget === undefined && effort !== (profile.thinkingLevelMap?.[level] ?? level)) {
+      throw new PlannerProtocolError('thinking')
+    }
     return body
+  }
+  // The only admitted template argument is the SDK's explicit thinking flag.
+  delete body.chat_template_args
   return withThinking(body, model, wire, 'pi')
+}
+
+// Only skip fields matching controls independently constructed by the host.
+// Never apply the exemption by value or descend into messages or tools.
+function withoutVerifiedControls(request: Record<string, unknown>, controls: Record<string, unknown>) {
+  const content = { ...request }
+  for (const [key, expected] of Object.entries(controls)) {
+    const value = content[key]
+    if (isDeepStrictEqual(value, expected)) delete content[key]
+    else if (object(value) && object(expected)) content[key] = withoutVerifiedControls(value, expected)
+  }
+  return content
 }
 
 function detail(event: RelayAttempt) {
@@ -101,7 +170,7 @@ function detail(event: RelayAttempt) {
 }
 
 type RelayOptions = { sdk?: string } & (
-  | { kind: 'session'; observeRequest?: (payload: ModelBody) => void; delivery?: import('./planner-delivery.ts').ToolDelivery; isDone: () => boolean; hostedSearch?: boolean; onAttempt?: (event: RelayAttempt) => void }
+  | { kind: 'session'; observeRequest?: (payload: ModelBody) => void; isDone: () => boolean; hostedSearch?: boolean; onAttempt?: (event: RelayAttempt) => void }
   | { kind: 'decision'; beforeSend?: () => void; onAttempt?: (event: RelayAttempt) => void }
   | { kind: 'probe'; capture: (body: ModelBody) => void }
 )
@@ -109,6 +178,7 @@ type RelayOptions = { sdk?: string } & (
 // Keep the SDK's loopback transport separate from the upstream transport.
 // Only this relay has the upstream address and model credentials.
 const localFetch = globalThis.fetch
+const credentialBlock = '模型上下文含疑似凭据，已停止发送。请核对输入后继续。'
 export async function openRelay(
   model: Model,
   endpoint: URL,
@@ -119,6 +189,7 @@ export async function openRelay(
   if (endpoint.href !== modelEndpoint(model.baseUrl, wire).href)
     throw new Error('定制模型地址与所选请求协议不匹配。')
   const profile = await resolvePlannerProfile(model, wire, options.sdk)
+  const controls = withThinking({}, model, wire, 'pi')
   const native =
     options.kind === 'session' && options.hostedSearch === true &&
     process.env.HG_CUSTOMIZATION_SEARCH_PROVIDER?.trim().toLowerCase() === 'native' &&
@@ -131,6 +202,7 @@ export async function openRelay(
   const active = AbortSignal.any([signal, done.signal])
   let used = false
   let condition = ''
+  let protocolError: PlannerProtocolError | undefined
   const server = createServer(async (req, res) => {
     if (
       (used && options.kind !== 'session') ||
@@ -144,6 +216,14 @@ export async function openRelay(
     try {
       const body = plannerPayload((await json(req)) as ModelBody, model, wire, profile, !!hosted)
       if (!body) return res.writeHead(400).end()
+      // Rejected or restored calls may not have passed through a tool's
+      // execute handler. Check the actual history Pi is about to resend.
+      const content = withoutVerifiedControls(body, controls)
+      const containsCredential = () => protectedContent(content, model.apiKey, true) === 'credential'
+      if (containsCredential()) {
+        condition = credentialBlock
+        return res.writeHead(400).end()
+      }
       // Preflight captures the actual Pi request before any upstream I/O. The
       // caller owns its separate DNS-checked connection and public test prompt.
       if (options.kind === 'probe') {
@@ -151,7 +231,7 @@ export async function openRelay(
         return res.writeHead(400).end()
       }
       const outbound = hosted ? nativeRequest(hosted, body) : body
-      if (options.kind === 'session') options.delivery?.stage(outbound)
+      let retry = false
       await forwardPlannerRequest(res, {
         endpoint,
         apiKey: model.apiKey,
@@ -159,19 +239,27 @@ export async function openRelay(
         signal: active,
         isDone: options.kind === 'session' ? options.isDone : undefined,
         // Connection retries can outlive the original permission check.
-        beforeSend:
-          options.kind === 'session'
-            ? () => options.observeRequest?.(outbound)
-            : options.kind === 'decision'
-              ? options.beforeSend
-              : undefined,
+        beforeSend() {
+          if (retry && containsCredential()) {
+            condition = credentialBlock
+            throw new Error(condition)
+          }
+          retry = true
+          if (options.kind === 'session') options.observeRequest?.(outbound)
+          else options.beforeSend?.()
+        },
         report(event) {
           condition = detail(event)
           options.onAttempt?.(event)
         },
       })
-    } catch {
+    } catch (error) {
       if (res.destroyed || res.writableEnded) return
+      if (error instanceof PlannerProtocolError) {
+        protocolError = error
+        condition = error.message
+        return res.writeHead(400).end()
+      }
       if (!res.headersSent) res.writeHead(502)
       res.end()
     }
@@ -198,6 +286,7 @@ export async function openRelay(
     },
     // Never include URLs, provider payloads or SDK errors in an activity.
     failureDetail: () => condition,
+    get protocolError() { return protocolError },
     close() {
       done.abort()
       server.close()

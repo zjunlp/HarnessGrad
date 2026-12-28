@@ -16,7 +16,7 @@ export function desk(report: Report) {
   }
   const trials = report.evidence.map(t => ({
     attempt: attempts.get(t.id), side: t.subject === scope.subject ? 'selected' : 'reference',
-    scenario: scenario(t.scenario), source: t.source, unseen: t.eligibleAsUnseen,
+    scenario: scenario(t.scenario), source: t.source, seenInDevelopment: t.seenInDevelopment, disclosed: t.disclosed,
     ...(t.fileReuse && { fileReuse: t.fileReuse }),
     questions: t.findings.map(q => ({
       check: q.check, contextOnly: q.contextOnly,

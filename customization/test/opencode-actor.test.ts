@@ -266,7 +266,7 @@ test('OpenCode uses the isolated MCP tool alongside normal tools and ignores tas
   assert.deepEqual(tools.map((t: { function: { name: string } }) => t.function.name).sort(),
     ['edit', 'hg_case-tool_run', 'read', 'shell', 'skill', 'write'])
   assert.match(requests[1].payload, /isolated:PRIVATE-ARGUMENT/)
-  assert.deepEqual(answer.skillReads, [instructions.name, service.name])
+  assert.deepEqual(answer.skillReads, [instructions.name])
   assert.deepEqual(answer.executions, [{ kind: 'mcp', component: service.name, entry: 'run', status: 'succeeded' }])
   assert.deepEqual(answer.commands, [{ command: 'shell', exitCode: 0 }])
   assert.deepEqual(answer.artifacts, { 'result.txt': 'done\n' })
@@ -285,8 +285,8 @@ test('OpenCode excludes MCP skill reads, invented calls and isError results from
   assert.equal(requests.length, 4)
   assert.match(requests[1].payload, /使用本地转换工具/)
   assert.match(requests[3].payload, /could not process the input/)
-  assert.equal(answer.skillRead, false)
-  assert.deepEqual(answer.skillReads, [])
+  assert.equal(answer.skillRead, true)
+  assert.deepEqual(answer.skillReads, [service.name])
   assert.deepEqual(answer.executions, [{ kind: 'mcp', component: service.name, entry: 'run', status: 'failed' }])
   assert.doesNotMatch(JSON.stringify([answer, activities]), /成功调用|private-|could not process/)
 })
@@ -298,7 +298,7 @@ test('OpenCode records normalized tool names and distinct calls when a later ste
   const { input, requests } = await fixture(t, (res, n) => reply(res, 1, calls[n - 1]))
   const answer = await runOpenCodeActor({ ...input, skills: [{ ...service, files }] })
   assert.match(requests[2].payload, /isolated:RETRY/)
-  assert.deepEqual(answer.skillReads, [service.name])
+  assert.deepEqual(answer.skillReads, [])
   assert.deepEqual(answer.executions, [
     { kind: 'mcp', component: service.name, entry: 'upper_v1', status: 'failed' },
     { kind: 'mcp', component: service.name, entry: 'upper_v1', status: 'succeeded' },

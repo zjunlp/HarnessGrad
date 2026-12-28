@@ -21,10 +21,12 @@ export function openCodeMcpTool(name: string, skills: Skill[]) {
 
 // Use an explicit read-only config outside /work. Project discovery remains
 // disabled, and the command arrays do not have to fit in one environment variable.
-export async function openCodeMcpSettings(root: string, skills: Skill[]) {
-  const config = localMcpConfig(skills, 'opencode')
-  if (!config) return []
-  const path = join(root, 'opencode-mcp.json')
-  await writeFile(path, config, { flag: 'wx', mode: 0o400 })
+export async function openCodeMcpSettings(root: string, skills: Skill[], installed?: string) {
+  const path = installed ?? join(root, 'opencode-mcp.json')
+  if (!installed) {
+    const config = localMcpConfig(skills, 'opencode')
+    if (!config) return []
+    await writeFile(path, config, { flag: 'wx', mode: 0o400 })
+  }
   return ['--ro-bind', path, '/run/opencode-mcp.json', '--setenv', 'OPENCODE_CONFIG', '/run/opencode-mcp.json']
 }

@@ -8,7 +8,6 @@ import { test, type TestContext } from 'node:test'
 import type { Run } from '../contract.ts'
 import { digest, taskInput } from '../src/execution.ts'
 import { assemble } from '../src/field/observations.ts'
-import { beforeGrading } from '../src/field/observed-environment.ts'
 import { publicTaskReport } from '../src/task-environment-context.ts'
 import { reviewSignals, signalRecorder, simulationChannels } from '../src/environments/simulation-signals.ts'
 import { planEnvironment } from '../src/environments/catalog.ts'
@@ -283,10 +282,7 @@ test('reviewers see only registered scalar samples, bound to executed steps and 
   } as unknown as Run
   const snapshot = assemble(run, { root: ctx.root, baseline: [] })
   const { actions } = await snapshot.inspect('E1C', ['actions'])
-  const blind = beforeGrading(actions.observedEnvironment)[0]
-  assert.deepEqual(blind.signals, review.signals)
-  assert.equal(blind.measurements?.steps, 2)
-  assert.doesNotMatch(JSON.stringify(blind), /"status"|"reason"|"checks"|"firstSuccessStep"/)
+  assert.equal(actions.observedEnvironment[0].measurements?.steps, 2)
   assert.equal(actions.observedEnvironment[0].status, review.status)
   assert.deepEqual(actions.observedEnvironment[0].signals, review.signals)
 })

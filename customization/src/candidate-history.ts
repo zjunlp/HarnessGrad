@@ -2,7 +2,7 @@ import type { Attempt, Comparison, Skill } from '../contract.ts'
 import { componentDigest } from './components.ts'
 import { comparisonOutcome, contrastScope, sameDeployment } from './contrast-contract.ts'
 import { componentChanges } from './contrast.ts'
-import { invalidFor, unavailable } from './assessment-score.ts'
+import { comparisonView, unavailable } from './assessment-score.ts'
 import { digest } from './execution.ts'
 import { publicResult } from './trial-files.ts'
 import { CheckIssue } from './trials.ts'
@@ -54,16 +54,13 @@ export function observations(
     const after = publicResult(attempt, base)
     const before = control && attempts[control - 1] ? publicResult(attempts[control - 1], base) : undefined
     const prior = control ? before?.candidate : base.original
-    const verdict = control ? before?.candidateVerdict : base.originalVerdict
     const left = prior && (control ? before?.executionIds?.candidate : base.executionIds?.original)
     const right = after?.candidate && after.executionIds?.candidate
-    // The selected public row may have been reviewed after these branch
-    // snapshots were stored. Its ruling still applies to this check.
-    const disputed = invalidFor(base) || unavailable(base) ||
-      (before && (invalidFor(before) || unavailable(before) ||
+    const disputed = unavailable(base) ||
+      (before && (unavailable(before) ||
         (before.review && !['accept', 'overlap'].includes(before.review.status))))
     const outcome = left && right && after && !disputed && !repeat
-      ? comparisonOutcome({ ...after, original: prior, originalVerdict: verdict }) : 'unresolved'
+      ? comparisonOutcome(comparisonView(after, control ? before : base, control ? 'candidate' : 'original')) : 'unresolved'
     return { example: base.publicCase!.example, control, outcome, before: left, after: right,
       checkDigest: digest([base.check, base.grading?.version]) }
   })

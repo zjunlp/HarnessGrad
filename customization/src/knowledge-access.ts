@@ -6,7 +6,7 @@ import type { KnowledgeItem, RetiredKnowledge } from './knowledge-contract.ts'
 export const accessTables = `
     CREATE TABLE IF NOT EXISTS method_access(
       id TEXT NOT NULL, version INTEGER NOT NULL, project TEXT NOT NULL,
-      readable INTEGER NOT NULL, generation TEXT NOT NULL, tested INTEGER NOT NULL,
+      readable INTEGER NOT NULL, generation TEXT NOT NULL,
       PRIMARY KEY(id,version,project),
       FOREIGN KEY(id,version) REFERENCES revisions(id,version) ON DELETE CASCADE
     ) STRICT;
@@ -15,10 +15,10 @@ export const accessTables = `
     ) STRICT;
   `
 
-// Changing access invalidates an in-flight execution and its test gate.
+// Changing access invalidates an in-flight execution without discarding its history.
 // Preserve all previous observations and feedback separately.
 export function resetAccess(db: DatabaseSync, item: KnowledgeItem, project: string, readable: boolean) {
-  db.prepare('INSERT OR REPLACE INTO method_access VALUES(?,?,?,?,?,0)')
+  db.prepare('INSERT OR REPLACE INTO method_access VALUES(?,?,?,?,?)')
     .run(item.id, item.version, project, Number(readable), randomUUID())
   db.prepare('DELETE FROM method_grants WHERE id=? AND version=? AND project=?')
     .run(item.id, item.version, project)
@@ -50,11 +50,11 @@ export function retiredReceipts(db: DatabaseSync, run: Run): RetiredKnowledge[] 
   const rows = db.prepare(`
     WITH receipts AS (
       SELECT id,version,run,1 AS used,0 AS observed,NULL AS rating
-      FROM application_context WHERE project=? GROUP BY id,version,run
+      FROM applications WHERE project=? GROUP BY id,version,run
       UNION ALL
       SELECT id,version,run,0,1,NULL FROM method_observations WHERE project=?
       UNION ALL
-      SELECT id,version,run,0,0,result FROM method_feedback WHERE project=?
+      SELECT id,version,run,0,0,result FROM current_feedback WHERE project=?
     )
     SELECT r.id,r.version,sum(used) AS applications,sum(observed) AS observations,
       sum(rating IS 'effective') AS effective,sum(rating IS 'not_applicable') AS inapplicable,

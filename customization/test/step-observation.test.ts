@@ -23,6 +23,7 @@ function fixture(): Run {
     goal: 'Keep leading zeros', goalAllowOutboundSearch: true,
     trial: 'Sort this list',
     policy: 'trial',
+    trialId: 'sort', trialMode: 'observe', trialSide: 'selected',
     createdAt: 0,
     updatedAt: 0,
     activities: [],
@@ -34,16 +35,14 @@ function step(tool: string): AgentStep {
 }
 
 test('author explanations are optional, filtered, and stripped before performing the task', () => {
-  const run = fixture()
-  run.validation = { prompt: 'held-out case', expected: 'private value' }
-  const plan = stepInput(run, key, 'prepare_trial', {
+  const plan = stepInput(key, 'prepare_trial', {
     understanding: 'Keep leading zeros',
     next: 'Compare the original and the corrected version',
   })
   assert.deepEqual(plan.args, {})
-  assert.equal(plan.notes.understanding, run.goal)
+  assert.equal(plan.notes.understanding, 'Keep leading zeros')
   assert.equal(plan.notes.next, 'Compare the original and the corrected version')
-  const edit = stepInput(run, key, 'propose_candidate', { reason: 'Fix formatting', next: 'Retest' })
+  const edit = stepInput(key, 'propose_candidate', { reason: 'Fix formatting', next: 'Retest' })
   assert.deepEqual(edit.args, { reason: 'Fix formatting' })
   assert.equal(edit.notes.detail, 'Fix formatting')
   for (const value of [
@@ -53,18 +52,16 @@ test('author explanations are optional, filtered, and stripped before performing
     '-----BEGIN PRIVATE KEY-----',
     '/home/private/data',
   ]) {
-    const { notes } = stepInput(run, key, 'prepare_trial', { understanding: value, next: value })
+    const { notes } = stepInput(key, 'prepare_trial', { understanding: value, next: value })
     assert.equal(notes.next, undefined)
     assert.equal(notes.understanding, undefined)
   }
   // Ordinary technical prose and sandbox paths are preserved without word-form censorship.
   for (const safe of ['<think>hidden</think>', 'token: 512', 'password: required', '/tmp/out.csv']) {
-    const { notes } = stepInput(run, key, 'prepare_trial', { understanding: safe, next: safe })
+    const { notes } = stepInput(key, 'prepare_trial', { understanding: safe, next: safe })
     assert.equal(notes.understanding, safe)
     assert.equal(notes.next, safe)
   }
-  // Author explanations are not censored by incidental word overlap with held-out materials (Plan Section 4.2).
-  assert.equal(stepInput(run, key, 'prepare_trial', { understanding: 'held-out case' }).notes.understanding, 'held-out case')
 })
 
 test('public search projections keep every safe candidate and a plain summary without raw responses', () => {
@@ -180,7 +177,8 @@ test('a late research completion updates the originating step, never the current
       await call('wait_research_job', { id: second })
       replies[0]()
       await call('wait_research_job', { id: first })
-      await call('search_web', { query: 'Bearer offline-model-key', background: true })
+      // This fixture calls research tools directly, outside the model dispatcher.
+      await call('search_web', { query: 'Authorization: Bearer synthetic-example', background: true })
       assert.equal(replies.length, 2)
       await call('prepare_trial', { understanding: run.goal, next: 'Check leading zeros' })
       await call('finish', { candidate: 0, reason: 'Retain baseline' })
@@ -208,5 +206,5 @@ test('a late research completion updates the originating step, never the current
       saved.activities.some((event) => event.trace?.stepId === item.id && event.text === item.summary),
     )
   }
-  assert.doesNotMatch(JSON.stringify([saved.steps, saved.activities]), /内部资料|offline-model-key/)
+  assert.doesNotMatch(JSON.stringify([saved.steps, saved.activities]), /内部资料|synthetic-example|offline-model-key/)
 })

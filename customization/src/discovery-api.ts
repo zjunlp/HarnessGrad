@@ -22,7 +22,8 @@ export function registerDiscovery(
   })
   let session = new Discovery()
   function checkToolNetwork() {
-    if (!effectiveOutboundPolicy(undefined, flow.records).toolNetwork) {
+    const policy = effectiveOutboundPolicy(undefined, flow.records)
+    if (!policy.toolNetwork || policy.research === false) {
       return { allowed: false as const, reason: '当前联网检索与下载已被服务级直接控制停用。' }
     }
     return { allowed: true as const }

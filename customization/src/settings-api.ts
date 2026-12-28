@@ -81,7 +81,7 @@ export function registerSettings(app: FastifyInstance, flow: Workflow, settings:
       if (target === 'search') {
         const { config, status } = searchSelection(env)
         if (config) {
-          if (!outboundPolicy.toolNetwork)
+          if (outboundPolicy.research === false || !outboundPolicy.toolNetwork)
             throw new RequestError(403, '当前外发策略已停用联网检索与下载，无法测试搜索服务。')
           return { message: await probeSearch(config, signal) }
         }
@@ -90,7 +90,7 @@ export function registerSettings(app: FastifyInstance, flow: Workflow, settings:
             400,
             status.reason ?? (status.state === 'off' ? '请先开启联网研究。' : '请先选择搜索服务。'),
           )
-        if (!outboundPolicy.toolNetwork || !outboundPolicy.hostedSearch)
+        if (outboundPolicy.research === false || !outboundPolicy.toolNetwork || !outboundPolicy.hostedSearch)
           throw new RequestError(403, '当前外发策略已停用联网检索或供应商托管搜索，无法测试原生搜索。')
         const revision = settings.revision
         const record = settings.nativeProbe.begin(status, planner)

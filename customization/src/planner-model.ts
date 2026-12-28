@@ -4,6 +4,22 @@ import type { Model } from './config.ts'
 import type { WireApi } from './native-search.ts'
 import { piChatCompat, thinkingLevels } from './thinking.ts'
 
+export const probeFunction = 'local_test_function'
+
+const protocolFailures = {
+  tools: 'Pi 工具声明与所选协议不兼容。需要 function 格式的工具，脚本通过 code 字符串传入。',
+  options: 'Pi 生成了当前转发协议不支持的模型参数。请核对协议、思考强度和输出限制。',
+  thinking: '该模型地址和协议未适配所选思考强度，请选择服务默认值或其他支持的强度。',
+}
+
+// Only these diagnostics may cross the settings boundary. Never include
+// provider payloads, headers, user-supplied field names or SDK exceptions.
+export class PlannerProtocolError extends Error {
+  constructor(issue: keyof typeof protocolFailures) {
+    super(protocolFailures[issue])
+  }
+}
+
 type Source = 'pi' | 'override' | 'fallback'
 type Limits = Pick<Model, 'contextWindow' | 'maxTokens'>
 type Capabilities = {
@@ -93,7 +109,7 @@ async function readCatalog(sdk: string): Promise<Catalog> {
 export async function resolvePlannerProfile(model: Model, wire: WireApi, sdk?: string): Promise<PlannerProfile> {
   checkLimits(model)
   const levels = thinkingLevels(model.model, wire)
-  if (!levels.includes(model.thinkingLevel ?? 'default')) throw new Error('该模型和协议未适配所选思考强度。')
+  if (!levels.includes(model.thinkingLevel ?? 'default')) throw new PlannerProtocolError('thinking')
   let known: CatalogEntry | undefined
   if (sdk) {
     if (!catalogs.has(sdk)) catalogs.set(sdk, readCatalog(sdk))
@@ -131,6 +147,9 @@ export async function resolvePlannerProfile(model: Model, wire: WireApi, sdk?: s
       // or move the chosen thinking effort into a configuration_update item.
       supportsMidConvoSystemMessages: false,
       supportsMidConvoEffort: false,
+      // The relay carries JSON function calls on both wires. Have Pi encode
+      // both the script declaration and its call/result history that way.
+      supportsOpenAIGrammarTools: false,
       supportsToolSearch: false,
       supportsAdditionalTools: false,
       supportsDeveloperRole: false,

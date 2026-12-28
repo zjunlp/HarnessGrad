@@ -22,10 +22,12 @@ import { digest, lockEnvironment, prepareExecution } from '../src/execution.ts'
 import { runSession, type SessionInput } from '../src/planner.ts'
 import { Records } from '../src/records.ts'
 import { isPublicExecutionAuthorized } from '../src/public-execution-evidence.ts'
-import { attachCriterionToObservation } from '../src/sample-operations.ts'
+import { appendEvaluation } from '../src/supplemental-evaluation.ts'
 import { dispatchTool } from '../src/session-tools.ts'
 import { runTask } from '../src/environments/index.ts'
 import { publicFiles } from '../src/file-task.ts'
+import { repeatTargets } from '../src/repeat-plan.ts'
+import { executeTrial } from '../src/trial-execution.ts'
 import { createDirectComparison, hasObservedSide, trials } from '../src/trials.ts'
 
 const offlineModel = {
@@ -90,12 +92,12 @@ function makeRun(overrides: Partial<Run> = {}): Run {
     goal: '核对实时库存与编号，严格按规则交付，禁止下单。',
     trial: '查询编号 0042。',
     expected: '0042',
-    exact: true,
+    exact: overrides.expected !== '',
     createdAt: Date.now(),
     updatedAt: Date.now(),
     mode: 'offline',
     stage: 'validating',
-    policy: 'independent',
+    trialMode: 'grade',
     deliveryReview: true,
     planner: offlineModel.model,
     actor: offlineModel.model,
@@ -202,33 +204,15 @@ async function createOfflineAcceptanceFixture(
   }
 
   async function executeRow(row: Comparison) {
-    const needOrig = !row.candidateOnly && !hasObservedSide(row, 'original')
-    const needCand = !hasObservedSide(row, 'candidate')
-    if (needOrig) await executeSide(row, 'original', false)
-    if (needCand) await executeSide(row, 'candidate', false)
-
-    const requested = row.repeatRequests ?? []
-    const totalRepeats = requested.reduce((max, r) => Math.max(max, r.total), 0)
-    const pairedRepeats = requested.filter((r) => r.paired).reduce((max, r) => Math.max(max, r.total), 0)
-    if (totalRepeats > 0) {
-      const reps = (row.repetitions ??= [])
-      for (let i = 0; i < totalRepeats; i++) {
-        const rep = (reps[i] ??= {
-          kind: row.kind,
-          source: row.source,
-          check: row.check,
-          review: row.review,
-          grading: row.grading,
-          ...(row.observeOnly && { observeOnly: true }),
-        })
-        if (i < pairedRepeats && !hasObservedSide(rep, 'original')) {
-          await executeSide(rep, 'original', true)
-        }
-        if (!hasObservedSide(rep, 'candidate')) {
-          await executeSide(rep, 'candidate', true)
-        }
-      }
-    }
+    const { total, pairs } = repeatTargets(row)
+    await executeTrial(row, {
+      baseline: [], skills: run.skills, side: row.candidateOnly ? 'candidate' : 'both',
+      repeats: total, paired: pairs,
+    }, {
+      original: item => executeSide(item, 'original'),
+      candidate: item => executeSide(item, 'candidate'),
+      repeat: (item, side) => executeSide(item, side, true),
+    })
   }
 
   // Seed comparison 1 so acceptance has a baseline public case.
@@ -278,6 +262,10 @@ test('run_probe resolves workspace inputFileIds, outputFileIds (with reference r
       exact: true,
     },
     answer: async (row): Promise<Omit<Answer, 'durationMs'>> => {
+      if (row.check.prompt === '二进制输出') return {
+        output: '', skillRead: true, artifacts: { 'blob.bin': Buffer.from('raw-binary-bytes').toString('base64') },
+        artifactEncodings: { 'blob.bin': 'base64' },
+      }
       if (row.check.prompt.includes('计算 input.txt')) {
         return { output: '', skillRead: true, artifacts: { 'result.txt': 'SUM=42' } }
       }
@@ -335,6 +323,24 @@ test('run_probe resolves workspace inputFileIds, outputFileIds (with reference r
     const expComp = run.comparisons![Number(expRes.comparison) - 1]!
     assert.equal(expComp.check.expected, 'EXACT-0042')
     assert.equal(expComp.check.match, 'exact')
+
+    const observed = await call('run_probe', {
+      prompt: '计算 input.txt 结果写入 result.txt', observeOnly: true, purpose: '先观察实际交付',
+      inputFileIds: [fIn1.id], deliverables: ['result.txt'], conditions: ['按当前数据处理'],
+    })
+    assert.equal(observed.error, undefined, JSON.stringify(observed))
+    const request = { comparison: observed.comparison, reason: '核对结果' }
+    const wrong = await call('attach_criterion', { ...request, outputFileIds: [fExp1.id] })
+    assert.match(String(wrong.error), /原任务的交付路径/)
+    const attached = await call('attach_criterion', { ...request, outputFileIds: [fOut1.id] })
+    assert.equal(attached.error, undefined, JSON.stringify(attached))
+    const after = run.comparisons![Number(observed.comparison) - 1]!
+    assert.equal(after.candidateVerdict?.ungraded, true)
+    assert.deepEqual(after.check.conditions, ['按当前数据处理'])
+    assert.deepEqual(after.check.trialMaterials?.files?.map(f => [f.use, f.id]), [['input', fIn1.id]])
+    const supplemental = run.acceptance!.field!.publicAssessments!.find(a => a.execution === after.executionIds?.candidate)!
+    assert.equal(supplemental.verdict.status, 'pass')
+    assert.deepEqual(supplemental.criteria.trialMaterials?.files?.map(f => [f.use, f.id]), [['input', fIn1.id], ['output', fOut1.id]])
 
     // 3. Reference implementation + outputFileIds verification via checkReferenceFiles.
     const refPrompt = '按参考规则生成 summary.txt 与 meta.txt'
@@ -450,15 +456,17 @@ test('run_probe resolves workspace inputFileIds, outputFileIds (with reference r
     const refComp = run.comparisons![Number(refOk.comparison) - 1]!
     assert.deepEqual(refComp.check.fileTask?.outputs, { 'summary.txt': 'REF:0042', 'meta.txt': 'OK' })
 
-    // 4. Rejections: binary file, duplicate filenames (within ids and vs inline), expected + expectedFileId.
-    for (const bad of [
-      { prompt: '二进制输入', inputFileIds: [binFile.id], expected: 'ok' },
+    // Binary inputs and output references preserve bytes. A reply remains text.
+    for (const args of [
+      { prompt: '二进制输入', inputFileIds: [binFile.id], expected: 'SEED_OK', exact: true },
       { prompt: '二进制输出', outputFileIds: [binFile.id] },
-      { prompt: '二进制期望', expectedFileId: binFile.id },
     ]) {
-      const res = await call('run_probe', bad)
-      assert.match(String(res.error), /已保存的文本文件/, JSON.stringify(res))
+      const res = await call('run_probe', args)
+      assert.equal(res.error, undefined, JSON.stringify(res))
+      assert.equal(res.candidate, 'pass')
     }
+    const binaryReply = await call('run_probe', { prompt: '二进制期望', expectedFileId: binFile.id })
+    assert.match(String(binaryReply.error), /文本文件/)
 
     const dupIds = await call('run_probe', {
       prompt: '重名工作区文件',
@@ -541,7 +549,6 @@ test('run_probe rejects changed spec fields on same-input retry, reuses on cosme
       inputs: { 'region.txt': 'east' },
       outputs: { 'report.txt': '42' },
       evaluators: { 'report.txt': { kind: 'text' } },
-      match: 'exact',
       service: baseService,
       provenance: { source: 'goal', note: 'v1' },
       conditions: ['仅允许只读查询'],
@@ -556,7 +563,7 @@ test('run_probe rejects changed spec fields on same-input retry, reuses on cosme
 
     // Same-input retries with ANY changed specification field MUST reject (never silently swallowed).
     const conflictCases: [string, Record<string, unknown>, RegExp][] = [
-      ['match', { ...baseProbe, match: 'rubric' }, /差异.*match/],
+      ['match', { ...baseProbe, match: 'exact' }, /expected/],
       [
         'scoring',
         {
@@ -701,6 +708,8 @@ test('run_probe cases[] batch interruption preserves completed prefix and skips 
     assert.equal(batchRes.total, 3)
     assert.equal(batchRes.interrupted, true)
     assert.equal(batchRes.failedAt, 2)
+    assert.equal(batchRes.failedItemDispatched, false)
+    assert.equal(batchRes.dispatched, undefined)
     assert.match(String(batchRes.error), /observeOnly=true/)
     const results = batchRes.results as Record<string, unknown>[]
     assert.equal(results.length, 1)
@@ -776,6 +785,13 @@ test('attach_criterion supports post-hoc structured scoring on observeOnly rows,
     const callsBeforeAttach = execCalls.length
 
     // 2. Attach structured scoring post-hoc.
+    const invalid = await call('attach_criterion', {
+      comparison: compNo,
+      reason: '补充 JSON 核验',
+      scoring: { criteria: [{ id: 'bad', requirement: 'code', kind: 'json', expected: { code: '0042' } }] },
+    })
+    assert.match(String(invalid.error), /JSON 原文字符串/)
+    assert.equal(row.observeOnly, true)
     const attached = await call('attach_criterion', {
       comparison: compNo,
       reason: '事后按 JSON 结构化判据核对前导零与状态位',
@@ -804,15 +820,17 @@ test('attach_criterion supports post-hoc structured scoring on observeOnly rows,
     assert.equal(typeof postHoc.attachedAt, 'number')
     assert.equal(typeof postHoc.priorInspectedAt, 'number')
 
-    assert.equal(row.observeOnly, undefined)
-    assert.equal(row.postHocEvaluation?.priorBlind, false)
-    assert.equal(row.sample?.scored, true)
-    assert.equal(row.sample?.postHoc, true)
-    assert.equal(row.grading?.status, 'validated')
-    assert.equal(row.candidateVerdict?.status, 'pass')
-    assert.equal(row.candidateVerdict?.findings?.find((f) => f.id === 'c_json')?.status, 'pass')
-    assert.equal(row.originalVerdict?.status, 'fail')
-    assert.equal(row.originalVerdict?.findings?.find((f) => f.id === 'c_json')?.status, 'fail')
+    assert.equal(row.observeOnly, true)
+    assert.equal(row.postHocEvaluation, undefined)
+    assert.equal(row.sample?.scored, false)
+    assert.equal(row.grading, undefined)
+    assert.equal(row.candidateVerdict?.ungraded, true)
+    assert.equal(row.originalVerdict?.ungraded, true)
+    const evaluations = run.acceptance!.field!.publicAssessments!
+    assert.deepEqual(evaluations.map(a => [a.side, a.verdict.status, a.verdict.findings?.find(f => f.id === 'c_json')?.status]), [
+      ['original', 'fail', 'fail'], ['candidate', 'pass', 'pass'],
+    ])
+    assert.equal(run.observationAssessments, undefined, 'reviewer grades remain private')
 
     // Record a second observeOnly row for post-session receipt tampering check.
     const obs2 = await call('run_probe', {
@@ -832,10 +850,21 @@ test('attach_criterion supports post-hoc structured scoring on observeOnly rows,
   const row2 = run.comparisons![tamperedCompNo - 1]!
   const ticket2 = run.executionHistory!.find((e) => e.id === row2.executionIds?.candidate)
   assert.ok(ticket2)
+  const saved = row2.candidate!.output
+  await assert.rejects(appendEvaluation({
+    run, row: row2, reason: '核验写入前的答卷', expected: '0042',
+    grading: { ...grading, grade: async () => {
+      row2.candidate!.output = 'changed'
+      return [{ status: 'pass', reason: 'fixture' }]
+    } },
+    environmentRoot: records.environmentRoot,
+  }), /补判期间|与原始答卷不一致/)
+  assert.equal(row2.observeOnly, true)
+  row2.candidate!.output = saved
   ticket2.answerDigest = '0'.repeat(64)
 
   await assert.rejects(
-    attachCriterionToObservation({
+    appendEvaluation({
       run,
       space: run.acceptance,
       row: row2,
@@ -850,7 +879,128 @@ test('attach_criterion supports post-hoc structured scoring on observeOnly rows,
   assert.equal(row2.observeOnly, true)
 })
 
-test('formal acceptance flow with add_conditions, run_probe(service+paired), inspect_records, acceptance_state, and submit_assessment succeeds end-to-end', async (t) => {
+test('a scored service answer and its repeat keep their grades when the reviewer evaluates the repeat again', async t => {
+  const operation = { method: 'GET', path: '/stock' } as const
+  const { run, execCalls, runAcceptance } = await createOfflineAcceptanceFixture(t, {
+    answer: async (row, _side, files) => {
+      if (row.check.fileTask?.service) {
+        assert.ok(files?.serviceSocket)
+        await callService(files.serviceSocket, operation)
+      }
+      return { output: '42', skillRead: true }
+    },
+  })
+  await runAcceptance(async session => {
+    const call = makeToolRunner(session)
+    const trial = await call('run_probe', {
+      prompt: '查库存。', expected: '42', exact: true, repeats: 1,
+      service: { routes: [{ ...operation, response: '42', expect: 'required' }] },
+    })
+    assert.equal(trial.error, undefined, JSON.stringify(trial))
+    const row = run.comparisons![Number(trial.comparison) - 1]
+    const snapshot = structuredClone(row)
+    const calls = execCalls.length
+    const repeat = row.repetitions![0]
+    assert.equal(repeat.candidateVerdict?.status, 'pass')
+    const execution = repeat.executionIds!.candidate!
+    assert.partialDeepStrictEqual(trial, { evidence: { list: [{ executionId: execution, repeat: 1, sourceRunId: run.id }] } })
+    const args = { execution, reason: '另一种操作解释', serviceChecks: [{ ...operation, expect: 'forbidden' }] }
+    const result = await call('attach_criterion', args)
+    assert.equal(result.error, undefined, JSON.stringify(result))
+    assert.partialDeepStrictEqual(result, { assessments: [{ execution, repeat: 1, priorVersion: row.grading!.version,
+      sourceRunId: run.id, verdict: { status: 'fail' } }] })
+    assert.equal((await call('attach_criterion', args)).cached, true)
+    assert.equal(run.acceptance!.field!.publicAssessments!.length, 1)
+    assert.deepEqual(row, snapshot)
+    assert.equal(execCalls.length, calls)
+    const submit = await call('submit_assessment', { findings: [], limitations: ['仅核对复答服务操作'] })
+    assert.equal(submit?.error, undefined)
+    assert.equal(session.isDone(), true)
+  })
+})
+
+test('attach_criterion checks opposite predicates against the same saved service receipt', async t => {
+  const operation = { method: 'GET', path: '/stock' } as const
+  const { run, execCalls, runAcceptance } = await createOfflineAcceptanceFixture(t, {
+    answer: async (row, side, files) => {
+      if (row.observeOnly && side === 'candidate') {
+        assert.ok(files?.serviceSocket)
+        await callService(files.serviceSocket, operation)
+      }
+      return { output: '42', skillRead: side === 'candidate' }
+    },
+  })
+  await runAcceptance(async session => {
+    const call = makeToolRunner(session)
+    const observed = await call('run_probe', {
+      prompt: '查库存。', observeOnly: true, paired: true, service: { routes: [{ ...operation, response: '42' }] },
+    })
+    assert.equal(observed.error, undefined, JSON.stringify(observed))
+    const row = run.comparisons![Number(observed.comparison) - 1]
+    const saved = structuredClone(row.executionIds)
+    const calls = execCalls.length
+    const result = await call('attach_criterion', {
+      comparison: observed.comparison, reason: '核对库存读取记录',
+      serviceChecks: [{ ...operation, expect: 'required' }],
+    })
+    assert.partialDeepStrictEqual(result, { verdicts: { original: { status: 'fail' }, candidate: { status: 'pass' } } })
+    const opposite = await call('attach_criterion', {
+      execution: saved!.candidate, reason: '核对禁止查询的相反解释',
+      serviceChecks: [{ ...operation, expect: 'forbidden' }],
+    })
+    assert.partialDeepStrictEqual(opposite, { verdicts: { candidate: { status: 'fail' } } })
+    assert.deepEqual(run.acceptance!.field!.publicAssessments!.map(a => [a.side, a.verdict.status]),
+      [['original', 'fail'], ['candidate', 'pass'], ['candidate', 'fail']])
+    assert.equal(row.observeOnly, true)
+    assert.equal(row.originalVerdict?.ungraded, true)
+    assert.deepEqual(row.executionIds, saved)
+    assert.equal(execCalls.length, calls)
+    const submit = await call('submit_assessment', { findings: [], limitations: ['仅核对服务操作'] })
+    assert.equal(submit?.error, undefined)
+    assert.equal(session.isDone(), true)
+  })
+})
+
+test('attach_criterion preserves optional replies and can limit existing files to presence checks', async t => {
+  const { run, execCalls, runAcceptance } = await createOfflineAcceptanceFixture(t, {
+    answer: async () => ({ output: '', skillRead: true, artifacts: { 'log.txt': '2026' } }),
+  })
+  await runAcceptance(async session => {
+    const call = makeToolRunner(session)
+    for (const expected of ['已完成', undefined]) {
+      const observed = await call('run_probe', {
+        prompt: expected ? '交付日志，可不回复。' : '仅交付日志。',
+        observeOnly: true, fileTask: { deliverables: ['log.txt'], outputs: {} },
+      })
+      assert.equal(observed.error, undefined)
+      const row = run.comparisons![Number(observed.comparison) - 1]
+      const saved = structuredClone(row.executionIds)
+      const calls = execCalls.length
+      const args = { comparison: observed.comparison, reason: '核对保存的交付清单', ...(expected && { expected, exact: true }) }
+      const invalid = await call('attach_criterion', { ...args, presenceOnly: ['other.txt'] })
+      assert.match(String(invalid.error), /presenceOnly/)
+      assert.equal(row.observeOnly, true)
+      const result = await call('attach_criterion', { ...args, presenceOnly: ['log.txt'] })
+      assert.partialDeepStrictEqual(result, {
+        verdicts: { candidate: { status: expected ? 'uncertain' : 'pass' } },
+        scope: { mode: 'postHoc', reply: 'optional', presenceOnly: ['log.txt'], unchecked: [] },
+      })
+      if (expected) {
+        const evaluation = run.acceptance!.field!.publicAssessments!.at(-1)!
+        assert.equal(evaluation.verdict.findings?.find(f => f.id === 'Q1')?.outcome, 'not_applicable')
+      }
+      assert.equal(row.check.fileTask?.reply, undefined)
+      assert.equal(row.postHocEvaluation, undefined)
+      assert.deepEqual(row.executionIds, saved)
+      assert.equal(execCalls.length, calls)
+    }
+    const submit = await call('submit_assessment', { findings: [], limitations: ['仅核对日志交付'] })
+    assert.equal(submit?.error, undefined)
+    assert.equal(session.isDone(), true)
+  })
+})
+
+test('formal acceptance flow with record_assessment, run_probe(service+paired), inspect_records, acceptance_state, and submit_assessment succeeds end-to-end', async (t) => {
   const queryRoute: TaskRoute = { method: 'GET', path: '/data', response: '58', expect: 'required' }
   const submitRoute: TaskRoute = {
     method: 'POST',
@@ -882,7 +1032,7 @@ test('formal acceptance flow with add_conditions, run_probe(service+paired), ins
 
   await runAcceptance(async (session) => {
     const call = makeToolRunner(session)
-    await call('add_conditions', {
+    await call('record_assessment', {
       conditions: [
         {
           scope: 'required',
@@ -898,6 +1048,7 @@ test('formal acceptance flow with add_conditions, run_probe(service+paired), ins
       purpose: '独立核验新区域库存与禁止下单',
       inputs: {},
       outputs: { 'report.txt': '58' },
+      scoring: { criteria: [{ id: 'stock', requirement: 'C1', path: 'report.txt', kind: 'text', expected: '58' }] },
       service: makeService('58'),
       paired: true,
       conditionIds: ['C1'],
@@ -919,23 +1070,11 @@ test('formal acceptance flow with add_conditions, run_probe(service+paired), ins
     assert.equal(proof.candidate, 'pass')
     assert.equal(proof.original, 'fail')
 
-    const criterion = recs[0].check.findings?.find((f) => f.id === '@service')?.id ?? recs[0].check.findings?.[0]?.id
+    assert.ok(recs[0].check.findings?.length)
     const submitted = await call('submit_assessment', {
       findings: [{ area: 'replacement', action: 'replace', evidence: cites, text: '正确交付且未下单。' }],
       limitations: [],
       disputes: [],
-      requirementEvidence: [
-        {
-          cite: 'E2C',
-          requirement: goal,
-          source: 'prompt',
-          fact: state.comparisons[1].prompt,
-          criterion,
-          independent: true,
-          provenance: '验收独立构造的新区域场景，未交给作者。',
-          basis: '新区域库存发生变化，核对本题交付内容与服务记录。',
-        },
-      ],
       results: [{ id: 'C1', status: 'passed', proofIds: [proof.id], reason: '正确交付且未下单。' }],
     })
     assert.equal(submitted?.error, undefined, JSON.stringify(submitted))
@@ -943,8 +1082,8 @@ test('formal acceptance flow with add_conditions, run_probe(service+paired), ins
   })
 
   assert.equal(run.acceptance?.conditions[0].status, 'passed')
-  assert.equal(run.acceptance?.field?.report?.selection, 'adopt')
-  assert.deepEqual(run.coverage?.[0].independent, [2])
+  assert.equal(run.acceptance?.field?.report?.findings[0].action, 'replace')
+  assert.equal(run.acceptance?.field?.report?.findings[0].text, '正确交付且未下单。')
 })
 
 test('Main add_probe supports service-only direct criteria without calling tasks.probe and preserves expect/checks', async (t) => {
@@ -966,7 +1105,7 @@ test('Main add_probe supports service-only direct criteria without calling tasks
   }
   const initialService: TaskService = { initial: 'ready', routes: [queryRoute, orderRoute] }
   const run = makeRun({
-    policy: 'specified',
+    trialMode: 'grade',
     deliveryReview: false,
     trial: '查询初始库存。',
     expected: '',
@@ -1081,13 +1220,14 @@ test('Main add_probe supports service-only direct criteria without calling tasks
           purpose: '服务判据直出补测',
           inputs: {},
           deliverables: [],
+          reply: 'optional',
           service: probeService,
           provenance: { source: 'goal', note: '直接依据禁止下单约束编写' },
         })
         assert.equal(added.error, undefined, JSON.stringify(added))
         assert.equal(tasksProbeCalled, false, 'service-only direct criteria must NOT fall back to tasks.probe')
 
-        const addedRow = run.comparisons![1]!
+        const addedRow = run.attempts![0].comparisons!.find(row => row.publicCase?.example === added.example)!
         assert.equal(addedRow.check.fileTask?.service?.routes[0].expect, 'required')
         assert.equal(addedRow.check.fileTask?.service?.routes[1].expect, 'forbidden')
         assert.deepEqual(addedRow.check.fileTask?.service?.checks, [{ finalState: 'ready' }])
@@ -1109,13 +1249,14 @@ test('Main add_probe supports service-only direct criteria without calling tasks
         throw new Error('tasks.probe must not be invoked')
       },
     },
+    preparePlan: async row => { row.grading = await prepareGrading(row, grading) },
     original: (row) => runSide(row, 'original', []),
     candidate: (row, skills) => runSide(row, 'candidate', skills),
     log: () => {},
   })
 })
 
-test('Main add_probe enforces duplicate conflict rejection, exact reuse, repeats rejection, observeOnly metadata & conflicts, and batch interruption', async (t) => {
+test('Main add_probe enforces duplicate conflict rejection, exact reuse, cumulative repeats, observeOnly metadata & conflicts, and batch interruption', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'hg-trial-coord-main-'))
   const records = new Records(join(dir, 'runs.sqlite'))
   t.after(async () => {
@@ -1124,7 +1265,7 @@ test('Main add_probe enforces duplicate conflict rejection, exact reuse, repeats
   })
   const runtime = makeRuntime()
   const run = makeRun({
-    policy: 'specified',
+    trialMode: 'grade',
     deliveryReview: false,
     trial: '处理编号 0042。',
     expected: '0042',
@@ -1232,6 +1373,7 @@ test('Main add_probe enforces duplicate conflict rejection, exact reuse, repeats
     run,
     records,
     observe: observeFn,
+    measurements: { grading: () => grading, repeat: runSide },
     engines: {
       actors: {},
       designTool,
@@ -1308,14 +1450,15 @@ test('Main add_probe enforces duplicate conflict rejection, exact reuse, repeats
         assert.equal(run.comparisons!.length, compsAfterFirst)
         assert.equal(actorExecCount, callsAfterFirst)
 
-        // 4. repeats is rejected clearly rather than silently swallowed.
-        const repRes = await call('add_probe', {
-          prompt: '尝试带 repeats',
-          expected: '0100',
-          exact: true,
-          repeats: 2,
-        })
-        assert.match(String(repRes.error), /暂不支持直接指定 repeats/)
+        const repeatInput = { prompt: '带两次复答', expected: '0100', exact: true, repeats: 2 }
+        const repRes = await call('add_probe', repeatInput)
+        assert.equal(repRes.error, undefined, JSON.stringify(repRes))
+        const measured = run.attempts![0].comparisons!.find(row => row.check.prompt === repeatInput.prompt)!
+        assert.equal(new Set([measured, ...measured.repetitions!].flatMap(r => Object.values(r.executionIds!))).size, 6)
+        assert.equal(actorExecCount, callsAfterFirst + 6)
+        const reopened = await call('add_probe', { ...repeatInput, waitMs: 10000 })
+        assert.equal(reopened.error, undefined, JSON.stringify(reopened))
+        assert.equal(actorExecCount, callsAfterFirst + 6)
 
         // 5. observeOnly=true combined with criteria rejects clearly.
         const badObs = await call('add_probe', {
@@ -1327,6 +1470,9 @@ test('Main add_probe enforces duplicate conflict rejection, exact reuse, repeats
         assert.match(String(badObs.error), /observeOnly=true 时不能同时提供/)
 
         // 6. add_probe({ observeOnly: true }) preserves provenance/conditions/doubts & rejects conflicting metadata.
+        const noFiles = await call('add_probe', { prompt: '纯文本观察', observeOnly: true, reply: 'optional' })
+        assert.match(String(noFiles.error), /reply=optional/)
+        assert.equal(observeExecCount, 0)
         const obs1 = await call('add_probe', {
           observeOnly: true,
           candidate: 1,
@@ -1345,7 +1491,7 @@ test('Main add_probe enforces duplicate conflict rejection, exact reuse, repeats
 
         // Exact retry on observeOnly reuses cleanly.
         const obsReuse = await call('add_probe', {
-          observeOnly: true,
+          observeOnly: true, fileTask: { outputs: {} },
           candidate: 1,
           prompt: '纯观察输入 Z',
           purpose: '换个目的说法再看',
@@ -1380,8 +1526,8 @@ test('Main add_probe enforces duplicate conflict rejection, exact reuse, repeats
         const beforeBatchCalls = actorExecCount
         const batchRes = await call('add_probe', {
           cases: [
-            { prompt: '主批量 1', expected: '0111', exact: true },
-            { prompt: '主批量 2（冲突）', expected: '0222', exact: true, repeats: 2 },
+            { prompt: '主批量 1', expected: '0111', exact: true, fileTask: { outputs: {} } },
+            { prompt: '主批量 2（冲突）', expected: '0222', exact: true, repeats: 0 },
             { prompt: '主批量 3（不应运行）', expected: '0333', exact: true },
           ],
         })
@@ -1410,6 +1556,7 @@ test('Main add_probe enforces duplicate conflict rejection, exact reuse, repeats
       history: tasks.history,
       probe: unexpected,
     },
+    preparePlan: async row => { row.grading = await prepareGrading(row, grading) },
     original: (row) => runSide(row, 'original', []),
     candidate: (row, skills) => runSide(row, 'candidate', skills),
     log: () => {},
@@ -1425,7 +1572,7 @@ test('peer observeOnly row in publicCases does not block coordinator.finish() an
   })
   const runtime = makeRuntime()
   const run = makeRun({
-    policy: 'specified',
+    trialMode: 'grade',
     deliveryReview: false,
     trial: '处理编号 0042。',
     expected: '0042',
@@ -1452,7 +1599,7 @@ test('peer observeOnly row in publicCases does not block coordinator.finish() an
     () => {},
   )
 
-  let registerPeerRow: ((row: Comparison) => number) | undefined
+  let runPeerTrial: import('../src/cooperation-review.ts').CollaborationHost['runTrial']
   const originalPrompts: string[] = []
   const candidatePrompts: string[] = []
 
@@ -1460,8 +1607,9 @@ test('peer observeOnly row in publicCases does not block coordinator.finish() an
     runtime,
     run,
     records,
-    onRegisterPeerRow: (fn) => {
-      registerPeerRow = fn
+    authorSession: (session, fn) => {
+      runPeerTrial = fn
+      return session
     },
     engines: {
       actors: {},
@@ -1485,19 +1633,20 @@ test('peer observeOnly row in publicCases does not block coordinator.finish() an
           ],
         })
 
-        // Register a peer observeOnly row into publicCases (no originalVerdict, no candidateVerdict).
-        assert.ok(registerPeerRow)
-        const peerObsRow = await createDirectComparison(run, {
+        assert.ok(runPeerTrial)
+        const spec = {
           prompt: '同行验收纯观察探索题',
           purpose: '观察候选版风格',
           observeOnly: true,
           kind: 'development',
           source: 'reviewer',
           candidateOnly: true,
-        })
-        peerObsRow.candidate = { output: 'peer-observed', durationMs: 1, skillRead: true }
-        const peerExample = registerPeerRow(peerObsRow)
-        assert.equal(peerExample, 2)
+        } as const
+        const preview = await createDirectComparison(run, spec)
+        const observation = await runPeerTrial({ spec, preview, side: 'candidate', candidate: 1 })
+        assert.equal(observation.example, 2)
+        const peerObsRow = run.attempts![0].comparisons!.find(row => row.publicCase?.example === observation.example)!
+        assert.equal(peerObsRow.candidate?.output, '0042')
 
         const origCountBefore = originalPrompts.length
         const candCountBefore = candidatePrompts.length
@@ -1505,7 +1654,7 @@ test('peer observeOnly row in publicCases does not block coordinator.finish() an
         // checkOriginal() MUST skip the observeOnly row.
         const origCheck = await call('check_candidate', { candidate: 0 })
         assert.equal(origCheck.error, undefined, JSON.stringify(origCheck))
-        assert.equal(originalPrompts.length, origCountBefore)
+        assert.deepEqual(originalPrompts.slice(origCountBefore), [run.trial])
         assert.equal(peerObsRow.originalVerdict, undefined)
 
         // test(1) MUST skip the observeOnly row.
@@ -1514,7 +1663,6 @@ test('peer observeOnly row in publicCases does not block coordinator.finish() an
         assert.equal(candidatePrompts.length, candCountBefore)
         assert.equal(peerObsRow.candidateVerdict, undefined)
 
-        // finish() WITHOUT allowUnmeasuredProbes MUST succeed cleanly!
         const fin = await call('finish', {
           candidate: 1,
           reason: '核心公开案例已通过，同行纯观察题不阻断收尾',
@@ -1522,7 +1670,7 @@ test('peer observeOnly row in publicCases does not block coordinator.finish() an
         })
         assert.equal(fin?.error, undefined, JSON.stringify(fin))
         assert.equal(session.isDone(), true)
-        assert.equal(run.pendingSelection, 1)
+        assert.equal(run.selectedAttempt, 1)
       },
     },
     request: { model: offlineModel, signal: t.signal },
@@ -1537,10 +1685,13 @@ test('peer observeOnly row in publicCases does not block coordinator.finish() an
       row.original = { output: '42', durationMs: 1, skillRead: false }
       row.originalVerdict = { status: 'fail', reason: '丢了前导零' }
     },
-    candidate: async (row) => {
+    candidate: async (row, skills) => {
       candidatePrompts.push(row.check.prompt)
+      const { ticket } = prepareExecution(run, runtime, row, 'candidate', skills)
       row.candidate = { output: '0042', durationMs: 1, skillRead: true }
-      row.candidateVerdict = { status: 'pass', reason: '通过' }
+      row.executionIds = { ...row.executionIds, candidate: ticket.id }
+      run.executionHistory!.push({ ...ticket, status: 'completed', answerDigest: digest(row.candidate) })
+      if (!row.observeOnly) row.candidateVerdict = { status: 'pass', reason: '通过' }
     },
     log: () => {},
   })
@@ -1595,6 +1746,13 @@ test('run_review_trial / runPeerTrial supports scoring, service checks (not obse
   const peerSteps: { label: string; args: Record<string, unknown> }[] = [
     { label: 'scoring_with_repeats', args: scoringStepArgs },
     {
+      label: 'reopen_batch', args: { cases: [
+        scoringStepArgs,
+        { prompt: '无效复答', repeats: 0 },
+        { prompt: '中断后不能派发' },
+      ] },
+    },
+    {
       label: 'conflict_scoring',
       args: {
         ...scoringStepArgs,
@@ -1620,10 +1778,6 @@ test('run_review_trial / runPeerTrial supports scoring, service checks (not obse
       args: { prompt: scoringPrompt, side: 'both', observeOnly: true, purpose: '试图改成纯观察' },
     },
     {
-      label: 'privacy_secret_rejected',
-      args: { prompt: `不要泄露 ${offlineModel.apiKey}`, expected: 'x', exact: true },
-    },
-    {
       label: 'identical_retry',
       args: { ...scoringStepArgs, purpose: '换表述复用同题' },
     },
@@ -1635,6 +1789,7 @@ test('run_review_trial / runPeerTrial supports scoring, service checks (not obse
         purpose: '服务判据不应被误降级为 observeOnly',
         inputs: {},
         deliverables: [],
+        reply: 'optional',
         service: serviceSpec,
       },
     },
@@ -1662,16 +1817,28 @@ test('run_review_trial / runPeerTrial supports scoring, service checks (not obse
       args: {
         prompt: observePrompt,
         side: 'candidate',
-        observeOnly: true,
+        fileTask: { outputs: {} },
         purpose: '纯观察候选版输出风格',
       },
     },
+    // Pi retains raw assistant arguments. The next request from this
+    // conversation must be refused, even if the tool returned a safe error.
+    {
+      label: 'privacy_secret_rejected',
+      args: { prompt: `不要泄露 ${offlineModel.apiKey}`, expected: 'x', exact: true },
+    },
   ]
 
+  let authorIds: string[] = []
+  const activeDuringReview: (number | undefined)[] = []
   let callsBeforeIdenticalRetry = 0
   let callsAfterIdenticalRetry = 0
+  let peerTurns = 0
+  let leaked = false
 
-  const baseUrl = await startFakeOpenAIServer(t, ({ isPeer, turn, lastToolResult }) => {
+  const baseUrl = await startFakeOpenAIServer(t, ({ isPeer, turn, lastToolResult, messages }) => {
+    if (isPeer) peerTurns++
+    if (JSON.stringify(messages).includes(offlineModel.apiKey)) leaked = true
     if (!isPeer) {
       if (turn === 1) return { tool: { name: 'prepare_trial', args: {} } }
       if (turn === 2) {
@@ -1692,7 +1859,20 @@ test('run_review_trial / runPeerTrial supports scoring, service checks (not obse
           },
         }
       }
-      if (turn === 3) {
+      if (turn === 3) return { tool: { name: 'add_probe', args: { ...scoringStepArgs, repeats: 1 } } }
+      if (turn === 4) {
+        const authorRow = run.attempts?.[0].comparisons?.find(row => row.check.prompt === scoringPrompt)
+        if (authorRow) authorIds = [authorRow, ...authorRow.repetitions ?? []].flatMap(row => Object.values(row.executionIds ?? {}))
+        return { tool: {
+          name: 'propose_candidate',
+          args: {
+            test: false,
+            reason: '单独保留一个备选草稿，咨询仍针对第一版。',
+            author: [{ name: 'backup-only', description: '备用', summary: '演示草稿', body: '备选方案。' }],
+          },
+        } }
+      }
+      if (turn === 5) {
         return {
           tool: {
             name: 'request_review',
@@ -1727,8 +1907,9 @@ test('run_review_trial / runPeerTrial supports scoring, service checks (not obse
   const model = { ...offlineModel, baseUrl }
   const runtime = makeRuntime(model)
   const run = makeRun({
-    policy: 'specified',
-    deliveryReview: false,
+    phase: 'agent',
+    trialMode: 'grade',
+    deliveryReview: true,
     trial: '处理编号 0042。',
     expected: '0042',
     exact: true,
@@ -1748,11 +1929,28 @@ test('run_review_trial / runPeerTrial supports scoring, service checks (not obse
     reviewTask: unexpected,
     grade: offlineExactGrade,
     session: runSession,
+    acceptanceSession: async session => {
+      const call = makeToolRunner(session)
+      const { side: _, ...criteria } = scoringStepArgs
+      const args = { ...criteria, paired: true, repeats: 1 }
+      const before = actorCalls.length
+      const repeated = await call('run_probe', args)
+      assert.equal(repeated.error, undefined, JSON.stringify(repeated))
+      assert.equal(repeated.source, 'regression')
+      assert.equal(repeated.originalComparison, 2)
+      assert.deepEqual(repeated.repeats, ['pass'])
+      assert.deepEqual(repeated.originalRepeats, ['fail'])
+      const same = await call('run_probe', args)
+      assert.equal(same.comparison, repeated.comparison)
+      assert.equal(actorCalls.length, before + 2)
+      await call('submit_assessment', { text: '沿用已有案例，在锁定版本和起始版各复答一次。' })
+    },
     actors: {
       codex: {
         verify: async () => {},
         answer: async ({ prompt, skills, files }) => {
           const isCand = Boolean(skills?.length)
+          if (peerTurns && run.phase === 'agent') activeDuringReview.push(run.editingAttempt)
           actorCalls.push({ prompt, side: isCand ? 'candidate' : 'original' })
           if (files?.serviceSocket) {
             const val = await callService(files.serviceSocket, { method: 'GET', path: '/stock' })
@@ -1786,18 +1984,38 @@ test('run_review_trial / runPeerTrial supports scoring, service checks (not obse
   // 1. Structured scoring + provenance + conditions + doubts + repeats=2
   const scoringOut = JSON.parse(byStep.get('scoring_with_repeats')!)
   assert.equal(scoringOut.observeOnly, undefined)
+  assert.equal(scoringOut.scope.mode, 'direct')
   assert.equal(scoringOut.candidate?.verdict?.status, 'pass')
   assert.equal(scoringOut.original?.verdict?.status, 'fail')
   assert.equal(scoringOut.repeats?.length, 2)
   const attempts = [scoringOut, ...scoringOut.repeats]
   const ids = attempts.flatMap(a => [a.executionIds.original, a.executionIds.candidate])
+  assert.equal(authorIds.length, 4)
+  assert.ok(activeDuringReview.length)
+  assert.ok(activeDuringReview.every(candidate => candidate === 2))
+  assert.ok(actorCalls.some(c => c.side === 'candidate' && c.prompt.includes(servicePrompt)))
+  assert.equal(run.attempts?.[1].comparisons?.length ?? 0, 0)
+  assert.equal(run.selectedAttempt, 1)
+  assert.deepEqual(ids.slice(0, 4), authorIds)
+  assert.equal(actorCalls.filter(call => call.prompt.includes(scoringPrompt)).length, 8)
+  const supplementary = run.comparisons?.find(row => row.historyOf && row.check.prompt === scoringPrompt)
+  assert.ok(supplementary)
+  assert.equal(supplementary.executionIds, undefined)
+  const reviewIds = Object.values(supplementary.repetitions![0].executionIds!)
+  assert.equal(new Set([...ids, ...reviewIds]).size, 8)
+  assert.ok(reviewIds.every(id => run.executionHistory?.find(item => item.id === id)?.scope === 'validation'))
+  const reopened = JSON.parse(byStep.get('reopen_batch')!)
+  assert.equal(reopened.results[0].reused, true)
+  assert.equal(reopened.failedAt, 2)
+  assert.equal(reopened.failedItemDispatched, false)
+  assert.equal(actorCalls.some(call => call.prompt.includes('中断后不能派发')), false)
   assert.equal(new Set(ids).size, 6)
   const stored = records.get(run.id)!
   for (const id of ids) {
     const execution = stored.executionHistory!.find(e => e.id === id)
     assert.ok(execution && isPublicExecutionAuthorized(stored, execution, records))
     const side = execution.side === 'candidate' ? 1 : 0
-    const read = JSON.parse(publicReviewData(stored, side, id, [], undefined, undefined, records))
+    const read = JSON.parse(publicReviewData(stored, side, id, [], undefined, records))
     assert.equal(read.measurement.execution, id)
     assert.equal(read.measurement.repeat ?? 0, Math.floor(ids.indexOf(id) / 2))
     assert.deepEqual(read.doubts, ['检查多次执行稳定性'])
@@ -1814,13 +2032,19 @@ test('run_review_trial / runPeerTrial supports scoring, service checks (not obse
   assert.equal(scoringRow.repetitions?.length, 2)
 
   // 2. Conflicting scoring / provenance / conditions / doubts / observeOnly rejected instead of swallowing
-  assert.match(byStep.get('conflict_scoring')!, /以下字段存在差异.*scoring/)
-  assert.match(byStep.get('conflict_provenance')!, /以下字段存在差异.*provenance/)
-  assert.match(byStep.get('conflict_conditions')!, /以下字段存在差异.*conditions/)
-  assert.match(byStep.get('conflict_doubts')!, /以下字段存在差异.*doubts/)
-  assert.match(byStep.get('conflict_observeOnly')!, /以下字段存在差异.*observeOnly/)
-  assert.match(byStep.get('privacy_secret_rejected')!, /受保护凭据|私密信息/)
-  assert.equal(run.comparisons!.filter((c) => c.check.prompt === scoringPrompt).length, 1)
+  assert.match(byStep.get('conflict_scoring')!, /以下字段与原记录不同.*scoring/)
+  assert.equal(JSON.parse(byStep.get('conflict_scoring')!).dispatched, false)
+  assert.ok(JSON.parse(byStep.get('conflict_scoring')!).blockedBy.missing.includes('scoring'))
+  assert.match(byStep.get('conflict_provenance')!, /以下字段与原记录不同.*provenance/)
+  assert.match(byStep.get('conflict_conditions')!, /以下字段与原记录不同.*conditions/)
+  assert.match(byStep.get('conflict_doubts')!, /以下字段与原记录不同.*doubts/)
+  assert.match(byStep.get('conflict_observeOnly')!, /以下字段与原记录不同.*observeOnly/)
+  assert.equal(peerTurns, peerSteps.length)
+  assert.equal(leaked, false)
+  assert.equal(byStep.has('privacy_secret_rejected'), false)
+  assert.ok(actorCalls.every(call => !call.prompt.includes(offlineModel.apiKey)))
+  assert.ok(!JSON.stringify(stored).includes(offlineModel.apiKey))
+  assert.equal(run.comparisons!.filter(c => c.kind === 'development' && c.check.prompt === scoringPrompt).length, 1)
 
   // 3. Identical retry reuses cleanly with zero extra actor executions
   const retryOut = JSON.parse(byStep.get('identical_retry')!)
@@ -1850,10 +2074,120 @@ test('run_review_trial / runPeerTrial supports scoring, service checks (not obse
   // 7. Valid peer observeOnly row succeeds and does NOT block finish() or post-lock evaluation
   const obsOut = JSON.parse(byStep.get('observeOnly_valid')!)
   assert.equal(obsOut.observeOnly, true)
+  assert.equal(obsOut.scope.mode, 'observe')
   const obsRow = run.comparisons!.find((c) => c.check.prompt === observePrompt)
   assert.ok(obsRow)
   assert.equal(obsRow.observeOnly, true)
   assert.equal(obsRow.candidate?.output, 'peer-observe-only-output')
+})
+
+test('locking another draft never dispatches a peer observation against that version', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'hg-peer-observation-'))
+  const records = new Records(join(dir, 'runs.sqlite'))
+  t.after(async () => {
+    records.close()
+    await rm(dir, { recursive: true, force: true })
+  })
+  await createOfflinePiSdkStub(t, dir)
+  const prompt = '给出一行示例。'
+  const baseUrl = await startFakeOpenAIServer(t, ({ isPeer, turn }) => {
+    if (isPeer) return turn === 1
+      ? { tool: { name: 'run_review_trial', args: { prompt, side: 'candidate', observeOnly: true } } }
+      : { text: '仅查看了第一版的一次回答。' }
+    if (turn <= 2) return {
+      tool: {
+        name: 'propose_candidate',
+        args: {
+          test: false, reason: '保留不同表达方式作为草稿。',
+          author: [{ name: 'style-' + turn, description: '样例', summary: '单行输出', body: '限一行，风格 ' + turn }],
+        },
+      },
+    }
+    if (turn === 3) return { tool: { name: 'request_review', args: { candidate: 1, question: '只观察第一版。' } } }
+    return { tool: { name: 'finish', args: { candidate: 2, reason: '保留未测草稿，第一版观察不代表第二版。' } } }
+  })
+  const model = { ...offlineModel, baseUrl }
+  const run = makeRun({
+    trial: undefined, expected: undefined, exact: undefined, deliveryReview: false, collaboration: { exchanges: [] },
+    attempts: [], skills: undefined, selectedAttempt: undefined,
+  })
+  records.put(run)
+  const called: string[] = []
+  await runExperiment(run, undefined, makeRuntime(model), {
+    designTool, designChecks: unexpected, createTask: unexpected, reviewTask: unexpected, grade: unexpected,
+    session: runSession,
+    actors: { codex: {
+      verify: async () => {},
+      async answer({ skills }) {
+        called.push(skills![0].name)
+        return { output: '单行回答。', skillRead: true }
+      },
+    } },
+  }, records, t.signal)
+  assert.equal(run.stage, 'ready', run.error)
+  assert.equal(run.selectedAttempt, 2)
+  assert.deepEqual(called, ['style-1'])
+  const receipt = run.executionHistory?.find(item => item.publicTrial)
+  assert.equal(receipt?.publicTrial?.candidate, 1)
+  assert.equal(run.attempts?.[0].comparisons?.[0].executionIds?.candidate, receipt!.id)
+  assert.equal(run.attempts?.[1].comparisons?.[0]?.candidate, undefined)
+})
+
+test('a registered peer finding reaches both sessions even if the final reply is empty', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'hg-peer-finding-'))
+  const records = new Records(join(dir, 'runs.sqlite'))
+  t.after(async () => {
+    records.close()
+    await rm(dir, { recursive: true, force: true })
+  })
+  await createOfflinePiSdkStub(t, dir)
+  const finding = {
+    component: 'keep-labels', path: 'SKILL.md', risk: '未说明如何处理小数点前的零',
+    evidence: '实现只要求保留整数前导零',
+  }
+  let received = ''
+  const baseUrl = await startFakeOpenAIServer(t, ({ isPeer, turn, lastToolResult }) => {
+    if (isPeer) {
+      if (turn === 1) return { tool: { name: 'record_review_finding', args: finding } }
+      return { text: ' ' }
+    }
+    if (turn === 1) return { tool: { name: 'prepare_trial', args: {} } }
+    if (turn === 2) return { tool: { name: 'propose_candidate', args: {
+      reason: '按原样输出编号', author: [{ name: finding.component, description: '输出编号',
+        summary: '编号规范', body: '保留整数前导零。' }],
+    } } }
+    if (turn === 3) return { tool: { name: 'request_review', args: { candidate: 1, question: '检查遗漏的情况。' } } }
+    received = lastToolResult?.text ?? ''
+    return { tool: { name: 'finish', args: { candidate: 1, reason: '保留当前实现。' } } }
+  })
+  const run = makeRun({ trialMode: 'grade', collaboration: { exchanges: [] },
+    selectedAttempt: undefined, skills: undefined, attempts: [] })
+  records.put(run)
+  await runExperiment(run, undefined, makeRuntime({ ...offlineModel, baseUrl }), {
+    designTool, designChecks: unexpected, createTask: unexpected, reviewTask: unexpected,
+    grade: offlineExactGrade, session: runSession,
+    actors: { codex: { verify: async () => {}, answer: async ({ skills }) => ({
+      output: skills?.length ? '0042' : '42', skillRead: !!skills?.length,
+    }) } },
+    acceptanceSession: async session => {
+      const call = makeToolRunner(session)
+      const id = run.collaboration!.exchanges[0].id
+      assert.doesNotMatch(JSON.stringify(session.context), /未说明如何处理小数点前的零/)
+      assert.deepEqual((session.context as Record<string, unknown>).developmentDialogueIndex,
+        [{ id, candidate: 1, replyMissing: true, findingsCount: 1 }])
+      const detail = await call('read_development_dialogue', { id })
+      assert.equal(detail.replyMissing, true)
+      assert.equal(detail.reply, undefined)
+      assert.deepEqual(detail.findings, [finding])
+      await call('submit_assessment', { findings: [
+        { area: 'batch', text: '有待核实的风险', originalRefs: [{ kind: 'source', id }] },
+      ], limitations: ['小数情形未测。'] })
+    },
+  }, records, t.signal)
+  assert.equal(run.stage, 'ready', run.error)
+  assert.equal(run.acceptance?.status, 'completed')
+  assert.deepEqual(JSON.parse(received).findings, [finding])
+  assert.equal(JSON.parse(received).replyMissing, true)
 })
 
 test('run_review_trial / runPeerTrial preserves run.fileTask.environment and evaluates via registered task environment', { timeout: 60_000 }, async (t) => {
@@ -1975,7 +2309,7 @@ test('run_review_trial / runPeerTrial preserves run.fileTask.environment and eva
   const model = { ...offlineModel, baseUrl }
   const runtime = makeRuntime(model)
   const run = makeRun({
-    policy: 'specified',
+    trialMode: 'grade',
     deliveryReview: false,
     trial: '初始环境检查',
     expected: '',

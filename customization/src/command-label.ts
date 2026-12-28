@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
 import type { Answer, Skill } from '../contract.ts'
-import { isNodeHelper, isPythonHelper } from './bundle-files.ts'
+import { isNodeHelper, isPythonHelper, pythonFlags } from './bundle-files.ts'
 
 // A bare activity label comes from this fixed vocabulary. A script path or
 // any other detail belongs to the run and may be private.
@@ -58,28 +58,35 @@ export function commandLabel(raw: string, skills: Installed) {
   return commandEvidence(raw, skills).command
 }
 
+// Recognize only unambiguous literal interpreter options. Do not interpret
+// code, module names, stdin, quoted option values or unknown switches as paths.
+const pythonOptions = new RegExp(`^(?:(?:-[${pythonFlags}]+|-[WX][ \\t]*[a-zA-Z0-9_:.,=+-]+)[ \\t]+)*(?:--[ \\t]+)?`)
+
 // Codex renders a shell invocation as e.g. /bin/bash -lc 'python3 …'.
 // Only attribute a script when it is the interpreter's literal first operand.
 // Never copy arguments, inline code or output into the public activity log.
 export function commandEvidence(raw: string, skills: Installed): { command: string, relative?: string } {
+  const shell = { command: 'shell' }
   const wrapper = raw.match(/^\/(?:usr\/)?bin\/(?:bash|sh) -l?c (['"])([\s\S]*)\1$/)
   let inner = (wrapper?.[2] ?? raw).replace(/^[ \t]+/, '')
   const tool = inner.match(/^(?:\/(?:usr\/)?bin\/)?([^ \t\n]+)(?=[ \t]|$)/)?.[1]
-  if (!tool || !isGenericCommandLabel(tool)) return { command: 'shell' }
-  const generic = { command: tool }
-  if (tool !== 'python3' && tool !== 'node' && tool !== 'cat') return generic
+  if (!tool || !isGenericCommandLabel(tool)) return shell
   // Accept a single shell word as the wrapper payload. Codex escapes JSON
   // quotes when it renders a command containing a single-quoted delimiter.
-  if (wrapper?.[1] === "'" && inner.includes("'")) return generic
+  if (wrapper?.[1] === "'" && inner.includes("'")) return shell
   if (wrapper?.[1] === '"') {
-    if (/["\\$`]/.test(inner.replace(/\\["\\]/g, ''))) return generic
+    if (/["\\$`]/.test(inner.replace(/\\["\\]/g, ''))) return shell
     inner = inner.replace(/\\(["\\])/g, '$1')
   }
-  const header = tool === 'cat' ? inner : scriptHeader(inner)
-  // Shell operators, expansions and ambiguous quoting only get the tool name.
-  if (!header || /[^\p{L}\p{M}\p{N}._/+=:@%,'"\t -]/u.test(header)) return generic
-  if (/['"]/.test(header.replace(/'[^']*'|"[^"]*"/g, ''))) return generic
-  const operand = header.split(/[ \t]+/, 2)[1]?.replace(/^(['"])(.+)\1$/, '$2')
+  // A pipeline or list has one shell result. Even its first program cannot
+  // be credited with that result. Ignore only unambiguous literal arguments.
+  const header = scriptHeader(inner)
+  if (!header || /[^\p{L}\p{M}\p{N}._/+=:@%,\t -]/u.test(header.replace(/'[^']*'|"[^"\\$`]*"/g, ''))) return shell
+  const generic = { command: tool }
+  if (tool !== 'python3' && tool !== 'node' && tool !== 'cat') return generic
+  const args = header.replace(/^[^ \t]+[ \t]+/, '')
+  const direct = tool === 'python3' ? args.replace(pythonOptions, '') : args
+  const operand = direct.split(/[ \t]+/, 1)[0].replace(/^(['"])(.+)\1$/, '$2')
   if (!operand) return generic
   const match = operand.match(/^(?:\/work\/|\.\/)?\.agents\/skills\/([a-z0-9-]+)\/(.+)$/)
   if (!match) return generic
@@ -87,13 +94,19 @@ export function commandEvidence(raw: string, skills: Installed): { command: stri
   const skill = skills.find(item => item.name === name)
   if (!skill) return generic
   if (tool === 'cat') {
-    if (file !== 'SKILL.md') return generic
+    if (file !== 'SKILL.md' || !directReadPath(header)) return generic
   } else if (!scriptKind(tool, file) || !Object.hasOwn(skill.files ?? {}, file)) return generic
   const command = tool + ' ' + skill.name + '/' + file
   return operand.startsWith('/work/') ? { command } : { command, relative: commandId(inner) }
 }
 
 type Execution = NonNullable<Answer['executions']>[number]
+
+export function commandStatus(code: number | null, failed: boolean): Execution['status'] {
+  if (failed) return 'failed'
+  if (!Number.isSafeInteger(code)) return 'unknown'
+  return code === 0 ? 'succeeded' : 'failed'
+}
 
 // commandEvidence has already reduced the command to an installed, literal
 // script operand. Never include argv, tool output or the original command.
@@ -103,6 +116,5 @@ export function scriptExecution(label: string, code: number | null, failed: bool
   const [, tool, component, entry] = match
   const kind = scriptKind(tool, entry)
   if (!kind) return
-  const status = failed ? 'failed' : code === null ? 'unknown' : code === 0 ? 'succeeded' : 'failed'
-  return { kind, component, entry, status }
+  return { kind, component, entry, status: commandStatus(code, failed) }
 }

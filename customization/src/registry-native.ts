@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { PluginSource } from './plugin-contract.ts'
 import { privateContent } from './planner-data.ts'
-import { parseMetadata, checkedPlugin } from './registry-manifest.ts'
+import { parseMetadata, checkedPlugin, declaredCapability } from './registry-manifest.ts'
 
 const formats = {
   '.codex-plugin/plugin.json': 'codex',
@@ -24,18 +24,11 @@ const within = (path: string, base: string) => !base || path === base || path.st
 const join = (root: string, path: string) => (root ? root + '/' + path : path)
 const object = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value)
-const present = (value: unknown) =>
-  object(value) ? !!Object.keys(value).length : Array.isArray(value) ? !!value.length : !!value
 
 function label(raw: unknown) {
   if (typeof raw !== 'string' || !raw.trim()) return
   const value = raw.trim()
-  if (
-    /[\\/\x00-\x1f\x7f]/.test(value) ||
-    ['HG_CUSTOMIZATION_API_KEY', 'HG_CUSTOMIZATION_ACTOR_API_KEY', 'HG_CUSTOMIZATION_SEARCH_API_KEY'].some(
-      (k) => privateContent(value, process.env[k]),
-    )
-  )
+  if (/[\\/\x00-\x1f\x7f]/.test(value) || privateContent(value))
     throw new Error('请检查原生插件的名称、版本、作者或许可证。')
   return value
 }
@@ -70,7 +63,7 @@ function warnings(
   notes: Set<string>,
 ) {
   for (const [key, value] of Object.entries(data)) {
-    if (descriptive.has(key) || !present(value)) continue
+    if (descriptive.has(key) || !declaredCapability(value)) continue
     switch (key) {
       case 'apps':
       case 'connectors':
@@ -254,4 +247,10 @@ export function ownerOf(packages: NativePackage[], dir: string) {
   const nearest = packages.find((p) => within(dir, p.root))
   if (nearest && (dir === nearest.root || nearest.directories.some((base) => within(dir, base))))
     return nearest
+}
+
+// The host plugin may offer optional integrations beside a standalone
+// child. Explicit requirements of that child still come from its own files.
+export function nativeRequirements(parent: NativePackage | undefined, dir: string) {
+  return dir === parent?.root ? parent : undefined
 }

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { zipSync } from 'fflate'
 import { Discovery, type DiscoveryContext } from '../src/discovery.ts'
+import { importLicense } from '../src/component-license.ts'
 import { portableOrigin } from '../src/delivery.ts'
 import { fetchOpenSauce, searchOpenSauce } from '../src/discovery-opensauce.ts'
 
@@ -12,10 +13,10 @@ const version = '1.2.0'
 const path = '/api/skills/' + id
 const page = host + '/skill.html?id=' + id + '&v=' + version
 
-function fixture() {
+function fixture(palette = 'Blue, green.') {
   const contents = {
     'SKILL.md': Buffer.from('---\nname: sort-blocks\ndescription: Sort blocks\n---\nSort by color.\n'),
-    'references/palette.md': Buffer.from('Blue, green.'),
+    'references/palette.md': Buffer.from(palette),
   }
   const archive = Buffer.from(zipSync(contents))
   const sha256 = createHash('sha256').update(archive).digest('hex')
@@ -52,6 +53,17 @@ function fixture() {
   }
   return { source, skill, archive }
 }
+
+test('ordinary authentication instructions are visible while a supplied authorization header stays out of search', async () => {
+  const { skill } = fixture()
+  const goal = 'Use Bearer tokens for API auth.'
+  const [normal, sensitive] = await searchOpenSauce('sorting', async () => ({ skills: [
+    { ...skill, goal },
+    { ...skill, id: 'OS-000456', goal: 'Authorization: Bearer secret' },
+  ] }))
+  assert.equal(normal.description, goal)
+  assert.equal(sensitive.description, '')
+})
 
 test('local search preserves distinct release IDs, version pins and registry evidence for matching robot tasks', async () => {
   const { source, skill } = fixture()
@@ -136,6 +148,32 @@ test('a public ZIP must match the selected version, archive digest and root Skil
   assert.equal(origin.source, host + skill.package.url)
   assert.equal(items[0].skill.name, 'sort-blocks')
   assert.equal(items[0].skill.files?.['references/palette.md'], 'Blue, green.')
+})
+
+test('restrictions on an inspected release survive an earlier ticket but stay with the verified archive', async () => {
+  const registry = new Discovery()
+  let current = fixture()
+  const ctx: DiscoveryContext = {
+    settings: () => ({ enabled: ['opensauce'], marketplaces: [] }),
+    signal: new AbortController().signal,
+    io: {
+      read: async url => url.pathname === '/api/skills'
+        ? { skills: [{ ...current.skill, license: 'Apache-2.0' }] } : { skill: current.skill },
+      bytes: async () => current.archive,
+      git: async () => assert.fail('unexpected git'),
+    },
+  }
+  const inspect = async () => registry.inspect(ctx, (await registry.search(ctx, id)).candidates[0].id)
+  const first = await inspect()
+  current.skill.license = 'Trial-Only'
+  await inspect()
+  const { items: [original] } = await registry.load(ctx, first.inspectionId)
+  assert.deepEqual(original.discovery?.listings.map(row => row.license), ['Apache-2.0', 'Trial-Only'])
+  assert.equal(importLicense(original, true).trialOnly, true)
+  current = fixture('Different palette.')
+  const { items: [other] } = await registry.load(ctx, (await inspect()).inspectionId)
+  assert.notEqual(original.sha256, other.sha256)
+  assert.equal(importLicense(other, true).trialOnly, undefined)
 })
 
 test('reject a changed release, withdrawn card or external download before requesting bytes', async () => {

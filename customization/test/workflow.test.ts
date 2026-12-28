@@ -17,6 +17,7 @@ import { componentDigest } from '../src/components.ts'
 import { inspectTrialExecution } from '../src/diagnosis.ts'
 import { digest } from '../src/execution.ts'
 import { publicTrialSubmission } from '../src/trial-files.ts'
+import { commissionProgress } from '../src/case-obligations.ts'
 import { publicEvidenceTool } from '../src/cooperation-review.ts'
 import { publicMeasurements, publicReviewData } from '../src/public-evidence.ts'
 import { Workflow, type Engines } from '../src/workflow.ts'
@@ -74,10 +75,13 @@ const prediction = {
 }
 
 function agentCalls(session: SessionInput, visible: string[]) {
+  const messages: string[] = []
+  session.subscribeNotices?.(notice => messages.push(notice.id))
   const { context, instructions, tools } = session
   visible.push(JSON.stringify({ context, instructions, tools }))
-  return async (name: string, args: Record<string, unknown>) => {
-    const reply = await dispatchTool(session, { kind: 'tool', name, args })
+  return async (name: string, args: Record<string, unknown>, id?: string) => {
+    for (const message of messages.splice(0)) session.onNoticeDelivered?.(message)
+    const reply = await dispatchTool(session, { kind: 'tool', name, args, id })
     visible.push(reply.output)
     return JSON.parse(reply.output)
   }
@@ -115,9 +119,9 @@ function scriptedAgent(decide: ScriptedDecide, visible: string[]): Pick<Engines,
     session: async (session) => {
       const { context, signal, model } = session
       const call = agentCalls(session, visible)
-      const suggest = ['specified', 'repair'].includes((context as { policy: string }).policy)
+      const suggest = (context as Pick<Run, 'recommendationRequest'>).recommendationRequest === 'required'
       const { goal, reference, previous } = context as Pick<ScriptedDesignInput, 'goal' | 'reference' | 'previous'>
-      const trial = (await call('prepare_trial', {})) as Pick<
+      const trial = (await call('prepare_trial', { baseline: true })) as Pick<
         ScriptedDesignInput,
         'check' | 'original' | 'verdict' | 'publicExamples'
       >
@@ -231,6 +235,47 @@ async function fixture(t: TestContext, overrides: Partial<Engines & AnswerAdapte
   return { app, db, flow, completed, records, visible, engines }
 }
 
+test('installation work accepts only current development IDs and binds each optional sample to the installed package', async t => {
+  const answers: string[] = []
+  const { app, completed } = await fixture(t, { answer: async ({ prompt, skills }) => {
+    answers.push(prompt)
+    return { output: prompt + (skills?.length ? ' A' : ' ?'), skillRead: !!skills?.length }
+  } })
+  const payload = {
+    ...example, trialId: 'trial', materialGroups: [
+      { purpose: 'development', mandatory: false, cases: [{ id: 'optional', prompt: 'review', expected: 'review A', exact: true }] },
+    ],
+  }
+  for (const installationTrials of [
+    [{ caseId: 'unknown' }], [{ example: 1 }], [{ samples: 0 }], [{ samples: 1.5 }], [{}, { caseId: 'trial' }],
+  ]) {
+    const response = await app.inject({ method: 'POST', url: runs, payload: { ...payload, installationTrials } })
+    assert.equal(response.statusCode, 400, response.body)
+  }
+  assert.deepEqual(answers, [])
+  const installationTrials = [{ caseId: 'optional', samples: 2 }]
+  const posted = await app.inject({ method: 'POST', url: runs, payload: { ...payload, installationTrials } })
+  assert.equal(posted.statusCode, 202, posted.body)
+  const run = await completed(posted.json().id)
+  assert.equal(run.stage, 'ready', run.error)
+  assert.deepEqual(run.delivery?.business, { requestedBy: 'user', cases: installationTrials })
+  assert.deepEqual(run.delivery?.trialLinks?.map(link => link.status), ['pass', 'pass'])
+  assert.equal(run.delivery?.report?.task.status, 'pass')
+  assert.deepEqual(answers, [example.trial, example.trial, 'review', 'review'])
+  const report = await app.inject({ method: 'GET', url: runs + '/' + run.id + '/download?format=report' })
+  assert.equal(report.statusCode, 200)
+  assert.deepEqual(report.json().delivery.trialLinks, run.delivery?.trialLinks)
+  const visible = (await app.inject(runs + '/' + run.id)).json()
+  const exported = report.json()
+  assert.deepEqual(exported.evidenceReport.items, visible.evidenceReport.items)
+  assert.deepEqual(exported.evidenceReport.gaps, visible.evidenceReport.gaps)
+  assert.equal(exported.evidenceReport.items[0].scope, 'specified')
+  assert.equal(exported.deliveryReview, false)
+  assert.equal(exported.reviewDecision, undefined)
+  assert.deepEqual(exported.assessment, visible.assessment)
+  assert.deepEqual(exported.delivery.report.task, visible.delivery.report.task)
+})
+
 test('answers stay separate and the saved ZIP survives restart without allowing an unverified export', async (t) => {
   let authorCalls = 0
   let installed = ''
@@ -259,7 +304,6 @@ test('answers stay separate and the saved ZIP survives restart without allowing 
   const comparison = spans.filter(e => e.trace?.caseNo === 1)
   assert.deepEqual(comparison.map(e => [e.role, e.trace?.work]), [
     ['original', 'answer'], ['reviewer', 'grading'], ['candidate', 'answer'], ['reviewer', 'grading'],
-    ['candidate', 'answer'], ['reviewer', 'grading'],
   ])
   assert.equal(new Set(comparison.map(e => e.trace?.operationId)).size, comparison.length)
   for (const span of comparison) {
@@ -268,7 +312,8 @@ test('answers stay separate and the saved ZIP survives restart without allowing 
   }
   const restore = spans.find(e => e.trace?.work === 'delivery')
   assert.ok(restore?.trace?.operationId)
-  assert.ok(spans.some(e => e.trace?.work === 'answer' && e.trace.parentId === restore.trace?.operationId))
+  assert.ok(!spans.some(e => e.trace?.work === 'answer' && e.trace.parentId === restore.trace?.operationId))
+  assert.equal(run.delivery?.report?.task.status, 'not-applicable')
   assert.equal(run.restored, true)
   assert.equal(run.delivery?.status, 'unverified')
   assert.equal(run.downloadUrl, undefined)
@@ -323,11 +368,10 @@ test('a revised goal only loads the previous Skill when an explicit baseline is 
       change(previous ? { ...plan, summary: 'revised ' + previous[0].name } : plan),
   })
   const original = await completed(flow.start({ goal: 'first' }).id)
-  assert.equal(original.trial, plan.trial)
-  // without a baseline, continuation does NOT auto-load the prior round's draft.
+  assert.equal(original.trial, undefined)
+  assert.equal(original.comparisons?.[0].check.prompt, plan.trial)
   const withoutBaseline = await completed(flow.start({ goal: 'revise without baseline', parentId: original.id }).id)
   assert.equal(withoutBaseline.skill?.summary, plan.summary)
-  // With explicit baselineId, previous Skill IS loaded while preserving original.
   const result = await completed(flow.start({ goal: 'revise', parentId: original.id, baselineId: original.id }).id)
   assert.equal(result.skill?.summary, 'revised ' + plan.name)
   assert.equal(original.skill?.summary, plan.summary)
@@ -365,14 +409,14 @@ test('failed reinstallation and unsafe paths block publication', async (t) => {
   assert.match((await completed(flow.start(example).id)).error!, /目录/)
 })
 
-test('invalid inputs, missing parents and changed reuse requests fail before dispatch', async (t) => {
+test('invalid inputs and missing parents fail before dispatch', async (t) => {
   const { app, flow, completed } = await fixture(t)
   const prev = await completed(flow.start(example).id)
   for (const payload of [
     { goal: ' ' },
     { ...example, model: 'other' },
     { ...example, reuseSkill: true },
-    { ...example, goal: 'changed', parentId: prev.id, reuseSkill: true },
+    { ...example, goal: 'changed', parentId: prev.id, reuseSkill: true, variant: { bare: true } },
   ]) {
     assert.equal((await app.inject({ method: 'POST', url: runs, payload })).statusCode, 400)
   }
@@ -384,6 +428,21 @@ test('invalid inputs, missing parents and changed reuse requests fail before dis
   flow.runtime.status.available = false
   assert.equal((await app.inject({ method: 'POST', url: runs, payload: example })).statusCode, 503)
   assert.equal((await app.inject({ url: runs })).json().length, 1)
+})
+
+test('a new request can use fixed components without carrying over the parent conclusion', async t => {
+  const { flow, completed } = await fixture(t)
+  const first = await completed(flow.start(example).id)
+  assert.equal(first.stage, 'ready', first.error)
+  const fixed = await completed(flow.start({
+    goal: 'Check performance for a different audience', dailyRequest: 'Respond in two lines',
+    parentId: first.id, reuseSkill: true, policy: 'specified',
+    trial: 'fresh request', expected: 'fresh request A', exact: true,
+  }).id)
+  assert.equal(fixed.stage, 'ready', fixed.error)
+  assert.deepEqual(fixed.skills?.map(s => s.markdown), first.skills?.map(s => s.markdown))
+  assert.equal(fixed.dailyRequest, 'Respond in two lines')
+  assert.equal(fixed.comparisons?.find(r => r.kind === 'development')?.candidate?.output, 'fresh request A')
 })
 
 test('cancellation aborts workers and a configured deadline is distinguished from user cancellation', async (t) => {
@@ -417,23 +476,21 @@ test('a restart marks an interrupted job as failed without replaying it', async 
     reopened.close()
   }
 })
-const privateCheck = {
+const exactTrial = {
   ...example,
   expected: example.trial + ' A',
   exact: true,
-  validation: { prompt: 'held-out', expected: 'held-out A', exact: true },
-  validationPurpose: 'user_only' as const,
 }
 
-test('explicit checks never go to the writer or into the package, even when a private case fails', async (t) => {
+test('explicit trial criteria bypass task generation and run against both versions', async (t) => {
   const designs: string[] = [],
     prompts: string[] = []
   const reviewed: string[] = []
-  const { flow, completed, records, visible } = await fixture(t, {
+  const { flow, completed, visible } = await fixture(t, {
     designChecks: async () => {
       throw new Error('no check generation expected')
     },
-    createTask: async () => assert.fail('user-provided validation takes precedence'),
+    createTask: async () => assert.fail('user-provided criteria take precedence'),
     reviewTask: async ({ check, userProvided }) => {
       assert.equal(userProvided, true)
       reviewed.push(check.expected)
@@ -446,25 +503,20 @@ test('explicit checks never go to the writer or into the package, even when a pr
     answer: async ({ prompt, skills }) => {
       prompts.push(prompt)
       return {
-        output: prompt + (skills?.length && prompt !== privateCheck.validation.prompt ? ' A' : ' ?'),
+        output: prompt + (skills?.length ? ' A' : ' ?'),
         skillRead: !!skills?.length,
       }
     },
   })
-  const r = await completed(flow.start(privateCheck).id)
+  const r = await completed(flow.start(exactTrial).id)
   assert.equal(r.stage, 'ready')
   // user-supplied direct trial + criteria execute directly without forced reviewTask.
   assert.deepEqual(reviewed, [])
   assert.equal(designs.length, 1)
-  assert.equal(r.rounds, undefined)
   assert.equal(r.attempts?.length, 1)
-  assert.ok(!designs.join('').includes('held-out'))
-  assert.doesNotMatch(visible.join(''), /held-out|secret-fixture-key/)
-  assert.deepEqual(prompts, [example.trial, example.trial, example.trial, 'held-out'])
+  assert.doesNotMatch(visible.join(''), /secret-fixture-key/)
+  assert.deepEqual(prompts, [example.trial, example.trial])
   assert.equal(r.comparisons?.length, 1)
-  const uv = records.userVerificationReport(r.id)
-  assert.equal(uv?.results[0]?.candidateVerdict?.status, 'fail')
-  assert.ok(!Object.values(unzipSync(records.archive(r.id)!)).some((f) => strFromU8(f).includes('held-out')))
 })
 
 test('a failed development attempt can be repaired before verification and only the final files ship', async (t) => {
@@ -484,10 +536,9 @@ test('a failed development attempt can be repaired before verification and only 
       skillRead: !!skills?.length,
     }),
   })
-  const r = await completed(flow.start(privateCheck).id)
+  const r = await completed(flow.start(exactTrial).id)
   assert.equal(r.stage, 'ready')
-  assert.equal(r.decision, 'no_selection')
-  assert.equal(r.assessment?.recommendation, 'pending')
+  assert.equal(r.selectionRationale?.decision, undefined)
   assert.deepEqual(attempts, ['first', example.trial + ' ?'])
   assert.deepEqual(
     r.attempts?.map((a) => a.verdict?.status),
@@ -498,15 +549,14 @@ test('a failed development attempt can be repaired before verification and only 
   assert.ok(!files['skills/sort-tickets/SKILL.md'])
 })
 
-test('selecting the earlier candidate validates, reinstalls and publishes that exact version', async (t) => {
+test('selecting the earlier candidate reinstalls and publishes that exact version', async (t) => {
   const visible: string[] = []
-  const validated: string[] = []
   let installed = ''
   const { flow, completed, records } = await fixture(t, {
     designTool,
     session: async (session) => {
       const call = agentCalls(session, visible)
-      await call('prepare_trial', {})
+      await call('prepare_trial', { baseline: true })
       const propose = (body: string) =>
         call('propose_candidate', {
           reason: '补充店内规则',
@@ -517,23 +567,20 @@ test('selecting the earlier candidate validates, reinstalls and publishes that e
       const later = await propose('仅检查常规类型。')
       assert.deepEqual([earlier.candidate, later.candidate], [1, 2])
       assert.deepEqual([earlier.verdict.status, later.verdict.status], ['pass', 'fail'])
-      assert.deepEqual(validated, [])
       await call('finish', { candidate: earlier.candidate, reason: '保留复核规则。' })
       assert.ok(session.isDone())
     },
     answer: async ({ prompt, skills }) => {
       const markdown = skills?.[0]?.markdown
-      if (prompt === privateCheck.validation.prompt && markdown) validated.push(markdown)
       return { output: prompt + (markdown?.includes('需复核') ? ' A' : ' ?'), skillRead: !!markdown }
     },
     verify: async ({ project, name }) => {
       installed = await readFile(join(project, '.agents', 'skills', name, 'SKILL.md'), 'utf8')
     },
   })
-  const run = await completed(flow.start(privateCheck).id)
+  const run = await completed(flow.start(exactTrial).id)
   assert.equal(run.stage, 'ready', run.error)
-  assert.equal(run.decision, 'no_selection')
-  assert.equal(run.assessment?.recommendation, 'pending')
+  assert.equal(run.selectionRationale?.decision, undefined)
   assert.equal(run.selectedAttempt, 1)
   assert.deepEqual(
     run.steps?.map((step) => step.tool),
@@ -543,11 +590,9 @@ test('selecting the earlier candidate validates, reinstalls and publishes that e
   assert.notEqual(earlier.skills[0].markdown, later.skills[0].markdown)
   assert.deepEqual(run.skills, earlier.skills)
   assert.deepEqual(run.candidate, earlier.answer)
-  assert.deepEqual(validated, [earlier.skills[0].markdown])
   assert.equal(installed, earlier.skills[0].markdown)
   const files = unzipSync(records.archive(run.id)!)
   assert.equal(strFromU8(files['skills/' + plan.name + '/SKILL.md']), earlier.skills[0].markdown)
-  assert.doesNotMatch(visible.join(''), /held-out/)
 })
 
 test('an identical public answer keeps its rubric verdict across a component removal, with a separate ZIP check', async (t) => {
@@ -558,7 +603,7 @@ test('an identical public answer keeps its rubric verdict across a component rem
     designTool,
     session: async (session) => {
       const call = agentCalls(session, [])
-      await call('prepare_trial', {})
+      await call('prepare_trial', { baseline: true })
       const full = await call('propose_candidate', {
         reason: '分流并核对工单。',
         hypothesis: prediction,
@@ -567,12 +612,12 @@ test('an identical public answer keeps its rubric verdict across a component rem
           { name: 'audit', description: '书店复核。', body: '逐条核对。', summary: '复核' },
         ],
       })
-      const reduced = await call('compare_without', {
+      const reduced = await call('compare_variant', {
         candidate: full.candidate,
-        name: 'audit',
+        remove: ['audit'],
         reason: '核对移除复核步骤的影响。',
       })
-      await call('finish', { candidate: reduced.candidate, reason: '选定简版。' })
+      await call('finish', { candidate: reduced.candidate, reason: '核实简版装后表现。', installationTrials: [{ example: 1 }] })
     },
     answer: async ({ skills = [] }) => {
       answers.push(skills.length)
@@ -613,6 +658,9 @@ test('an identical public answer keeps its rubric verdict across a component rem
   assert.deepEqual(graded, ['unknown', 'E4', 'zip-E4'])
   assert.ok(run.activities.some((a) => a.role === 'reviewer' && a.text.includes('与候选 1 完全一致')))
   assert.equal(run.delivery?.smoke, 'pass')
+  assert.equal(run.delivery?.business?.requestedBy, 'agent')
+  assert.equal(run.delivery?.trialLinks?.[0].originalExecutionId, reducedEvidence?.executionId)
+  assert.equal(run.delivery?.trialLinks?.[0].origin, 'fresh')
 })
 
 test('a resumed public trial cannot inherit a private, stale, uncertain or different answer grade', async (t) => {
@@ -623,7 +671,7 @@ test('a resumed public trial cannot inherit a private, stale, uncertain or diffe
     designTool,
     session: async (session) => {
       const call = agentCalls(session, visible)
-      await call('prepare_trial', {})
+      await call('prepare_trial', { baseline: true })
       if (!interrupted) {
         interrupted = true
         throw new Error('interrupt after public baseline')
@@ -670,14 +718,14 @@ test('a resumed public trial cannot inherit a private, stale, uncertain or diffe
   assert.doesNotMatch(visible.join(''), /private-vote|another criterion/)
 })
 
-test('removing a component and adding a probe requires rechecking an earlier version before selection', async (t) => {
+test('a voluntary recheck after an ablation measures only the missing diagnostic on the earlier version', async (t) => {
   const visible: string[] = []
   const answered: [string, number][] = []
   const probe = task('priority case')
   const purpose = '检查需复核优先级'
   let writes = 0,
     reviews = 0
-  const { flow, completed, records } = await fixture(t, {
+  const { flow, completed } = await fixture(t, {
     designTool,
     createTask: async (input) => {
       assert.deepEqual(input.previous, [example.trial])
@@ -690,7 +738,7 @@ test('removing a component and adding a probe requires rechecking an earlier ver
     },
     session: async (session) => {
       const call = agentCalls(session, visible)
-      await call('prepare_trial', {})
+      await call('prepare_trial', { baseline: true })
       const full = await call('propose_candidate', {
         reason: '分别处理常规类型和优先级。',
         hypothesis: prediction,
@@ -704,9 +752,9 @@ test('removing a component and adding a probe requires rechecking an earlier ver
           },
         ],
       })
-      const reduced = await call('compare_without', {
+      const reduced = await call('compare_variant', {
         candidate: full.candidate,
-        name: 'priority',
+        remove: ['priority'],
         reason: '检查常规分流是否已足够。',
       })
       assert.deepEqual(full.skills, ['routing', 'priority'])
@@ -721,9 +769,6 @@ test('removing a component and adding a probe requires rechecking an earlier ver
       assert.deepEqual(added.outcomes.map((r: { example: number; candidate: number; grade: string }) =>
         [r.example, r.candidate, r.grade]), [[2, 0, 'fail'], [2, reduced.candidate, 'fail']])
       const choice = { candidate: full.candidate, reason: '需要保留优先级规则。' }
-      const blocked = await call('finish', choice)
-      assert.match(blocked.error, /check_candidate/)
-      assert.equal(session.isDone(), false)
       const checked = await call('check_candidate', { candidate: full.candidate })
       assert.equal(checked.extra[0].check.prompt, probe.prompt)
       assert.equal(checked.extra[0].assessment.status, 'pass')
@@ -736,7 +781,7 @@ test('removing a component and adding a probe requires rechecking an earlier ver
       return { output: prompt + (pass ? ' A' : ' ?'), skillRead: !!skills.length }
     },
   })
-  const run = await completed(flow.start(privateCheck).id)
+  const run = await completed(flow.start(exactTrial).id)
   assert.equal(run.stage, 'ready', run.error)
   assert.equal(run.selectedAttempt, 1)
   assert.equal(run.probeDraft, undefined)
@@ -751,7 +796,6 @@ test('removing a component and adding a probe requires rechecking an earlier ver
       ['development', probe.prompt],
     ],
   )
-  assert.equal(records.userVerificationReport(run.id)?.results[0]?.candidateVerdict?.status, 'pass')
   assert.deepEqual(
     run.attempts?.map((a) => a.comparisons?.map((c) => c.candidateVerdict?.status)),
     [
@@ -767,30 +811,23 @@ test('removing a component and adding a probe requires rechecking an earlier ver
     [probe.prompt, 0],
     [probe.prompt, 1],
     [probe.prompt, 2],
-    [example.trial, 2], // Public smoke checks from the actual ZIP
-    [probe.prompt, 2],
-    [privateCheck.validation.prompt, 2],
   ])
   assert.deepEqual(
     run.contrasts?.[0].report.checks.map((row) => row.outcome),
     ['bothPass', 'loss'],
   )
-  assert.deepEqual(
-    run.delivery?.trials?.map((c) => c.check.prompt),
-    [example.trial, probe.prompt],
-  )
-  assert.doesNotMatch(visible.join(''), /held-out/)
+  assert.equal(run.delivery?.trials, undefined)
 })
 
 test('a reviewer can recheck a prior development input as a regression', async (t) => {
   const probes = ['first probe', 'second probe']
   const repeated = probes[1]
   const generated = [...probes, repeated]
-  const { flow, completed, records, app } = await fixture(t, {
+  const { flow, completed, records } = await fixture(t, {
     createTask: async () => task(generated.shift()!),
     session: async (session) => {
       const call = agentCalls(session, [])
-      const { check } = await call('prepare_trial', {})
+      const { check } = await call('prepare_trial', { baseline: true })
       if (check.prompt === example.trial) {
         for (const purpose of probes) await call('add_probe', { purpose })
         await call('ask_user', { question: '哪条规则优先？' })
@@ -803,21 +840,19 @@ test('a reviewer can recheck a prior development input as a regression', async (
     reviewTask: checkCoverage,
     acceptanceSession: async (session) => {
       const call = fieldCalls(session)
-      const c = await call('add_conditions', { conditions: [{ ...criterion('分流规则'), requirement: example.goal }] })
+      const c = await call('record_assessment', { conditions: [{ ...criterion('分流规则'), requirement: example.goal }] })
       assert.ok(!c.error, JSON.stringify(c))
-      const p = await call('plan_cases', { plan: privatePlan({ method: 'selected' }) })
-      assert.ok(!p.error, JSON.stringify(p))
-      const finalTry = await call('run_probe', { planId: 'V1', sample: 1, conditionIds: ['C1'], purpose: '回归核对' })
+      const finalTry = await call('run_probe', { reviewDraft: true, conditionIds: ['C1'], purpose: '回归核对' })
       assert.equal(finalTry.error, undefined, JSON.stringify(finalTry))
       assert.equal(finalTry.source, 'regression')
       const state = await call('acceptance_state', {})
       const proof = state.proofs.find((item: { comparison: number }) => item.comparison === finalTry.comparison)
       assert.ok(proof, JSON.stringify(state.proofs))
-      const sub = await call('submit_assessment', { findings: [], limitations: [], disputes: [], results: [reviewResult('C1', proof.id, 'failed')] })
+      const sub = await call('submit_assessment', { findings: [], limitations: [], disputes: [], results: [{ id: 'C1', status: 'unverified', proofIds: [proof.id], reason: '复用过的输入未通过，不能单独核实该条件。' }] })
       assert.ok(session.isDone(), JSON.stringify(sub))
     },
   })
-  const first = await completed(flow.start(privateCheck).id)
+  const first = await completed(flow.start(exactTrial).id)
   assert.equal(first.stage, 'waiting', first.error)
   assert.deepEqual(
     first.comparisons?.map((c) => c.check.prompt),
@@ -826,34 +861,30 @@ test('a reviewer can recheck a prior development input as a regression', async (
   assert.equal(records.usedForDevelopment(first.id, repeated), true)
   assert.equal(records.usedForDevelopment('other-project', repeated), false)
   const next = { parentId: first.id, goal: example.goal, trial: 'next', expected: 'next A', deliveryReview: true }
-  const copy = { prompt: repeated, expected: 'any answer' }
-  // Duplicate inputs within user_only are rejected; overlap with development is allowed regardless of group name.
-  const dupUserOnly = await app.inject({
-    method: 'POST',
-    url: runs,
-    payload: { ...next, validation: copy, additionalValidations: [copy], validationPurpose: 'user_only' },
-  })
-  assert.equal(dupUserOnly.statusCode, 400)
-  assert.equal(records.list().length, 1)
   const followUp = await completed(flow.start(next).id)
   assert.equal(followUp.stage, 'unchanged', followUp.error)
   assert.deepEqual(
     followUp.comparisons?.filter((c) => c.kind === 'validation').map((c) => c.check.prompt),
     [repeated],
   )
-  assert.equal(followUp.comparisons?.find(c => c.kind === 'validation')?.source, 'history')
+  const regression = followUp.comparisons?.find(c => c.kind === 'validation')
+  assert.equal(regression?.source, 'history')
+  assert.equal(regression?.originalVerdict?.status, 'fail')
+  assert.equal(followUp.acceptance?.conditions[0].status, 'unverified')
   assert.deepEqual(generated, [])
 })
 
-test('a previous validation is history, a new trial retains user regression coverage, and selection is reversible', nativeFixture('codex'), async (t) => {
+test('a new trial runs only its assigned inputs and project selection is reversible', nativeFixture('codex'), async (t) => {
   const { app, flow, completed, db, records } = await fixture(t, { localCodex: true })
-  const first = await completed(flow.start(privateCheck).id)
+  const first = await completed(flow.start(exactTrial).id)
   const activate = (id: string, payload?: Record<string, unknown>) =>
     app.inject({ method: 'POST', url: runs + '/' + id + '/activate', ...(payload && { payload }) })
-  assert.equal((await activate(first.id)).statusCode, 200)
+  const review = async (id: string) =>
+    (await app.inject(runs + '/' + id)).json().selectionReview.fingerprint
+  assert.equal((await activate(first.id, { expectedSelection: null, expectedReview: await review(first.id) })).statusCode, 200)
   const next = await completed(
     flow.start({
-      ...privateCheck,
+      goal: exactTrial.goal, exact: true,
       parentId: first.id,
       trial: 'changed',
       expected: 'changed A',
@@ -865,22 +896,21 @@ test('a previous validation is history, a new trial retains user regression cove
     next.comparisons?.map((c) => [c.kind, c.source]),
     [
       ['development', 'user'],
-      ['regression', 'history'],
     ],
   )
-  assert.equal(records.userVerificationCases(next.id)[0]?.case.prompt, 'held-out')
-  assert.equal(next.decision, 'no_selection')
   assert.equal(records.get(first.id)?.active, true)
   const snapshot = async (id: string) => (await app.inject({ method: 'GET', url: runs + '/' + id })).json()
   assert.deepEqual((await snapshot(next.id)).projectSelection,
     { id: first.id, bare: false, harness: first.harness, harnessVersion: first.harnessVersion })
   assert.equal((await snapshot(next.id)).baselineId, undefined)
+  assert.equal(next.comparisons?.[0].original, undefined)
+  assert.ok(next.comparisons?.[0].candidate)
   assert.equal((await snapshot(next.id)).actorRoute, undefined)
   assert.equal((await activate(next.id)).statusCode, 409)
-  assert.equal((await activate(next.id, { expectedSelection: first.id })).json().active, true)
+  assert.equal((await activate(next.id, { expectedSelection: first.id, expectedReview: await review(next.id) })).json().active, true)
   assert.equal((await snapshot(first.id)).projectSelection.id, next.id)
   assert.equal(records.get(first.id)?.active, false)
-  assert.equal((await activate(first.id, { expectedSelection: next.id })).statusCode, 200)
+  assert.equal((await activate(first.id, { expectedSelection: next.id, expectedReview: await review(first.id) })).statusCode, 200)
   const reopened = new Records(db)
   try {
     assert.equal(reopened.get(first.id)?.active, true)
@@ -888,11 +918,8 @@ test('a previous validation is history, a new trial retains user regression cove
   } finally {
     reopened.close()
   }
-  for (const payload of [
-    { ...privateCheck, harnessVersion: '../../binary' },
-    { ...privateCheck, additionalValidations: [privateCheck.validation] },
-  ])
-    assert.equal((await app.inject({ method: 'POST', url: runs, payload })).statusCode, 400)
+  const payload = { ...exactTrial, harnessVersion: '../../binary' }
+  assert.equal((await app.inject({ method: 'POST', url: runs, payload })).statusCode, 400)
 })
 
 test('asking for missing context and keeping an already adequate original do not manufacture a package', async (t) => {
@@ -913,8 +940,7 @@ test('asking for missing context and keeping an already adequate original do not
   const next = await completed(flow.start({ ...example, parentId: first.id, goal: 'rule supplied' }).id)
   assert.equal(next.projectId, first.id)
   assert.equal(next.stage, 'unchanged')
-  assert.equal(next.decision, 'no_selection')
-  assert.equal(next.assessment?.recommendation, 'pending')
+  assert.equal(next.selectionRationale?.decision, undefined)
   assert.equal(next.comparisons?.length, 1)
   assert.equal(records.archive(next.id), undefined)
   assert.equal(records.get(first.id)?.stage, 'waiting')
@@ -931,43 +957,31 @@ async function serialFixture(t: TestContext, overrides: Parameters<typeof fixtur
   }
 }
 
-test('a queued reuse keeps the submitted component bytes after its failed parent chooses a new candidate', async t => {
-  // Same name, different implementation. The queue must preserve both the
-  // actual files and their order even if the parent run is later resumed.
+test('an interrupted draft can resume editing but cannot be submitted as a fixed version', async t => {
   const updated = { ...plan, markdown: plan.markdown.replace('Use code A.', 'Always answer A.') }
-  const observed: string[] = []
   let retry = false
-  const { flow, completed, records } = await serialFixture(t, {
+  const { flow, completed } = await serialFixture(t, {
     design: async ({ attempt }) => {
       if (!retry && attempt) throw new Error('模拟中断')
       return change(retry ? updated : plan)
     },
-    answer: async ({ skills }) => {
-      if (skills?.length) observed.push(skills[0].markdown)
-      return { output: skills?.[0]?.markdown === updated.markdown ? 'A' : '?', skillRead: !!skills?.length }
-    },
+    answer: async ({ skills }) => ({
+      output: skills?.[0]?.markdown === updated.markdown ? 'A' : '?', skillRead: !!skills?.length,
+    }),
   })
   const input = { goal: 'test', policy: 'specified' as const, trial: 'first', expected: 'A', exact: true }
   const parent = await completed(flow.start(input).id)
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(parent.stage, 'failed')
-  assert.deepEqual(parent.skills, [plan])
-  const blocker = flow.start({ ...input, goal: 'blocker' })
-  const child = flow.start({ ...input, trial: 'second', reuseSkill: true, parentId: parent.id })
-  assert.equal(records.get(child.id)?.stage, 'queued')
-  assert.deepEqual(records.get(child.id)?.skills, [plan])
-  await flow.pause(child.id)
-  await flow.cancel(blocker.id)
+  assert.equal(parent.selectedAttempt, undefined)
+  assert.equal(parent.versionKind, undefined)
+  assert.deepEqual(parent.attempts?.[0].skills, [plan])
+  assert.throws(() => flow.start({ ...input, trial: 'second', reuseSkill: true, parentId: parent.id }), /已有组件/)
   retry = true
   const revised = await completed(flow.resume(parent.id).id)
   assert.equal(revised.stage, 'ready', revised.error)
   assert.deepEqual(revised.skills, [updated])
-  observed.length = 0
-  const done = await completed(flow.resume(child.id).id)
-  assert.equal(done.stage, 'ready', done.error)
-  assert.deepEqual(done.skills, [plan])
-  assert.ok(observed.length && observed.every(body => body === plan.markdown))
-  assert.deepEqual(done.attempts?.[0].changes, [])
+  assert.deepEqual(revised.attempts?.[0].skills, [plan])
 })
 
 test('an unchanged package version cannot hide different dependency bytes while reuse is queued', async t => {
@@ -1007,36 +1021,7 @@ test('an unchanged package version cannot hide different dependency bytes while 
   assert.deepEqual(done.reuseDependencies, queued.reuseDependencies)
 })
 
-test('a queued validation browser is checked before dispatching the first public task', async t => {
-  const { writeFile } = await import('node:fs/promises')
-  const driver = await mkdtemp(join(tmpdir(), 'hg-queued-browser-'))
-  const prior = process.env.HG_CUSTOMIZATION_PLAYWRIGHT
-  process.env.HG_CUSTOMIZATION_PLAYWRIGHT = driver
-  t.after(async () => {
-    if (prior === undefined) delete process.env.HG_CUSTOMIZATION_PLAYWRIGHT
-    else process.env.HG_CUSTOMIZATION_PLAYWRIGHT = prior
-    await rm(driver, { recursive: true, force: true })
-  })
-  await writeFile(join(driver, 'package.json'), JSON.stringify({ name: 'playwright-core', version: '1' }))
-  await writeFile(join(driver, 'index.js'), 'exports.chromium={executablePath:()=>process.execPath,launch(){throw Error()}}')
-  const { flow, completed, records } = await serialFixture(t, {})
-  const input = { goal: 'test', policy: 'specified' as const, trial: 'first', expected: 'first A', exact: true }
-  const blocker = flow.start({ ...input, goal: 'blocker' })
-  const queued = flow.start({ ...input, validation: { prompt: 'check', fileTask: {
-    inputs: {}, outputs: { 'out.txt': 'A' }, service: {
-      browser: { title: 'Report' }, routes: [{ method: 'GET', path: '/report', response: 'data' }],
-    },
-  } } })
-  assert.ok(records.get(queued.id)?.browserEnvironment)
-  delete process.env.HG_CUSTOMIZATION_PLAYWRIGHT
-  await flow.cancel(blocker.id)
-  const paused = await completed(queued.id)
-  assert.equal(paused.stage, 'paused')
-  assert.equal(paused.executionHistory?.length ?? 0, 0)
-  assert.throws(() => flow.resume(queued.id), { statusCode: 409 })
-})
-
-test('a contrast checks the retained private environment at preview, submission and dispatch', async t => {
+test('a contrast checks the retained development environment at preview, submission and dispatch', async t => {
   const { registeredTask } = await import('./registered-task-fixture.ts')
   const { fileTask, register } = registeredTask(t)
   const extra = { ...plan, name: 'extra', markdown: plan.markdown.replace(plan.name, 'extra') }
@@ -1052,8 +1037,7 @@ test('a contrast checks the retained private environment at preview, submission 
   const input = { goal: 'test', policy: 'specified' as const, trial: 'public', expected: 'public A', exact: true }
   const parent = await completed(flow.start({
     ...input,
-    validation: { prompt: 'retained', fileTask },
-    validationPurpose: 'development',
+    materialGroups: [{ purpose: 'development', cases: [{ prompt: 'retained', fileTask }] }],
   }).id)
   assert.equal(parent.stage, 'ready', parent.error)
   const variant = { remove: [extra.name] }
@@ -1079,9 +1063,38 @@ test('a contrast checks the retained private environment at preview, submission 
   const next = await completed(flow.resume(queued.id).id)
   assert.equal(next.stage, 'ready', next.error)
   assert.deepEqual(next.taskEnvironments, parent.taskEnvironments)
-  assert.deepEqual(calls, [false, false, true, true, false, true])
+  assert.deepEqual(calls, [false, false, true, true])
   const zip = unzipSync(records.archive(next.id)!)
   assert.equal(JSON.parse(strFromU8(zip['manifest.json'])).taskEnvironments?.[0]?.id, 'task')
+})
+
+test('pending messages block persistent writes at dispatch, withdrawing the request releases the next write', async t => {
+  const { registeredTask } = await import('./registered-task-fixture.ts')
+  const { fileTask, write, writes } = registeredTask(t)
+  let checked = false
+  const { flow, completed, app } = await fixture(t, {
+    answer: async ({ skills, files }) => {
+      if (!checked) {
+        checked = true
+        flow.message(id, { operationId: messageId, text: '先核对一下。' })
+        await write(files!.componentSocket!, true)
+        assert.throws(writes, { code: 'ENOENT' })
+        const result = await app.inject({
+          method: 'POST', url: runs + '/' + id + '/controls',
+          payload: { action: 'withdraw_message', messageId },
+        })
+        assert.equal(result.statusCode, 200, result.body)
+        await write(files!.componentSocket!)
+      }
+      return { output: '', artifacts: { 'out.txt': skills?.length ? 'A' : '?' }, skillRead: !!skills?.length }
+    },
+  })
+  const { id } = flow.start({ goal: 'test', policy: 'specified', trial: 'submit', fileTask })
+  const saved = await completed(id)
+  assert.equal(saved.stage, 'ready', saved.error)
+  assert.equal(writes(), 'W')
+  assert.ok(saved.conversation?.messages[0].withdrawnAt)
+  assert.ok(saved.activities.some(a => a.text.includes('外部写入未派发')))
 })
 
 test('reinstall retries reconcile the original write even after a second pause and a cache mismatch', async t => {
@@ -1098,11 +1111,11 @@ test('reinstall retries reconcile the original write even after a second pause a
       return { output: '', artifacts: { 'out.txt': skills?.length ? 'A' : '?' }, skillRead: !!skills?.length }
     },
   })
-  const first = await completed(flow.start({ goal: 'test', policy: 'specified', trial: 'submit', fileTask }).id)
+  const first = await completed(flow.start({ goal: 'test', policy: 'specified', trial: 'submit', fileTask, installationTrials: [{}] }).id)
   assert.equal(first.stage, 'failed', first.error)
   const original = first.delivery!.trials![0].executionIds!.candidate
   assert.equal(writes(), 'W')
-  first.delivery!.packageSha256 = 'different-package'
+  first.delivery!.archiveSha256 = 'different-package'
   records.put(first)
   for (let i = 0; i < 2; i++) {
     await new Promise(resolve => setImmediate(resolve))
@@ -1130,7 +1143,7 @@ for (const outcome of ['uncertain', 'pass'] as const) {
         if (failRemoval) throw new Error('模拟卸载失败')
       } }),
     })
-    const first = await completed(flow.start({ goal: 'test', policy: 'specified', trial: 'submit', fileTask }).id)
+    const first = await completed(flow.start({ goal: 'test', policy: 'specified', trial: 'submit', fileTask, installationTrials: [{}] }).id)
     assert.equal(first.stage, 'failed', first.error)
     assert.equal(first.delivery?.smoke, outcome)
     const ticket = first.executionHistory!.at(-1)!
@@ -1145,7 +1158,7 @@ for (const outcome of ['uncertain', 'pass'] as const) {
     }
     await new Promise(resolve => setImmediate(resolve))
     const resumed = await completed(flow.resume(first.id).id)
-    assert.equal(resumed.stage, outcome === 'pass' ? 'ready' : 'paused', resumed.error)
+    assert.equal(resumed.stage, 'ready', resumed.error)
     assert.equal(writes(), 'W')
     assert.equal(candidates, 2)
     if (outcome === 'pass') {
@@ -1157,7 +1170,10 @@ for (const outcome of ['uncertain', 'pass'] as const) {
       const original = resumed.executionHistory?.find(item => item.id === ticket.id)
       assert.equal(original?.status, 'completed')
       assert.deepEqual(original?.receipt, ticket.receipt)
-    } else assert.match(resumed.error!, /业务写入/)
+    } else {
+      assert.equal(resumed.delivery?.smoke, 'uncertain')
+      assert.equal(resumed.delivery?.trialLinks?.[0].origin, 'reusedGrade')
+    }
   })
 }
 
@@ -1175,16 +1191,18 @@ test('component removal compares the full combination against the remainder, wit
       return { output: prompt + (skills?.length ? ' A' : ' ?'), skillRead: !!skills?.length }
     },
   })
-  const first = await completed(flow.start({ ...privateCheck, validationPurpose: 'development' }).id)
+  const first = await completed(flow.start({
+    ...exactTrial,
+    materialGroups: [{ purpose: 'development', mandatory: true, cases: [{ prompt: 'extra', expected: 'extra A', exact: true }] }],
+  }).id)
   assert.equal(first.plannerThinkingLevel, 'default')
   counts.length = 0
   const next = await completed(
     flow.start({ ...example, parentId: first.id, reuseSkill: true, omitSkill: extra.name }).id,
   )
   assert.equal(next.stage, 'ready')
-  assert.equal(next.decision, 'no_selection')
   assert.equal(decisions, 1)
-  assert.deepEqual(counts, [2, 1, 2, 1, 1, 1]) // Final calls are the reinstalled public trials.
+  assert.deepEqual(counts, [2, 1, 2, 1])
   assert.deepEqual(
     next.contrasts?.[0].report.changes.map((c) => c.name),
     [extra.name],
@@ -1194,6 +1212,7 @@ test('component removal compares the full combination against the remainder, wit
     first.comparisons?.map((c) => c.check),
   )
   assert.deepEqual(next.skills, [plan])
+  assert.deepEqual(next.variant, { remove: [extra.name] })
   assert.equal(records.get(first.id)?.skills?.length, 2)
   assert.throws(
     () =>
@@ -1223,7 +1242,7 @@ test('thinking levels belong to each run, including preview and component contra
     },
   })
   chooseLevels(flow, 'high', 'low')
-  const first = await completed(flow.start(privateCheck).id)
+  const first = await completed(flow.start(exactTrial).id)
   assert.equal(first.stage, 'ready', first.error)
   assert.deepEqual([...planners], ['high'])
   assert.deepEqual([...actors], ['low'])
@@ -1356,7 +1375,7 @@ test('history is opt-in, and withdrawing an inspected release leaves the session
       assert.ok(registry.change(old.key, 'withdrawn'))
       assert.match((await call('read_skill_file', { id: old.id, path: 'LICENSE' })).error, /撤回/)
       assert.match((await call('inspect_skill', { id: old.id })).error, /撤回/)
-      await call('prepare_trial', {})
+      await call('prepare_trial', { baseline: true })
       const result = await call('propose_candidate', {
         catalogIds: [current.id],
         reason: 'Use current rule.',
@@ -1379,13 +1398,12 @@ test('history is opt-in, and withdrawing an inspected release leaves the session
   assert.ok(!(await visible('?includeHistory=1')).body.includes(old.id))
 })
 
-test('the planner and HTTP route use the same grouped changes without revealing private checks', async (t) => {
-  const observed: string[] = []
+test('the planner and HTTP route use the same grouped changes', async (t) => {
   const { app, flow, completed } = await fixture(t, {
     designTool,
     session: async (session) => {
-      const call = agentCalls(session, observed)
-      await call('prepare_trial', {})
+      const call = agentCalls(session, [])
+      await call('prepare_trial', { baseline: true })
       const author = ['router', 'audit', 'rules'].map((name) => ({
         name,
         description: 'Process store orders',
@@ -1413,13 +1431,12 @@ test('the planner and HTTP route use the same grouped changes without revealing 
       await call('finish', { candidate: 1, reason: 'Keep original combination' })
     },
   })
-  const first = await completed(flow.start(privateCheck).id)
+  const first = await completed(flow.start(exactTrial).id)
   assert.equal(first.stage, 'ready', first.error)
   assert.deepEqual(
     first.skills?.map((c) => c.plugin?.name),
     ['bookshop', 'bookshop', 'bookshop'],
   )
-  assert.doesNotMatch(observed.join(''), /held-out/)
   const payload = {
     goal: first.goal,
     trial: first.trial,
@@ -1451,7 +1468,6 @@ test('the planner and HTTP route use the same grouped changes without revealing 
     { ...payload, exact: false },
     { ...payload, reference: 'different' },
     { ...payload, policy: 'trial' },
-    { ...payload, validation: privateCheck.validation },
     { ...payload, omitSkill: 'rules' },
   ])
     assert.equal((await post(invalid)).statusCode, 400)
@@ -1459,56 +1475,25 @@ test('the planner and HTTP route use the same grouped changes without revealing 
   assert.equal(accepted.statusCode, 202, accepted.body)
   const replay = await completed(accepted.json().id)
   assert.equal(replay.stage, 'ready', replay.error)
-  assert.equal(replay.decision, 'no_selection')
   assert.equal(replay.expected, first.expected)
   assert.equal(replay.exact, first.exact)
   assert.equal(replay.contrasts?.[0].report.checks.length, first.comparisons?.length)
   assert.deepEqual(replay.contrasts?.[0].report.changes, first.contrasts?.[0].report.changes)
 })
 
-test('all requested acceptance checks run with separate expectations, and one miss blocks recommendation', async (t) => {
-  const view: string[] = []
-  const { app, completed, records, visible } = await fixture(t, {
-    design: async (input) => {
-      view.push(JSON.stringify(input))
-      return change(plan)
-    },
-  })
-  const extra = { prompt: 'reserved-02', expected: 'must not leak', exact: true }
-  const payload = { ...privateCheck, additionalValidations: [extra] }
-  const r = await completed((await app.inject({ method: 'POST', url: runs, payload })).json().id)
-  assert.equal(r.stage, 'ready')
-  assert.deepEqual(
-    r.comparisons?.map((c) => c.candidateVerdict?.status),
-    ['pass'],
-  )
-  assert.deepEqual(
-    records.userVerificationReport(r.id)?.results.map((c) => c.candidateVerdict?.status),
-    ['pass', 'fail'],
-  )
-  assert.doesNotMatch(view.join(''), /held-out|reserved-02|must not leak/)
-  assert.doesNotMatch(visible.join(''), /held-out|reserved-02|must not leak/)
-  for (const data of [
-    { ...payload, validation: undefined },
-    { ...payload, additionalValidations: [privateCheck.validation] },
-    { ...payload, additionalValidations: [{ prompt: 'x' }] },
-  ])
-    assert.equal((await app.inject({ method: 'POST', url: runs, payload: data })).statusCode, 400)
-})
-
 test('only confirmed public examples carry forward while project rules stay unchanged', async (t) => {
   const views: string[][] = []
-  const { flow, completed, visible, records, engines } = await fixture(t, {
+  const { flow, completed, records, engines } = await fixture(t, {
     design: async ({ publicExamples }) => {
       views.push(publicExamples?.map((c) => c.prompt) ?? [])
       return change(plan)
     },
   })
   const run = async (trial: string, parentId?: string, goal = 'same') =>
-    completed(flow.start({ ...privateCheck, goal, trial, parentId, expected: trial + ' A' }).id)
+    completed(flow.start({ ...(parentId ? { exact: true } : exactTrial), goal, trial, parentId, expected: trial + ' A' }).id)
   const first = await run('first')
   const second = await run('second', first.id)
-  const published = { ...first, ...citedDocuments('old', 'new'), pendingSelection: 2 }
+  const published = { ...first, ...citedDocuments('old', 'new') }
   const target: Run = { ...second, ...citedDocuments('old', 'new') }
   const tasks = trials(
     target,
@@ -1519,9 +1504,9 @@ test('only confirmed public examples carry forward while project rules stay unch
     () => {},
   )
   assert.deepEqual(tasks.history.map((c) => c.prompt), ['first'])
-  target.pendingSelection = 2
+  target.selectedAttempt = 2
   assert.equal(tasks.history.length, 0)
-  target.pendingSelection = 0
+  target.selectedAttempt = 0
   assert.equal(tasks.history.length, 0)
   // Downloads that neither version cites do not change the effective rules.
   published.selectedAttempt = 0
@@ -1529,21 +1514,19 @@ test('only confirmed public examples carry forward while project rules stay unch
   records.put({ ...first, stage: 'unchanged', id: 'corrected-parent', parentId: first.id, expected: 'corrected answer' })
   target.parentId = 'corrected-parent'
   assert.deepEqual(tasks.history, [])
-  assert.deepEqual(tasks.regressions, [])
   const third = await run('third', second.id)
   assert.deepEqual(
     third.comparisons?.map((c) => c.check.prompt),
-    ['third', 'second', 'first'],
+    ['third'],
   )
-  assert.equal(records.userVerificationCases(third.id)[0]?.case.prompt, 'held-out')
   const changed = await run('fourth', third.id, 'new requirements')
   assert.equal(changed.comparisons?.length, 1)
-  assert.deepEqual(views, [[], ['first'], ['second', 'first'], []])
-  assert.doesNotMatch(visible.join(''), /held-out/)
+  assert.deepEqual(views, [[], ['first'], ['second'], []])
 })
 
 test('a public authoring correction stays with Pi while a failed private handoff resumes outside its session', async (t) => {
   const trace: string[] = []
+  const goal = '分流码输出须逐字一致。'
   let trials = 0,
     validations = 0,
     reviews = 0,
@@ -1562,7 +1545,7 @@ test('a public authoring correction stays with Pi while a failed private handoff
     reviewTask: async ({ check, requirements }) => {
       if (check.prompt === 'reserved-data' && ++reviews === 1)
         throw new SubmissionIssue('reserved-data 参数未通过格式检查。')
-      return { status: 'accept', reason: 'OK', covers: requirements }
+      return { status: 'accept', reason: 'OK', covers: requirements, literalBasis: goal }
     },
     answer: async ({ prompt }) => {
       executions++
@@ -1570,8 +1553,8 @@ test('a public authoring correction stays with Pi while a failed private handoff
     },
     session: async (session) => {
       const call = agentCalls(session, trace)
-      assert.match((await call('prepare_trial', {})).error, /缺少完整题目/)
-      assert.equal((await call('prepare_trial', {})).verdict.status, 'pass')
+      assert.match((await call('prepare_trial', { baseline: true })).error, /缺少完整题目/)
+      assert.equal((await call('prepare_trial', { baseline: true })).verdict.status, 'pass')
       const decision = { candidate: 0, reason: '已核对' }
       await call('finish', decision)
       assert.equal(session.isDone(), true)
@@ -1581,10 +1564,9 @@ test('a public authoring correction stays with Pi while a failed private handoff
       const call = fieldCalls(session)
       const before = await call('acceptance_state', {})
       if (!before.conditions?.length) {
-        await call('add_conditions', { conditions: [{ ...criterion('分流规则'), requirement: 'test' }] })
-        await call('plan_cases', { plan: privatePlan({}) })
+        await call('record_assessment', { conditions: [{ ...criterion('分流规则'), requirement: goal }] })
       }
-      const res = await call('run_probe', { planId: 'V1', conditionIds: ['C1'], purpose: '核对新输入' })
+      const res = await call('run_probe', { reviewDraft: true, baseline: true, conditionIds: ['C1'], purpose: '核对新输入' })
       if (res.error) throw new Error('独立验题尚未完成')
       const state = await call('acceptance_state', {})
       const proof = state.proofs.find((item: { comparison: number }) => item.comparison === 2)
@@ -1593,7 +1575,7 @@ test('a public authoring correction stays with Pi while a failed private handoff
       assert.ok(session.isDone(), JSON.stringify(sub))
     },
   })
-  const paused = await completed(flow.start({ goal: 'test', deliveryReview: true }).id)
+  const paused = await completed(flow.start({ goal, deliveryReview: true }).id)
   assert.equal(paused.stage, 'failed', paused.error)
   assert.equal(paused.phase, 'evaluation')
   assert.equal(paused.resumable, true)
@@ -1615,33 +1597,30 @@ test('a public authoring correction stays with Pi while a failed private handoff
 
 test('user-supplied development examples execute directly without reviewTask across policies', async (t) => {
   const calls: string[] = []
-  const { flow, completed, records, visible } = await fixture(t, {
+  const { flow, completed } = await fixture(t, {
     reviewTask: async ({ kind }) => {
       calls.push(String(kind))
       return { status: 'accept', reason: 'reviewed' }
     },
   })
-  const specified = await completed(flow.start({ ...privateCheck, policy: 'specified' }).id)
+  const specified = await completed(flow.start({ ...exactTrial, recommendationRequest: 'required', policy: 'specified' }).id)
   assert.equal(specified.stage, 'ready', specified.error)
-  assert.equal(specified.delivery?.assessment?.decision, 'adopt')
+  assert.equal(specified.selectionRationale?.decision, 'adopt')
   assert.equal(specified.delivery?.status, 'unverified')
-  assert.equal(specified.decision, 'no_selection')
   assert.deepEqual(calls, [])
   assert.ok(specified.comparisons?.every((row) => !row.review))
   assert.deepEqual(
     specified.comparisons?.map((c) => c.candidateVerdict?.status),
     ['pass'],
   )
-  assert.equal(records.userVerificationReport(specified.id)?.results[0]?.candidateVerdict?.status, 'pass')
-  assert.doesNotMatch(visible.join(''), /held-out/)
-  await completed(flow.start({ ...privateCheck, policy: 'specified', exact: false }).id)
+  await completed(flow.start({ ...exactTrial, policy: 'specified', exact: false }).id)
   assert.deepEqual(calls, [])
   await completed(flow.start({ ...example, expected: example.trial + ' A', exact: true, policy: 'independent', deliveryReview: true }).id)
   assert.deepEqual(calls, [])
 })
 
 test('the API preserves input spelling and whitespace even when the grading rules are identical', async (t) => {
-  const { app, completed, records } = await fixture(t, {
+  const { app, completed } = await fixture(t, {
     reviewTask: async () => assert.fail('explicit exact checks should not need a model'),
   })
   const [trial, prompt, ...more] = ['A', 'Ａ', 'a', 'a b', 'a  b', ' A ', '-1', '1', '12', '1.2']
@@ -1649,26 +1628,19 @@ test('the API preserves input spelling and whitespace even when the grading rule
   const payload = {
     goal: '逐字保留原文并追加指定后缀',
     trial, expected: check(trial).expected, exact: true, policy: 'specified',
-    validation: check(prompt),
-    additionalValidations: more.map(check),
-    validationPurpose: 'user_only',
+    materialGroups: [{ purpose: 'development', cases: [prompt, ...more].map(check) }],
   }
   const response = await app.inject({ method: 'POST', url: runs, payload })
   assert.equal(response.statusCode, 202)
   const run = await completed(response.json().id)
   assert.equal(run.stage, 'ready', run.error)
-  assert.deepEqual(run.comparisons?.map((r) => r.check.prompt), [trial])
+  assert.deepEqual(run.comparisons?.map((r) => r.check.prompt), [trial, prompt, ...more])
   assert.ok(run.comparisons?.every((r) => r.candidateVerdict?.status === 'pass'))
-  const uv = records.userVerificationReport(run.id)
-  assert.deepEqual(records.userVerificationCases(run.id).map((r) => r.case.prompt), [prompt, ...more])
-  assert.ok(uv?.results.every((r) => r.candidateVerdict?.status === 'pass'))
-  const repeated = { ...payload, additionalValidations: [check(prompt), ...more.map(check)] }
-  assert.equal((await app.inject({ method: 'POST', url: runs, payload: repeated })).statusCode, 400)
 })
 
-test('a manifest-only public trial reports its limits without disclosing the reserved file case', async t => {
+test('a manifest-only trial reports its limits without exposing file data', async t => {
   const paths = ['private-order.txt', 'private-report.txt']
-  const { flow, completed, records, visible } = await fixture(t, {
+  const { flow, completed, visible } = await fixture(t, {
     answer: async ({ files, skills }) => ({
       output: '', skillRead: !!skills?.length,
       artifacts: Object.fromEntries(files!.outputs.map(path => [path, skills?.length ? 'filled' : 'empty'])),
@@ -1677,18 +1649,12 @@ test('a manifest-only public trial reports its limits without disclosing the res
   })
   const run = await completed(flow.start({
     goal: '准备交付文件', trial: '按这批订单制作清单', policy: 'specified',
-    fileTask: { inputs: { 'in.txt': 'public-data' }, deliverables: paths, outputs: {} },
-    validation: { prompt: 'reserved-input', fileTask: {
-      inputs: { 'in.txt': 'reserved-data' }, outputs: { 'reserved.txt': 'filled' },
-    } },
-    validationPurpose: 'user_only',
+    fileTask: { inputs: { 'in.txt': 'public-data' }, deliverables: paths, presenceOnly: paths, outputs: {} },
   }).id)
   assert.equal(run.stage, 'ready', run.error)
   assert.equal(run.comparisons!.length, 1)
   const [trial] = run.comparisons!
-  assert.deepEqual([trial.originalVerdict?.status, trial.candidateVerdict?.status], ['uncertain', 'uncertain'])
-  const uv = records.userVerificationReport(run.id)
-  assert.equal(uv?.results[0]?.candidateVerdict?.status, 'pass')
+  assert.deepEqual([trial.originalVerdict?.status, trial.candidateVerdict?.status], ['pass', 'pass'])
   const grading = run.activities.filter(a => a.trace?.work === 'grading')
   const publicEvents = grading.filter(a => a.trace?.caseNo === 1)
   assert.ok(publicEvents.some(a => a.trace?.state === 'started'))
@@ -1696,14 +1662,14 @@ test('a manifest-only public trial reports its limits without disclosing the res
   assert.ok(publicEvents.some(a => !a.trace?.state))
   for (const event of publicEvents) {
     assert.match(event.text, /仅核对交付文件清单/)
-    assert.match(event.text, /2 个文件均无内容判据/)
+    assert.match(event.text, /2 个文件按约定不单独检查内容/)
     assert.deepEqual(event.trace?.fileGrading, {
-      declaredFiles: 2, filesWithCriteria: 0, reply: 'optional', replyContent: 'none',
+      declaredFiles: 2, filesWithCriteria: 0, presenceOnly: 2, uncheckedFiles: 0, reply: 'optional', replyContent: 'none',
       service: 'none', environment: false, script: false,
     })
   }
-  assert.doesNotMatch(JSON.stringify(grading), /private-|reserved|filled|empty|public-data|uncertain/)
-  assert.doesNotMatch(visible.join(''), /reserved-input|reserved-data|reserved\.txt|fileGrading/)
+  assert.doesNotMatch(JSON.stringify(grading), /private-|filled|empty|public-data|uncertain/)
+  assert.doesNotMatch(visible.join(''), /fileGrading/)
 })
 
 test('ungraded file preview explicitly skips even the inventory check', async t => {
@@ -1713,14 +1679,20 @@ test('ungraded file preview explicitly skips even the inventory check', async t 
     fileTask: { inputs: {}, deliverables: ['public.txt'], outputs: {} },
   }).id)
   assert.equal(run.stage, 'ready', run.error)
-  assert.equal(run.comparisons![0].candidateVerdict?.ungraded, true)
+  const [row] = run.comparisons!
+  assert.equal(row.sample?.scored, false)
+  assert.equal(row.grading, undefined)
+  assert.equal(row.originalVerdict?.ungraded, true)
+  assert.equal(row.candidateVerdict?.ungraded, true)
+  assert.ok(commissionProgress(run).requirements.some(item => item.missing > 0))
+  assert.ok(run.executionHistory?.length && run.executionHistory.every(item => !item.grading))
   assert.ok(run.activities.some(event => event.text.includes('未核对交付清单')))
   assert.ok(run.activities.every(event => !event.trace?.fileGrading))
 })
 
-test('file trial and private acceptance can share instructions, never expected artifacts', async (t) => {
+test('a file trial and its reinstallation use the requested harness without exposing expected artifacts', async (t) => {
   const seen: string[] = []
-  const { app, completed, flow, records, visible } = await fixture(t, {
+  const { app, completed, flow } = await fixture(t, {
     answer: async () => {
       throw new Error('wrong harness')
     },
@@ -1729,13 +1701,12 @@ test('file trial and private acceptance can share instructions, never expected a
         answer: async (input) => {
           seen.push(JSON.stringify(input))
           assert.deepEqual(input.files!.outputs, ['out.csv'])
-          const id = input.files!.inputs['id.txt']
+          const artifacts: Record<string, string> = {}
+          if (input.skills?.length) artifacts['out.csv'] = 'result\nPUBLIC_RESULT'
           return {
             output: '',
             skillRead: !!input.skills?.length,
-            artifacts: input.skills?.length
-              ? { 'out.csv': 'result\n' + (id === 'x' ? 'PUBLIC_RESULT' : 'PRIVATE_RESULT') }
-              : undefined,
+            artifacts,
           }
         },
         verify: async () => {},
@@ -1758,8 +1729,7 @@ test('file trial and private acceptance can share instructions, never expected a
     trial: '按规则处理',
     harness: 'pi',
     fileTask: file('x', 'PUBLIC_RESULT'),
-    validation: { prompt: '按规则处理', fileTask: file('HIDDEN_ROW', 'PRIVATE_RESULT') },
-    validationPurpose: 'user_only',
+    installationTrials: [{}],
   }
   const submit = (body: unknown) =>
     app.inject({
@@ -1777,18 +1747,9 @@ test('file trial and private acceptance can share instructions, never expected a
     done.comparisons!.map((c) => [c.originalVerdict?.status, c.candidateVerdict?.status]),
     [['fail', 'pass']],
   )
-  assert.equal(records.userVerificationReport(done.id)?.results[0]?.candidateVerdict?.status, 'pass')
-  assert.doesNotMatch(visible.join(''), /HIDDEN_ROW|PRIVATE_RESULT/)
-  assert.doesNotMatch(seen.join(''), /PRIVATE_RESULT|PUBLIC_RESULT/)
-  assert.equal(seen.length, 4)
-  assert.doesNotMatch(seen.at(-2)!, /HIDDEN_ROW/)
-  assert.match(seen.at(-1)!, /HIDDEN_ROW/)
+  assert.doesNotMatch(seen.join(''), /PUBLIC_RESULT/)
+  assert.equal(seen.length, 3)
   assert.equal(done.delivery?.smoke, 'pass')
-  assert.equal(
-    (await submit({ ...payload, additionalValidations: [payload.validation] }))
-      .statusCode,
-    400,
-  )
   assert.equal(
     (await submit({ ...payload, fileTask: { inputs: {}, outputs: { '../pwn': 'no' } } })).statusCode,
     400,
@@ -1816,15 +1777,14 @@ test('resume after pausing during a private answer keeps the frozen candidate, c
       const call = fieldCalls(session)
       const before = await call('acceptance_state', {})
       if (!before.conditions?.length) {
-        await call('add_conditions', { conditions: [{ ...criterion('分流规则'), requirement: example.goal }] })
-        await call('plan_cases', { plan: privatePlan({}) })
+        await call('record_assessment', { conditions: [{ ...criterion('分流规则'), requirement: example.goal }] })
       }
       const state = await openedReview(call)
       let proof = state.proofs?.find((p: { comparison: number }) => p.comparison === 2)
       if (!proof) {
         const res = await call('run_probe', {
-          planId: 'V1', conditionIds: ['C1'], purpose: '核对新输入',
-          prompt: 'new task', expected: 'new task A', match: 'exact',
+          baseline: true, conditionIds: ['C1'], purpose: '核对新输入',
+          prompt: 'new task', scoring: exactCondition('new task A'),
         })
         assert.equal(res.error, undefined, JSON.stringify(res))
         const after = await openedReview(call)
@@ -1867,12 +1827,12 @@ test('resume after pausing during a private answer keeps the frozen candidate, c
   assert.equal((await action('resume')).statusCode, 409)
   assert.equal(visible.length, before)
   assert.equal(calls.filter((x) => x === 'new task original').length, 1)
-  assert.equal(calls.length, 6)
-  assert.equal(ready.delivery?.trial?.check.prompt, example.trial)
+  assert.equal(calls.length, 5)
+  assert.equal(ready.delivery?.trial, undefined)
   assert.ok(ready.elapsedMs! >= paused.elapsedMs)
 })
 
-test('resume a public trial in another service process from the saved candidate without exposing private input', async (t) => {
+test('resume a public trial in another service process from the saved candidate', async (t) => {
   const waiting = Promise.withResolvers<void>()
   let originals = 0
   let first = true
@@ -1889,12 +1849,15 @@ test('resume a public trial in another service process from the saved candidate 
       return { output: prompt + (skills?.length ? ' A' : ' ?'), skillRead: !!skills?.length }
     },
   })
-  const run = flow.start({ ...example, validation: { prompt: 'secret test', expected: 'secret test A' } })
+  const run = flow.start(example)
   await waiting.promise
   await flow.close()
   const paused = flow.records.get(run.id)!
   assert.equal(paused.stage, 'paused')
-  assert.equal(paused.selectedAttempt, 1)
+  assert.equal(paused.editingAttempt, 1)
+  assert.equal(paused.selectedAttempt, undefined)
+  assert.equal(paused.versionKind, undefined)
+  assert.equal(paused.skills, undefined)
   assert.equal(paused.steps?.at(-1)?.outcome, 'interrupted')
   // A crash leaves the last pre-abort snapshot. Recovery must not call the model.
   flow.records.put({ ...paused, stage: 'comparing', resumedAt: paused.updatedAt })
@@ -1903,12 +1866,12 @@ test('resume a public trial in another service process from the saved candidate 
     ...flow.engines,
     async session(session) {
       const call = agentCalls(session, visible)
-      const { resume } = session.context as { resume: { selected: number } }
-      assert.equal(resume.selected, 1)
+      const { resume } = session.context as { resume: { editingCandidate: number } }
+      assert.equal(resume.editingCandidate, 1)
       // The proposal was saved before the interruption. Only the missing
       // measurement is requested again, using the original version.
-      await call('check_candidate', { candidate: resume.selected })
-      await call('finish', { candidate: resume.selected, reason: '恢复后已完成同一候选的公开试用。' })
+      await call('check_candidate', { candidate: resume.editingCandidate })
+      await call('finish', { candidate: resume.editingCandidate, reason: '恢复后已完成同一候选的公开试用。' })
     },
   })
   try {
@@ -1925,7 +1888,6 @@ test('resume a public trial in another service process from the saved candidate 
     assert.equal(ready.attempts?.length, 1)
     assert.equal(originals, 1)
     assert.match(visible.join(''), /resume/)
-    assert.doesNotMatch(visible.join(''), /secret test/)
   } finally {
     await next.close()
     records.close()
@@ -1939,7 +1901,7 @@ test('retry after installer failure resumes at installation and runs only the pu
       if (++n === 1) throw new Error('重装暂不可用')
     },
   })
-  const failed = await completed(flow.start(example).id)
+  const failed = await completed(flow.start({ ...example, installationTrials: [{}] }).id)
   assert.equal(failed.stage, 'failed')
   assert.equal(failed.phase, 'packaging')
   assert.equal(failed.resumable, true)
@@ -1960,53 +1922,12 @@ test('retry after installer failure resumes at installation and runs only the pu
   assert.equal(run.stage, 'ready', run.error)
 })
 
-test('private failure does not trigger automatic rework, records measurement provenance and keeps ZIP clean', async (t) => {
-  let authors = 0
-  const observations: string[] = []
-  const { flow, completed, visible, records } = await fixture(t, {
-    design: async () => {
-      authors++
-      return change(authors === 1 ? plan : { ...plan, markdown: plan.markdown + 'Preserve exceptions.\n' })
-    },
-    answer: async ({ prompt, skills = [] }) => {
-      const version = skills[0]?.markdown.includes('exceptions')
-        ? 'patched'
-        : skills.length
-          ? 'first'
-          : 'original'
-      observations.push(prompt + ' ' + version)
-      const pass = version === 'patched' || (version === 'first' && prompt === example.trial)
-      return { output: pass ? prompt + ' A' : prompt + ' ?', skillRead: !!skills.length }
-    },
-    verify: Object.assign(async () => {}, { verifyRemoved: async () => {} }),
-  })
-  const r = await completed(flow.start(privateCheck).id)
-  assert.equal(r.stage, 'ready', r.error)
-  assert.equal(authors, 1)
-  assert.equal(r.rounds, undefined)
-  assert.equal(r.attempts?.length, 1)
-  assert.equal(r.selectedAttempt, 1)
-  assert.equal(r.comparisons?.length, 1)
-  assert.equal(records.userVerificationReport(r.id)?.results[0]?.candidateVerdict?.status, 'fail')
-  assert.equal(r.delivery?.smoke, 'pass')
-  assert.equal(r.delivery?.remove, 'pass')
-  assert.equal(observations.filter((x) => x === 'held-out original').length, 0)
-  assert.equal(observations.filter((x) => x === 'held-out first').length, 1)
-  assert.doesNotMatch(visible.join(''), /held-out/)
-  const group = r.materialGroups?.find((g) => g.purpose === 'user_only')
-  assert.ok(group)
-  assert.ok(
-    !Object.values(unzipSync(records.archive(r.id)!)).some((f) =>
-      /held-out/.test(strFromU8(f)),
-    ),
-  )
-})
-
 test('ungraded preview makes no request for a grader, reviewer or independent task', async (t) => {
   const forbidden = async (): Promise<never> => {
     throw new Error('unexpected model call')
   }
   const { flow, completed } = await fixture(t, {
+    answer: async ({ skills }) => ({ output: '相同回答', skillRead: !!skills?.length }),
     grade: forbidden,
     reviewTask: forbidden,
     designChecks: forbidden,
@@ -2014,43 +1935,46 @@ test('ungraded preview makes no request for a grader, reviewer or independent ta
   })
   const run = await completed(flow.start({ ...example, policy: 'trial' }).id)
   assert.equal(run.stage, 'ready', run.error)
-  assert.equal(run.decision, 'no_selection')
   assert.equal(run.comparisons?.length, 1)
-  assert.equal(run.comparisons![0].candidateVerdict?.status, 'uncertain')
+  const [row] = run.comparisons!
+  assert.equal(row.candidateVerdict?.status, 'uncertain')
+  assert.equal(row.candidateVerdict?.ungraded, true)
+  assert.equal(row.candidateVerdict?.reusedFrom, undefined)
+  assert.equal(row.grading, undefined)
+  assert.equal(row.candidate?.output, row.original?.output)
   assert.ok(run.candidate?.output)
-  assert.equal(run.delivery?.smoke, 'uncertain')
-  assert.equal(run.delivery?.eligibleTrials, 0)
+  assert.equal(run.delivery?.smoke, undefined)
+  assert.equal(run.delivery?.business, undefined)
   assert.equal(run.delivery?.trials, undefined)
-  assert.match(run.delivery?.report?.task.detail ?? '', /未执行业务复测/)
+  assert.equal(run.delivery?.report?.task.status, 'not-applicable')
 })
 
 test('specified and repair check distinct business requirements, baseline choice remains project local', async (t) => {
   const { flow, completed, records } = await fixture(t, {
     answer: async ({ skills = [], prompt }) => ({
-      output: prompt + (skills.length || prompt === 'held-out' ? ' A' : ' ?'),
+      output: prompt + (skills.length ? ' A' : ' ?'),
       skillRead: !!skills.length,
     }),
     createTask: async () => assert.fail('no invented holdouts for explicit requirements'),
   })
-  const base = await completed(flow.start({ ...privateCheck, policy: 'repair' }).id)
-  assert.equal(base.delivery?.assessment?.decision, 'adopt', base.error ?? 'expected adopt')
+  const base = await completed(flow.start({ ...exactTrial, recommendationRequest: 'required', policy: 'repair' }).id)
+  assert.equal(base.selectionRationale?.decision, 'adopt')
   assert.equal(base.delivery?.status, 'unverified')
-  assert.equal(base.decision, 'no_selection')
-  assert.throws(() => flow.start({ ...privateCheck, baselineId: base.id }), /本项目/)
-  const other = await completed(flow.start({ ...privateCheck, policy: 'specified' }).id)
-  assert.throws(() => flow.start({ ...privateCheck, parentId: other.id, baselineId: base.id }), /本项目/)
+  assert.throws(() => flow.start({ ...exactTrial, baselineId: base.id }), /本项目/)
+  const other = await completed(flow.start({ ...exactTrial, policy: 'specified' }).id)
+  assert.throws(() => flow.start({ parentId: other.id, baselineId: base.id }), /本项目/)
   flow.engines.session = async (session) => {
     const call = agentCalls(session, [])
-    const trial = await call('prepare_trial', {})
+    const trial = await call('prepare_trial', { baseline: true })
     assert.equal(trial.verdict.status, 'pass')
     assert.equal(trial.original.skillRead, true)
     await call('finish', { candidate: 0, reason: '保留起始版本', recommendation: 'keep' })
   }
   const keep = await completed(
-    flow.start({ ...privateCheck, policy: 'specified', parentId: base.id, baselineId: base.id }).id,
+    flow.start({ policy: 'specified', parentId: base.id, baselineId: base.id }).id,
   )
   assert.equal(keep.stage, 'unchanged', keep.error)
-  assert.equal(keep.decision, 'keep')
+  assert.equal(keep.selectionRationale?.decision, 'keep')
   assert.equal(records.select(keep), undefined, 'keeping an unverified baseline cannot bypass selection checks')
   assert.equal(records.archive(keep.id), undefined)
 })
@@ -2075,12 +1999,11 @@ test('a failed public task limits recommendations while a technically verified p
       skillRead: !!skills.length,
     }),
   })
-  const r = await completed(flow.start(privateCheck).id)
+  const r = await completed(flow.start({ ...exactTrial, installationTrials: [{}] }).id)
   assert.equal(r.stage, 'ready', r.error)
   assert.equal(r.delivery?.smoke, 'fail')
   assert.equal(r.delivery?.remove, 'pass')
   assert.equal(removed, 1)
-  assert.equal(r.decision, 'no_selection')
   assert.ok(r.delivery?.counterevidence?.length)
   assert.equal(r.resumable, false)
   assert.throws(() => flow.resume(r.id), /暂停或中断/)
@@ -2088,7 +2011,6 @@ test('a failed public task limits recommendations while a technically verified p
   const download = await app.inject({ url: r.downloadUrl })
   assert.equal(download.statusCode, 200)
   assert.deepEqual(download.rawPayload, records.archive(r.id))
-  assert.equal(JSON.parse(decodeURIComponent(String(download.headers['x-harnessgrad-scope']))).decision, 'no_selection')
 })
 
 test(
@@ -2101,7 +2023,7 @@ test(
       designTool: (input) => ({ ...designTool(input), parse: async () => change(plan) }),
       session: async (session) => {
         const call = agentCalls(session, [])
-        await call('prepare_trial', {})
+        await call('prepare_trial', { baseline: true })
         const { job } = await call('analyze_python', { code: 'print(93 * 7)', background: true })
         const { result } = await call('wait_research_job', { id: job.id })
         const proposal = {
@@ -2116,9 +2038,9 @@ test(
         await call('finish', { candidate, reason: '完成公开试用' })
       },
     })
-    const run = await completed(flow.start({ ...privateCheck, policy: 'specified' }).id)
+    const run = await completed(flow.start({ ...exactTrial, policy: 'specified' }).id)
     assert.equal(run.stage, 'ready', run.error)
-    assert.equal(run.evidence?.[0].excerpt, '651')
+    assert.equal(run.evidence?.[0].excerpt, '651\n')
     assert.equal(run.researchJobs?.[0].status, 'done')
     assert.equal(run.attempts?.length, 1)
     assert.equal(run.attempts![0].citations![0].evidenceId, run.evidence![0].id)
@@ -2141,26 +2063,14 @@ const criterion = (description: string) => ({
   scope: 'required',
   kind: 'behavior',
 })
-const privatePlan = (...items: Record<string, unknown>[]) => ({
-  rationale: '按独立样例核验',
-  items: items.map((item, i) => ({
-    capability: '核验要求 ' + (i + 1),
-    purpose: '独立核对样例 ' + (i + 1),
-    evidence: '检查输出是否满足要求',
-    category: 'routine',
-    method: 'paired',
-    count: 1,
-    conditionIds: ['C' + (i + 1)],
-    ...item,
-  })),
-})
+function exactCondition(expected: string) {
+  return { criteria: [{ id: 'result', kind: 'text', requirement: 'C1', expected }] }
+}
 async function openedReview(call: ReturnType<typeof fieldCalls>) {
   return await call('acceptance_state', {})
 }
 async function verifiedPair(
   call: ReturnType<typeof fieldCalls>,
-  prompt: string,
-  goal = deliveryGoal,
   comparison = 2,
   paired = true,
 ) {
@@ -2174,17 +2084,7 @@ async function verifiedPair(
     ],
     limitations: [],
     disputes: [],
-    requirementEvidence: [
-      {
-        cite: `E${comparison}C`,
-        requirement: goal,
-        source: 'prompt',
-        fact: prompt,
-        provenance: '验收阶段新设计的独立输入，未参与研发。',
-        basis: `在独立输入 ${prompt} 上已核实对应要求。`,
-        independent: true,
-      },
-    ],
+
   }
 }
 const reviewResult = (id: string, proofId?: string, status: 'passed' | 'failed' | 'missing' = 'passed') =>
@@ -2192,34 +2092,38 @@ const reviewResult = (id: string, proofId?: string, status: 'passed' | 'failed' 
     ? { id, status, reason: '缺少合适样本' }
     : { id, status, reason: '已按独立实测核验', ...(proofId ? { proofIds: [proofId] } : {}) }
 
-test('a locked request saving can support a delivered quality tie without exposing the private review', async t => {
+test('a request saving requirement is interpreted once by the author and measured on review executions', async t => {
   const quote = '答题模型每题平均请求次数至少减少 1 次。'
   const { flow, completed, records, visible } = await fixture(t, {
     reviewTask: checkCoverage,
+    designTool,
+    session: async session => {
+      const call = agentCalls(session, [])
+      const record = await call('record_requirements', { efficiency: [{
+        metric: 'requests', role: 'objective', quote, comparison: 'paired', statistic: 'mean',
+        scope: 'review', window: 'answer', unit: 'inputs', includeFailures: true,
+        normalized: { value: '1', unit: 'requests' }, rationale: '按独立复核输入比较答题模型请求次数。',
+      }] })
+      assert.ok(!record.error, JSON.stringify(record))
+      await call('prepare_trial', { baseline: true })
+      await call('propose_candidate', trialProposal)
+      await call('finish', { candidate: 1, reason: '核对答题效率。' })
+    },
     answer: async ({ prompt, skills }) => ({
       output: prompt + ' A', skillRead: !!skills?.length,
       usage: { requests: skills?.length ? 1 : 2, reportedRequests: 1, input: 12, output: 3 },
     }),
     acceptanceSession: async session => {
       const call = fieldCalls(session)
-      await call('add_conditions', { conditions: [criterion('分流规则')] })
-      const basis = {
-        purpose: 'final',
-        efficiency: [{
-          metric: 'requests', role: 'objective', quote, target: '1 次',
-          rationale: 'private-rationale 比较触发答题模型请求的次数，按输入求均值。',
-        }],
-      }
-      const locked = await call('plan_cases', { plan: privatePlan({}), basis })
-      assert.equal(locked.basis.efficiency[0].target, '1 次')
+      await call('record_assessment', { conditions: [criterion('分流规则')] })
       const res = await call('run_probe', {
-        planId: 'V1', sample: 1, conditionIds: ['C1'], purpose: '核对分流规则',
-        prompt: 'private-pair', expected: 'private-pair A', match: 'exact',
+        baseline: true, conditionIds: ['C1'], purpose: '核对分流规则',
+        prompt: 'private-pair', scoring: exactCondition('private-pair A'),
       })
       assert.equal(res.error, undefined, JSON.stringify(res))
       const state = await openedReview(call)
       const proof = state.proofs.find((p: { comparison: number }) => p.comparison === 2)
-      await call('submit_assessment', { ...await verifiedPair(call, 'private-pair'), results: [reviewResult('C1', proof.id)] })
+      await call('submit_assessment', { ...await verifiedPair(call), results: [reviewResult('C1', proof.id)] })
     },
   })
   const run = await completed(flow.start({ goal: deliveryGoal + quote, trial: 'public', deliveryReview: true }).id)
@@ -2230,9 +2134,7 @@ test('a locked request saving can support a delivered quality tie without exposi
   assert.equal(requests?.pairs, 1)
   assert.equal(requests?.delta, -1)
   assert.equal(requests?.status, 'met')
-  assert.equal(run.delivery?.assessment?.decision, 'adopt')
   assert.equal(run.delivery?.status, 'unverified')
-  assert.equal(run.decision, 'no_selection')
   assert.doesNotMatch(visible.join(''), /private-(pair|rationale)/)
   for (const file of Object.values(unzipSync(records.archive(run.id)!)))
     assert.doesNotMatch(strFromU8(file), /private-(pair|rationale)/)
@@ -2255,14 +2157,12 @@ test('a review interrupted after scoring resumes with proof and never asks the a
     acceptanceSession: async (session) => {
       const call = fieldCalls(session)
       if (!reviewers++) {
-        await call('add_conditions', { conditions: [criterion('分流要求'), criterion('编号要求')] })
-        await call('plan_cases', { plan: privatePlan({}, {}) })
+        await call('record_assessment', { conditions: [criterion('分流要求'), criterion('编号要求')] })
         await call('run_probe', {
-          planId: 'V1', conditionIds: ['C1'],
+          baseline: true, conditionIds: ['C1'],
           purpose: '私有任务',
           prompt: 'private-restart',
-          expected: 'private-restart A',
-          match: 'exact',
+          scoring: exactCondition('private-restart A'),
         })
         throw new Error('模拟验收进程退出')
       }
@@ -2280,8 +2180,6 @@ test('a review interrupted after scoring resumes with proof and never asks the a
   await new Promise((resolve) => setImmediate(resolve))
   const run = await completed(flow.resume(first.id).id)
   assert.equal(run.stage, 'ready', run.error)
-  assert.equal(run.decision, 'no_selection')
-  assert.equal(run.rounds?.length ?? 0, 0)
   assert.equal(authors, 1)
   assert.equal(reviewers, 2)
   assert.equal(prompts.filter((p) => p === 'private-restart').length, 2)
@@ -2290,7 +2188,7 @@ test('a review interrupted after scoring resumes with proof and never asks the a
     ['passed', 'missing'],
   )
   assert.equal(run.coverage![0].status, 'unverified')
-  assert.equal(run.delivery?.smoke, 'pass')
+  assert.equal(run.delivery?.report?.task.status, 'not-applicable')
 })
 
 test('explicit goals and ungraded trials do not automatically start a private session', async (t) => {
@@ -2329,7 +2227,7 @@ test('a focused public input skips writing and supports direct or delegated crit
     },
     session: async (s) => {
       const call = agentCalls(s, [])
-      await call('prepare_trial', {})
+      await call('prepare_trial', { baseline: true })
       const input = { purpose, prompt }
       const result = await call('add_probe', input)
       assert.equal(result.check.expected, '冷')
@@ -2359,9 +2257,9 @@ test('a focused public input skips writing and supports direct or delegated crit
   )
 })
 
-test('a fixed file probe only accepts the original input paths and the solver alone defines the output', async (t) => {
+test('a file probe can change input paths and delegate only the expected output', async (t) => {
   const trial = '汇总数据'
-  const next = { 'input.csv': 'value\n4\n7\n' }
+  const next = { 'input.csv': 'value\n4\n7\n', 'unit.txt': '元' }
   let derived = 0
   const { flow, completed } = await fixture(t, {
     createTask: async (input) =>
@@ -2374,15 +2272,12 @@ test('a fixed file probe only accepts the original input paths and the solver al
       }),
     session: async (s) => {
       const call = agentCalls(s, [])
-      await call('prepare_trial', {})
+      await call('prepare_trial', { baseline: true })
       const args = { purpose: '多行求和', prompt: trial }
       assert.match((await call('add_probe', { purpose: args.purpose, inputs: next })).error, /prompt/)
       assert.match((await call('add_probe', { ...args, prompt: '  ' })).error, /输入/)
-      assert.match(
-        (await call('add_probe', { ...args, inputs: { ...next, 'extra.txt': 'new' } })).error,
-        /路径/,
-      )
-      await call('add_probe', { ...args, inputs: next })
+      const result = await call('add_probe', { ...args, inputs: next, deliverables: ['result.txt'] })
+      assert.equal(result.error, undefined, JSON.stringify(result))
       await call('finish', { candidate: 0, reason: '核对文件' })
     },
     answer: async ({ files }) => ({
@@ -2399,8 +2294,9 @@ test('a fixed file probe only accepts the original input paths and the solver al
   assert.equal(run.comparisons?.[1]?.check.fileTask?.outputs['result.txt'], '11')
 })
 
-test('public file probes can change only the request, including when the task has no input files', async (t) => {
+test('a public file probe can change the request and independently opt into a draft review', async (t) => {
   for (const inputs of [{}, { 'store.txt': '书店' }] as Record<string, string>[]) {
+    const reviewDraft = !!inputs['store.txt']
     const first = '给甲开收据'
     const prompt = '给乙开收据'
     const outputs = { 'receipt.txt': '乙' }
@@ -2418,25 +2314,35 @@ test('public file probes can change only the request, including when the task ha
       },
       session: async (s) => {
         const call = agentCalls(s, [])
-        await call('prepare_trial', {})
-        const probe = { purpose: '更换收据的收件人', prompt, inputs }
-        assert.match((await call('add_probe', { purpose: probe.purpose, prompt })).error, /inputs/)
+        await call('prepare_trial', { baseline: true })
+        const files = await call('list_research_files', {})
+        const select = reviewDraft ? { inputFileIds: [files.files[0].id] } : { inputs }
+        const probe = { purpose: '更换收据的收件人', prompt, ...select, deliverables: Object.keys(outputs),
+          ...(reviewDraft && { reviewDraft }) }
         const result = await call('add_probe', probe)
+        assert.equal(result.error, undefined, JSON.stringify(result))
         assert.deepEqual(result.check.fileTask.outputs, outputs)
         assert.match((await call('add_probe', probe)).error, /重复/)
+        if (reviewDraft) {
+          const direct = await call('add_probe', { ...select, prompt: '乙的收据', outputs })
+          assert.equal(direct.error, undefined, JSON.stringify(direct))
+          assert.deepEqual(direct.check.trialMaterials, result.check.trialMaterials)
+          assert.equal(direct.check.trialMaterials.files[0].id, files.files[0].id)
+        }
         await call('finish', { candidate: 0, reason: '已核对' })
       },
-      answer: async ({ prompt: current }) => ({
-        output: '',
-        artifacts: { 'receipt.txt': current === first ? '甲' : '乙' },
-        skillRead: null,
-      }),
+      answer: async ({ prompt: current, files }) => {
+        assert.deepEqual(files?.inputs, inputs)
+        assert.ok(!Object.hasOwn(files!, 'trialMaterials'))
+        return { output: '', artifacts: { 'receipt.txt': current === first ? '甲' : '乙' }, skillRead: null }
+      },
     })
     const fileTask = { inputs, outputs: { 'receipt.txt': '甲' } }
     const run = await completed(flow.start({ goal: '收据只写姓名', trial: first, fileTask, policy: 'specified' }).id)
     assert.equal(run.stage, 'unchanged', run.error)
-    assert.deepEqual(seen, [])
-    assert.deepEqual(run.comparisons?.map((row) => row.originalVerdict?.status), ['pass', 'pass'])
+    assert.deepEqual(seen, reviewDraft ? [prompt] : [])
+    assert.deepEqual(run.comparisons?.map((row) => row.originalVerdict?.status),
+      reviewDraft ? ['pass', 'pass', 'pass'] : ['pass', 'pass'])
   }
 })
 
@@ -2471,7 +2377,7 @@ test('a discovered component survives a session restart, trial, restore and expo
       assert.match((await call('inspect_skill', { id: catalogId })).markdown, /supplied table/)
       const file = await call('read_skill_file', { id: catalogId, path: 'references/table.csv' })
       assert.match(JSON.stringify(file), /case,A/)
-      await call('prepare_trial', {})
+      await call('prepare_trial', { baseline: true })
       const proposal = await call('propose_candidate', {
         catalogIds: [catalogId],
         reason: 'Use table.',
@@ -2513,13 +2419,13 @@ test('a discovered component survives a session restart, trial, restore and expo
 })
 
 test(
-  'one validated mixed plan scores both actors, a private check and the reinstalled ZIP',
+  'one validated mixed plan scores both actors and the reinstalled ZIP',
   {
     skip: process.env.HG_BWRAP_BIN || process.env.HG_CODEX_BIN ? false : 'Requires Bubblewrap',
   },
   async (t) => {
     const prompts: string[] = []
-    const { app, completed, records, visible } = await fixture(t, {
+    const { app, completed, visible } = await fixture(t, {
       answer: async ({ prompt, skills }) => {
         prompts.push(prompt)
         return {
@@ -2559,16 +2465,15 @@ def grade(task, answer, params):
       payload: {
         goal: 'Return A using a utility',
         trial: 'first',
+        installationTrials: [{}],
         scoring,
-        validation: { prompt: 'second', scoring },
-        validationPurpose: 'user_only',
         policy: 'specified',
       },
     })
     assert.equal(posted.statusCode, 202, posted.body)
     const run = await completed(posted.json().id)
     assert.equal(run.stage, 'ready', run.error)
-    assert.deepEqual(prompts.sort(), ['first', 'first', 'first', 'second'])
+    assert.deepEqual(prompts, ['first', 'first', 'first'])
     assert.equal(run.comparisons?.length, 1)
     const devItem = run.comparisons![0]
     assert.equal(devItem.originalVerdict?.status, 'fail')
@@ -2577,9 +2482,6 @@ def grade(task, answer, params):
     assert.equal(devItem.originalVerdict?.version, devItem.grading?.version)
     assert.equal(devItem.candidateVerdict?.version, devItem.grading?.version)
     assert.equal(run.delivery?.trial?.candidateVerdict?.version, devItem.grading?.version)
-    const uv = records.userVerificationReport(run.id)
-    assert.equal(uv?.status, 'passed')
-    assert.equal(uv?.results[0]?.candidateVerdict?.status, 'pass')
     const published = await app.inject({ method: 'GET', url: runs + '/' + run.id })
     assert.doesNotMatch(published.body, /grading-source-marker|private-control-marker/)
     assert.doesNotMatch(visible.join(''), /grading-source-marker|private-control-marker/)
@@ -2596,7 +2498,7 @@ test('a completed empty answer is a failed submission, not a lost actor connecti
   assert.equal(run.stage, 'ready', run.error)
   assert.equal(run.comparisons?.[0].originalVerdict?.status, 'fail')
   assert.equal(run.comparisons?.[0].candidateVerdict?.status, 'pass')
-  assert.equal(run.delivery?.smoke, 'pass')
+  assert.equal(run.delivery?.report?.task.status, 'not-applicable')
 })
 
 test('rejected user controls stop before either harness and leave a public validation report', async (t) => {
@@ -2631,7 +2533,7 @@ const fixedRequest = { ...example, policy: 'specified' as const, exact: true, ex
 const messageId = '22000000-aaaa-4aaa-8aaa-000000000001'
 const anotherId = '22000000-aaaa-4aaa-8aaa-000000000002'
 
-test('the inbox delivers ordinary messages directly to the active session and replies via reply_to_user without disclosing a holdout', async (t) => {
+test('the inbox delivers ordinary messages directly to the active session and replies via reply_to_user', async (t) => {
   const entered = Promise.withResolvers<void>()
   const proceed = Promise.withResolvers<void>()
   let replied = 0
@@ -2639,7 +2541,7 @@ test('the inbox delivers ordinary messages directly to the active session and re
     designTool: (input) => ({ ...designTool(input), parse: async () => change(plan) }),
     session: async (session) => {
       const call = agentCalls(session, visible)
-      await call('prepare_trial', {})
+      await call('prepare_trial', { baseline: true })
       entered.resolve()
       await proceed.promise
       await call('reply_to_user', { messageId, reply: '正在核对公开试用。' })
@@ -2652,7 +2554,7 @@ test('the inbox delivers ordinary messages directly to the active session and re
       skillRead: true,
     }),
   })
-  const { id } = flow.start(privateCheck)
+  const { id } = flow.start(exactTrial)
   await entered.promise
   const send = (text: string) =>
     app.inject({
@@ -2673,13 +2575,46 @@ test('the inbox delivers ordinary messages directly to the active session and re
   const run = await completed(id)
   assert.equal(run.stage, 'ready', run.error)
   assert.equal(replied, 1)
-  assert.doesNotMatch(visible.join(''), /held-out|secret-fixture-key/)
+  assert.doesNotMatch(visible.join(''), /secret-fixture-key/)
   assert.equal(run.conversation?.messages[0].state, 'answered')
   assert.equal((await send('现在做什么？')).json().conversation.messages[0].reply, '正在核对公开试用。')
   assert.equal(run.conversation?.nextRunId, undefined)
 })
 
-test('messages arriving during packaging stay follow-ups after closing cutoff, while request_revision during development spawns revision 2 and reuses answers', async (t) => {
+test('finish answers delivered messages together and includes the last arrival before locking', async t => {
+  const ids = [messageId, crypto.randomUUID(), crypto.randomUUID()]
+  const reply = '本次保留原版。'
+  const influencedDecision = '本次只查看文字表现，不再修改组件。'
+  let runId: string
+  const { flow, completed } = await fixture(t, {
+    session: async session => {
+      const call = agentCalls(session, [])
+      const send = (index: number) => flow.message(runId, { operationId: ids[index], text: '补充要求 ' + index })
+      const close = { candidate: 0, reason: '本次无需调整' }
+      send(0)
+      send(1)
+      const incomplete = await call('finish', { ...close, messageIds: ids.slice(0, 2) })
+      assert.ok(incomplete.error)
+      assert.ok(!session.isDone())
+      send(2)
+      const pending = await call('finish', { ...close, messageIds: ids.slice(0, 2), reply, influencedDecision })
+      assert.equal(pending.locked, false)
+      assert.deepEqual(pending.pendingMessages.map((m: { messageId: string }) => m.messageId), [ids[2]])
+      assert.ok(!session.isDone())
+      await call('finish', { ...close, messageIds: ids, reply, influencedDecision })
+      assert.ok(session.isDone())
+    },
+  })
+  runId = flow.start({ goal: '核对文风' }).id
+  const run = await completed(runId)
+  assert.equal(run.stage, 'unchanged', run.error)
+  const thread = run.conversation!
+  assert.equal(thread.closingCutoffSequence, thread.messages.at(-1)!.sequence)
+  assert.deepEqual(thread.messages.map(m => [m.id, m.state, m.reply, m.influencedDecision]),
+    ids.map(id => [id, 'answered', reply, influencedDecision]))
+})
+
+test('messages arriving during packaging stay follow-ups after closing cutoff, and a confirmed revision reuses answers', async (t) => {
   // Part A: message during packaging arrives after closingCutoffSequence and is preserved as follow-up without cancelling release.
   const enteredPkg = Promise.withResolvers<void>()
   const proceedPkg = Promise.withResolvers<void>()
@@ -2703,7 +2638,7 @@ test('messages arriving during packaging stay follow-ups after closing cutoff, w
   assert.equal(pkgDone.conversation?.messages[0].state, 'received')
   assert.equal(pkgDone.conversation?.nextRunId, undefined)
 
-  // Part B: request_revision during development cancels old run, creates revision 2 and reuses completed executions.
+  // Part B: user confirmation creates revision 2 and reuses completed submissions.
   const enteredDev = Promise.withResolvers<void>()
   const proceedDev = Promise.withResolvers<void>()
   let sessions = 0
@@ -2711,7 +2646,7 @@ test('messages arriving during packaging stay follow-ups after closing cutoff, w
     designTool: (input) => ({ ...designTool(input), parse: async () => change(plan) }),
     session: async (session) => {
       const call = agentCalls(session, [])
-      await call('prepare_trial', {})
+      await call('prepare_trial', { baseline: true })
       await call('propose_candidate', { reason: '试用缺少代码表', hypothesis: prediction })
       if (++sessions === 1) {
         enteredDev.resolve()
@@ -2730,22 +2665,21 @@ test('messages arriving during packaging stay follow-ups after closing cutoff, w
     proceedDev.resolve()
   }
   const parent = await completed(id)
-  assert.equal(parent.stage, 'cancelled')
+  assert.equal(parent.stage, 'waiting', parent.error)
+  assert.equal(parent.replyMode, 'revision')
+  assert.equal(parent.conversation?.nextRunId, undefined)
   assert.equal(records.archive(id), undefined)
-  const next = await completed(parent.conversation!.nextRunId!)
+  const next = await completed(flow.start({ parentId: id, goal: fixedRequest.goal + '已有规则不变。' }).id)
   assert.equal(next.stage, 'ready', next.error)
   assert.equal(next.projectId, id)
   assert.equal(next.parentId, id)
   assert.equal(next.conversation?.revision, 2)
   assert.ok(next.goal.endsWith('已有规则不变。'))
-  assert.equal(next.conversation?.messages[0].state, 'applied')
+  assert.equal(next.conversation?.messages[0].state, 'answered')
   assert.equal(next.executionHistory?.filter((e) => e.status === 'reused').length ?? 0, 0)
   assert.equal(next.comparisons?.[0]?.reusedExecutions?.original?.sourceRunId, id)
   assert.equal(next.comparisons?.[0]?.reusedExecutions?.candidate?.sourceRunId, id)
-  assert.equal(
-    next.executionHistory?.filter((e) => e.scope === 'installation' && e.status === 'completed').length,
-    1,
-  )
+  assert.equal(next.executionHistory?.filter(e => e.scope === 'installation').length ?? 0, 0)
   assert.equal(records.list().find((item) => item.id === id)?.nextRunId, next.id)
   assert.throws(() => flow.resume(id))
 })
@@ -2761,11 +2695,10 @@ test('a paused message creates no paid work and a possible grading conflict need
         await call('request_revision', {
           messageIds: [messageId],
           reply: '请更新旧预期。',
-          checkCriteria: true,
         })
         return
       }
-      await call('prepare_trial', {})
+      await call('prepare_trial', { baseline: true })
       await call('propose_candidate', { reason: '试用缺少代码表', hypothesis: prediction })
       await call('finish', { candidate: 1, reason: '完成', recommendation: 'adopt' })
     },
@@ -2776,10 +2709,12 @@ test('a paused message creates no paid work and a possible grading conflict need
   assert.equal(sessions, 0)
   const parent = await completed(flow.resume(id).id)
   assert.equal(sessions, 1)
-  const next = records.get(parent.conversation!.nextRunId!)!
+  const next = records.get(parent.id)!
   assert.equal(next.stage, 'waiting')
   assert.equal(next.executionHistory, undefined)
-  assert.throws(() => flow.message(next.id, { operationId: anotherId, text: '好的' }), /请先编辑/)
+  assert.equal(next.conversation?.nextRunId, undefined)
+  assert.throws(() => flow.message(next.id, { operationId: anotherId, text: '好的',
+    resolvesClarification: true, questionId: next.questionId }), /编辑器/)
   const update = { ...fixedRequest, goal: next.goal, parentId: next.id, expected: 'B' }
   const edit = flow.start({ ...update, operationId: messageId })
   assert.equal(flow.start({ ...update, operationId: anotherId }).id, edit.id)
@@ -2796,7 +2731,7 @@ test('clarification resumes the same work, retaining ordered messages and checki
     session: async (session) => {
       const call = agentCalls(session, [])
       if (++turns === 1) {
-        await call('prepare_trial', {})
+        await call('prepare_trial', { baseline: true })
         await call('ask_user', { question })
         return
       }
@@ -2819,7 +2754,10 @@ test('clarification resumes the same work, retaining ordered messages and checki
   assert.equal(records.get(parent.id)?.stage, 'waiting')
   assert.equal(records.get(parent.id)?.conversation?.messages[0].state, 'received')
   assert.equal((await send(messageId, note)).statusCode, 409)
-  const response = await send(anotherId, answer, { allowOutboundSearch: true })
+  const reply = { allowOutboundSearch: true, resolvesClarification: true, questionId: parent.questionId }
+  assert.equal((await send(anotherId, answer, { ...reply, questionId: crypto.randomUUID() })).statusCode, 409)
+  assert.equal(records.get(parent.id)?.stage, 'waiting')
+  const response = await send(anotherId, answer, reply)
   assert.equal(response.statusCode, 202)
   const done = await completed(parent.id)
   assert.equal(done.stage, 'unchanged', done.error)
@@ -2828,7 +2766,7 @@ test('clarification resumes the same work, retaining ordered messages and checki
   assert.equal(done.expected, fixedRequest.expected)
   assert.equal(turns, 2)
   assert.equal((await send(messageId, note, { ...background, allowOutboundSearch: false })).statusCode, 202)
-  assert.equal((await send(anotherId, answer, { allowOutboundSearch: true, resolvesClarification: true })).statusCode, 202)
+  assert.equal((await send(anotherId, answer, reply)).statusCode, 202)
   assert.equal((await send(anotherId, answer)).statusCode, 409)
   assert.equal(records.list().length, 1)
 })
@@ -2840,10 +2778,10 @@ test('an explicit revision after clarification preserves the original contract u
       const call = agentCalls(session, [])
       if (++turns === 1) await call('ask_user', { question: '标题末尾要加 A 还是 B？' })
       else if (turns === 2) await call('request_revision', {
-        messageIds: [messageId], reply: '请核对更改后的标题规则。', checkCriteria: true,
+        messageIds: [messageId], reply: '请核对更改后的标题规则。',
       })
       else {
-        await call('prepare_trial', {})
+        await call('prepare_trial', { baseline: true })
         await call('finish', { candidate: 0, reason: '只复核起始版', recommendation: 'keep' })
       }
     },
@@ -2851,12 +2789,14 @@ test('an explicit revision after clarification preserves the original contract u
   })
   const input = { policy: 'specified' as const, goal: '播客标题末尾加 A。', trial: '灯塔', exact: true, expected: '灯塔 A' }
   const first = await completed(flow.start(input).id)
-  const payload = { operationId: messageId, text: '改成灯塔 B，废弃 A。' }
+  const payload = { operationId: messageId, text: '改成灯塔 B，废弃 A。', resolvesClarification: true, questionId: first.questionId }
   const send = (body: object) => app.inject({ method: 'POST', url: runs + '/' + first.id + '/messages', payload: body })
   assert.equal((await send(payload)).statusCode, 202)
   const previous = await completed(first.id)
-  const draft = await completed(previous.conversation!.nextRunId!)
-  assert.match(draft.goal, /改成灯塔 B/)
+  const draft = previous
+  assert.equal(draft.goal, input.goal)
+  assert.equal(draft.conversation?.nextRunId, undefined)
+  assert.match(draft.conversation!.messages[0].text, /改成灯塔 B/)
   assert.equal(draft.stage, 'waiting')
   assert.equal(draft.replyMode, 'revision')
   assert.equal(draft.executionHistory, undefined)
@@ -2864,12 +2804,12 @@ test('an explicit revision after clarification preserves the original contract u
   assert.equal((await send(payload)).statusCode, 202)
   assert.equal((await send({ ...payload, allowOutboundSearch: true })).statusCode, 409)
   assert.equal((await send({ ...payload, operationId: anotherId })).statusCode, 409)
-  const result = await completed(flow.start({ ...input, goal: draft.goal, parentId: draft.id, expected: '灯塔 B' }).id)
+  const result = await completed(flow.start({ ...input, goal: '播客标题末尾加 B。', parentId: draft.id, expected: '灯塔 B' }).id)
   assert.equal(result.assessment?.fulfillment, 'unmet', result.error)
-  assert.equal(result.decision, 'no_selection')
 })
 
-test('a saved public submission can be regraded across requirement revisions but changed input executes again', async (t) => {
+test('a new commission reuses saved answers for the same input and runs changed inputs again', async (t) => {
+  const both = { ...fixedRequest, trialSide: 'both' as const }
   const calls: string[] = []
   const { flow, completed, records } = await fixture(t, {
     answer: async ({ prompt, skills }) => {
@@ -2877,26 +2817,33 @@ test('a saved public submission can be regraded across requirement revisions but
       return { output: prompt + (skills?.length ? ' A' : ' ?'), skillRead: true }
     },
   })
-  const first = await completed(flow.start(fixedRequest).id)
+  const first = await completed(flow.start(both).id)
   assert.equal(first.stage, 'ready', first.error)
   const before = calls.length
   const update = await completed(
-    flow.start({ ...fixedRequest, parentId: first.id, reuseSkill: true, expected: 'new reference' }).id,
+    flow.start({ ...both, parentId: first.id, reuseSkill: true, expected: 'new reference' }).id,
   )
   assert.equal(update.stage, 'ready', update.error)
   assert.equal(calls.length, before)
   assert.equal(update.executionHistory?.filter((e) => e.status === 'reused').length ?? 0, 0)
+  assert.equal(update.trialId, first.trialId)
   assert.equal(update.comparisons?.[0]?.reusedExecutions?.original?.sourceRunId, first.id)
   assert.equal(update.comparisons?.[0]?.reusedExecutions?.candidate?.sourceRunId, first.id)
   assert.equal(update.comparisons![0].candidateVerdict?.status, 'fail')
   assert.equal(records.get(first.id)!.comparisons![0].candidateVerdict?.status, 'pass')
   const changed = await completed(
-    flow.start({ ...fixedRequest, parentId: first.id, reuseSkill: true, trial: 'another input' }).id,
+    flow.start({ ...both, parentId: first.id, reuseSkill: true, trial: 'another input' }).id,
   )
   assert.equal(changed.stage, 'ready', changed.error)
   assert.equal(calls.filter((c) => c === 'another input').length, 2)
   assert.notEqual(update.conversation!.revision, changed.conversation!.revision)
   assert.equal(changed.comparisons?.[0]?.reusedExecutions, undefined)
+  const differentCase = await completed(
+    flow.start({ ...both, parentId: first.id, reuseSkill: true, expected: 'new reference', trialId: 'other-case' }).id,
+  )
+  assert.equal(differentCase.stage, 'ready', differentCase.error)
+  assert.equal(differentCase.comparisons?.[0]?.reusedExecutions, undefined)
+  assert.equal(calls.length, before + 4)
   assert.ok(changed.executionHistory!.every((e) => !e.reusedFrom))
 })
 
@@ -2937,7 +2884,7 @@ test('the agent can save a draft, skip baseline for a specified task and recover
   })
   const result = await completed(flow.start(fixedRequest).id)
   assert.equal(result.stage, 'ready', result.error)
-  assert.deepEqual(calls, ['faulty', 'replacement', 'replacement'])
+  assert.deepEqual(calls, ['faulty', 'replacement'])
   assert.equal(result.assessment?.fulfillment, 'met')
   assert.equal(result.assessment?.gains, 0)
   assert.equal(result.executionHistory?.[0].status, 'failed')
@@ -3012,7 +2959,7 @@ test('changed public answers cannot silently retain a passing grade when deliver
   assert.equal(records.archive(run.id), undefined)
 })
 
-test('user verification can check an input that was previously an unmeasured development probe', async (t) => {
+test('an unmeasured probe counts as development use in its project', async (t) => {
   const { flow, records, completed } = await fixture(t)
   const run = await completed(flow.start(fixedRequest).id)
   const id = 'unmeasured'
@@ -3023,18 +2970,6 @@ test('user verification can check an input that was previously an unmeasured dev
     unmeasuredProbes: [{ kind: 'development', source: 'agent', check: task('exposed') }],
   })
   assert.equal(records.usedForDevelopment(run.id, 'exposed'), true)
-  // User-only authorization is independent of development history; same input can be
-  // authorized for user_only without leaking or rejecting historical development overlap.
-  const next = await completed(
-    flow.start({
-      ...fixedRequest,
-      parentId: run.id,
-      validation: { prompt: 'exposed', expected: 'exposed A', exact: true },
-      validationPurpose: 'user_only',
-    }).id,
-  )
-  assert.equal(next.stage, 'ready', next.error)
-  assert.equal(records.userVerificationReport(next.id)?.status, 'passed')
 })
 
 test('a generated trial stays out of user requirements when a message changes the goal', async (t) => {
@@ -3050,7 +2985,7 @@ test('a generated trial stays out of user requirements when a message changes th
     },
     session: async (session) => {
       const call = agentCalls(session, [])
-      await call('prepare_trial', {})
+      await call('prepare_trial', { baseline: true })
       if (++sessions === 1) {
         assert.equal((session.context as { trial?: string }).trial, undefined)
         entered.resolve()
@@ -3076,13 +3011,16 @@ test('a generated trial stays out of user requirements when a message changes th
     proceed.resolve()
   }
   const older = await first
-  const next = await completed(older.conversation!.nextRunId!)
+  assert.equal(older.stage, 'waiting')
+  const next = await completed(flow.start({ parentId: older.id, goal: '分流运费退款工单。' }).id)
   assert.equal(next.stage, 'ready', next.error)
   assert.equal(records.requirements(older)?.trial, undefined)
   assert.equal(records.requirements(next)?.trial, undefined)
   assert.deepEqual(seen, [undefined, undefined])
-  assert.equal(older.trial, 'generated 1')
-  assert.equal(next.trial, 'generated 2')
+  assert.equal(older.trialId, undefined)
+  assert.equal(next.trialId, undefined)
+  assert.equal(older.comparisons![0].check.prompt, 'generated 1')
+  assert.equal(next.comparisons![0].check.prompt, 'generated 2')
   assert.equal(next.comparisons![0].check.inputSource, 'agent')
 })
 
@@ -3117,22 +3055,20 @@ test('resume a stability check at its interrupted execution and retain a failed 
       const call = fieldCalls(session)
       const before = await call('acceptance_state', {})
       if (!before.conditions?.length) {
-        await call('add_conditions', { conditions: [criterion('分流规则')] })
-        await call('plan_cases', { plan: privatePlan({ method: 'selected', repeats: 2 }) })
+        await call('record_assessment', { conditions: [criterion('分流规则')] })
       }
       const state = await openedReview(call)
-      if (!state.progress.measured) {
+      if (!state.repeats.length) {
         await call('run_probe', {
-          planId: 'V1', sample: 1, conditionIds: ['C1'], purpose: '核对分流规则',
-          prompt: 'private-stability', expected: 'private-stability A', match: 'exact',
+          repeats: 2, conditionIds: ['C1'], purpose: '核对分流规则',
+          prompt: 'private-stability', scoring: exactCondition('private-stability A'),
         })
         assert.fail('expected the actor interruption')
       }
-      assert.equal(state.progress.measured, 1)
-      assert.equal(state.progress.measuredRepeats, 2)
-      assert.equal(state.repeatFailed, true)
       const proof = state.proofs.find((p: { comparison: number }) => p.comparison === 2)
       assert.deepEqual(proof.failedFor, ['C1'])
+      assert.equal(state.repeats.length, 2)
+      assert.equal(state.repeats[1].status, 'fail')
       const failed = await call('inspect_records', { cites: ['E2CR2'], sections: ['answer'] })
       assert.equal(failed.records[0].answer.output, 'wrong on retry')
       await call('submit_assessment', { findings: [], limitations: [], disputes: [], results: [reviewResult('C1', proof.id, 'failed')] })
@@ -3143,7 +3079,7 @@ test('resume a stability check at its interrupted execution and retain a failed 
   assert.equal(calls.length, 3)
   const saved = first.comparisons![1].repetitions![0].executionIds!.candidate
   const paused = (await app.inject({ method: 'GET', url: runs + '/' + first.id })).json()
-  assert.equal(paused.acceptance.casePlan.progress.measuredRepeats, 1)
+  assert.equal(first.comparisons![1].repetitions!.filter(r => r.candidate).length, 1)
   assert.doesNotMatch(JSON.stringify(paused), /private-stability/)
   await new Promise(resolve => setImmediate(resolve))
   const run = await completed(flow.resume(first.id).id)
@@ -3151,7 +3087,6 @@ test('resume a stability check at its interrupted execution and retain a failed 
   assert.equal(run.comparisons![1].repetitions![0].executionIds!.candidate, saved)
   assert.deepEqual(calls, Array(4).fill('candidate'))
   assert.equal(run.assessment?.fulfillment, 'unmet')
-  assert.equal(run.decision, 'no_selection')
   assert.match(run.limitations!.join(''), /复测未通过/)
 })
 
@@ -3256,19 +3191,15 @@ test('private repeat requests are cumulative, do not change the plan and expose 
     },
     acceptanceSession: async session => {
       const call = fieldCalls(session)
-      await call('add_conditions', { conditions: [criterion('分流规则')] })
-      await call('plan_cases', { plan: privatePlan({ method: 'selected' }) })
+      await call('record_assessment', { conditions: [criterion('分流规则')] })
       await call('run_probe', {
-        planId: 'V1', conditionIds: ['C1'], purpose: '核对分流规则',
-        prompt: 'stability-probe', expected: 'stability-probe A', match: 'exact',
+        conditionIds: ['C1'], purpose: '核对分流规则',
+        prompt: 'stability-probe', scoring: exactCondition('stability-probe A'),
       })
       const args = { comparison: 2, total: 1, reason: '补查同题重复提交是否产生不同结果' }
       const updated = await call('repeat_probe', args)
       assert.deepEqual(updated.repeats, ['fail'])
       const state = await openedReview(call)
-      assert.equal(state.progress.plannedRepeats, 0)
-      assert.equal(state.progress.observedRepeats, 1)
-      assert.equal(state.progress.failedRepeats, 1)
       const proof = state.proofs.find((p: { comparison: number }) => p.comparison === 2)
       assert.deepEqual(proof.failedFor, ['C1'])
       await call('repeat_probe', args)
@@ -3280,7 +3211,6 @@ test('private repeat requests are cumulative, do not change the plan and expose 
   assert.equal(answers, 2)
   assert.equal(run.stage, 'ready', run.error)
   assert.equal(run.assessment?.fulfillment, 'unmet')
-  assert.equal(run.decision, 'no_selection')
 })
 
 test('a component ablation never dispatches an archived sealed input', async t => {
@@ -3293,7 +3223,7 @@ test('a component ablation never dispatches an archived sealed input', async t =
       return { output: prompt + (skills?.length ? ' A' : ' ?'), skillRead: !!skills?.length }
     },
   })
-  const first = await completed(flow.start(privateCheck).id)
+  const first = await completed(flow.start(exactTrial).id)
   assert.equal(first.stage, 'ready')
   first.comparisons!.push({
     kind: 'validation', source: 'agent',
@@ -3306,7 +3236,6 @@ test('a component ablation never dispatches an archived sealed input', async t =
     ...example, parentId: first.id, reuseSkill: true, omitSkill: extra.name,
   }).id)
   assert.equal(next.stage, 'ready', next.error)
-  assert.equal(calls.length, 3)
   assert.equal(calls.includes('sealed-private'), false)
   assert.equal(next.comparisons!.length, 1)
 })
@@ -3330,7 +3259,7 @@ test('background public trial can be observed, cancelled and explicitly retried 
     async session(session) {
       const call = agentCalls(session, [])
       const off = session.subscribeNotices?.(n => notices.push(n.text))
-      const { job } = await call('prepare_trial', { background: true })
+      const { job } = await call('prepare_trial', { baseline: true, background: true }, 'first')
       assert.equal(job.status, 'running')
       await started.promise
       const { id } = job
@@ -3346,7 +3275,7 @@ test('background public trial can be observed, cancelled and explicitly retried 
       assert.equal((await call('wait_trial_job', { id, waitMs: 0 })).job.status, 'running')
       assert.ok((await call('cancel_trial_job', { id: 'other-run' })).error)
       assert.ok((await call('finish', { candidate: 0, reason: 'too early' })).error)
-      assert.ok((await call('prepare_trial', {})).error)
+      assert.ok((await call('prepare_trial', { baseline: true })).error)
       assert.ok(Array.isArray((await call('inspect_trial_execution', {})).executions))
       const cancelled = await call('cancel_trial_job', { id })
       assert.equal(cancelled.job.status, 'cancelled')
@@ -3354,8 +3283,10 @@ test('background public trial can be observed, cancelled and explicitly retried 
       assert.equal(cancelled.result, undefined)
       assert.equal(stopped, true)
       assert.equal(session.signal.aborted, false)
+      assert.equal((await call('prepare_trial', { baseline: true, background: true }, 'first')).job.id, id)
+      assert.equal((await call('prepare_trial', { baseline: false }, 'changed')).dispatched, false)
       assert.equal(starts, 1)
-      const retry = await call('prepare_trial', { waitMs: 0 })
+      const retry = await call('prepare_trial', { baseline: true, waitMs: 0 }, 'retry')
       const result = await call('wait_trial_job', { id: retry.job.id })
       assert.equal(result.result.verdict.status, 'pass')
       assert.equal(result.job.status, 'completed')
@@ -3397,9 +3328,11 @@ test('paused trial jobs stay interrupted across resume and private host failures
         const { jobs } = await call('inspect_trial_job', {})
         assert.equal(jobs[0].status, 'interrupted')
         assert.equal(jobs[0].progress.status, 'interrupted')
+        const replay = await call('prepare_trial', { baseline: true, background: true }, 'first')
+        assert.ok(replay.dispatched === false || replay.job?.id === jobs[0].id)
         assert.equal(attempts, 1)
       }
-      const { job } = await call('prepare_trial', { background: true })
+      const { job } = await call('prepare_trial', { baseline: true, background: true }, sessions === 1 ? 'first' : 'retry')
       await call('wait_trial_job', { id: job.id })
       assert.fail('parent abort or private failure must propagate')
     },
@@ -3433,7 +3366,7 @@ test('a requirement change retires the in-flight trial and its open execution in
     async session(session) {
       const call = agentCalls(session, [])
       if (++sessions === 1) {
-        const bg = await call('prepare_trial', { background: true })
+        const bg = await call('prepare_trial', { baseline: true, background: true })
         await update.promise
         // request_revision is exclusive with in-flight trial jobs; cancel the job cleanly first.
         const gated = await call('request_revision', { messageIds: [messageId], reply: '调整适用范围。' })
@@ -3442,7 +3375,7 @@ test('a requirement change retires the in-flight trial and its open execution in
         await call('request_revision', { messageIds: [messageId], reply: '调整适用范围。' })
         return
       }
-      await call('prepare_trial', {})
+      await call('prepare_trial', { baseline: true })
       await call('finish', { candidate: 0, reason: '核对新版本' })
     },
   })
@@ -3454,11 +3387,11 @@ test('a requirement change retires the in-flight trial and its open execution in
     update.resolve()
   }
   const previous = await completed(id)
-  assert.equal(previous.stage, 'cancelled')
+  assert.equal(previous.stage, 'waiting')
   assert.equal(previous.trialJobs?.[0].status, 'cancelled')
   assert.equal(previous.executionHistory?.[0].status, 'interrupted')
   assert.equal(previous.executionHistory?.[0].answerDigest, undefined)
-  const revised = await completed(previous.conversation!.nextRunId!)
+  const revised = await completed(flow.start({ parentId: id, goal: '调整后的工单类别。' }).id)
   assert.equal(revised.stage, 'unchanged', revised.error)
   assert.equal(revised.trialJobs, undefined)
   assert.equal(records.get(id)?.executionHistory?.[0].status, 'interrupted')
@@ -3470,7 +3403,7 @@ test('independent proposals, cross-branch composition, observation and hypothesi
     designTool,
     session: async session => {
       const call = agentCalls(session, observed)
-      await call('prepare_trial', {})
+      await call('prepare_trial', { baseline: true })
       const branch = (name: string) => call('propose_candidate', {
         baseCandidate: 0, reason: 'Evaluate ' + name, hypothesis: prediction,
         author: [{ name, description: 'Order routing', body: 'Apply store policy using ' + name, summary: 'route' }],
@@ -3508,13 +3441,12 @@ test('independent proposals, cross-branch composition, observation and hypothesi
       await call('finish', { candidate: 3, reason: 'Combine tested rules' })
     },
   })
-  const result = await completed(flow.start(privateCheck).id)
+  const result = await completed(flow.start(exactTrial).id)
   assert.equal(result.stage, 'ready', result.error)
   assert.equal(result.attempts?.length, 3)
   assert.equal(result.attempts[2].lessons?.[0].conclusion, 'refuted')
   assert.deepEqual(result.contrasts?.filter(c => c.candidate === 3).map(c => c.report.control).sort(), [1, 2])
   assert.equal(result.executionHistory?.filter(e => e.scope === 'development').length, 4)
-  assert.doesNotMatch(observed.join(''), /held-out/)
 })
 
 for (const mode of ['publicGain', 'omittedTrigger', 'independentGain'] as const) test('the same reviewer advice preserves distinct measured gains and gaps for ' + mode, async t => {
@@ -3536,19 +3468,15 @@ for (const mode of ['publicGain', 'omittedTrigger', 'independentGain'] as const)
     reviewTask: checkCoverage,
     acceptanceSession: async session => {
       const call = fieldCalls(session)
-      await call('add_conditions', { conditions: [{ ...criterion(label), requirement: goal }] })
-      await call('plan_cases', {
-        plan: privatePlan({ method: 'paired' }),
-        ...(!dailyRequest && { basis: { purpose: 'final', improvementIds: ['C1'] } }),
-      })
+      await call('record_assessment', { conditions: [{ ...criterion(label), requirement: goal }] })
       const prompt = '标引：民乐入门'
       const pair = await call('run_probe', {
-        planId: 'V1', sample: 1, conditionIds: ['C1'], purpose: '中文播客', prompt, expected: prompt + ' A', match: 'exact',
+        baseline: true, conditionIds: ['C1'], purpose: '中文播客', prompt, scoring: exactCondition(prompt + ' A'),
       })
       assert.equal(pair.error, undefined, JSON.stringify(pair))
       const state = await openedReview(call)
       const proof = state.proofs.find((p: { comparison: number }) => p.comparison === 2)
-      const report = await verifiedPair(call, prompt, goal)
+      const report = await verifiedPair(call)
       const response = await call('submit_assessment', {
         ...report,
         results: [reviewResult('C1', proof.id)],
@@ -3561,20 +3489,14 @@ for (const mode of ['publicGain', 'omittedTrigger', 'independentGain'] as const)
   const run = await completed(posted.json().id)
   assert.equal(run.stage, 'ready', run.error)
   const snapshot = (await app.inject({ url: runs + '/' + run.id })).json<Run>()
-  assert.equal(run.delivery?.assessment?.decision, 'adopt')
-  assert.equal(snapshot.delivery?.assessment?.decision, 'adopt')
-  assert.equal(snapshot.decision, 'no_selection')
+  assert.ok(snapshot.opinions?.some(op => op.author === 'reviewer' && op.action === 'replace'))
   assert.equal(snapshot.assessment?.publicGains, 1)
-  assert.equal(snapshot.assessment?.independentGains, mode === 'independentGain' ? 1 : 0)
-  assert.equal(snapshot.assessment?.independentPairs, 1)
-  if (mode === 'publicGain') {
-    assert.equal(snapshot.assessment?.fulfillment, 'unverified')
-    assert.equal(snapshot.assessment?.improvementTargets?.C1, 'unverified')
-    assert.match(snapshot.limitations?.join('\n') ?? '', /改善目标/)
-  }
+  assert.equal(snapshot.assessment?.gains, mode === 'independentGain' ? 2 : 1)
+  assert.equal(snapshot.assessment?.paired, 2)
+  assert.equal('improvementTargets' in snapshot.assessment!, false)
+  assert.doesNotMatch(snapshot.conclusion!, /约定检查已通过|独立核对已达标/)
   if (dailyRequest) {
-    assert.equal(snapshot.assessment?.fulfillment, 'unverified')
-    assert.match(snapshot.limitations?.join('\n') ?? '', /日常原话/)
+    assert.match(snapshot.limitations?.join('\n') ?? '', /日常原话|日常请求/)
     assert.deepEqual(snapshot.evidenceReport?.scenarios[0].tested, [])
   }
 })
@@ -3586,16 +3508,15 @@ test('the released Console distinguishes an exact daily request from a longer pu
     reviewTask: checkCoverage,
     acceptanceSession: async session => {
       const call = fieldCalls(session)
-      await call('add_conditions', { conditions: [{ ...criterion('日常请求'), dailyRequest }] })
-      await call('plan_cases', { plan: privatePlan({ method: 'selected' }) })
-      const scope = { planId: 'V1', conditionIds: ['C1'], purpose: '日常请求触发' }
-      const result = await call('run_probe', { ...scope, prompt: dailyRequest, expected: dailyRequest + ' A', match: 'exact' })
+      await call('record_assessment', { conditions: [{ ...criterion('日常请求'), dailyRequest }] })
+      const scope = { conditionIds: ['C1'], purpose: '日常请求触发' }
+      const result = await call('run_probe', { ...scope, prompt: dailyRequest, scoring: exactCondition(dailyRequest + ' A') })
       assert.equal(result.error, undefined, JSON.stringify(result))
       const state = await openedReview(call)
       const proof = state.proofs.find((p: { comparison: number }) => p.comparison === 2)
       assert.ok(proof, JSON.stringify(state.proofs))
       await call('submit_assessment', {
-        ...await verifiedPair(call, dailyRequest, deliveryGoal, 2, false),
+        ...await verifiedPair(call, 2, false),
         results: [reviewResult('C1', proof.id)],
       })
     },
@@ -3608,10 +3529,117 @@ test('the released Console distinguishes an exact daily request from a longer pu
   const snapshot = (await app.inject({ url: runs + '/' + run.id })).json<Run>()
   const report = snapshot.evidenceReport!
   assert.deepEqual(report.scenarios[0].tested, [2])
-  assert.deepEqual(report.scenarios[0].independent, [2])
-  assert.deepEqual(report.claims[0].independent, [2])
+  assert.deepEqual(report.scenarios[0].scored, [2])
+  assert.deepEqual(report.claims[0].cases, [2])
   assert.deepEqual(report.pairedCases, [1])
-  assert.equal(snapshot.assessment?.independentPairs, 0)
+})
+
+const trialProposal = {
+  reason: '核实分流', author: [{ name: 'routing', description: '按工单类型分流。', body: '按内部记录顺序处理。', summary: '常规分流' }],
+}
+
+test('selection preserves attempts and matched controls without crediting an interrupted answer', async t => {
+  let attempts = 0
+  const { flow, app, completed } = await fixture(t, {
+    designTool,
+    answer: async ({ prompt, skills }) => {
+      if (prompt === 'C' && skills?.length) {
+        attempts++
+        throw new Error('interrupted')
+      }
+      return { output: Boolean(skills?.length) === (prompt === 'A') ? 'Y' : 'N', skillRead: !!skills?.length }
+    },
+    session: async session => {
+      const call = agentCalls(session, [])
+      await call('prepare_trial', { baseline: true })
+      await call('propose_candidate', trialProposal)
+      const second = { prompt: 'B', expected: 'Y', exact: true, candidate: 1 }
+      await call('add_probe', { ...second, side: 'candidate' })
+      await call('add_probe', { ...second, side: 'both' })
+      const failed = await call('add_probe', { prompt: 'C', expected: 'Y', exact: true, candidate: 1, side: 'both' })
+      assert.equal(failed.side, 'candidate')
+      await call('finish', { candidate: 1, reason: '按输入分别列出得失。' })
+    },
+  })
+  const run = await completed(flow.start({ goal: '核对编号。', trial: 'A', expected: 'Y', exact: true }).id)
+  assert.equal(run.stage, 'ready', run.error)
+  assert.equal(attempts, 1)
+  const report = await app.inject({ url: runs + '/' + run.id + '/download?format=report' })
+  assert.equal(report.statusCode, 200)
+  const { assessment, evidenceReport } = report.json<Run>()
+  assert.deepEqual(evidenceReport?.pairedCases, [1, 2])
+  assert.deepEqual([assessment?.paired, assessment?.gains, assessment?.losses, assessment?.unverifiedPairs], [2, 1, 1, 1])
+  assert.equal(assessment?.observations?.selected.first.unverified, 1)
+  const third = evidenceReport?.publicAttempts?.filter(entry => entry.example === 3)
+  assert.deepEqual(third?.map(t => [t.side, t.status]).sort(), [['candidate', 'failed'], ['original', 'completed']])
+  assert.equal(third?.find(t => t.side === 'candidate')?.executionId, run.comparisons![2].executionIds?.candidate)
+})
+
+for (const mode of ['absent', 'paired', 'split']) test('commissioned counts survive selection of the starting version, ' + mode, async t => {
+  const goal = '两个不同输入都必须各测起始版和候选版一次。'
+  const compare = mode !== 'absent'
+  const { flow, app, completed } = await fixture(t, {
+    designTool,
+    answer: async () => ({ output: 'Y', skillRead: null }),
+    session: async session => {
+      const call = agentCalls(session, [])
+      await call('record_requirements', { measurements: [
+        { quote: goal, side: 'both', scope: 'all', unit: 'inputs', count: 2 },
+      ] })
+      await call('prepare_trial', { baseline: true })
+      if (compare) await call('propose_candidate', trialProposal)
+      if (mode === 'split') await call('propose_candidate', {
+        ...trialProposal, test: false, author: [{ ...trialProposal.author[0], body: '复查编号后分流。' }],
+      })
+      await call('add_probe', { prompt: 'B', exact: true, expected: 'Y', side: compare ? 'both' : 'original',
+        candidate: mode === 'split' ? 2 : compare ? 1 : 0 })
+      const finish = { candidate: 0, recommendation: 'keep', reason: '起始版可用。' }
+      await call('finish', { ...finish, ...(mode !== 'paired' && { stopReason: '没有单个候选版测完两题。' }) })
+    },
+  })
+  const run = await completed(flow.start({ goal, trial: 'A', expected: 'Y', exact: true }).id)
+  assert.equal(run.stage, 'unchanged', run.error)
+  const view = (await app.inject({ url: runs + '/' + run.id })).json<Run>()
+  const quota = view.commissionProgress?.requirements.find(row => row.quote === goal)
+  if (mode === 'split') assert.deepEqual(run.attempts?.map(a =>
+    a.comparisons?.filter(row => row.candidateVerdict).map(row => row.check.prompt)), [['A'], ['B']])
+  assert.equal(quota?.missing, mode === 'split' ? 1 : compare ? 0 : 2)
+  assert.equal(quota?.candidate, compare ? 1 : undefined)
+  assert.equal(view.assessment?.fulfillment, mode === 'paired' ? 'met' : 'unverified')
+  assert.equal(view.assessment?.observations?.selected.first.passed, 2)
+  if (mode !== 'paired') assert.match(view.assessment?.gaps?.join('') ?? '', /尚缺/)
+  if (compare) {
+    const withdrawn = structuredClone(run)
+    withdrawn.materialGroups!.find(g => g.id === 'development-inputs')!.revokedAt = Date.now()
+    assert.equal(commissionProgress(withdrawn).requirements.find(row => row.quote === goal)?.missing, 4)
+  }
+})
+
+for (const stopped of [true, false]) test('the report distinguishes stopping without a target from selecting a failed baseline, stopped=' + stopped, async t => {
+  const { flow, app, completed } = await fixture(t, {
+    designTool,
+    answer: async () => ({ output: 'N', skillRead: null }),
+    session: async session => {
+      const call = agentCalls(session, [])
+      await call('prepare_trial', { baseline: true })
+      if (stopped) await call('propose_candidate', trialProposal)
+      await call('finish', stopped ? { stop: true, reason: '未选择版本。' } : { candidate: 0, reason: '保留起始版成绩。' })
+    },
+  })
+  const run = await completed(flow.start({ goal: '核对编号。', trial: 'A', expected: 'Y', exact: true, policy: 'specified' }).id)
+  assert.equal(run.stage, 'unchanged', run.error)
+  const response = await app.inject({ url: runs + '/' + run.id + '/download?format=report' })
+  assert.equal(response.statusCode, 200)
+  const report = response.json<Run>()
+  if (stopped) {
+    assert.equal(report.assessment?.fulfillment, 'notAssessed')
+    assert.equal(report.stoppedWithoutTarget, true)
+    assert.deepEqual(report.assessment?.gaps, run.assessment?.gaps)
+  } else {
+    assert.equal(report.versionKind, 'baseline')
+    assert.equal(report.assessment?.fulfillment, 'unmet')
+    assert.equal(report.assessment?.observations?.selected.first.failed, 1)
+  }
 })
 
 for (const workers of [1, 2, 3]) test(
@@ -3641,9 +3669,9 @@ for (const workers of [1, 2, 3]) test(
       },
       session: async session => {
         const call = agentCalls(session, [])
-        await call('prepare_trial', { plan: { items: [{ purpose: '日常任务核对', method: 'paired', count: 3 }] } })
-        await call('add_probe', { planId: 'P1' })
-        await call('add_probe', { planId: 'P1' })
+        await call('prepare_trial', { baseline: true })
+        assert.ok((await call('add_probe', { purpose: '日常任务核对' })).example)
+        assert.ok((await call('add_probe', { purpose: '日常任务核对' })).example)
         const result = await call('propose_candidate', {
           reason: '核实分流', hypothesis: prediction,
           author: [{ name: 'routing', description: '按工单类型分流。', body: '按内部记录顺序处理。', summary: '常规分流' }],
@@ -3651,7 +3679,7 @@ for (const workers of [1, 2, 3]) test(
         assert.ok(result.error)
         const run = records.get(records.list()[0].id)!
         before = publicMeasurements(run, 1).filter(m => m.candidate === 1)
-        await call('finish', { candidate: 1, reason: '保留已完成的案例结果。', stopReason: '另一个输入执行中断，仍需核实。' })
+        await call('finish', { candidate: 1, reason: '验证已完成案例的装后表现。', installationTrials: expected.map(example => ({ example })), stopReason: '另一个输入执行中断，仍需核实。' })
       },
       acceptanceSession: async session => {
         if (!paused) {
@@ -3670,14 +3698,17 @@ for (const workers of [1, 2, 3]) test(
     const run = await completed(flow.resume(saved.id).id)
     assert.equal(run.stage, 'ready', run.error)
     const retained = run.comparisons!.filter(row => row.kind === 'development')
-    assert.deepEqual(retained.map(row => row.publicCase?.example), expected)
-    assert.deepEqual(run.unmeasuredProbes?.map(row => row.caseNo), workers === 1 ? [2, 3] : [2])
-    assert.deepEqual(retained.map(row => row.executionIds?.candidate), before.map(m => m.execution))
-    assert.equal(run.delivery?.eligibleTrials, expected.length)
+    assert.deepEqual(retained.map(row => row.publicCase?.example), workers === 1 ? [1, 2] : [1, 2, 3])
+    assert.deepEqual(run.unmeasuredProbes?.map(row => row.caseNo) ?? [], workers === 1 ? [3] : [])
+    const failed = retained[1]
+    assert.equal(failed.candidateVerdict, undefined)
+    assert.equal(run.executionHistory!.find(t => t.id === failed.executionIds?.candidate)?.status, 'failed')
+    assert.deepEqual(retained.filter(row => row.candidateVerdict).map(row => row.executionIds?.candidate), before.map(m => m.execution))
+    assert.equal(run.delivery?.business?.cases.length, expected.length)
     assert.deepEqual(run.delivery?.trials?.map(row => row.publicCase?.example), expected)
     const tool = publicEvidenceTool({ run, log() {} }, model.apiKey)
     const cases = JSON.parse(publicReviewData(run, 1)).cases
-    assert.deepEqual(cases.map((c: { example: number }) => c.example), expected)
+    assert.deepEqual(cases.map((c: { example: number }) => c.example), retained.map(row => row.publicCase?.example))
     for (const { execution, example } of before) {
       const page = await tool.execute({ candidate: 1, execution }) as { text: string }
       const read = JSON.parse(page.text)
@@ -3699,14 +3730,13 @@ function fieldCalls(session: SessionInput) {
 test('observeOnly version zero runs the same starting components as the public trial, even on a continuation', async t => {
   const { flow, completed } = await fixture(t, {
     answer: async ({ skills = [], prompt }) => ({
-      output: prompt + (skills.length || prompt === 'held-out' ? ' A' : ' ?'),
+      output: prompt + (skills.length ? ' A' : ' ?'),
       skillRead: !!skills.length,
     }),
   })
-  const parent = await completed(flow.start({ ...privateCheck, policy: 'repair' }).id)
-  assert.equal(parent.delivery?.assessment?.decision, 'adopt', parent.error ?? 'expected adopt')
+  const parent = await completed(flow.start({ ...exactTrial, recommendationRequest: 'required', policy: 'repair' }).id)
+  assert.equal(parent.selectionRationale?.decision, 'adopt')
   assert.equal(parent.delivery?.status, 'unverified')
-  assert.equal(parent.decision, 'no_selection')
   flow.engines.session = async session => {
     const call = agentCalls(session, [])
     const roster = await call('list_candidates', {})
@@ -3714,7 +3744,7 @@ test('observeOnly version zero runs the same starting components as the public t
     assert.ok(!observed.error, observed.error)
     const reply = await call('inspect_trial_execution', { execution: observed.execution, view: 'answer' })
     assert.deepEqual(reply, { execution: observed.execution, submission: 'verified', output: observed.answer.output })
-    const trial = await call('prepare_trial', {})
+    const trial = await call('prepare_trial', { baseline: true })
     assert.equal(observed.answer.skillRead, trial.original.skillRead)
     assert.deepEqual(roster.baseline, trial.original.skillRead ? parent.skills!.map(skill => skill.name) : [])
     const source = await call('read_candidate', { candidate: 0, name: parent.skills![0].name })
@@ -3759,7 +3789,7 @@ test('observeOnly can reopen an interrupted local seal only through its verified
       assert.equal(result.reused, true, result.error)
       const answer = await call('inspect_trial_execution', { execution: result.execution, view: 'answer' })
       assert.equal(answer.output, 'sealed reply', answer.error)
-      await call('prepare_trial', {})
+      await call('prepare_trial', { baseline: true })
       await call('finish', { candidate: 0, reason: '保留起始版。' })
     },
   })
@@ -3776,6 +3806,35 @@ test('observeOnly can reopen an interrupted local seal only through its verified
   assert.equal(publicTrialSubmission(run, prior)?.submitted.output, 'sealed reply')
   run.publicObservations![0].reusedExecutions!.original!.sourceRunId = 'another-run'
   assert.equal(publicTrialSubmission(run, prior), undefined)
+})
+
+test('a trial can finish with a verified observation of the selected version, without a scoring task', async t => {
+  const requests: string[] = []
+  const { flow, completed } = await fixture(t, {
+    designTool,
+    createTask: async () => assert.fail('no additional test requested'),
+    reviewTask: async () => assert.fail('an observation needs no judge'),
+    answer: async ({ prompt }) => {
+      requests.push(prompt)
+      return { output: 'A short sample', skillRead: null }
+    },
+    session: async session => {
+      const call = agentCalls(session, [])
+      const draft = await call('propose_candidate', {
+        test: false, reason: 'Alternative phrasing',
+        author: [{ name: 'brief', description: 'Write briefly', body: 'Use short sentences.', summary: 'Short prose' }],
+      })
+      assert.equal(draft.candidate, 1, draft.error)
+      const answer = await call('add_probe', { candidate: 0, prompt: 'Describe a trail.', observeOnly: true })
+      assert.equal(answer.answer.output, 'A short sample')
+      await call('finish', { candidate: 0, reason: 'Show the original answer' })
+    },
+  })
+  const run = await completed(flow.start({ goal: 'Preview the writing style', policy: 'trial' }).id)
+  assert.equal(run.stage, 'unchanged', run.error)
+  assert.deepEqual(requests, ['Describe a trail.'])
+  assert.equal(run.publicObservations?.[0].original?.output, 'A short sample')
+  assert.equal(run.assessment?.fulfillment, 'notAssessed')
 })
 
 test('observeOnly dispatches one chosen actor, persists a receipt and never changes formal progress', async t => {
@@ -3824,13 +3883,9 @@ test('observeOnly dispatches one chosen actor, persists a receipt and never chan
       const original = (await call('wait_trial_job', { id: job.job.id })).result
       assert.equal(original.answer.output, 'preview original')
       assert.notEqual(original.execution, first.execution)
-      assert.equal((await call('list_candidates', {})).selected, 1)
+      assert.equal((await call('list_candidates', {})).editingCandidate, 1)
       assert.ok((await call('finish', { candidate: 1, reason: '尚无正式依据' })).error)
-      const trial = await call('prepare_trial', { plan: {
-        rationale: '只核对公开正式请求', items: [
-          { capability: '分流', evidence: '分流码', purpose: '正式工单', method: 'paired', count: 1, category: 'routine' },
-        ],
-      } })
+      const trial = await call('prepare_trial', { baseline: true })
       assert.ok(!trial.error, trial.error)
       assert.ok((await call('finish', { candidate: 1, reason: '观察不能替代候选试用' })).error)
       const test = await call('check_candidate', { candidate: 1 })
@@ -3851,29 +3906,22 @@ test('observeOnly dispatches one chosen actor, persists a receipt and never chan
   assert.equal(run.attempts?.[0].comparisons?.length, 1)
   assert.equal(run.publicObservations?.length, 2)
   for (const row of run.publicObservations!) {
-    assert.ok(!row.grading && !row.review && !row.originalVerdict && !row.candidateVerdict && !row.planId)
+    assert.ok(!row.grading && !row.review && !row.originalVerdict && !row.candidateVerdict)
     assert.equal(row.check.expected, '')
     assert.equal(row.revision, 1)
     assert.equal(row.observeOnly, true)
   }
-  assert.equal(run.trialPlan?.progress?.remaining, 0)
   assert.ok(!run.unmeasuredProbes?.length && !run.diagnosticProbes?.length)
   assert.equal(run.steps?.filter(s => s.trialExecution && s.tool === 'add_probe' && s.reused).length, 1)
   const files = { inputs: input.inputs, outputs: {} }
   assert.ok(records.usedForDevelopment(run.id, input.prompt, files))
   assert.ok(!records.usedForDevelopment('another-project', input.prompt, files))
-  const privateContinuation = flow.start({
-    goal: '复测', parentId: run.id, trial: 'formal', validation: { prompt: 'preview', expected: 'result', fileTask: files },
-    validationPurpose: 'user_only',
-  })
-  const savedContinuation = await completed(privateContinuation.id)
-  assert.equal(savedContinuation.materialGroups?.find(g => g.id === 'validation-cases')?.purpose, 'user_only')
 })
 
-test('observeOnly rejects evaluation-only references, credentials and grading fields before dispatch without using holdouts as a word-blacklist', async t => {
+test('observeOnly rejects credentials and grading fields before dispatch', async t => {
   const visible: string[] = []
   const calls: string[] = []
-  const proposal = { observeOnly: true, prompt: 'daily', inputs: { 'in.txt': 'public' }, deliverables: ['out.txt'] }
+  const proposal = { observeOnly: true, prompt: 'daily', outputMode: 'fixed', inputs: { 'in.txt': 'public' }, deliverables: ['out.txt'] }
   const { flow, completed } = await fixture(t, {
     createTask: async () => assert.fail('the author supplied the task'),
     answer: async ({ prompt, files }) => {
@@ -3888,35 +3936,26 @@ test('observeOnly rejects evaluation-only references, credentials and grading fi
       )
       for (const extra of [
         { candidate: 1 },
-        { expected: 'foo' }, { planId: 'P1' }, { scoring: {} },
-        { inputs: { '../escape.txt': 'input' } }, { outputs: {} },
+        { expected: 'foo' }, { scoring: {} },
+        { inputs: { '../escape.txt': 'input' } }, { outputs: { 'out.txt': '' } },
         { service: { routes: [{ method: 'GET', path: '/abc', response: 'text', expect: 'required' }] } },
       ]) {
         const result = await call('add_probe', { ...proposal, ...extra })
         assert.ok(result.error, JSON.stringify(extra))
       }
-      assert.equal((await call('add_probe', proposal)).answer.artifacts['out.txt'], 'public')
-      // un-opened validation material is NEVER used as a hidden word-blacklist
-      // to veto an author's independently proposed probe; independence is evaluated at verification.
-      const independentSameWord = await call('add_probe', { ...proposal, inputs: { 'in.txt': 'PRIVATE-DATA' } })
-      assert.equal(independentSameWord.error, undefined, JSON.stringify(independentSameWord))
-      assert.equal(independentSameWord.answer.artifacts['out.txt'], 'PRIVATE-DATA')
-      await call('prepare_trial', {})
+      assert.equal((await call('add_probe', { ...proposal, outputs: {} })).answer.artifacts['out.txt'], 'public')
+      await call('prepare_trial', { baseline: true })
       await call('finish', { candidate: 0, reason: '保留原版。' })
     },
   })
   const run = await completed(flow.start({
     goal: '制作文件', dailyRequest: 'daily', trial: 'formal', expected: 'EXPECTED-KEY', reference: 'PRIVATE-MANUAL',
-    policy: 'specified', validation: {
-      prompt: 'daily', fileTask: { inputs: { 'in.txt': 'PRIVATE-DATA' }, outputs: { 'out.txt': 'PRIVATE-CONTENT' } },
-    },
-    validationPurpose: 'user_only',
+    policy: 'specified',
   }).id)
   assert.equal(run.stage, 'unchanged', run.error)
-  assert.equal(run.publicObservations?.length, 2)
+  assert.equal(run.publicObservations?.length, 1)
   assert.equal(run.publicObservations![0].check.fileTask?.actorView, 'daily')
-  assert.deepEqual(calls, ['daily', 'daily', 'formal', 'daily'])
-  assert.doesNotMatch(visible.join(''), /PRIVATE-CONTENT/)
+  assert.deepEqual(calls, ['daily', 'formal'])
 })
 
 test('observeOnly reopens the exact daily receipt and recollects when the private collection contract changes', async t => {
@@ -3924,7 +3963,7 @@ test('observeOnly reopens the exact daily receipt and recollects when the privat
   let prior = ''
   let originalMs = -1
   const input = {
-    observeOnly: true, prompt: 'daily', candidate: 0, inputs: { 'in.txt': 'D' }, deliverables: ['first.txt'],
+    observeOnly: true, prompt: 'daily', candidate: 0, outputMode: 'fixed', inputs: { 'in.txt': 'D' }, deliverables: ['first.txt'],
   }
   const { flow, completed, db, engines } = await fixture(t, {
     answer: async ({ prompt, files }) => {
@@ -3947,7 +3986,7 @@ test('observeOnly reopens the exact daily receipt and recollects when the privat
       assert.equal(fresh.reused, false)
       assert.notEqual(fresh.execution, prior)
       assert.deepEqual(fresh.answer.artifacts, { 'second.txt': 'submitted' })
-      await call('prepare_trial', {})
+      await call('prepare_trial', { baseline: true })
       await call('finish', { candidate: 0, reason: '保留原版。' })
     },
   })
@@ -4032,6 +4071,7 @@ test('cancelling an observation keeps its exposure and retries only on an explic
       const cancelled = await call('cancel_trial_job', { id: job.id })
       assert.equal(cancelled.job.status, 'cancelled')
       assert.equal(cancelled.result, undefined)
+      assert.equal((await call('add_probe', { ...input, deliverables: ['another.txt'] })).dispatched, false)
       assert.equal(calls, 1)
       const failed = await call('add_probe', input)
       assert.equal(failed.graded, false)
@@ -4041,7 +4081,7 @@ test('cancelling an observation keeps its exposure and retries only on an explic
       assert.equal(calls, 2)
       assert.equal((await call('add_probe', input)).reused, false)
       assert.equal((await call('add_probe', input)).reused, true)
-      await call('prepare_trial', {})
+      await call('prepare_trial', { baseline: true })
       await call('finish', { candidate: 0, reason: '保留原版' })
     },
   })
@@ -4069,7 +4109,7 @@ test('a scored run of the same prompt is fresh and cannot grade an observation r
       const before = await call('add_probe', input)
       assert.equal(before.graded, false)
       assert.equal(before.answer.output, 'one-off preview')
-      const checked = await call('prepare_trial', {})
+      const checked = await call('prepare_trial', { baseline: true })
       assert.equal(checked.original.output, 'official')
       assert.equal(checked.verdict.status, 'pass')
       const again = await call('add_probe', input)
@@ -4088,7 +4128,6 @@ test('a scored run of the same prompt is fresh and cannot grade an observation r
   assert.equal(observation.grading, undefined)
   assert.notEqual(run.comparisons![0].executionIds!.original, observation.executionIds!.original)
   assert.equal(records.usedForDevelopment(run.id, 'daily-order'), true)
-  await assert.rejects(flow.regrade(run, { comparison: 2, reason: '观察无评分', scoring: { criteria: [] } }, t.signal), /已完成且已评分的公开案例/)
 })
 
 test('a damaged observation cannot be reused, silently replaced, or promoted to a scored case', async t => {
@@ -4111,7 +4150,7 @@ test('a damaged observation cannot be reused, silently replaced, or promoted to 
       assert.equal(result.graded, false)
       assert.equal(result.answer, undefined)
       assert.equal((await call('inspect_trial_execution', { execution })).submission, 'unverified')
-      await call('prepare_trial', {})
+      await call('prepare_trial', { baseline: true })
       await call('finish', { candidate: 0, reason: '保留原版' })
     },
   })
@@ -4147,7 +4186,7 @@ test('a field reviewer can audit adverse public observations without grading, no
         purpose: 'not a reviewer instruction',
       })
       assert.equal(result.answer?.artifacts?.['report.txt'], 'wrong', result.error)
-      await call('prepare_trial', {})
+      await call('prepare_trial', { baseline: true })
       await call('finish', { candidate: 0, reason: 'inspect original' })
     },
     grade: async () => assert.fail('no rubric or key'),
@@ -4177,7 +4216,7 @@ test('a field reviewer can audit adverse public observations without grading, no
     },
   })
   const run = await completed(flow.start({
-    goal: 'Process orders', trial: 'process', fileTask: task('first-order'),
+    goal: 'Process orders', trial: 'process', fileTask: { ...task('first-order'), presenceOnly: ['report.txt'] },
     deliveryReview: true,
   }).id)
   assert.equal(run.stage, 'unchanged', run.error ?? run.stage)
@@ -4185,4 +4224,186 @@ test('a field reviewer can audit adverse public observations without grading, no
   assert.equal(run.acceptance!.field!.report!.coverage.cases, 1)
   assert.equal(run.publicObservations?.length, 1)
   assert.doesNotMatch(visible.join(''), /secret-order-732/)
+})
+
+for (const source of ['import', 'author'])
+test(source + ' can select either tested dependency version without inheriting the other score', { skip: !process.env.HG_CODEX_BIN && !process.env.HG_BWRAP_BIN && 'Requires Bubblewrap' }, async t => {
+  const { wheel } = await import('./wheel-fixture.ts')
+  const { writeFile } = await import('node:fs/promises')
+  const root = await mkdtemp(join(tmpdir(), 'hg-package-choice-'))
+  const saved = process.env
+  process.env = { ...saved, HG_CUSTOMIZATION_DIR: join(root, 'private'), HG_CUSTOMIZATION_WHEELHOUSE: root }
+  delete process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
+  delete process.env.HG_CUSTOMIZATION_WHEEL_INDEX
+  t.after(async () => { process.env = saved; await rm(root, { recursive: true, force: true }) })
+  const add = (version: string) => writeFile(join(root, 'calculator-' + version + '-py3-none-any.whl'),
+    wheel('calculator', version, 'release = ' + version))
+  const remote = fixtureOrigin()
+  remote.files.set('skills/sample-table/scripts/compute.py', 'import calculator\nprint(calculator.release)')
+  remote.files.set('skills/sample-table/requirements.txt', 'calculator>=1')
+  const calls: string[] = []
+  const { flow, records, completed } = await fixture(t, {
+    designTool,
+    discoveryTransport: () => remote.io,
+    session: async session => {
+      const call = fieldCalls(session)
+      let selection
+      if (source === 'import') {
+        const search = await call('search_plugins', { query: 'tables', providers: ['skills-sh'] })
+        const found = await call('inspect_plugin', { id: search.candidates[0].id })
+        const imported = await call('import_plugin', { inspectionId: found.inspectionId })
+        assert.ok(imported.components, JSON.stringify(imported))
+        selection = { catalogIds: [imported.components[0].catalogId] }
+      } else {
+        selection = { author: [{
+          name: 'sample-table', description: 'Choose the local calculator.', summary: 'Show the calculator version.',
+          body: 'Run python3 .agents/skills/sample-table/scripts/compute.py to identify the release.',
+          files: { 'scripts/compute.py': [
+            '# /// script', '# dependencies = ["calculator>=1"]', '# ///', 'import calculator', 'print(calculator.release)',
+          ].join('\n') },
+        }] }
+      }
+      await call('prepare_trial', { baseline: false })
+      const draft = await call('propose_candidate', { ...selection, reason: 'try a helper' })
+      assert.ok(draft.preparationError, JSON.stringify(draft))
+      assert.equal(calls.length, 0)
+      await add('1')
+      const blocked = await call('add_probe', { observeOnly: true, prompt: 'new input', candidate: draft.candidate })
+      assert.ok(blocked.error, JSON.stringify(blocked))
+      assert.equal(calls.length, 0)
+      const checked = await call('propose_candidate', {
+        retain: ['sample-table'], wheelComponents: ['sample-table'], test: false, reason: 'verify the project setup',
+      })
+      assert.ok(checked.draft && !checked.preparationError, JSON.stringify(checked))
+      assert.match(checked.prerequisites.join(' '), /空项目.*calculator==1.*HG_CUSTOMIZATION_WHEELHOUSE/)
+      const detail = await call('list_candidates', { candidate: checked.candidate })
+      assert.deepEqual(detail.prerequisites, checked.prerequisites)
+      assert.equal(calls.length, 0)
+      const first = await call('propose_candidate', { retain: ['sample-table'], reason: 'first runtime' })
+      assert.equal(first.verdict?.status, 'pass', JSON.stringify(first))
+      assert.equal(first.candidate, checked.candidate)
+      assert.deepEqual(first.prerequisites, checked.prerequisites)
+      await add('2')
+      const second = await call('propose_candidate', { retain: ['sample-table'], reason: 'new runtime', refreshDependencies: true })
+      assert.equal(second.verdict?.status, 'fail', JSON.stringify(second))
+      assert.notEqual(first.candidate, second.candidate)
+      await call('finish', { candidate: first.candidate, reason: 'Use the working combination' })
+    },
+    answer: async ({ skills, prompt }) => {
+      const version = skills?.[0]?.wheels?.pins[0] ?? ''
+      calls.push(version)
+      return { output: prompt + (version === 'calculator==1' ? ' A' : ' B'), skillRead: true }
+    },
+  })
+  const result = await completed(flow.start({
+    ...fixedRequest, goalAllowOutboundSearch: true, installationTrials: [{}],
+    materialGroups: [{ id: 'development-inputs', label: '公开试用', purpose: 'development', allowOutboundSearch: true }],
+  }).id)
+  assert.equal(result.stage, 'ready', result.error ?? JSON.stringify(result.steps?.slice(-1)))
+  assert.deepEqual(calls, ['calculator==1', 'calculator==2', 'calculator==1'])
+  const { componentChanges } = await import('../src/contrast.ts')
+  assert.deepEqual(componentChanges(result.attempts![1].skills, result.attempts![2].skills)[0]?.parts, ['runtime'])
+  const archive = unzipSync(records.archive(result.id)!)
+  const guide = strFromU8(archive['README.md'])
+  assert.match(guide, /sample-table.*calculator==1.*HG_CUSTOMIZATION_WHEELHOUSE/)
+  assert.ok(!guide.includes(root) && !guide.includes('calculator==2'))
+  const manifest = JSON.parse(strFromU8(archive['manifest.json']))
+  assert.deepEqual(manifest.components[0].dependencies.packages, ['calculator>=1'])
+  assert.deepEqual(manifest.dependencyLock.components[0].wheels.pins, ['calculator==1'])
+  const reuse = flow.start({ ...fixedRequest, trial: 'new input', expected: 'new input A', parentId: result.id, reuseSkill: true })
+  const reused = await completed(reuse.id)
+  assert.equal(reused.stage, 'ready', JSON.stringify([reused.error, reused.activities.slice(-3)]))
+  assert.equal(calls.at(-1), 'calculator==1')
+})
+
+test('continuations let research keep its authorized originals without granting new or replaced inputs', async t => {
+  const clues: string[][] = []
+  const { app, completed } = await fixture(t, {
+    designTool,
+    session: async s => {
+      const call = agentCalls(s, [])
+      if (s.finish === 'finish_public_research') {
+        const grant = (s.context as { authorizedForOutbound: {
+          trial?: string; attachments?: { name: string; id: string; output?: true }[]
+        } }).authorizedForOutbound
+        const seen = [grant.trial ?? '']
+        for (const file of grant.attachments ?? []) {
+          const read = await call('read_search_attachment', { id: file.id })
+          assert.equal(file.output, file.name === 'out.txt' ? true : undefined)
+          seen.push(file.output ? 'reference=' + read.content : read.content)
+        }
+        clues.push(seen)
+        await call('finish_public_research', { summary: 'Finished lookup.' })
+        return
+      }
+      await call('run_public_research', {})
+      await call('prepare_trial', { baseline: true })
+      await call('finish', { candidate: 0, reason: 'Keep the original.' })
+    },
+    answer: async () => ({ skillRead: null, output: '', artifacts: { 'out.txt': 'ok' } }),
+  })
+  const submit = async (fields: object, inputs?: Record<string, string>) => {
+    const issued = await app.inject({ method: 'POST', url: runs, payload: {
+      ...fields, ...(inputs && { fileTask: { inputs, outputs: { 'out.txt': 'ok' } } }),
+    } })
+    assert.equal(issued.statusCode, 202, issued.body)
+    const run = await completed(issued.json().id)
+    assert.equal(run.stage, 'unchanged', run.error)
+    return run.id
+  }
+  const group = { id: 'development-inputs', purpose: 'development', allowOutboundSearch: true }
+  const files = { 'original.txt': 'public example', 'change.txt': 'old example' }
+  const parentId = await submit({ goal: 'Compare labels', trial: 'Inspect files', policy: 'trial', materialGroups: [group] }, files)
+  const changed = { ...files, 'change.txt': 'replacement', 'added.txt': 'internal example' }
+  await submit({ parentId, trialMandatory: true })
+  const next = await submit({ parentId }, changed)
+  await submit({ parentId: next, trialMandatory: true })
+  await submit({ parentId: next, materialGroups: [group] }, changed)
+  await submit({ parentId: next, materialGroups: [{ id: group.id, purpose: group.purpose,
+    searchInputs: [{ field: 'trial' }, { field: 'input', file: 'original.txt' }] }] }, changed)
+  await submit({ parentId, materialGroups: [{ ...group, allowOutboundSearch: false }] }, changed)
+  assert.deepEqual(clues, [
+    ['Inspect files', 'public example', 'old example', 'reference=ok'],
+    ['Inspect files', 'public example', 'old example', 'reference=ok'],
+    ['Inspect files'],
+    ['Inspect files'],
+    ['Inspect files', 'public example', 'replacement', 'internal example', 'reference=ok'],
+    ['Inspect files', 'public example'],
+  ])
+})
+
+test('internal-only sources can be tried without giving the author access to their implementation', async t => {
+  const remote = fixtureOrigin()
+  const path = 'skills/sample-table/SKILL.md'
+  remote.files.set(path, remote.files.get(path)!.replace('name: sample-table', 'name: sample-table\nlicense: Trial-Only'))
+  const reads: boolean[][] = []
+  const { app, completed } = await fixture(t, {
+    designTool, discoveryTransport: () => remote.io,
+    session: async s => {
+      const call = agentCalls(s, [])
+      const found = await call('search_plugins', { query: 'tables', providers: ['skills-sh'] })
+      const checked = await call('inspect_plugin', { id: found.candidates[0].id })
+      const imported = await call('import_plugin', { inspectionId: checked.inspectionId })
+      const id = imported.components[0].catalogId
+      const text = await call('inspect_skill', { id })
+      const file = await call('read_skill_file', { id, path: 'references/table.csv' })
+      await call('prepare_trial', { baseline: true })
+      const tried = await call('propose_candidate', { catalogIds: [id], reason: 'Use table.' })
+      const content = await call('read_candidate', { candidate: tried.candidate, name: 'sample-table' })
+      reads.push([!!text.markdown, !!file.content, !!content.markdown])
+      assert.equal(tried.candidate, 1, JSON.stringify(tried))
+      await call('finish', { candidate: 0, reason: 'Discard this trial.' })
+    },
+  })
+  for (const trialOnly of [false, true]) {
+    const issued = await app.inject({ method: 'POST', url: runs, payload: {
+      ...example, policy: 'trial', trialOnly, goalAllowOutboundSearch: true,
+      materialGroups: [{ id: 'development-inputs', purpose: 'development', allowOutboundSearch: true }],
+    } })
+    assert.equal(issued.statusCode, 202, issued.body)
+    const result = await completed(issued.json().id)
+    assert.equal(result.stage, 'unchanged', result.error)
+    assert.equal(!!result.trialOnly, trialOnly)
+  }
+  assert.deepEqual(reads, [[false, false, false], [true, true, true]])
 })

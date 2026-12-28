@@ -1,3 +1,4 @@
+import { checkPins } from './dependency-pins.ts'
 import { accessSync, constants, realpathSync } from 'node:fs'
 import { launcherFor } from './answer-runtimes.ts'
 import { fixedFileDigest, fixedNativeDigest } from './fixed-runtime.ts'
@@ -7,14 +8,15 @@ import type { Answer, Comparison, Run, Skill } from '../contract.ts'
 import type { ExecutionReuseConditions } from './material-groups.ts'
 import type { Execution } from './project-contract.ts'
 import type { Runtime } from './config.ts'
-import { DependencyError, matchesVersion, resolveDependencies, skillPackages } from './dependency-runtime.ts'
+import { DependencyError, matchesVersion, resolveDependencies } from './dependency-runtime.ts'
 import { ActorUnavailable } from './trial-failure.ts'
-import { componentDigest } from './components.ts'
+import { deployedComponentDigest } from './components.ts'
+import { openCollection, replyMode } from './file-contract.ts'
 import { publicFiles, filePrompt, visibleFiles } from './file-task.ts'
 import { serviceInput } from './service-contract.ts'
 import { planEnvironment, type EnvironmentPlan } from './environments/catalog.ts'
 import { taskBrowserStatus } from './environments/task-browser.ts'
-import { isSnapshotArchived, resolveComparisonSource, type AuthorityRecords } from './controls.ts'
+import { comparisonGroupId, isSnapshotArchived, resolveComparisonSource, type AuthorityRecords } from './controls.ts'
 
 export function digest(value: unknown) {
   return createHash('sha256')
@@ -39,8 +41,24 @@ export function taskInput(check: Comparison['check']) {
     ...(check.fileTask?.environment ? [check.fileTask.environment] : [])])
 }
 
+// A row is attached before dispatch. During development only its owning
+// attempt identifies the candidate. The fixed run owns later review rows.
+export function executionTarget(run: Run, row: Comparison, side?: Execution['side']) {
+  const observation = run.publicObservations?.find(item => item === row)
+  if (observation) return { candidate: observation.candidateNo, repeat: observation.repeatOf?.ordinal }
+  const owns = (item: Comparison) => item === row || item.repetitions?.includes(row)
+  const owner = run.attempts?.findIndex(attempt => attempt.comparisons?.some(owns)) ?? -1
+  const parent = (owner < 0 ? run.comparisons : run.attempts![owner].comparisons)?.find(owns)
+  const ordinal = (parent?.repetitions?.indexOf(row) ?? -1) + 1
+  const candidate = side === 'original' ? 0 : owner >= 0 ? owner + 1 : run.selectedAttempt ?? 0
+  const index = run.comparisons?.findIndex(item => item === parent || item === row ||
+    (item.publicCase && item.publicCase.id === row.publicCase?.id)) ?? -1
+  return { candidate, ...(index >= 0 && { caseNo: index + 1 }), ...(ordinal && { repeat: ordinal }) }
+}
+
 export function publicTrialBinding(run: Run, row: Comparison, side: Execution['side'], candidate: number) {
-  return digest([run.id, row.publicCase, row.source, row.planId, row.planSample, side, candidate])
+  const version = candidate ? run.attempts?.[candidate - 1]?.id : run.variant ? run.parentId : run.baselineId
+  return digest([run.id, row.publicCase, row.source, row.caseId, side, candidate, version])
 }
 
 export function browserDigest() {
@@ -52,9 +70,10 @@ export function browserDigest() {
 
 export function installationBinding(run: Run, attempt: number, sample: number, row: Comparison) {
   const delivery = run.delivery
-  if (!delivery?.packageSha256 || !delivery.environmentSha256) return
-  return digest([attempt, sample, delivery.packageSha256, delivery.environmentSha256, row.source,
-    row.check, row.review?.controls, row.grading?.version, row.publicCase])
+  if (!delivery?.archiveSha256 || !delivery.environmentSha256) return
+  return digest([attempt, sample, delivery.archiveSha256, delivery.environmentSha256, row.source,
+    row.check, row.review?.controls, row.grading?.version, row.publicCase,
+    row.caseId ?? row.publicCase?.id ?? row.sample?.id, row.materialGroupId, row.sourceRunId])
 }
 
 export function executionReuseConditions(spec: {
@@ -85,12 +104,24 @@ export function executionVersion(
 ) {
   const { input, environment, components, dependencies, taskEnvironment } = state
   if (!dependencies) return digest(['dependency-check@1', input, environment, components])
-  const files = check.fileTask?.actorView === 'daily' ? publicFiles(check) : undefined
-  const collection = files ? [digest(['collection', files.outputs, files.reply, files.encodings])] : []
+  // An open collector reads the same workspace regardless of which saved
+  // paths a later judge inspects. Fixed daily paths stay private but binding.
+  const files = check.fileTask
+  const collection = files && openCollection(files) ? ['open'] :
+    files?.actorView === 'daily' ? [digest(['collection', publicFiles(check)?.outputs, replyMode(files), files.encodings])] : []
   const service = check.fileTask?.service
   const workspace = check.fileTask?.environment ? 'task-composition@1' : service?.browser ? 'workspace-browser@1' : service ? 'workspace-service@1' : 'workspace@1'
   return digest([workspace, input, environment, components, dependencies.sha256, ...collection,
     ...(service?.browser ? [browserEnvironment] : []), ...(taskEnvironment ? [taskEnvironment] : [])])
+}
+
+// User-specified development cases can each have their own locked environment.
+// Generated probes remain confined to the main task's environment.
+export function taskEnvironmentLock(run: Run, row: Comparison) {
+  const profile = row.check.fileTask?.environment
+  if (!profile || (row.kind === 'development' && row.source === 'agent' && profile !== run.fileTask?.environment))
+    return
+  return run.taskEnvironments?.[profile]
 }
 
 // Keep execution, evaluation and provenance identities separate. The visible
@@ -104,7 +135,7 @@ export function prepareExecution(
 ): { ticket: Execution; plan?: EnvironmentPlan; error?: DependencyError | ActorUnavailable } {
   const at = Date.now()
   const input = taskInput(row.check)
-  const components = digest(skills.map(componentDigest))
+  const components = digest(skills.map(deployedComponentDigest))
   const environment = environmentDigest(run, runtime)
   const service = row.check.fileTask?.service
   const profile = row.check.fileTask?.environment
@@ -113,9 +144,8 @@ export function prepareExecution(
   let error: DependencyError | ActorUnavailable | undefined
   try {
     if (profile) {
-      const expected = run.taskEnvironments?.[profile]
-      if (!expected || (row.kind === 'development' && row.source === 'agent' && profile !== run.fileTask?.environment))
-        throw new ActorUnavailable(new Error('本次任务未授权所选环境。'))
+      const expected = taskEnvironmentLock(run, row)
+      if (!expected) throw new ActorUnavailable(new Error('本次任务未授权所选环境。'))
       plan = planEnvironment(profile)
       if (plan.digest !== expected)
         throw new ActorUnavailable(new Error('任务环境与本次运行开始时不一致，请恢复原配置或新建运行。'))
@@ -126,22 +156,16 @@ export function prepareExecution(
         throw new ActorUnavailable(new Error('浏览器或驱动已变化，请恢复原安装，或另开一次运行。'))
       run.browserEnvironment = browser
     }
-    // No configured store is the ordinary standard-library-only platform.
-    // A configured store that disappeared instead needs operator attention.
-    if (!process.env.HG_CUSTOMIZATION_SKILL_PACKAGES?.trim()) {
-      const external = skills.find(skill => skillPackages(skill).length)
-      if (external) throw new DependencyError(external.name + ' 需要 ' + skillPackages(external).join('、') +
-        '，当前答题环境仅提供 Python 标准库。')
-    }
     const lock = resolveDependencies(skills)
-    if (run.reuseDependencies?.[components] && run.reuseDependencies[components] !== lock.sha256)
+    checkPins(skills, lock)
+    if (run.reuseDependencies?.[side] && run.reuseDependencies[side] !== lock.sha256)
       throw new ActorUnavailable(new Error('复用组件的运行依赖已变化，请恢复原安装与包版本。'))
     for (const skill of skills) {
       const specs = new Set(skill.dependencies?.python)
       if (skill.runtime?.python) specs.add(skill.runtime.python)
       for (const spec of specs)
-        if (!matchesVersion(lock.python.version, spec))
-          throw new DependencyError(skill.name + ' 需要 Python ' + spec + '，答题环境为 ' + lock.python.version + '。')
+        if (!lock.python || !matchesVersion(lock.python.version, spec))
+          throw new DependencyError(skill.name + ' 需要 Python ' + spec + '，答题环境为 ' + (lock.python?.version ?? '未知') + '。')
     }
     dependencies = lock
   } catch (cause) {
@@ -167,12 +191,8 @@ export function prepareExecution(
     scope: run.phase === 'packaging' ? 'installation' : row.kind,
   }
   if (ticket.scope === 'development' && row.publicCase) {
-    // Recovery checks unselected attempts too. Their saved rows identify
-    // the owner even when two versions use identical components. Selected
-    // projections and repetitions belong to the locked version.
-    const candidate = side === 'original' ? 0 :
-      (run.attempts ?? []).findIndex(a => a.comparisons?.includes(row)) + 1 || run.selectedAttempt || 0
-    ticket.publicTrial = { candidate, binding: publicTrialBinding(run, row, side, candidate) }
+    const { candidate, repeat } = executionTarget(run, row, side)
+    ticket.publicTrial = { candidate, ...(repeat && { repeat }), binding: publicTrialBinding(run, row, side, candidate) }
   }
   if (ticket.scope === 'installation' && run.delivery?.trials) {
     const sample = run.delivery.trials.indexOf(row) + 1
@@ -204,6 +224,7 @@ export function retriesExecution(saved: Execution | undefined, ticket: Execution
 
 export function matchingAnswer(receipt: Execution | undefined, actual: Execution, answer?: Answer) {
   return receipt?.publicTrial?.binding === actual.publicTrial?.binding &&
+    receipt?.publicTrial?.repeat === actual.publicTrial?.repeat &&
     receipt?.publicTrial?.candidate === actual.publicTrial?.candidate &&
     matchingSubmission(receipt, actual, answer)
 }
@@ -216,6 +237,7 @@ export function matchingSubmission(receipt: Execution | undefined, actual: Execu
     (receipt.status === 'completed' || receipt.status === 'reused') &&
     receipt.scope === actual.scope &&
     receipt.side === actual.side &&
+    receipt.taskEnvironment === actual.taskEnvironment &&
     receipt.environment === actual.environment &&
     receipt.input === actual.input &&
     receipt.components === actual.components &&
@@ -243,11 +265,11 @@ export function priorSubmission(
     previous.projectId !== run.projectId ||
     previous.id !== run.parentId ||
     (previous.executionEnvironment !== undefined && previous.executionEnvironment !== current.environment) ||
-    run.omitSkill ||
     run.variant ||
     current.scope !== 'development' ||
     // External sites and simulators must be exercised in the new run.
     current.taskEnvironment ||
+    row.kind !== 'development' ||
     row.check.scoring?.criteria.some((c) => c.trace)
   )
     return
@@ -257,7 +279,7 @@ export function priorSubmission(
       : previous.goal !== run.goal ||
         previous.reference !== run.reference ||
         previous.expected !== run.expected ||
-        previous.policy !== run.policy ||
+        previous.trialMode !== run.trialMode ||
         previous.exact !== run.exact ||
         digest([previous.scoring, previous.fileTask]) !== digest([run.scoring, run.fileTask])
   if (!revised) return
@@ -265,21 +287,30 @@ export function priorSubmission(
     ...(previous.comparisons ?? []),
     ...(previous.attempts ?? []).flatMap((a) => a.comparisons ?? []),
   ]
+  const target = resolveComparisonSource(run, row, records)
+  if (!target.usable || target.snapshotArchived) return
+  // A sample keeps its original ID if the public example number moves.
+  const identity = (item: Comparison) =>
+    item.sample?.groupId === item.materialGroupId ? item.sample?.id ?? item.caseId : item.caseId
+  const caseId = identity(row)
   const submissions = new Map<string, { id: string; runId: string; answer: Answer }>()
   for (const item of rows) {
-    if (item.kind !== 'development' || item.error) continue
-    if (!resolveComparisonSource(previous, item, records).usable) continue
+    if (item.kind !== 'development' || item.error || row.source !== item.source ||
+        comparisonGroupId(item) !== comparisonGroupId(row) ||
+        identity(item) !== caseId) continue
+    const access = resolveComparisonSource(previous, item, records)
+    if (!access.usable || access.snapshotArchived) continue
     const execId = item.executionIds?.[current.side]
     if (!execId) continue
     const reuse = item.reusedExecutions?.[current.side]
     const sourceRun: Run | undefined =
       reuse && reuse.executionId === execId && reuse.sourceRunId !== previous.id
-        ? records?.get?.(reuse.sourceRunId)
+        ? records?.get?.(reuse.sourceRunId, run.projectId)
         : previous
-    if (!sourceRun || (sourceRun !== previous && isSnapshotArchived(sourceRun))) continue
+    if (!sourceRun || sourceRun.projectId !== run.projectId || isSnapshotArchived(sourceRun)) continue
     const receipt = sourceRun.executionHistory?.find((e) => e.id === execId)
     const answer = item[current.side]
-    if (!answer || !receipt || !matchingSubmission(receipt, current, answer)) continue
+    if (!answer || !receipt?.receipt?.complete || !matchingSubmission(receipt, current, answer)) continue
     submissions.set(receipt.id, { id: receipt.id, runId: sourceRun.id, answer })
   }
   if (submissions.size === 1) {
@@ -308,7 +339,6 @@ export function recoverInterrupted(run: Run) {
     run.nextAction = !run.resumable
       ? { action: 'finish', owner: 'service', reason: '交付已中止。' }
       : { action: 'repair_execution', owner: 'service', reason: '保留验收结论，恢复时只重试交付。' }
-    if (run.assessment) run.assessment.next = run.nextAction
   }
   interruptOpenExecutions(run, Date.now(), '服务中断，未收到终态。继续时未确认的外部请求可能再次计费。')
 }
@@ -331,8 +361,11 @@ function installation(file: string, content = fixedFileDigest(file)) {
 
 // Dispatch and receipt generation must agree even for direct engine callers.
 export function answerModel(run: Run, runtime: Runtime) {
-  const wireApi = actorWire(run.harness ?? 'codex', run.actorWireApi)
-  if (runtime.actor.wireApi !== undefined && runtime.actor.wireApi !== wireApi)
+  const harness = run.harness ?? 'codex'
+  const wireApi = actorWire(harness, run.actorWireApi)
+  const available = runtime.status?.harnesses?.find(item => item.id === harness)?.wireApis
+  if ((runtime.actor.wireApi !== undefined && runtime.actor.wireApi !== wireApi) ||
+      (available && !available.includes(wireApi)))
     throw new Error('答题协议与锁定的执行环境不一致。')
   return { ...runtime.actor, wireApi }
 }

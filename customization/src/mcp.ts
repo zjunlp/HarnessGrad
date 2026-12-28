@@ -1,8 +1,8 @@
-import { existsSync, realpathSync } from 'node:fs'
-import { basename } from 'node:path'
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { basename, join } from 'node:path'
 import type { Skill } from '../contract.ts'
 import { validateComponent, validateStoredComponent } from './components.ts'
-import type { Harness } from './harness.ts'
+import { mcpPaths, type Harness } from './harness.ts'
 import { mcpServerId } from './mcp-id.ts'
 import { pythonIsolation } from './python-isolation.ts'
 
@@ -132,6 +132,27 @@ export function localMcpConfig(skills: Skill[], harness: Exclude<Harness, 'codex
 // belong in the ZIP. Rendering a config does not execute any service.
 export function portableMcpConfig(skills: Skill[], harness: Harness = 'codex') {
   return configuration(skills, harness)
+}
+
+// Only a verified installation can supply a command to the answer sandbox.
+// Keep the installed bytes as the input, and reject missing or changed files.
+export function readInstalledMcp(project: string, skills: Skill[], harness: Harness) {
+  const path = join(project, mcpPaths(harness).project)
+  const expected = Buffer.from(portableMcpConfig(skills, harness))
+  const stat = lstatSync(path)
+  if (!expected.length || !stat.isFile() || stat.nlink !== 1 || stat.size !== expected.length ||
+      realpathSync.native(path) !== path) throw new Error('无法安全读取已安装的 MCP 配置。')
+  const bytes = readFileSync(path)
+  if (!bytes.equals(expected)) throw new Error('已安装的 MCP 配置与交付清单不一致。')
+  return { path, config: bytes.toString('utf8') }
+}
+
+// The unattended CLI cannot answer Codex's per-tool approval prompt. Keep
+// the installed server definitions and approve only these isolated servers.
+export function installedCodexMcp(project: string, skills: Skill[]) {
+  if (!skills.some(skill => skill.kind === 'mcp')) return ''
+  const { config } = readInstalledMcp(project, skills, 'codex')
+  return config.replace(/^required = true$/gm, '$&\ndefault_tools_approval_mode = "approve"')
 }
 
 // Native verification must exercise the portable command exactly as shipped.

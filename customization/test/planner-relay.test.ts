@@ -42,10 +42,12 @@ test('profile matching binds the exact Pi model to its API root and wire', insta
   assert.equal(gpt.maxTokens, 128000)
   assert.ok(gpt.input.includes('image'))
   assert.equal(gpt.thinkingLevelMap?.max, 'max')
+  assert.equal(gpt.compat.supportsOpenAIGrammarTools, false)
   assert.doesNotMatch(JSON.stringify(gpt), /https:|fixture-secret-key|authorization/i)
   const glm = await resolvePlannerProfile({ ...sample, baseUrl: 'https://api.z.ai/api/coding/paas/v4/' }, chat, sdk)
   assert.equal(glm.maxTokens, 131072)
   assert.equal(glm.compat.thinkingFormat, 'zai')
+  assert.equal(glm.compat.supportsOpenAIGrammarTools, false)
   const flash = await resolvePlannerProfile({ ...sample, baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-flash' }, chat, sdk)
   assert.equal(flash.maxTokens, 384000)
   for (const [baseUrl, wire] of [
@@ -60,6 +62,107 @@ test('profile matching binds the exact Pi model to its API root and wire', insta
     assert.equal(relay.cost.output, 0)
     assert.equal(relay.compat.requiresReasoningContentOnAssistantMessages, undefined)
   }
+})
+
+test('a local placeholder matching the disabled effort cannot hide credentials in session data', async t => {
+  const requests: Record<string, unknown>[] = []
+  t.mock.method(globalThis, 'fetch', async (_url: URL, init: RequestInit) => {
+    requests.push(JSON.parse(String(init.body)))
+    return new Response('data: [DONE]\n\n')
+  })
+  for (const wireApi of [chat, responses] as const) {
+    const model = { ...sample, model: 'gpt-5.2', apiKey: 'none', thinkingLevel: 'off', wireApi } as const
+    const relay = await openRelay(model, modelEndpoint(model.baseUrl, wireApi), t.signal,
+      { kind: 'session', isDone: () => false })
+    t.after(() => relay.close())
+    const inline = wireApi === responses
+    const path = inline ? '/responses' : '/chat/completions'
+    const send = (item: object, description = 'inspect a result', summary = 'auto') => {
+      const fn = { name: 'inspect', description }
+      const tool = inline ? { type: 'function', ...fn } : { type: 'function', function: fn }
+      return localRequest(relay.model.baseUrl + path, {
+        method: 'POST', headers: { authorization: 'Bearer ' + relay.model.apiKey },
+        body: JSON.stringify({
+          model: model.model, stream: true, tools: [tool], [inline ? 'input' : 'messages']: [item],
+          ...(inline && { reasoning: { summary } }),
+        }),
+      })
+    }
+    const user = { role: 'user', content: 'read the result' }
+    const response = await send(user)
+    assert.equal(response.status, 200, relay.failureDetail())
+    await response.text()
+    assert.partialDeepStrictEqual(requests.at(-1), inline ? { reasoning: { effort: 'none' } } : { reasoning_effort: 'none' })
+    const call = { name: 'inspect', arguments: '{"value":"none"}' }
+    const result = (content: string) => inline ? { type: 'function_call_output', output: content } : { role: 'tool', content }
+    const prose = await send(result('Use Bearer tokens for API auth.'))
+    assert.equal(prose.status, 200, relay.failureDetail())
+    await prose.text()
+    for (const item of [
+      { ...user, content: 'none' },
+      inline ? { type: 'function_call', ...call } : { role: 'assistant', tool_calls: [{ type: 'function', function: call }] },
+      result('none'),
+      result('{"warning":"Authorization: Bearer\\u0020synthetic-value"}'),
+      inline ? { type: 'reasoning', summary: [{ text: 'none' }] } : { role: 'assistant', reasoning_content: 'none' },
+    ]) {
+      assert.equal((await send(item)).status, 400)
+      assert.match(relay.failureDetail(), /凭据/)
+    }
+    assert.equal((await send(user, 'none')).status, 400)
+    assert.match(relay.failureDetail(), /凭据/)
+    if (inline) {
+      assert.equal((await send(user, 'inspect', 'none')).status, 400)
+      assert.match(relay.failureDetail(), /凭据/)
+    }
+  }
+  assert.equal(requests.length, 4)
+})
+
+test('a retry checks the same session data against newly configured credentials', async t => {
+  const env = process.env
+  t.after(() => { process.env = env })
+  const { send, relay } = await setup(t, { ...sample, model: 'gpt-5.2', apiKey: 'none', thinkingLevel: 'off' }, () => {})
+  const upstream = t.mock.method(globalThis, 'fetch', async () => {
+    process.env = { ...env, HG_CUSTOMIZATION_SEARCH_API_KEY: 'synthetic-rotation' }
+    throw new TypeError('connection failed', { cause: { code: 'EAI_AGAIN' } })
+  })
+  const response = await send({ messages: [{ role: 'tool', content: 'synthetic-rotation' }] })
+  assert.equal(response.status, 502)
+  assert.match(relay.failureDetail(), /凭据/)
+  assert.equal(upstream.mock.callCount(), 1)
+})
+
+test('credential checks cover restored and rejected wire calls, including encoded arguments', async t => {
+  const upstream = t.mock.method(globalThis, 'fetch', async () => new Response('unexpected'))
+  const env = process.env
+  t.after(() => { process.env = env })
+  for (const wireApi of [chat, responses] as const) {
+    const model = { ...sample, wireApi }
+    const relay = await openRelay(model, modelEndpoint(model.baseUrl, wireApi), t.signal,
+      { kind: 'session', isDone: () => false })
+    t.after(() => relay.close())
+    process.env = { ...env, HG_CUSTOMIZATION_SEARCH_API_KEY: 'rotated-search-fixture' }
+    for (const args of [
+      '{"value":"rotated-search-fixture"}',
+      '{"text":"fixture-secret-\\u006bey"}',
+      '{"value":"Authorization: Bearer\\u0020synthetic-value"}',
+    ]) {
+      const call = { name: 'inspect', arguments: args }
+      const params = wireApi === responses
+        ? { input: [{ type: 'function_call', ...call }], tools: [{ type: 'function', name: 'inspect' }] }
+        : { messages: [{ role: 'assistant', tool_calls: [{ type: 'function', function: call }] }],
+            tools: [{ type: 'function', function: { name: 'inspect' } }] }
+      const path = wireApi === responses ? '/responses' : '/chat/completions'
+      const res = await localRequest(relay.model.baseUrl + path, {
+        method: 'POST', headers: { authorization: 'Bearer ' + relay.model.apiKey },
+        body: JSON.stringify({ model: model.model, stream: true, ...params }),
+      })
+      assert.equal(res.status, 400)
+      assert.match(relay.failureDetail(), /凭据/)
+      assert.doesNotMatch(relay.failureDetail(), /fixture|synthetic/)
+    }
+  }
+  assert.equal(upstream.mock.callCount(), 0)
 })
 
 test('limits are explicit, independent and must agree with the context window', async () => {
@@ -81,12 +184,29 @@ test('a private session cannot add provider tools, search parameters, continuati
     { enable_search: true }, { web_search_options: { enable: true } }, { search_options: {} },
     { include_tool_usage: true }, { tool_choice: { type: 'web_search' } },
     { include: ['web_search_call.action.sources'] }, { tools: [{ type: 'deepseek_web_search' }] },
+    { tools: [{ type: 'custom', custom: { name: 'codemode' } }] },
+    { tools: [{ type: 'function', function: { name: 'codemode', format: { type: 'grammar' } } }] },
+    { tools: [{ type: 'function', function: { name: 'codemode', parameters: { type: 'object' } } }] },
+    { tools: [{ type: 'function', name: 'submit' }] },
+    { chat_template_args: { enable_thinking: true } }, { thinking_budget: 32 },
     { previous_response_id: 'previous' }, { conversation: 'untrusted' },
     { messages: [{ role: 'assistant', server_tool_calls: [] }] },
   ]) {
     const { send } = await setup(t)
     assert.equal((await send(params)).status, 400)
   }
+  assert.equal(upstream.mock.callCount(), 0)
+})
+
+test('unsupported settings and tool formats fail locally with separate safe diagnostics', async t => {
+  const upstream = t.mock.method(globalThis, 'fetch', async () => new Response('unexpected'))
+  const { send, relay } = await setup(t, sample, () => {})
+  assert.equal((await send({ tools: [{ type: 'custom', custom: { name: 'private-name' } }] })).status, 400)
+  assert.match(relay.failureDetail(), /工具声明.*function/)
+  assert.doesNotMatch(relay.failureDetail(), /private-name/)
+  assert.equal((await send({ unknown_private_option: true })).status, 400)
+  assert.match(relay.failureDetail(), /不支持的模型参数/)
+  assert.doesNotMatch(relay.failureDetail(), /unknown_private_option/)
   assert.equal(upstream.mock.callCount(), 0)
 })
 
@@ -179,7 +299,8 @@ test('installed Pi preflight captures real budgets and thinking locally; search 
     assert.equal(selected.max_tokens, undefined)
     assert.equal(selected.max_completion_tokens, undefined)
     assert.equal(selected.reasoning_effort, 'high')
-    assert.deepEqual(selected.tools?.map(tool => tool.type), ['function'])
+    assert.partialDeepStrictEqual(selected.tools, [{ type: 'function', function: { name: 'local_test_function' } }])
+    assert.equal(selected.tools?.length, 1)
     assert.doesNotMatch(JSON.stringify(selected), /private\.invalid|fixture-secret-key|hg-probe-|web_search/)
   }
   const limited = await buildPlannerProbe({ ...sample, wireApi: chat, maxTokens: 1024 }, prompt, t.signal)
@@ -189,8 +310,35 @@ test('installed Pi preflight captures real budgets and thinking locally; search 
   }, prompt, t.signal)
   assert.equal(gpt.max_output_tokens, 128000)
   assert.partialDeepStrictEqual(gpt.reasoning, { effort: 'max' })
-  assert.deepEqual(gpt.tools?.map(tool => tool.type), ['function'])
+  assert.partialDeepStrictEqual(gpt.tools, [{ type: 'function', name: 'local_test_function' }])
+  assert.equal(gpt.tools?.length, 1)
   assert.equal(gpt.store, false)
+  assert.equal(outbound.mock.callCount(), 0)
+})
+
+test('catalog Chat options retain an explicit thinking budget and respect provider defaults', installed, async t => {
+  const { buildPlannerProbe } = await import('../src/planner.ts')
+  const outbound = t.mock.method(globalThis, 'fetch', async () => new Response('unexpected'))
+  const budget = await buildPlannerProbe({
+    ...sample, wireApi: chat, model: 'qwen3.6-flash', thinkingLevel: 'xhigh',
+    baseUrl: 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1',
+  }, 'test', t.signal)
+  assert.equal(budget.enable_thinking, true)
+  assert.equal(budget.thinking_budget, 16384)
+  const disabled = await buildPlannerProbe({
+    ...sample, wireApi: chat, model: 'glm-5.2', thinkingLevel: 'off',
+    baseUrl: 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1',
+  }, 'test', t.signal)
+  assert.equal(disabled.enable_thinking, false)
+  await assert.rejects(buildPlannerProbe({
+    ...sample, wireApi: chat, model: 'kimi-k3', thinkingLevel: 'low',
+    baseUrl: 'https://opencode.ai/inference/go/openai/v1',
+  }, 'test', t.signal), /思考强度/)
+  const template = await buildPlannerProbe({
+    ...sample, wireApi: chat, model: 'zai-org/GLM-5.2', baseUrl: 'https://inference.baseten.co/v1',
+  }, 'test', t.signal)
+  assert.equal(template.chat_template_args, undefined)
+  assert.equal(template.reasoning_effort, undefined)
   assert.equal(outbound.mock.callCount(), 0)
 })
 

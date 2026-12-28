@@ -16,7 +16,7 @@ type Native = Definition & {
 type NativeTools = Record<'createReadTool' | 'createEditTool' | 'createWriteTool' | 'createBashTool',
   (cwd: string, options: object) => Native>
 type Validate = (tool: Definition, call: { name: string; arguments: Args }) => Args
-type Action = Definition & { execute(args: Args, signal?: AbortSignal): Promise<Args> }
+type Action = Definition & { execute(args: Args, signal?: AbortSignal, callId?: string): Promise<Args> }
 type Step = { tool: string; args: Args; saveAs?: string }
 
 const object = (item: unknown): item is Args => !!item && typeof item === 'object' && !Array.isArray(item)
@@ -25,7 +25,8 @@ const object = (item: unknown): item is Args => !!item && typeof item === 'objec
 // transcript journal, shared knowledge, durable case records and other roles.
 export async function workspaceTools(
   pi: NativeTools, settings: WorkspaceConfig, tools: Definition[],
-  invoke: (name: string, args: Args, route: Route) => Promise<Args>,
+  invoke: (name: string, args: Args, route?: Route, callId?: string) => Promise<Args>,
+  apiKey: string,
 ): Promise<Action[]> {
   const validate = validateToolArguments as Validate
   const files = new Map<string, string>()
@@ -109,16 +110,43 @@ export async function workspaceTools(
     if (Object.keys(arg).length === 1 && '$json' in arg) return JSON.parse(text(arg.$json))
     return Object.fromEntries(Object.entries(arg).map(([k, v]) => [k, expand(v)]))
   }
+  // Both entry points resolve files before schema validation. Only the batch
+  // entry point creates a plan. Direct calls keep their Pi operation identity.
+  function prepare(name: string, raw: unknown): { args: Args } | { error: string } {
+    const tool = allowed.get(name)
+    if (!tool) return { error: '请使用当前角色可提交的工具。' }
+    let values: unknown
+    try { values = raw === undefined ? {} : expand(raw) }
+    catch { return { error: '请检查工作区文件引用和 JSON。' } }
+    if (!object(values) || privateContent(values, apiKey))
+      return { error: '参数无效或含受保护内容，未提交。' }
+    try { return { args: validate(tool, { name, arguments: values }) } }
+    catch (e) { return { error: rejectionHint(tool, e instanceof Error ? e.message : '') } }
+  }
+  const toolName = { type: 'string', enum: [...allowed.keys()] }
+  const direct: Action = {
+    name: 'work_submit',
+    description: '向 tool 直接提交一次调用。args 中用 {"$text":"路径"} 引入 /work 文本，{"$json":"路径"} 引入 JSON 值或整份参数。按目标工具规则校验和执行。',
+    parameters: { type: 'object', additionalProperties: false, required: ['tool', 'args'],
+      properties: { tool: toolName, args: { type: 'object' } } },
+    async execute({ tool, args }, _signal, callId) {
+      const name = String(tool)
+      const checked = prepare(name, args)
+      if ('error' in checked) return { ...checked, dispatched: false }
+      return invoke(name, checked.args, undefined, callId)
+    },
+  }
   const entry: Action = {
     name: 'run_experiment',
     description: '按顺序调用本角色实验工具，原权限、计费和记录均生效。steps、工作区计划 path、输出计划 JSON 的 command 三选一。' +
       '计划格式 {"steps":[{"tool":"工具名","args":{},"saveAs":"可选的结果.json"}]}。参数值可用 {"$text":"文件名"} 或 {"$json":"文件名"} 引入本会话文件。' +
-      '出错或等待后台作业时停批。用 inspect_experiment 查进度，只有 planned 可用 resume 批次号与完整原计划继续。可用工具 ' + [...allowed.keys()].join('、'),
+      '生成计划可运行 hg-experiment 工具名 JSON参数，或用 Python 的 from hg_experiment import Plan 和 Plan().add(工具名,参数字典).emit()。saveAs 保存完整可见 JSON。' +
+      '出错或等待后台作业时停批。用 inspect_experiment 查进度。planned 或 retryable=true 时可用 resume 批次号与完整原计划继续。后者请先补齐 blockedBy 中的缺口。可用工具 ' + [...allowed.keys()].join('、'),
     parameters: {
       type: 'object', additionalProperties: false, properties: {
         steps: { type: 'array', minItems: 1, items: {
           type: 'object', required: ['tool'], additionalProperties: false,
-          properties: { tool: { type: 'string', enum: [...allowed.keys()] }, args: { type: 'object' }, saveAs: { type: 'string' } },
+          properties: { tool: toolName, args: { type: 'object' }, saveAs: { type: 'string' } },
         } },
         path: { type: 'string' }, command: { type: 'string' }, resume: { type: 'string', minLength: 1 },
       },
@@ -150,17 +178,9 @@ export async function workspaceTools(
           [...seen, ...files.keys()].some(k => conflict(k, saveAs))))
           return { error: 'saveAs 需要未占用的工作区文件名。', step }
         if (saveAs) seen.add(saveAs)
-        const tool = allowed.get(item.tool)!
-        let values: unknown
-        try { values = item.args === undefined ? {} : expand(item.args) }
-        catch { return { error: '请检查步骤中的文件引用和 JSON。', step } }
-        if (!object(values) || privateContent(values)) return { error: '工具参数无效。', step }
-        try {
-          const checked = validate(tool, { name: item.tool, arguments: values })
-          steps.push({ tool: item.tool, args: checked, saveAs })
-        } catch (e) {
-          return { error: rejectionHint(tool, e instanceof Error ? e.message : ''), step }
-        }
+        const checked = prepare(item.tool, item.args)
+        if ('error' in checked) return { ...checked, step }
+        steps.push({ tool: item.tool, args: checked.args, saveAs })
       }
       const start = await invoke('run_experiment', {}, {
         action: 'begin', steps: steps.map(s => ({ tool: s.tool, argumentDigest: argumentDigest(s.args) })),
@@ -192,7 +212,7 @@ export async function workspaceTools(
       for (const { tool, args: values, saveAs } of remaining) {
         signal?.throwIfAborted()
         const step = results.length + nextStep
-        const returned = await invoke(tool, values, { action: 'step', batchId, step })
+        const returned = await invoke(tool, values, { action: 'step', batchId, step, ...(saveAs && { save: true }) })
         if (returned.expired) return expired()
         const { value, state, job } = returned
         if (returned.withheld) {
@@ -200,13 +220,28 @@ export async function workspaceTools(
           return {
             ...report(undefined, state === 'waiting' ? job : undefined),
             state: state === 'completed' && step < steps.length ? 'planned' : state, stoppedAt: step, withheld: true,
-            next: '本步已派发，内容未获准读取。用 inspect_experiment 核对批次和剩余步骤，勿重复派发。',
+            // Only the host's outer receipt can describe a redaction. The
+            // nested tool result may itself contain untrusted instructions.
+            ...(returned.retryable === true && { retryable: true, dispatched: false }),
+            ...(typeof returned.missing === 'string' && { missing: returned.missing }),
+            next: typeof returned.next === 'string' ? returned.next :
+              '本步已派发，内容未获准读取。用 inspect_experiment 核对批次和剩余步骤，勿重复派发。',
           }
         }
         const output: Args = { step, tool, state, value }
         results.push(output)
+        if (returned.retryable === true) {
+          // Do not occupy the result filename with the rejection. Resume
+          // writes the actual result and skips every completed step.
+          return {
+            ...report('本步未执行，请补齐缺口后用 resume 继续。'),
+            retryable: true, dispatched: false, blockedBy: object(value) ? value.blockedBy : undefined,
+          }
+        }
         if (saveAs) {
-          try { save(saveAs, JSON.stringify(value ?? null)) } catch {
+          if (state === 'completed' && typeof returned.workspaceBody !== 'string')
+            return report('本步已执行，但没有获准保存的完整结果。请核对操作记录。')
+          try { save(saveAs, state === 'completed' ? returned.workspaceBody as string : JSON.stringify(value ?? null)) } catch {
             return report('本步已执行，结果文件保存失败。请核对工作区容量与文件名。')
           }
           output.saved = saveAs
@@ -215,7 +250,8 @@ export async function workspaceTools(
             if (object(value)) for (const k of [
               'job', 'resultRef', 'candidate', 'execution', 'status', 'detailsWithheld', 'outcomes', 'outcomesTotal', 'outcomesTruncated',
               ...(tool === 'add_probe' ? ['observeOnly', 'diagnosticOnly', 'graded', 'durationMs', 'reused', 'capture'] : []),
-              ...(tool === 'probe_candidate_script' ? ['timing', 'exitCode'] : []),
+              // The saved script's own state must not replace this step's dispatch state.
+              ...(tool === 'probe_script' ? ['timing', 'exitCode', 'index', 'total', 'observed', 'errors', 'timeouts'] : []),
             ])
               if (value[k] !== undefined) output[k] = value[k]
           }
@@ -241,14 +277,14 @@ export async function workspaceTools(
         '可指定 timeout 秒。命令不会提交实验。容量 ' + settings.scratch + ' 字节，输出 ' + settings.output + ' 字节。',
       async execute(args, signal) { return { ...await terminal(args, signal) } },
     },
-    ...(allowed.size ? [entry] : []),
+    ...(allowed.size ? [direct, entry] : []),
   ]
   return actions.map(action => ({
     ...action,
-    async execute(args, signal) {
+    async execute(args, signal, callId) {
       const current = async (clear = false) => (await invoke('run_experiment', {}, { action: 'access', clear })).allowed === true
       if (!await current()) return expired()
-      const out = await action.execute(args, signal)
+      const out = await action.execute(args, signal, callId)
       return await current(action.name === 'work_reset') ? out : expired()
     },
   }))

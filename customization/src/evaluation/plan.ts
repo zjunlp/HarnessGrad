@@ -1,9 +1,10 @@
 import { hasServiceChecks } from '../service-contract.ts'
+import { binaryDescription } from '../binary-evidence.ts'
 import { SubmissionIssue } from '../planner.ts'
 import { fileEvaluator } from '../file-evaluator.ts'
 import { FileValidationError } from '../file-validation.ts'
 import { fixedFileCriteria } from './file-references.ts'
-import { deliveryPaths } from '../file-contract.ts'
+import { deliveryPaths, openCollection, fileCoverage, fileEntry, fileInstructions, isReplyCriterion, presenceOnlyIssue, replyMode } from '../file-contract.ts'
 import { serviceMethod } from './service.ts'
 import { environmentMethod, isEnvironmentMethod } from './environment.ts'
 import { validateExpectedFile } from '../file-content.ts'
@@ -37,8 +38,12 @@ function key(value: unknown): value is string {
   return text(value) && !!value && value.trim() === value && !Object.hasOwn(Object.prototype, value)
 }
 
-function stringMap(value: unknown) {
-  return record(value) && Object.entries(value).every(([k, v]) => key(k) && text(v))
+function fileName(value: unknown): value is string {
+  return text(value) && !!value.trim()
+}
+
+function stringMap(value: unknown, validKey = key) {
+  return record(value) && Object.entries(value).every(([k, v]) => validKey(k) && text(v))
 }
 
 export function readControls(input: unknown): Control[] {
@@ -47,7 +52,7 @@ export function readControls(input: unknown): Control[] {
     fields(sample, ['name', 'output', 'artifacts', 'executions', 'serviceCalls', 'expected', 'values'], '检查用例')
     check(key(sample.name), '请说明检查用例验证什么。')
     check(sample.output === undefined || text(sample.output), '样例回答应为文本。')
-    check(sample.artifacts === undefined || stringMap(sample.artifacts), '样例文件应为文件名和内容的映射。')
+    check(sample.artifacts === undefined || stringMap(sample.artifacts, fileName), '样例文件应为文件名和内容的映射。')
     if (sample.serviceCalls !== undefined) {
       check(Array.isArray(sample.serviceCalls), '样例服务记录应为数组。')
       for (const call of sample.serviceCalls) {
@@ -95,7 +100,7 @@ export function comparator(method: Criterion): FileEvaluator {
     method.path ?? 'output',
     {
       kind,
-      ...(key && { key }),
+      ...(key !== undefined && { key }),
       ...(absoluteTolerance !== undefined && { absoluteTolerance }),
       ...(relativeTolerance !== undefined && { relativeTolerance }),
     },
@@ -103,11 +108,30 @@ export function comparator(method: Criterion): FileEvaluator {
   )
 }
 
-export function readScoring(input: unknown): ScoringPlan {
-  fields(input, ['criteria', 'scripts', 'tests'], '评分方案')
+// Only for readers already entitled to inspect this task's reference.
+export function criterionReferences(scoring?: ScoringPlan) {
+  return scoring?.criteria.map(({ script, modules, params, ...item }) =>
+    item.kind === 'bytes' && item.expected !== undefined
+      ? { ...item, expected: binaryDescription(item.expected) }
+      : item)
+}
+
+export function readScoring(raw: unknown, resolved = false): ScoringPlan {
+  fields(raw, ['criteria', 'scripts', 'tests', ...(resolved ? ['scriptRefs'] : [])], '评分方案')
+  // Never reserialize parsed JSON references. Exact decimals and duplicate
+  // member detection both require the original text at the comparator.
+  const input = structuredClone(raw)
   const { criteria, scripts, tests } = input
   check(Array.isArray(criteria) && criteria.length, '请提供评分方案中的判项。')
   check(scripts === undefined || stringMap(scripts), '评分脚本应按名称提供源码。')
+  if (input.scriptRefs !== undefined) {
+    check(record(input.scriptRefs), '缺少有效的已登记脚本来源。')
+    for (const [name, ref] of Object.entries(input.scriptRefs)) {
+      fields(ref, ['spaceId', 'id', 'version'], '脚本来源')
+      check(record(scripts) && Object.hasOwn(scripts, name) && key(ref.spaceId) && key(ref.id) &&
+        typeof ref.version === 'number' && Number.isSafeInteger(ref.version) && ref.version > 0, '已登记脚本来源无效。')
+    }
+  }
   const ids = new Set<string>()
   const referenced = new Set<string>()
   for (const item of criteria) {
@@ -118,18 +142,21 @@ export function readScoring(input: unknown): ScoringPlan {
       '评分判项编号应非空且唯一。',
     )
     ids.add(id)
+    if (kind === 'json')
+      check(typeof expected === 'string',
+        id + ' 的 expected 须填写 JSON 原文字符串，例如 "[1,2]"。请勿直接传对象、数组或数值。')
     check(key(requirement), id + ' 缺少对应要求。')
     check(
       text(kind) && ['text', 'bytes', 'csv', 'json', 'model', 'python'].includes(kind),
       id + ' 评分方法无效。',
     )
     const properties = ['kind', 'id', 'requirement', 'path', 'requiredFiles']
-    check(path === undefined || key(path), id + ' 文件路径无效。')
+    check(path === undefined || fileName(path), id + ' 文件路径无效。')
     for (const field of ['requiredFiles', 'contextFiles'] as const) {
       const paths = item[field]
       if (paths === undefined) continue
       check(
-        Array.isArray(paths) && paths.length && paths.every(key) && new Set(paths).size === paths.length,
+        Array.isArray(paths) && paths.length && paths.every(fileName) && new Set(paths).size === paths.length,
         id + ' 的 ' + field + ' 应声明不重复的交付文件路径。',
       )
     }
@@ -189,17 +216,25 @@ export function readScoring(input: unknown): ScoringPlan {
   }
   check(!scripts || Object.keys(scripts).every((k) => referenced.has(k)), '请移除未引用的评分脚本。')
   if (tests !== undefined) readControls(tests)
-  return structuredClone(input) as unknown as ScoringPlan
+  return input as unknown as ScoringPlan
 }
 
-// A reviewed environment requirement has its own host-side method. It does
-// not need a second, model-authored criterion to cover the same requirement.
-export function reviewedEnvironmentRequirements(task: Pick<Check, 'fileTask'>, review?: TaskReview) {
+// A fixed constraint may already be measured by the host. Resolve it only
+// after merging the plan: a path criterion can displace a default @file check.
+function reviewedHostRequirements(task: Task, review?: TaskReview) {
   const requirements = new Set<string>()
-  if (task.fileTask?.environment && review?.status === 'accept') {
-    for (const origin of review.origins ?? [])
-      if (isEnvironmentMethod(origin.delivery) && review.covers?.includes(origin.requirement))
-        requirements.add(origin.requirement)
+  if (!review?.origins?.length || !['accept', 'overlap'].includes(review.status)) return requirements
+  const files = task.fileTask
+  const ids = new Set(files ? [inventory.id, ...fileChecks(task, task.scoring).map(m => m.id)] : [])
+  if (hasServiceChecks(files?.service)) ids.add(serviceMethod.id)
+  for (const { delivery, requirement } of review.origins) {
+    if (!delivery || !review.covers?.includes(requirement)) continue
+    if (isEnvironmentMethod(delivery)) {
+      if (files?.environment) requirements.add(requirement)
+    } else if (delivery.startsWith('@file:') || delivery === inventory.id || delivery === serviceMethod.id) {
+      check(ids.has(delivery), '复核绑定的 ' + delivery + ' 不是本题生效的判项，请按当前的评分方案重新关联。')
+      requirements.add(requirement)
+    }
   }
   return requirements
 }
@@ -227,26 +262,20 @@ export function fileDependencyIssue(item: Criterion, files?: FileTask) {
 // Resolve aliases once, before running controls. Frozen comparisons keep the reviewed scope.
 export function bindScoring(
   task: Pick<Check, 'scoring' | 'fileTask' | 'protocol' | 'originalRequirements'>,
-  coverage?: string[] | (TaskReview & { criterionBindings?: { id: string; requirement: string }[] }),
+  coverage?: string[] | TaskReview,
   aliases = new Map<string, string>(),
 ): ScoringPlan | undefined {
-  if (!task.scoring) return
+  const review = Array.isArray(coverage) ? undefined : coverage
+  if (!task.scoring) {
+    reviewedHostRequirements(task, review)
+    return
+  }
   const scope = Array.isArray(coverage) ? coverage : coverage?.covers
-  const bindings = new Map<string, string>(
-    !Array.isArray(coverage)
-      ? (coverage?.criterionBindings ?? []).map((b) => [b.id, b.requirement] as const)
-      : [],
-  )
-  const environment = reviewedEnvironmentRequirements(task, Array.isArray(coverage) ? undefined : coverage)
-  const plan = readScoring(task.scoring)
+  const plan = readScoring(task.scoring, true)
   if (task.fileTask?.evaluators) plan.criteria = fixedFileCriteria(task.fileTask, plan)
   for (const rule of task.protocol?.requirements ?? [])
     if (!aliases.has(rule.id)) aliases.set(rule.id, rule.quote + '（' + rule.comparison + '）')
   for (const item of plan.criteria) {
-    const bound = bindings.get(item.id)
-    if (bound && (!scope?.length || scope.includes(bound))) {
-      item.requirement = bound
-    }
     // Unmapped user criteria retain their original wording and still run,
     // without claiming that they verify another condition in this review.
     if (scope?.length && !scope.includes(item.requirement) &&
@@ -267,13 +296,18 @@ export function bindScoring(
       throw new SubmissionIssue(item.id + ' 禁止正文的任务不能要求核对回答正文。')
     if (item.kind !== 'python')
       check(
-        (item.kind === 'bytes') === !!(item.path && task.fileTask?.encodings?.[item.path]),
+        (item.kind === 'bytes') === !!(item.path && fileEntry(task.fileTask?.encodings, item.path)),
         item.id + ' 二进制文件须使用 bytes，其他内容不能使用 bytes。',
       )
   }
+  if (task.fileTask) {
+    const issue = presenceOnlyIssue(task.fileTask, plan.criteria)
+    if (issue) throw new SubmissionIssue(issue)
+  }
+  const host = reviewedHostRequirements({ ...task, scoring: plan }, review)
   for (const r of scope ?? [])
     check(
-      environment.has(r) || plan.criteria.some((item) => item.requirement === r),
+      host.has(r) || plan.criteria.some((item) => item.requirement === r),
       '评分方案漏掉了已确认的要求 ' + r + '。',
     )
   return plan
@@ -284,6 +318,77 @@ export const inventory = { id: '@delivery', kind: 'files', requirement: '交付�
 export const aggregate = { id: 'Q1', kind: 'files', requirement: '整份交付' } as const
 export type Method = Criterion | typeof inventory | typeof aggregate
 
+// Check only the author's original declarations. Check.expected can also
+// contain a generated description and Check.match can be derived from files.
+export function validateScoringIntent(
+  { fileTask, expected, scoring, exact, match }: {
+    fileTask?: FileTask
+    expected?: string
+    scoring?: ScoringPlan
+    exact?: boolean
+    match?: Check['match']
+  },
+  { postHoc = false } = {},
+) {
+  const shorthand = !!expected?.trim()
+  check(!shorthand || !scoring, 'expected 与 scoring 不能同时指定。请把正文或文件要求写入 scoring.criteria。')
+  if (exact || match === 'exact')
+    check(shorthand, '顶层逐字比较需要正文期望 expected。文件逐字比较请使用该路径的 evaluators 或 text 判项。')
+  if (!fileTask) return
+  const issue = presenceOnlyIssue(fileTask, scoring?.criteria)
+  if (issue) throw new SubmissionIssue(issue)
+  if (!shorthand && !scoring?.criteria.some(isReplyCriterion)) return
+  check(fileTask.reply !== 'forbidden', '禁止提交正文时不能要求核对正文。文件判项请用 path 指定交付路径。')
+  check(postHoc || !deliveryPaths(fileTask).length || fileTask.reply,
+    '同时交付文件和核对正文时，请用 reply 明确正文必交（required）或可选（optional）。核对文件请用 scoring.criteria 的 path 或 outputs。')
+}
+
+export function specifiedCheck(
+  prompt: string,
+  expected: string,
+  exact?: boolean,
+  label = '用户指定试用',
+  fileTask?: Check['fileTask'],
+  scoring?: Check['scoring'],
+): Check {
+  if (scoring)
+    return {
+      label,
+      prompt,
+      scoring,
+      ...(fileTask && { fileTask }),
+      expected: expected || scoring.criteria.map((c) => c.requirement).join('\n'),
+      match: 'rubric',
+      purpose: '按用户提供的评分方案核对',
+    }
+  if (fileTask && expected.trim())
+    return {
+      label,
+      prompt,
+      fileTask,
+      expected,
+      match: exact ? 'exact' : 'rubric',
+      purpose: '核对正文期望及已声明的交付要求',
+      scoring: { criteria: [{ id: 'Q1', kind: exact ? 'text' : 'model', requirement: '回答正文', expected }] },
+    }
+  if (fileTask)
+    return {
+      label,
+      prompt,
+      fileTask,
+      expected: Object.keys(fileTask.outputs).length ? '交付 ' + deliveryPaths(fileTask).join('、') : '',
+      match: 'exact',
+      purpose: fileTask.environment
+        ? '核对环境执行结果与交付要求'
+        : fileTask.service
+          ? '核对服务操作和交付要求'
+          : !Object.keys(fileTask.outputs).length
+            ? '核对交付清单'
+            : '按文件类型逐项核对交付内容',
+    }
+  return { label, prompt, expected, match: exact ? 'exact' : 'rubric', purpose: '按用户指定的期望结果核对' }
+}
+
 export function implicit(check: Task): Criterion[] {
   const items =
     !check.fileTask && check.match === 'rubric' && check.requirements?.length
@@ -292,7 +397,7 @@ export function implicit(check: Task): Criterion[] {
   return items.map((requirement, i) => ({
     id: 'Q' + (i + 1),
     requirement,
-    kind: check.match === 'exact' && !check.fileTask ? 'text' : 'model',
+    kind: check.match === 'exact' ? 'text' : 'model',
     expected: check.expected,
   }))
 }
@@ -308,7 +413,7 @@ export function fileChecks(task: Task, plan?: ScoringPlan): Criterion[] {
         path,
         requirement: path,
         expected: files.outputs[path],
-        ...fileEvaluator(path, files.evaluators?.[path], files.encodings?.[path]),
+        ...fileEvaluator(path, fileEntry(files.evaluators, path), fileEntry(files.encodings, path)),
       },
     ]
   })
@@ -323,6 +428,16 @@ export function controlMethods(task: Task): Method[] {
   return task.fileTask ? [...criteria, ...fileChecks(task, task.scoring), inventory] : criteria
 }
 
+export function needsJudge(check: Check) {
+  return controlMethods(check).some(method => method.kind === 'model')
+}
+
+// Anonymous judgment can consider applicability and uncertainty without the
+// author's identity, research workspace, or the results of another method.
+export function judgmentContext({ conditions, doubts }: Check) {
+  return { ...(conditions?.length && { conditions }), ...(doubts?.length && { doubts }) }
+}
+
 export function reads(method: Method, files?: FileTask) {
   const paths = files ? deliveryPaths(files) : []
   if (method.kind === 'files')
@@ -335,7 +450,7 @@ export function reads(method: Method, files?: FileTask) {
       'inputs',
       'output',
       'inventory',
-      ...paths.map((path) => 'artifact:' + path),
+      ...(files && openCollection(files) ? ['artifacts'] : paths.map((path) => 'artifact:' + path)),
       ...(method.trace ? ['executions'] : []),
       ...(method.serviceTrace ? ['serviceTrace'] : []),
     ]
@@ -349,33 +464,36 @@ export function reads(method: Method, files?: FileTask) {
 }
 
 export function scoringInputs(check: Task) {
-  const paths = check.fileTask ? deliveryPaths(check.fileTask) : []
-  const methods = controlMethods(check).map(method => ({ id: method.id, reads: reads(method, check.fileTask) }))
+  const active = controlMethods(check)
+  const coverage = check.fileTask && fileCoverage(check.fileTask, active.filter(m => m.kind !== 'files'))
+  const methods = active.map(method => ({ id: method.id, reads: reads(method, check.fileTask) }))
   if (check.fileTask?.environment)
     methods.push({ id: environmentMethod.id, reads: [...environmentMethod.reads] })
   if (hasServiceChecks(check.fileTask?.service))
     methods.push({ id: serviceMethod.id, reads: [...serviceMethod.reads] })
-  return { deliveryPaths: paths, methods }
+  return {
+    deliveryPaths: coverage?.paths ?? [], methods,
+    ...(check.fileTask && {
+      outputMode: openCollection(check.fileTask) ? 'open' : 'fixed', replyMode: replyMode(check.fileTask),
+      ...fileInstructions(check.fileTask),
+    }),
+    ...(coverage?.presenceOnly.length && { presenceOnly: coverage.presenceOnly }),
+    ...(coverage?.unchecked.length && { uncheckedFiles: coverage.unchecked }),
+  }
 }
 
-// Only reviewer submissions used exclusively by exploratory contrasts are
-// optional. A shared reference still has to pass the binding assertions.
+// Trial contrasts are independent of the assertions supplied in the scoring plan.
 export function exploratoryControls(review?: Pick<TaskReview, 'origins'>): Set<number> {
-  const exploratory = new Set<number>()
-  const formal = new Set<number>()
-  for (const origin of review?.origins ?? []) {
-    for (const link of [origin.contrast, ...origin.additionalContrasts ?? []]) {
-      if (!link) continue
-      const indices = link.exploratory ? exploratory : formal
+  const indices = new Set<number>()
+  for (const origin of review?.origins ?? [])
+    for (const link of origin.contrasts ?? []) {
       indices.add(link.positive)
       indices.add(link.negative)
     }
-  }
-  for (const index of formal) exploratory.delete(index)
-  return exploratory
+  return indices
 }
 
-export function validateControls(criteria: Method[], samples: Control[], exploratory = new Set<number>()) {
+export function validateControls(criteria: Method[], samples: Control[]) {
   const methods = new Map(criteria.map((c) => [c.id, c]))
   for (const test of samples) {
     for (const id of Object.keys(test.expected)) {
@@ -384,13 +502,5 @@ export function validateControls(criteria: Method[], samples: Control[], explora
       if (test.values && Object.hasOwn(test.values, id))
         check(method.kind !== 'files' && method.metric, id + ' 未声明指标。')
     }
-  }
-  for (const method of criteria) {
-    if (method.kind !== 'python') continue
-    for (const status of ['pass', 'fail'])
-      check(
-        samples.some((t, i) => !exploratory.has(i + 1) && t.expected[method.id] === status),
-        method.id + ' 缺少预期 ' + status + ' 的评分检查用例。',
-      )
   }
 }

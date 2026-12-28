@@ -272,6 +272,17 @@ test('one malformed nested submission gets one fresh correction and counts both 
   assert.doesNotMatch(requests[1].payload, /private-invalid|hidden-reasoning|private-assistant-text/)
 })
 
+test('a structurally invalid decision gets a clean correction before submission', realPi, async t => {
+  const { input, requests } = await simulate(t, res => {
+    const records = nested.records.map(item => ({ ...item, reason: 'invalid\0value' }))
+    submit(res, requests.length === 1 ? { records } : nested, 'tool_calls', decision.tool.name)
+  })
+  assert.deepEqual(await requestDecision({ ...input, ...decision }), nested)
+  assert.equal(requests.length, 2)
+  assert.match(requests[1].payload, /空字符/)
+  assert.doesNotMatch(requests[1].payload, /invalid\\u0000value/)
+})
+
 test(
   'Pi stops after one failed correction and rejects credentials in any nested result',
   realPi,
@@ -297,7 +308,7 @@ test('host tool names and private fields are refused before starting a session',
   for (const context of [
     { user: apiKey },
     { results: [{ apiKey: 'sk-live-secret1234567890' }] },
-    { raw: 'Bearer secret-token-123456' },
+    { raw: 'Authorization: Bearer secret-token-123456' },
   ]) {
     await assert.rejects(requestDecision({ ...input, context }), /工具/)
   }

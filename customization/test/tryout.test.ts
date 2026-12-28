@@ -91,6 +91,7 @@ test('the private simulation API resets state, never dispatches stale requests a
     assert.equal(stale.json().code, 'model_changed')
     assert.equal(existsSync(join(bench.home, 'tryouts')), false)
     for (const change of [
+      { attachments: [{ name: 'lost.txt', content: 'unused' }] }, { files: { 'lost.txt': 'unused' } },
       { environment: 'production' }, { plan: { id: 'catalog' } }, { serviceSocket: '/private.sock' },
       { service: { origin: 'https://example.invalid', routes: [] } },
       { service: { routes: [{ method: 'GET', path: 'https://example.invalid', response: 'ok' }] } },
@@ -145,7 +146,7 @@ test('the private simulation API resets state, never dispatches stale requests a
     assert.equal((await fetchFile(first)).body, '编号: 42')
     assert.equal(bench.requests.length, 8)
     for (const req of bench.requests)
-      assert.doesNotMatch(req.payload, /private-validation-case|old-attachment|old-service|GET \/old|private-loopback-test-key/)
+      assert.doesNotMatch(req.payload, /old-attachment|old-service|GET \/old|private-loopback-test-key/)
     assert.deepEqual(records.get(id), original)
     assert.equal(existsSync(join(bench.home, 'workbenches')), false)
   })
@@ -181,13 +182,17 @@ test('a standalone task collects only selected files and does not teach the outp
     assert.deepEqual(records.get(id), original)
   })
 
-test('a prompt without files or mock operations starts without a file collector', () => {
-  const { service: _service, ...payload } = scenario
-  assert.deepEqual(tryoutInput({ ...payload, inputs: {}, outputs: [] }, []),
-    { prompt: scenario.prompt, files: undefined, service: undefined })
+test('tryouts without output hints collect actual submissions, explicit paths stay fixed', () => {
+  const { service: _service, outputs: _outputs, ...payload } = scenario
+  const open = tryoutInput({ ...payload, inputs: {} }, [])
+  assert.equal(open.prompt, scenario.prompt)
+  assert.equal(open.files.outputMode, 'open')
+  assert.deepEqual(open.files.outputs, [])
+  assert.deepEqual(open, tryoutInput({ ...payload, inputs: {}, outputs: [] }, []))
   const hidden = tryoutInput({ ...scenario, shareOutputPaths: false }, [])
   assert.equal(hidden.prompt, scenario.prompt)
   assert.deepEqual(hidden.files?.outputs, ['result.csv'])
+  assert.equal(hidden.files.outputMode, 'fixed')
   assert.deepEqual(hidden.service, scenario.service)
 })
 

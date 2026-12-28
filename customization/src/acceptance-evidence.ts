@@ -1,5 +1,4 @@
 import { repeatEvidence } from './repeat-evidence.ts'
-import { hash } from 'node:crypto'
 import type { Answer, Run, Comparison } from '../contract.ts'
 import {
   conditionTitle,
@@ -8,10 +7,9 @@ import {
   type AcceptanceCondition,
 } from './acceptance-contract.ts'
 import type { RequirementCoverage } from './evaluation-contract.ts'
-import { planGaps } from './case-plan.ts'
-import { effectiveStatus } from './assessment-score.ts'
+import { statusForReview } from './field/disputes.ts'
 import {
-  contrastGaps, contrastStatus, independentCases, independentRequirements, needsReplacement, originContrasts,
+  contrastStatus, independentCases, independentRequirements, originContrasts,
 } from './evidence-overlap.ts'
 import { digest } from './execution.ts'
 import { CheckIssue } from './trials.ts'
@@ -21,17 +19,6 @@ import { artifactEvidence } from './acceptance/requirements/artifacts.ts'
 
 export function workspace(run: Run): AcceptanceSpace {
   const candidate = run.selectedAttempt ?? 0
-  const basis = () => {
-    const digest = (items: unknown[]) =>
-      hash('sha256', JSON.stringify([...new Set(items.map((v) => JSON.stringify(v)))].sort()))
-    return {
-      source: digest(run.attempts?.[candidate - 1]?.citations ?? []),
-      research: digest([
-        ...(run.steps ?? []).filter((s) => s.outcome === 'done' && s.catalogRead).map((s) => s.catalogRead),
-        ...(run.evidence ?? []).filter((e) => e.receipt).map((e) => [e.kind, e.url, e.sha256, e.offset, e.length]),
-      ]),
-    }
-  }
   if (!run.acceptance) {
     run.acceptance = {
       id: crypto.randomUUID(),
@@ -45,9 +32,8 @@ export function workspace(run: Run): AcceptanceSpace {
       cases: [],
     }
   }
-  const space = run.acceptance!
+  const space = run.acceptance
   if (space.candidate !== candidate) throw new Error('验收记录与选定版本不一致。')
-  space.authorBasis ??= basis()
   return space
 }
 
@@ -120,17 +106,17 @@ function measurements(space: AcceptanceSpace, rows: Comparison[]) {
   const results = new Map<number, AcceptanceProof>()
   for (const p of space.proofs) {
     if (p.kind !== 'comparison' || !p.comparison) continue
-    if (measured(space, rows[p.comparison - 1], p.status)) results.set(p.comparison, p)
+    if (measured(space, rows[p.comparison - 1], p)) results.set(p.comparison, p)
   }
   return results
 }
 
-function measured(space: AcceptanceSpace, row: Comparison | undefined, status: AcceptanceProof['status']) {
+function measured(space: AcceptanceSpace, row: Comparison | undefined, proof: AcceptanceProof) {
   if (!row || row.error || (row.kind === 'validation' && !row.review)) return false
   const side = space.candidate ? 'candidate' : 'original'
   const verdict = space.candidate ? row.candidateVerdict : row.originalVerdict
   const answer = row[side]
-  if (!answer || verdict?.status !== status || verdict.ungraded ||
+  if (!answer || !verdict || verdict.status !== proof.status || verdict.ungraded ||
       (row.review && !['accept', 'overlap'].includes(row.review.status))) return false
   const binding = verdict.binding
   return !binding || (binding.side === side && binding.executionId === row.executionIds?.[side] &&
@@ -173,20 +159,6 @@ function observedExecution(row: Comparison, side: 'candidate' | 'original', proo
 // Linking a condition to a document cannot turn the document into an
 // observation of the delivered code or the actor's actual execution.
 function observesSubject(c: AcceptanceCondition, p: AcceptanceProof) {
-  // Stored observations from earlier versions only carry the inspected
-  // objects in the receipt. Do not infer a delivery from a catalog ID.
-  function inspected(field: 'delivery' | 'citations') {
-    if (field === 'delivery' ? p.comparedDelivery : p.citationList) return true
-    if (!p.detail) return false
-    try {
-      const receipt = JSON.parse(p.detail)
-      return field === 'delivery'
-        ? typeof receipt?.delivery?.component === 'string'
-        : Array.isArray(receipt?.citations)
-    } catch {
-      return false
-    }
-  }
   switch (c.kind) {
     case 'research':
       return !!p.authorActivity && (p.kind === 'inspect_research' || p.kind === 'inspect_component')
@@ -194,19 +166,16 @@ function observesSubject(c: AcceptanceCondition, p: AcceptanceProof) {
       return (
         p.kind === 'inspect_citation' ||
         p.kind === 'check_evidence' ||
-        (p.kind === 'inspect_component' && (!!p.authorActivity || inspected('citations')))
+        (p.kind === 'inspect_component' && (!!p.authorActivity || !!p.citationList))
       )
     case 'artifact':
       if (c.artifactScope === 'internal') return false
       if (c.artifactScope === 'new' || c.artifactScope === 'implementation' || c.artifactScope === 'delivered')
         return p.kind === 'inspect_component' && p.artifact?.subject === 'contents' &&
-          (!p.authorActivity || inspected('delivery')) &&
+          (!p.authorActivity || !!p.comparedDelivery) &&
           (c.artifactScope !== 'new' || p.artifact.changed === true)
       if (p.artifact?.subject === 'inventory' && p.artifact.count === undefined) return false
-      return (
-        p.kind === 'probe_locked_script' ||
-        (p.kind === 'inspect_component' && (!p.authorActivity || inspected('delivery')))
-      )
+      return p.kind === 'inspect_component' && (!p.authorActivity || !!p.comparedDelivery)
     case 'execution':
       return p.kind === 'inspect_records'
     default:
@@ -217,17 +186,10 @@ function observesSubject(c: AcceptanceCondition, p: AcceptanceProof) {
 export function evidenceScope(run: Pick<Run, 'comparisons'>, space: AcceptanceSpace) {
   const { missing, inapplicable, inconsistent } = artifactEvidence(space)
   const rows = run.comparisons ?? []
-  const independent = independentCases(rows)
+  const independent = independentCases(rows, run)
+  const read = statusForReview(rows, space.field)
   const side = space.candidate ? 'candidate' : 'original'
-  // These gaps concern reviewer-designed tests of the grader. Preserve them
-  // for review without treating an unfinished test as an answer defect.
-  const open = contrastGaps(rows, side, space)
-  const repeats = repeatEvidence(rows, side, 'validation', space.conditions)
-  const replacement = new Set(
-    space.conditions
-      .filter((c) => c.kind === 'behavior' && needsReplacement(rows, conditionTitle(c), side, space.conditions))
-      .map((c) => c.id),
-  )
+  const repeats = repeatEvidence(rows, side, 'validation', space.conditions, undefined, read)
   const results = measurements(space, rows)
   const parents = new Map<AcceptanceProof, AcceptanceProof>()
   for (const p of space.proofs) {
@@ -244,7 +206,7 @@ export function evidenceScope(run: Pick<Run, 'comparisons'>, space: AcceptanceSp
     return (
       results.get(p.comparison) === p &&
       (row.kind === 'development' || row.kind === 'regression') &&
-      effectiveStatus(row, side) === 'pass'
+      read(row, side) === 'pass'
     )
   }
 
@@ -257,9 +219,10 @@ export function evidenceScope(run: Pick<Run, 'comparisons'>, space: AcceptanceSp
     if (c.kind !== 'behavior' || !p.comparison || !p.conditionIds.includes(c.id)) return false
     const row = rows[p.comparison - 1]
     // An extra calculation inherits the scope fixed before seeing the answer.
-    if (!independent.has(row) || !measurement(p)?.conditionIds.includes(c.id)) return false
+    const proof = measurement(p)
+    if (!independent.has(row) || !proof?.conditionIds.includes(c.id)) return false
     const title = conditionTitle(c)
-    const status = effectiveStatus(row, side, title)
+    const status = read(row, side, title)
     return (status === 'pass' || status === 'fail') &&
       !!independentRequirements(row, space.conditions, side)?.includes(title)
   }
@@ -281,13 +244,12 @@ export function evidenceScope(run: Pick<Run, 'comparisons'>, space: AcceptanceSp
     const row = rows[p.comparison - 1]
     const title = conditionTitle(c)
     if (!row.review?.covers?.includes(title)) return
-    const status = effectiveStatus(row, side, title)
+    const status = read(row, side, title)
     const readings = repeats.get(row)
     if (readings?.some(r => r.failedFor.includes(c.id))) return 'fail'
     if (status !== 'fail' && readings?.some(r => r.unresolvedFor.includes(c.id))) return 'uncertain'
     if (status === 'fail' && unassignedFailure(row, side))
       return 'unassigned'
-    if (status === 'pass' && replacement.has(c.id)) return 'replacement'
     return status
   }
 
@@ -305,16 +267,14 @@ export function evidenceScope(run: Pick<Run, 'comparisons'>, space: AcceptanceSp
         return other && independentFor(other, answer) && outcome(other, answer) === 'pass'
       })) return false
     }
-    // Planned quantities are checked separately. Even without an active plan
-    // a single submission cannot support a claim about repeated behavior.
+    // A single submission cannot support a claim about repeated behavior.
     return c.verification !== 'stability' || !!repeats.get(rows[p.comparison! - 1])?.some(
       reading => [c.id, ...(c.sameInputAs ?? [])].every(id =>
         reading.measuredFor.includes(id) && !reading.failedFor.includes(id) && !reading.unresolvedFor.includes(id)),
     )
   }
 
-  // Recompute on each snapshot, including when a ruling changed after a
-  // prior opinion. An unlocated failure blocks all affected approvals.
+  // An unlocated failure blocks all affected approvals.
   type Issue = { proof: AcceptanceProof; reason: NonNullable<ReturnType<typeof outcome>> }
   const blockers = new Map<string, Issue[]>()
   const missingDeliverables = new Map<string, AcceptanceProof>()
@@ -323,7 +283,7 @@ export function evidenceScope(run: Pick<Run, 'comparisons'>, space: AcceptanceSp
       const reason = outcome(c, proof)
       if (reason === 'fail' && missing(c, proof) && !missingDeliverables.has(c.id))
         missingDeliverables.set(c.id, proof)
-      if (!reason || reason === 'pass' || reason === 'observation' || reason === 'replacement') continue
+      if (!reason || reason === 'pass' || reason === 'observation') continue
       const entries = blockers.get(c.id) ?? []
       entries.push({ proof, reason })
       blockers.set(c.id, entries)
@@ -336,13 +296,14 @@ export function evidenceScope(run: Pick<Run, 'comparisons'>, space: AcceptanceSp
       return !blockers.has(c.id) && inapplicable(c, space.proofs.filter(p => c.proofIds?.includes(p.id)))
         ? status : 'unverified'
     if (status !== 'passed' && status !== 'failed') return status
-    if (status === 'passed' && (blockers.has(c.id) || replacement.has(c.id))) return 'unverified'
+    if (status === 'passed' && blockers.has(c.id)) return 'unverified'
     return space.proofs.some((p) => c.proofIds?.includes(p.id) && supports(c, p, status))
       ? status
       : 'unverified'
   }
   return {
     independent,
+    read,
     independentFor,
     measurement,
     supports,
@@ -350,8 +311,6 @@ export function evidenceScope(run: Pick<Run, 'comparisons'>, space: AcceptanceSp
     priorContext,
     parents,
     outcome,
-    open,
-    replacement,
     blockers,
     missingDeliverables,
     currentStatus,
@@ -371,12 +330,7 @@ export function proofIndex(run: Run, space: AcceptanceSpace) {
       const status = scope.outcome(c, proof)
       if (status === 'pass' && scope.independentFor(c, proof)) passedFor.push(c.id)
       if (status === 'fail') failedFor.push(c.id)
-      if (
-        status === 'uncertain' ||
-        status === 'unassigned' ||
-        status === 'replacement'
-      )
-        unresolvedFor.push(c.id)
+      if (status === 'uncertain' || status === 'unassigned') unresolvedFor.push(c.id)
     }
     return {
       ...p,
@@ -392,14 +346,13 @@ export function proofIndex(run: Run, space: AcceptanceSpace) {
           contrasts: linked.flatMap((c) => {
             const origin = row.review?.origins?.find((o) => o.requirement === conditionTitle(c))
             return origin ? originContrasts(origin).map(contrast => ({
-              condition: c.id, riskId: contrast.riskId, status: contrastStatus(row, { ...origin, contrast }),
+              condition: c.id, ...contrast, status: contrastStatus(row, origin, contrast),
             })) : []
           }),
           unknownOriginFor: linked.filter((c) => !scope.independentFor(c, proof) && row.review?.origins?.some(
             (o) => o.requirement === conditionTitle(c) && o.method === 'unknown',
           )).map((c) => c.id),
         }),
-        replacementFor: linked.filter((c) => scope.replacement.has(c.id)).map((c) => c.id),
         passedFor,
         failedFor,
         unresolvedFor,
@@ -411,8 +364,8 @@ export function proofIndex(run: Run, space: AcceptanceSpace) {
                 row.review?.novelCoverage?.includes(conditionTitle(c))).map((c) => c.id)
             : [],
         }),
-        original: effectiveStatus(row, 'original'),
-        candidate: effectiveStatus(row, 'candidate'),
+        original: scope.read(row, 'original'),
+        candidate: scope.read(row, 'candidate'),
       }),
     }
   })
@@ -436,22 +389,18 @@ export function assessConditions(
   run: Run,
   space: AcceptanceSpace,
   reports: unknown,
-  mode: 'record' | 'complete' | 'revise',
-  seen = space.proofs.length,
+  mode: 'record' | 'complete',
 ) {
   if (space.candidate !== (run.selectedAttempt ?? 0)) throw new CheckIssue('验收记录与选定版本不一致。')
-  const finish = mode !== 'record'
+  const finish = mode === 'complete'
   if (!space.conditions.length) throw new CheckIssue('请先登记验收条件。')
   if (!Array.isArray(reports) || (!finish && !reports.length))
     throw new CheckIssue('请用 results 提交要更新的条件。')
   const errors: string[] = []
-  // The model cannot have read observations requested in the same reply.
-  const observed = space.proofs.slice(0, seen)
-  const { supports, inapplicable, priorContext, parents, blockers, replacement, missingDeliverables } = evidenceScope(run, space)
+  const { supports, inapplicable, priorContext, parents, blockers, missingDeliverables } = evidenceScope(run, space)
   const saved = new Set<string>()
   const confirmedMissing = new Set<string>()
-  // A linked, observed empty inventory is decisive. It cannot be weakened
-  // by an uncertain opinion, a correction, or omission on final submission.
+  // An empty inventory remains decisive even if the final opinion omits it.
   function absence(c: AcceptanceCondition, proof: AcceptanceProof): AcceptanceCondition {
     confirmedMissing.add(c.id)
     const { stopReason: _stop, ...condition } = c
@@ -478,7 +427,7 @@ export function assessConditions(
     const issues = blockers.get(c.id) ?? []
     let ids: string[] = []
     if (entry !== c && entry.proofIds === undefined) {
-      ids = observed.filter(p => {
+      ids = space.proofs.filter(p => {
         if (status === 'passed' || status === 'failed') return supports(c, p, status)
         if (status === 'not_applicable') return inapplicable(c, [p])
         return status === 'unverified' && issues.some(issue => issue.proof === p)
@@ -486,18 +435,17 @@ export function assessConditions(
     } else if (entry.proofIds !== undefined && (!Array.isArray(entry.proofIds) || entry.proofIds.length)) {
       ids = members(
         Array.isArray(entry.proofIds) ? entry.proofIds.map((id) => lookupProof(space, id)?.id) : [],
-        observed,
-        '请使用本版本已看到的证据编号，不能重复。',
+        space.proofs,
+        '请使用本版本已登记的证据编号，不能重复。',
       )
     }
-    const proofs = observed.filter((p) => ids.includes(p.id))
+    const proofs = space.proofs.filter((p) => ids.includes(p.id))
     const stopReason = entry.stopReason === undefined ? undefined : text(entry.stopReason)
     const linked = new Set<AcceptanceProof>()
     if (c.kind === 'behavior') {
       for (const p of proofs) {
         const result = parents.get(p)
         if (!result || !p.conditionIds.includes(c.id)) continue
-        if (!observed.includes(result)) throw new CheckIssue('请先查看对应的实测结果。')
         linked.add(result)
         if (!ids.includes(result.id)) ids.push(result.id)
       }
@@ -508,8 +456,6 @@ export function assessConditions(
       if (c.kind === 'behavior' && status === 'unverified' && priorContext(p)) continue
       throw new CheckIssue('引用了未关联此条件的证据，请查 acceptance_state 中的 conditionIds。')
     }
-    if (issues.some(({ proof }) => !observed.includes(proof)))
-      throw new CheckIssue('刚收到待核对的实测，请先查看结果再提交该项意见。')
     if (status === 'not_applicable' && (!inapplicable(c, proofs) || issues.length))
       throw new CheckIssue('请根据用户限定的适用范围，用锁定版本的 inspect_component 清单核实确无适用对象。')
     const empty = missingDeliverables.get(c.id)
@@ -518,7 +464,6 @@ export function assessConditions(
       if (issues.some(({ reason }) => reason === 'fail' || reason === 'unassigned'))
         throw new CheckIssue('有未通过的实测，请核对反例并定位具体失败项。')
       if (issues.length) throw new CheckIssue('检查存在冲突或尚未核实，请先复核，无法确认时用 unverified。')
-      if (replacement.has(c.id)) throw new CheckIssue('判据已撤回，请核对此项是否还有有效独立证据。')
       if (proofs.some((p) => p.status === 'error')) throw new CheckIssue('执行出错的检查不能作为通过依据。')
       if (!relevant.some((p) => supports(c, p, 'passed'))) {
         if (c.kind === 'artifact' && c.artifactScope === 'internal')
@@ -529,7 +474,7 @@ export function assessConditions(
         if (c.sameInputAs?.length)
           throw new CheckIssue('需要在同一次独立作答中同时验证本项与 ' + c.sameInputAs.join('、') + '。')
         if (c.kind === 'behavior') throw new CheckIssue('需要本版本独立任务的实测或对该答卷的有效检查。')
-        if (c.kind === 'research') throw new CheckIssue('请引用主 Agent 的真实查阅记录。')
+        if (c.kind === 'research') throw new CheckIssue('请引用主 Agent 直接或委托研究的实际查阅记录。')
         throw new CheckIssue('缺少与本项关联的有效证据。请查看验收记录或报告未核实。')
       }
     }
@@ -552,16 +497,16 @@ export function assessConditions(
     errors.push(c.id + ' ' + reason)
     saved.delete(c.id)
     const { reason: _, proofIds: _ids, stopReason: _stop, ...pending } = c
-    const unresolved = replacement.has(c.id) || blockers.get(c.id)?.some((item) => item.reason !== 'fail')
+    const unresolved = blockers.get(c.id)?.some((item) => item.reason !== 'fail')
     return { ...pending, status: unresolved ? 'unverified' : 'missing' }
   }
   space.conditions = space.conditions.map((c) => {
     const entries = reports.filter((r) => r?.id === c.id)
     const empty = missingDeliverables.get(c.id)
-    if (finish && !entries.length && empty && observed.includes(empty) && (!c.reason || c.status !== 'failed')) {
+    if (finish && !entries.length && empty && (!c.reason || c.status !== 'failed')) {
       return absence(c, empty)
     }
-    if (!entries.length && (!c.reason || (!finish && !blockers.has(c.id) && !replacement.has(c.id)))) return c
+    if (!entries.length && (!c.reason || (!finish && !blockers.has(c.id)))) return c
     try {
       if (entries.length > 1) throw new CheckIssue('同一条件只能提交一次。')
       const checked = validate(c, entries[0] ?? c)
@@ -569,13 +514,12 @@ export function assessConditions(
       return checked
     } catch (error) {
       if (!(error instanceof CheckIssue)) throw error
-      // A rejected correction must never silently leave an older pass in force.
+      // A rejected opinion must never silently leave an older pass in force.
       const pending = reopen(c, error.message)
-      return empty && observed.includes(empty) ? absence(c, empty) : pending
+      return empty ? absence(c, empty) : pending
     }
   })
   const pending = space.conditions.filter((c) => !c.reason).map((c) => c.id)
-  if (mode === 'complete' && pending.length) errors.push('只需补交 ' + pending.join('、') + ' 的意见。')
   return {
     saved: [...saved], pending,
     ...(confirmedMissing.size && { confirmedMissing: [...confirmedMissing] }),
@@ -583,20 +527,13 @@ export function assessConditions(
   }
 }
 
-// Fulfillment depends on observations of the selected version. The original
-// paired plan still governs progress and any claim of comparative improvement.
-export function selectedPlanGaps(run: Pick<Run, 'comparisons'>, space: AcceptanceSpace) {
-  const plan = space.casePlan
-  if (!plan) return
-  const selected = space.candidate && plan.items.some(item => item.method === 'paired')
-    ? { ...plan, items: plan.items.map(item => ({ ...item, method: 'selected' as const })) }
-    : plan
-  return planGaps(selected, run.comparisons ?? [], space.candidate, space)
-}
-
-export function acceptanceCoverage(run: Run, space: AcceptanceSpace): RequirementCoverage[] {
-  const scope = evidenceScope(run, space)
-  const changes = space.candidate ? requirementChanges(run.comparisons ?? []) : undefined
+export function acceptanceCoverage(
+  run: Run, space: AcceptanceSpace, scope = evidenceScope(run, space),
+): RequirementCoverage[] {
+  const rows = run.comparisons ?? []
+  const paired = space.field?.report?.coverage.pairedCases
+  const singles = paired && new Set(rows.filter((_, index) => !paired.includes(index + 1)))
+  const changes = space.candidate ? requirementChanges(rows, undefined, singles, scope.read) : undefined
   for (const condition of space.conditions) {
     const item = changes?.get(conditionTitle(condition))
     if (item && condition.kind === 'behavior') condition.comparison = item
@@ -604,29 +541,19 @@ export function acceptanceCoverage(run: Run, space: AcceptanceSpace): Requiremen
     const contrasts = (run.comparisons ?? []).flatMap((row, i) => {
       const origin = row.review?.origins?.find((o) => o.requirement === conditionTitle(condition))
       return origin ? originContrasts(origin).flatMap(contrast => {
-        const status = contrastStatus(row, { ...origin, contrast })
-        return status ? [{
-          comparison: i + 1, status,
-          ...(!contrast.exploratory && contrast.riskId && { riskId: contrast.riskId }),
-          ...(contrast.exploratory && { exploratory: true as const }),
-        }] : []
+        const status = contrastStatus(row, origin, contrast)
+        return status ? [{ comparison: i + 1, status, criterion: contrast.criterion }] : []
       }) : []
     })
     if (contrasts.length) condition.contrasts = contrasts
     else delete condition.contrasts
   }
-  const gaps = selectedPlanGaps(run, space)
   const groups = Map.groupBy(space.conditions, (c) =>
     c.requirementVersion ?? JSON.stringify([c.source ?? 'goal', c.requirement]),
   )
   return [...groups.values()].map((conditions) => {
-    const { requirement, source, requirementId, requirementVersion, authorityQuote } = conditions[0]
-    const statuses = conditions.map(condition => {
-      if (gaps?.failed.has(condition.id)) return 'failed'
-      const status = scope.currentStatus(condition)
-      return status === 'passed' && (gaps?.committedConditions.has(condition.id) || gaps?.unstable.has(condition.id))
-        ? 'unverified' : status
-    })
+    const { requirement, source, requirementId, requirementVersion, authorityQuote, messageId } = conditions[0]
+    const statuses = conditions.map(condition => scope.currentStatus(condition))
     const applicable = statuses.filter(status => status !== 'not_applicable')
     const kinds = [...new Set(conditions.map((c) => c.kind ?? 'behavior'))]
     const checks = [
@@ -641,6 +568,7 @@ export function acceptanceCoverage(run: Run, space: AcceptanceSpace): Requiremen
     return {
       requirement,
       source: source ?? 'goal',
+      ...(messageId && { messageId }),
       ...(requirementId && { requirementId }),
       ...(requirementVersion && { requirementVersion }),
       ...(authorityQuote && { authorityQuote }),

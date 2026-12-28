@@ -113,7 +113,7 @@ test('direct proposals restrict actions, catalog selection, forged origins, unsa
     { catalogIds: ['unknown'] },
     { author: [{ ...routing, origin: { id: extra } }] },
     { author: [{ ...routing, files: { 'scripts/test.sh': 'exit 0' } }] },
-    { author: [{ ...routing, name: readSkill(libraryId).name }] },
+    { catalogIds: [libraryId], author: [{ ...routing, name: readSkill(libraryId).name }] },
     { author: [{ ...routing, name: '../unsafe' }] },
     { author: [{ ...routing, body: '---\nname: fake\n---\nBad' }] },
     { author: [{ ...routing, summary: model.apiKey }] },

@@ -1,4 +1,4 @@
-import { interpretationTools } from '../src/task-interpretation.ts'
+import { authorTrialActions } from '../src/public-trial-actions.ts'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { request } from 'node:http'
@@ -9,6 +9,7 @@ import { test } from 'node:test'
 import type { PublicObservation, Run, TaskService } from '../contract.ts'
 import type { AcceptanceSpace } from '../src/acceptance-contract.ts'
 import type { Runtime } from '../src/config.ts'
+import { publicTrialSubmission } from '../src/trial-files.ts'
 import { inspectTrialExecution } from '../src/diagnosis.ts'
 import { readInteractionEvidence } from '../src/environments/interaction-evidence.ts'
 import { runWorkspace } from '../src/environments/workspace.ts'
@@ -18,6 +19,7 @@ import { developmentContext } from '../src/field/public-context.ts'
 import { authorEvidence } from '../src/planner-evidence.ts'
 import { modelJSON } from '../src/planner-data.ts'
 import { publicReviewData } from '../src/public-evidence.ts'
+import { prepareProbe } from '../src/prepare-probe.ts'
 import { publicObserver } from '../src/public-observation.ts'
 import { Records } from '../src/records.ts'
 import { trialOutcomes } from '../src/trial-outcomes.ts'
@@ -49,13 +51,10 @@ for (const browser of [false, true]) test(`public ${browser ? 'browser' : 'servi
     id: 'public-audit', title: 'Record', mode: 'offline', stage: 'planning', createdAt: 1, updatedAt: 1,
     planner: 'offline', actor: 'offline', harnessVersion: 'fixture', goal: prompt, activities: [], comparisons: [], executionHistory: [],
     dailyRequest: prompt, trial: prompt, fileTask: { inputs, outputs: {}, service },
-    validation: { prompt, fileTask: { inputs, outputs: {}, service: {
-      ...service, routes: [{ ...routes[0], response: 'Private case fact' }, routes[1]],
-    } } },
   }
   records.put(run)
   let executed = 0
-  const observe = publicObserver(run, records, 'fixture-credential', browser, async (row, skills) => {
+  const observe = publicObserver(run, records, async (row, skills) => {
     executed++
     const ticket = execution(run, runtime, row, 'original', skills)
     run.executionEnvironment = ticket.environment
@@ -75,16 +74,32 @@ for (const browser of [false, true]) test(`public ${browser ? 'browser' : 'servi
     Object.assign(ticket, { status: 'completed', receipt, answerDigest: digest(row.original) })
     records.put(run)
   })
-  const result = (await observe({ observeOnly: true, prompt, service, inputs }, 0, []))!
+  const prepared = await prepareProbe(run, { observeOnly: true, prompt, service, inputs }, {
+    fallback: 'delegate', read: () => undefined, records, apiKey: model.apiKey,
+  })
+  assert.equal(prepared.mode, 'observe')
+  const result = (await observe(prepared, 0, []))!
   const ticket = run.executionHistory![0]
   const direct = inspectTrialExecution(run, [], [], records.environmentRoot, records)
   const operations = await direct.execute({ execution: ticket.id, view: 'operations' }) as typeof result
   const full = await direct.execute({ execution: ticket.id }) as typeof result
-  const peer = JSON.parse(publicReviewData(run, 0, ticket.id, [], undefined, undefined, records))
+  const peer = JSON.parse(publicReviewData(run, 0, ticket.id, [], undefined, records))
   const space = { candidate: 0 } as AcceptanceSpace
   const context = developmentContext({ run, baseline: [], records, environmentRoot: records.environmentRoot,
     request: { model: runtime.planner, signal: t.signal }, log() {}, session: async () => {} }, space)!
   const reviewer = context.read(1)
+  assert.equal(context.diagnostics()[0].firstAttempt, ticket.id)
+  // A retry can authenticate an earlier sealed answer without changing the
+  // interrupted execution receipt or counting another answer.
+  const recovered = structuredClone(run)
+  recovered.executionHistory![0].status = 'interrupted'
+  recovered.publicObservations![0].reusedExecutions = {
+    original: { executionId: ticket.id, sourceRunId: run.id, reusedAt: Date.now(), conditions: {} },
+  }
+  const resumed = developmentContext({ run: recovered, baseline: [], records, environmentRoot: records.environmentRoot,
+    request: { model: runtime.planner, signal: t.signal }, log() {}, session: async () => {} }, space)!
+  assert.partialDeepStrictEqual(resumed.diagnostics()[0], { status: 'interrupted', recovered: true, firstAttempt: ticket.id })
+  assert.partialDeepStrictEqual(resumed.read(1), { answer: { output: 'Already complete' } })
 
   const journal = readInteractionEvidence(records.environmentRoot, run.id, ticket.receipt!)
   assert.equal(journal.coverage[0].status, 'complete')
@@ -94,7 +109,7 @@ for (const browser of [false, true]) test(`public ${browser ? 'browser' : 'servi
   assert.ok(journal.events.some(event => event.stage === 'accepted' && event.path === '/record'))
   for (const projection of [result, operations, full, peer, reviewer]) {
     assert.deepEqual(projection.audit, journal)
-    assert.doesNotMatch(JSON.stringify(projection), /Private case fact|fixture-credential/)
+    assert.doesNotMatch(JSON.stringify(projection), /fixture-credential/)
   }
   assert.equal(result.graded, false)
   assert.equal(reviewer.graded, false)
@@ -112,32 +127,33 @@ for (const browser of [false, true]) test(`public ${browser ? 'browser' : 'servi
   assert.equal(owner.check()({ ...entry, tool: 'add_probe', body: modelJSON(result) }), true)
   assert.equal(owner.check()({ ...entry, body: modelJSON({ ...operations,
     audit: { ...operations.audit, events: [] } }) }), false)
-  assert.equal(owner.check()({ ...entry, body: modelJSON({ ...operations, hidden: 'Private case fact' }) }), false)
-  const [revise, recheck] = interpretationTools(run, model.apiKey, records)
-  await revise.execute({ reason: 'Use the stated operation.', crossCase: [
-    { source: 'goal', quote: prompt, check: { kind: 'operation', expect: 'required' } },
-  ] })
+  assert.equal(owner.check()({ ...entry, body: modelJSON({ ...operations, hidden: 'unrecorded fact' }) }), false)
+  const recheck = authorTrialActions(run, records, [], [], model.apiKey, {
+    grading: () => ({ model: runtime.planner, signal: t.signal }), repeat: async () => assert.fail('unexpected repeat'),
+  }, async () => assert.fail('unexpected observation')).find(t => t.name === 'attach_criterion')!
   const recheckArgs = { execution: ticket.id, reason: 'Check the existing record.',
-    ruleApplications: [{ id: 'X1', status: 'applicable', targets: [{ method: 'GET', path: '/record' }] }] }
-  assert.partialDeepStrictEqual(await recheck.execute(recheckArgs), { finding: { status: 'pass' } })
-  for (const projection of [context.read(1), await direct.execute({ execution: ticket.id, view: 'operations' }),
-    JSON.parse(publicReviewData(run, 0, ticket.id, [], undefined, undefined, records))]) {
-    assert.deepEqual(projection.serviceRechecks, [{ ...run.serviceRechecks![0], current: true }])
+    serviceChecks: [{ method: 'GET', path: '/record', expect: 'required' }] }
+  assert.partialDeepStrictEqual(await recheck.execute(recheckArgs), { verdict: { status: 'pass' } })
+  for (const projection of [context.read(1), await direct.execute({ execution: ticket.id, view: 'check' }),
+    JSON.parse(publicReviewData(run, 0, ticket.id, [], undefined, records))]) {
+    assert.deepEqual(JSON.parse(JSON.stringify(projection.assessments)), JSON.parse(JSON.stringify(run.observationAssessments)))
   }
   assert.deepEqual(trialOutcomes(run), [])
   const seal = ticket.receipt!
   ticket.receipt = { ...seal, complete: false }
-  await assert.rejects(recheck.execute(recheckArgs), /公开服务执行/)
+  await assert.rejects(recheck.execute(recheckArgs), /公开试用或观察/)
   ticket.receipt = seal
   const submission = run.publicObservations![0]
-  // Plan Section 4.1: later selecting an already-accessible material as validation does not retroactively revoke access.
-  run.additionalValidations = [{ prompt, fileTask: submission.check.fileTask }]
+  const oldId = submission.sample!.id
+  submission.sample!.id = 'different'
+  assert.equal(publicTrialSubmission(run, ticket), undefined)
+  submission.sample!.id = oldId
+  assert.ok(publicTrialSubmission(run, ticket))
   const freshOperations = await direct.execute({ execution: ticket.id, view: 'operations' })
   assert.equal(owner.check()({ ...entry, body: modelJSON(freshOperations) }), true)
   assert.ok(context.read(1))
   assert.equal(executed, 1)
 
-  delete run.additionalValidations
   const incomplete: PublicObservation = {
     kind: 'development', source: 'agent', observeOnly: true, candidateNo: 0, revision: 1,
     check: { label: 'Interrupted open inspection', purpose: 'Check observable progress', prompt: 'Read a new record.',
@@ -159,9 +175,12 @@ for (const browser of [false, true]) test(`public ${browser ? 'browser' : 'servi
   attempt.status = 'failed'
   records.put(run)
   const partial = await direct.execute({ execution: attempt.id, view: 'operations' }) as typeof result
-  const peerPartial = JSON.parse(publicReviewData(run, 0, attempt.id, [], undefined, undefined, records))
-  const reviewerPartial = developmentContext({ run, baseline: [], records, environmentRoot: records.environmentRoot,
-    request: { model, signal: t.signal }, log() {}, session: async () => {} }, space)!.read(2)
+  const peerPartial = JSON.parse(publicReviewData(run, 0, attempt.id, [], undefined, records))
+  const view = developmentContext({ run, baseline: [], records, environmentRoot: records.environmentRoot,
+    request: { model, signal: t.signal }, log() {}, session: async () => {} }, space)!
+  const reviewerPartial = view.read(2)
+  assert.partialDeepStrictEqual(view.diagnostics().find(row => row.executionId === attempt.id),
+    { firstAttempt: attempt.id, observation: 2, status: 'failed' })
   assert.notEqual(partial.audit.reason, 'completed')
   assert.equal(partial.audit.coverage[0].status, 'partial')
   assert.ok(partial.audit.events.some(event => event.stage === 'accepted' && event.path === '/record'))

@@ -1,8 +1,10 @@
+import { installedProject } from './deploy-files.ts'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer, type ServerResponse } from 'node:http'
 import { isDeepStrictEqual } from 'node:util'
 import type { ActorInput } from './actor.ts'
+import type { ExecutionTrace } from './diagnosis-contract.ts'
 import { answerAdapters } from './answer-adapters.ts'
 import { actorWire, harnessName, type Harness } from './harness.ts'
 import type { Install } from './delivery.ts'
@@ -74,17 +76,19 @@ export async function terminalCommand(
   if (!address || typeof address === 'string') throw new Error('本地检查服务无法启动。')
   const port = address.port
   try {
+    let trace: ExecutionTrace | undefined
     const answer = await answerAdapters[target.harness].answer({
       // This fixture speaks the adapter's default protocol independently of
       // the selected model used by a separate business-task smoke test.
       model: { model: 'glm-5.3-flash', baseUrl: 'http://127.0.0.1:' + port, apiKey, wireApi: actorWire(target.harness) },
       prompt: 'Run the local deployment check.', files,
       signal: input.signal, skills: input.skills,
+      ...(input.deployment && { [installedProject]: input.deployment.runtime }),
       harnessBin: input.harnessBin, harnessVersion: input.version, launcher: input.launcher,
-      dependencySha256: target.dependencySha256, onActivity() {},
+      dependencySha256: target.dependencySha256, onActivity() {}, onTrace: value => { trace = value },
     })
     if (calls !== 2) throw new Error('终端检查没有完成。')
-    return answer
+    return { ...answer, trace }
   } finally {
     server.close()
     server.closeAllConnections()

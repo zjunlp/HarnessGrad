@@ -9,7 +9,7 @@ import Fastify from 'fastify'
 import type { Run } from '../contract.ts'
 import { grade } from '../src/checks.ts'
 import { knowledgeTools, registerKnowledge } from '../src/knowledge.ts'
-import { closeKnowledge } from '../src/knowledge-store.ts'
+import { closeKnowledge, knowledgeStore } from '../src/knowledge-store.ts'
 import { memoryTool } from '../src/project-memory.ts'
 import { Records } from '../src/records.ts'
 import { citedDocuments } from './knowledge-rules-fixture.ts'
@@ -175,7 +175,7 @@ test('the method store rejects credentials in each text field and preserves tech
     if (previous === undefined) delete process.env.HG_CUSTOMIZATION_SEARCH_API_KEY
     else process.env.HG_CUSTOMIZATION_SEARCH_API_KEY = previous
   })
-  for (const value of [secret, 'Bearer abc12345', '-----BEGIN PRIVATE KEY-----']) {
+  for (const value of [secret, 'Authorization: Bearer abc12345', '-----BEGIN PRIVATE KEY-----']) {
     for (const field of ['title', 'body', 'basis']) {
       const reply = await b('save_knowledge', { ...method, [field]: '内容 ' + value + '。' })
       assert.ok(reply.error, field)
@@ -248,7 +248,7 @@ test('without HG_CUSTOMIZATION_DIR each Records instance gets a separate ephemer
   assert.deepEqual(readdirSync(path), [])
 })
 
-test('rule-bound entries require a per-project review, while unrelated methods remain usable', async (t) => {
+test('changed conditions are advisory while explicit deactivation blocks future use', async (t) => {
   directory(t)
   const { a, c, records, agent, http } = fixture(t)
   const scoped = await a('save_knowledge', { ...method, appliesTo: 'rules' })
@@ -258,9 +258,10 @@ test('rule-bound entries require a per-project review, while unrelated methods r
   records.put(changed)
   const next = agent(changed)
   const row = (await next('search_knowledge')).items.find((item: any) => item.id === scoped.id)
-  assert.equal(row.state, 'review')
-  assert.equal((await next('read_knowledge', { id: row.id })).body, undefined)
-  assert.ok((await next('apply_method', scoped)).error)
+  assert.equal(row.state, 'active')
+  assert.ok(row.effectiveness.findings.includes('context_changed'))
+  assert.equal((await next('read_knowledge', { id: row.id })).body, method.body)
+  assert.equal((await next('apply_method', scoped)).result, 'referenced')
   assert.equal((await next('apply_method', other)).result, 'referenced')
   await http('/' + scoped.id + '/review', { version: 2, runId: changed.id, enabled: true }, 409)
   await http('/' + scoped.id + '/review', { version: 1, runId: changed.id, enabled: true })
@@ -272,7 +273,8 @@ test('rule-bound entries require a per-project review, while unrelated methods r
   await http('/' + scoped.id + '/review', { version: 1, runId: changed.id, enabled: false })
   assert.equal((await next('read_knowledge', { id: row.id })).state, 'inactive')
   assert.ok((await next('delete_knowledge', scoped)).error)
-  assert.deepEqual((await c('search_knowledge')).items, [])
+  assert.equal((await c('search_knowledge')).items[0].state, 'inactive')
+  assert.ok((await c('apply_method', scoped)).error)
   await http('/' + scoped.id + '/review', { version: 1, runId: changed.id, enabled: true })
   assert.equal((await next('apply_method', scoped)).method.state, 'active')
 })
@@ -301,18 +303,15 @@ test('later scoring controls, answers and command traces do not revoke an author
   assert.equal((await http('/project/original-task')).items[0].title, method.title)
   records.put({
     ...first,
-    validation: {
-      prompt: '仅写解释器名称', expected: 'python3',
-      scoring: {
-        criteria: [{ id: 'c1', kind: 'text', requirement: 'correct result', expected: 'python3' }],
-        tests: [{ name: 'other', output: body, expected: { c1: 'fail' } }],
-      },
+    scoring: {
+      criteria: [{ id: 'c1', kind: 'text', requirement: 'correct result', expected: 'python3' }],
+      tests: [{ name: 'other', output: body, expected: { c1: 'fail' } }],
     },
   })
   assert.equal((await b('read_knowledge', { id: saved.id })).body, body)
 })
 
-test('later reserved data does not retroactively revoke already-shared knowledge, while explicit share boundaries hold', async (t) => {
+test('independent checks leave authorized knowledge available while explicit share boundaries hold', async (t) => {
   directory(t)
   const { a, first, http, records, agent } = fixture(t)
   const saved = await a('save_knowledge', { ...method, body: '后来独立验收的内容' })
@@ -320,7 +319,6 @@ test('later reserved data does not retroactively revoke already-shared knowledge
     comparisons: [{
       kind: 'validation' as const,
       source: 'agent' as const,
-      reservedIndex: 1,
       check: {
         prompt: '隐藏输入',
         expected: '后来独立验收的内容',
@@ -354,7 +352,7 @@ const native = {
     process.env.HG_BWRAP_BIN || process.env.HG_CODEX_BIN ? false : 'Configure Bubblewrap for sandbox checks',
 }
 
-test('a missing sandbox reports a safe method receipt without opening the apply gate', async t => {
+test('a missing sandbox returns safe failures for both optional tests and applications', async t => {
   directory(t)
   const { a } = fixture(t)
   const saved = await a('save_knowledge', { ...method, script: 'print(2)' })
@@ -367,7 +365,7 @@ test('a missing sandbox reports a safe method receipt without opening the apply 
     assert.equal(result.id, saved.id)
     assert.ok(result.observationId)
     assert.doesNotMatch(JSON.stringify(result), /invalid-relative-launcher|sample|fingerprint|stderr|stdout/)
-    assert.match((await a('apply_method', saved)).error, /test_method/)
+    assert.equal((await a('apply_method', saved)).failure, 'sandbox')
     process.env = { ...env, HG_CUSTOMIZATION_ANALYSIS_OUTPUT_BYTES: '-1' }
     const unconfigured = await a('test_method', { ...saved, trial: 'sample', expected: '2' })
     assert.equal(unconfigured.failure, 'sandbox')
@@ -379,7 +377,7 @@ test('a missing sandbox reports a safe method receipt without opening the apply 
 
 test('method failures, warnings and withheld output survive restart as authorized metadata only', native, async t => {
   const dir = directory(t, true)
-  const hidden = 'Bearer secret-token-7945'
+  const hidden = 'Authorization: Bearer secret-token-7945'
   const { a, http, records } = fixture(t, {
     trial: 'bad-order-12874', reference: 'RUNTIME-TEXT-7138',
   })
@@ -451,12 +449,12 @@ test('method failures, warnings and withheld output survive restart as authorize
   assert.equal(reset.testReceipt, undefined)
   assert.equal(reset.useReceipt, undefined)
   assert.equal(reset.effectiveness.uses.error, 1)
-  assert.match((await a('apply_method', saved)).error, /test_method/)
+  assert.equal((await a('apply_method', saved)).failure, 'execution')
 })
 
 test('only the target project can grant script usage, tied to the exact method version', async (t) => {
   directory(t)
-  const { a, c, http } = fixture(t)
+  const { a, c, http, records } = fixture(t)
   const saved = await a('save_knowledge', { ...method, script })
   const url = '/' + saved.id
   const { id } = saved
@@ -470,7 +468,9 @@ test('only the target project can grant script usage, tied to the exact method v
   assert.ok((await c('test_method', { ...probe, authorized: true })).error)
   await http(url + '/authorize', { version: 1, runId: 'other-task', enabled: true })
   assert.equal((await c('read_knowledge', { id })).authorized, true)
-  assert.match((await c('apply_method', saved)).error, /test_method/)
+  assert.equal((await c('read_knowledge', { id })).test, 'untested')
+  const ready = knowledgeStore(records).ready(records.get('other-task')!, id, 1)
+  assert.equal(ready.authorized, true)
   await http(url + '/share', { targetProjectId: 'other-project', version: 1, shared: false })
   await http(url + '/share', { targetProjectId: 'other-project', version: 1, shared: true })
   assert.equal((await c('read_knowledge', { id })).authorized, false)
@@ -490,17 +490,16 @@ test(
     directory(t)
     const { first, a, c, http } = fixture(t, {
       trial: 'private-public-test',
-      validation: { prompt: '私有示例输入', expected: '私有示例答案' },
     })
     const saved = await a('save_knowledge', { ...method, script, appliesTo: 'general' })
     assert.equal(saved.version, 1)
-    assert.match((await a('apply_method', saved)).error, /test_method/)
-    assert.ok((await a('save_knowledge', { ...method, script: 'print("Bearer secret-token")' })).error)
+    assert.equal((await a('apply_method', saved)).result, 'completed')
+    assert.ok((await a('save_knowledge', { ...method, script: 'print("Authorization: Bearer secret-token")' })).error)
     assert.equal((await a('read_knowledge', { id: saved.id })).testReceipt, undefined)
     const probe = { ...saved, trial: 'synthetic', expected: 'SYNTHETIC' }
     const failed = await a('test_method', { ...probe, expected: 'different' })
     assert.equal(failed.result, 'mismatch', JSON.stringify(failed))
-    assert.match((await a('apply_method', saved)).error, /test_method/)
+    assert.equal((await a('apply_method', saved)).result, 'completed')
     const tested = await a('test_method', probe)
     assert.equal(tested.result, 'pass', JSON.stringify(tested))
     for (let i = 0; i < 2; i++) {
@@ -513,11 +512,11 @@ test(
     assert.equal(item.applications, 1)
     assert.equal(item.lastTest.result, 'pass')
     assert.equal(item.lastUse.result, 'completed')
-    assert.doesNotMatch(JSON.stringify(item), /synthetic|private-public-test|私有示例/i)
+    assert.doesNotMatch(JSON.stringify(item), /synthetic|private-public-test/i)
     assert.doesNotMatch(JSON.stringify(first), /trial\.upper/)
     await http(url + '/share', { targetProjectId: 'other-project', version: 1, shared: true })
     await http(url + '/authorize', { version: 1, runId: 'other-task', enabled: true })
-    assert.match((await c('apply_method', saved)).error, /test_method/)
+    assert.equal((await c('apply_method', saved)).result, 'completed')
     assert.equal((await c('test_method', probe)).result, 'pass')
     const applied = await c('apply_method', saved)
     assert.equal(applied.result, 'completed')
@@ -528,7 +527,7 @@ test(
 )
 
 test(
-  'a shared CSV method runs on the receiver input, loses its test gate on a counterexample and needs a new grant after revision',
+  'a shared CSV method retains counterexamples, keeps execution optional and requires a grant for the new version',
   native,
   async (t) => {
     directory(t, true)
@@ -554,7 +553,7 @@ test(
     await share(1)
     assert.match((await receive('apply_method', saved)).error, /获准/)
     await grant(1)
-    assert.match((await receive('apply_method', saved)).error, /test_method/)
+    assert.equal((await receive('apply_method', saved)).stdout, '3\n')
     assert.equal((await receive('test_method', simple)).result, 'pass')
     const result = await receive('apply_method', saved)
     assert.equal(result.stdout, '3\n')
@@ -571,18 +570,20 @@ test(
       comparisons: [{ kind: 'development', source: 'user', check, original, candidate, originalVerdict, candidateVerdict }],
     })
     assert.equal((await receive('test_method', multiline)).result, 'mismatch')
-    assert.match((await receive('apply_method', saved)).error, /test_method/)
+    assert.equal((await receive('apply_method', saved)).stdout, '3\n')
     await http(url + '/feedback', { version: 1, runId: target.id, result: 'not_applicable' })
     const seen = (await receive('read_knowledge', { id })).effectiveness
-    assert.equal(seen.uses.completed, 1)
-    assert.equal(seen.tasks.regressed, 1)
+    assert.equal(seen.uses.completed, 3)
+    assert.deepEqual(seen.references, [target.id])
+    assert.equal(seen.tasks, undefined)
+    assert.equal(candidateVerdict.status, 'fail')
     assert.deepEqual(seen.tests, { pass: 1, mismatch: 1, error: 0 })
     assert.equal(seen.feedback.notApplicable, 1)
     const source = (await a('read_knowledge', { id })).effectiveness
-    assert.equal(source.tasks.total, 0)
+    assert.deepEqual(source.references, [])
     assert.equal(source.feedback.notApplicable, 0)
     await http(url + '/review', { version: 1, runId: target.id, enabled: false })
-    assert.equal((await receive('read_knowledge', { id })).body, undefined)
+    assert.equal((await receive('read_knowledge', { id })).body, method.body)
     assert.ok((await receive('test_method', simple)).error)
     assert.equal((await a('read_knowledge', { id })).state, 'active')
 
@@ -599,15 +600,15 @@ test(
     assert.ok((await receive('apply_method', saved)).error)
     assert.match((await receive('test_method', { ...multiline, version: 2 })).error, /获准/)
     await grant(2)
-    assert.match((await receive('apply_method', revised)).error, /test_method/)
+    assert.equal((await receive('apply_method', revised)).stdout, '2\n')
     assert.equal((await receive('test_method', { ...multiline, version: 2 })).result, 'pass')
     assert.equal((await retryAgent('apply_method', revised)).stdout, '2\n')
     const project = await http('/project/' + target.id)
     assert.equal(project.items[0].effectiveness.feedback.notApplicable, 0)
-    assert.equal(project.items[0].effectiveness.tasks.total, 0)
-    assert.equal(project.items[0].effectiveness.uses.completed, 1)
+    assert.equal(project.items[0].effectiveness.tasks, undefined)
+    assert.equal(project.items[0].effectiveness.uses.completed, 2)
     assert.deepEqual(project.retired, [{
-      ...saved, applications: 1, observations: 3,
+      ...saved, applications: 1, observations: 5,
       feedback: { effective: 0, notApplicable: 1, current: 'not_applicable' },
     }])
   },
@@ -634,7 +635,7 @@ test(
   },
 )
 
-test('method evidence is a per-project count of complete public pairs only', async (t) => {
+test('methods link to project-local references without importing task scores', async (t) => {
   directory(t)
   const { first, a, records, http } = fixture(t)
   const saved = await a('save_knowledge', method)
@@ -665,13 +666,15 @@ test('method evidence is a per-project count of complete public pairs only', asy
     ],
   })
   const item = (await http('/project/next-task/' + saved.id)).item
-  assert.deepEqual(item.publicResult, { runId: first.id, original: 0, candidate: 1, total: 1 })
+  assert.deepEqual(item.effectiveness.references, [first.id])
+  assert.equal(item.publicResult, undefined)
+  assert.equal(item.effectiveness.tasks, undefined)
   assert.doesNotMatch(JSON.stringify(item), /内部|独立输入甲/)
   await http('/' + saved.id + '/share', { targetProjectId: 'other-project', version: 1, shared: true })
   assert.equal((await http('/project/other-task/' + saved.id)).item.publicResult, undefined)
 })
 
-test('the active candidate binds a method to cited versions, independent of browsing and reading offsets', async (t) => {
+test('changes to candidate references inform applicability without blocking use', async (t) => {
   directory(t)
   const { a, agent } = fixture(t, citedDocuments('unchanged'))
   const saved = await a('save_knowledge', method)
@@ -685,24 +688,22 @@ test('the active candidate binds a method to cited versions, independent of brow
   second.selectedAttempt = 2
   assert.equal((await apply()).result, 'referenced')
   second.selectedAttempt = 3
-  assert.match((await apply()).error, /重新确认/)
-  second.pendingSelection = 1
-  assert.equal((await apply()).result, 'referenced')
-  second.pendingSelection = 0
-  assert.match((await apply()).error, /重新确认/)
+  assert.ok((await apply()).method.effectiveness.findings.includes('context_changed'))
+  second.selectedAttempt = 0
+  assert.ok((await apply()).method.effectiveness.findings.includes('context_changed'))
 })
 
-test('missing or mismatched citations cannot silently become an empty rule set or a valid review', async (t) => {
+test('missing or mismatched citations flag uncertainty without preventing a method application', async (t) => {
   directory(t)
   const { a, agent, records, http } = fixture(t)
   const saved = await a('save_knowledge', method)
   const next = run('changed', 'private-project', citedDocuments('current'))
   next.sources![0].sha256 = 'changed'
   records.put(next)
-  assert.match((await agent(next)('apply_method', saved)).error, /重新确认/)
-  await http('/' + saved.id + '/review', { runId: next.id, version: 1, enabled: true }, 409)
+  assert.ok((await agent(next)('apply_method', saved)).method.effectiveness.findings.includes('context_changed'))
+  await http('/' + saved.id + '/review', { runId: next.id, version: 1, enabled: true })
   next.evidence = []
-  assert.match((await agent(next)('apply_method', saved)).error, /重新确认/)
+  assert.ok((await agent(next)('apply_method', saved)).method.effectiveness.findings.includes('context_changed'))
   next.selectedAttempt = undefined
   assert.equal((await agent(next)('apply_method', saved)).result, 'referenced')
 })
@@ -750,7 +751,7 @@ test(
   },
 )
 
-test('unfinished and archived acceptance work is structurally excluded from project memory without censoring shared methods', async (t) => {
+test('project memory excludes private work from paused and completed reviews while retaining shared methods', async (t) => {
   directory(t)
   const { a, b, c, first, http, records } = fixture(t)
   const saved = await a('save_knowledge', { ...method, body: 'earlier private output' })
@@ -799,51 +800,39 @@ test('unfinished and archived acceptance work is structurally excluded from proj
       files: [{ id: 'f', name: 'holdout.txt', content: 'private material' }],
     },
   }
-  const prior: NonNullable<Run['acceptance']> = {
-    ...space,
-    id: 'prior-space',
-    candidate: 1,
-    status: 'completed',
-    cases: [],
-    notes: [],
-    resources: undefined,
-    proofs: [
-      {
-        id: 'proof-id',
-        at: 1,
-        kind: 'inspect_component',
-        status: 'pass',
-        summary: 'proof summary',
-        conditionIds: ['condition-id'],
-        detail: JSON.stringify({ stdout: 'earlier private output' }),
-      },
-    ],
-  }
   records.put(
     run('future', 'private-project', {
       stage: 'paused',
       acceptance: space,
-      rounds: [{ candidate: 1, at: 1, feedback: 'history', comparisons: [], acceptance: prior }],
     }),
   )
-  // Shared knowledge remains intact; acceptance workspace fields never appear in recall_project.
   assert.equal((await c('search_knowledge')).items.length, 1)
   assert.equal((await b('apply_method', saved)).result, 'referenced')
   assert.ok((await b('save_knowledge', { ...method, body: 'pass or missing' })).id)
   const recall = memoryTool(first, records)
   records.put(
     run('older', 'private-project', {
-      acceptance: space,
+      acceptance: {
+        ...space, id: 'prior-space', candidate: 0, status: 'completed',
+        resources: { ...space.resources!, runId: 'older', spaceId: 'prior-space' },
+        proofs: [{
+          id: 'proof-id', at: 1, kind: 'inspect_component', status: 'pass',
+          summary: 'proof summary', conditionIds: ['condition-id'],
+          detail: JSON.stringify({ stdout: 'earlier private output' }),
+        }],
+      },
       comparisons: [
         { kind: 'validation', source: 'user', check: { prompt: 'PRIVATE validation', expected: 'hidden', label: 'test', purpose: 'example', match: 'exact' } },
         { kind: 'development', source: 'user', check: { prompt: 'ordinary', expected: 'public', label: 'test', purpose: 'example', match: 'exact' } },
       ],
     }),
   )
-  const detail = await recall.execute({ runId: 'older' })
-  assert.doesNotMatch(JSON.stringify(detail), /private note|private prompt|holdout\.txt|PRIVATE validation/i)
-  assert.match(JSON.stringify(detail), /工单按顺序分流/)
-  assert.match(JSON.stringify(detail), /ordinary/)
+  for (const runId of ['future', 'older']) {
+    const detail = JSON.stringify(await recall.execute({ runId }))
+    assert.match(detail, /工单按顺序分流/)
+    assert.doesNotMatch(detail, /private note|private prompt|holdout\.txt|PRIVATE validation|earlier private output/i)
+    if (runId === 'older') assert.match(detail, /ordinary/)
+  }
 })
 
 test('revoking permission during an execution discards its output and result', native, async (t) => {

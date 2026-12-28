@@ -11,6 +11,7 @@ import { canRequestNative, nativeRequest, nativeRoute, type ModelBody } from './
 import { chatEndpoint } from './chat-endpoint.ts'
 import { actorWire, isHarness, supportsActorWire, type Harness } from './harness.ts'
 import { modelEndpoint, plannerWire } from './planner-relay.ts'
+import { PlannerProtocolError, probeFunction } from './planner-model.ts'
 import { publicAddress } from './research-client.ts'
 
 type Target = 'planner' | Harness | 'native'
@@ -23,8 +24,7 @@ const searchPrompt =
   'Use web search once to find the official World Meteorological Organization website. ' +
   'Do not call the local test function. Reply with the link only.'
 
-const toolName = 'local_test_function'
-const toolPrompt = 'Call local_test_function once, using an empty JSON object for arguments. Do not reply in text.'
+const toolPrompt = 'Call ' + probeFunction + ' once, using an empty JSON object for arguments. Do not reply in text.'
 
 async function prepare(model: Model, target: Target, signal: AbortSignal) {
   const { baseUrl, apiKey } = model
@@ -51,13 +51,14 @@ async function prepare(model: Model, target: Target, signal: AbortSignal) {
     const { buildPlannerProbe } = await import('./planner.ts')
     try {
       payload = await buildPlannerProbe(model, prompt, signal)
-    } catch {
+    } catch (error) {
+      if (error instanceof PlannerProtocolError) throw new ProbeError(error.message)
       throw new ProbeError('定制模型请求构造失败，请检查 Pi 安装、协议和模型参数。')
     }
   } else {
     // A single model-service probe with no executable tools or follow-up calls.
     const fn = {
-      name: toolName,
+      name: probeFunction,
       description: 'A local test function.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
       ...(responses && /^gpt-/i.test(model.model) && { strict: false }),
@@ -73,7 +74,7 @@ async function prepare(model: Model, target: Target, signal: AbortSignal) {
   return {
     url,
     local,
-    interfaceOnly: target === 'planner' && process.env.HG_CUSTOMIZATION_PI_BIN === undefined,
+    planner: target === 'planner' && process.env.HG_CUSTOMIZATION_PI_BIN !== undefined,
     responses,
     provider: route?.provider,
     body: JSON.stringify(route ? nativeRequest(route, payload, { probe: true }) : payload),
@@ -131,7 +132,7 @@ function object(value: unknown): Item {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Item) : {}
 }
 function validCall(id: unknown, name: unknown, args: unknown) {
-  return typeof id === 'string' && !!id.trim() && name === toolName &&
+  return typeof id === 'string' && !!id.trim() && name === probeFunction &&
     typeof args === 'string' && /^\s*\{\s*\}\s*$/.test(args)
 }
 
@@ -223,8 +224,8 @@ async function inspect(response: IncomingMessage, { responses, provider }: Probe
     if (evidence?.status !== 'completed' && !reported) throw new ProbeError(noSearch)
     return '已确认原生搜索完成。'
   }
-  if (!called) throw new ProbeError('模型未返回完整的测试工具调用，请检查协议和工具调用支持。')
-  return (responses ? 'Responses' : 'Chat Completions') + ' 已返回完整的流式工具调用，未执行工具。'
+  if (!called) throw new ProbeError('模型已响应，但未返回完整的测试工具调用（' + probeFunction + '）。未执行工具。')
+  return (responses ? 'Responses' : 'Chat Completions') + ' 已返回完整的流式工具调用（' + probeFunction + '）。'
 }
 
 export async function probeModel(model: Model, target: Target, signal: AbortSignal): Promise<string> {
@@ -241,7 +242,10 @@ export async function probeModel(model: Model, target: Target, signal: AbortSign
     failure = invalid
     const result = await inspect(response, request)
     signal.throwIfAborted()
-    return request.interfaceOnly ? result + '未配置 Pi，仅核验模型接口。' : result
+    if (target === 'native') return result
+    if (request.planner)
+      return result + '未执行工具。脚本、搜索和结果回传未验证。'
+    return result + '未执行工具。' + (target === 'planner' ? '未配置 Pi，仅核验模型接口。' : '')
   } catch (error) {
     // Never expose the server body, endpoint, abort reason, API key or a raw
     // transport exception to the settings UI.

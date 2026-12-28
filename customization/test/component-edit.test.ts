@@ -44,7 +44,7 @@ function fixture() {
   const writer = designTool({ model, runCatalog, previous, examples: [] })
   // Exercise edits on script text independently of the designer's sandbox compilation.
   const revise = (value: unknown) =>
-    editComponent(value, new Map(previous.map((s) => [s.name, s])), new Set([skill.name]), runCatalog.read)
+    editComponent(value, new Map(previous.map((s) => [s.name, s])), runCatalog.read)
   return { skill, runCatalog, writer, previous, revise }
 }
 

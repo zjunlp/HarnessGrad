@@ -99,6 +99,25 @@ test('a failed case retains independent passes and leaves uncertain and repeated
     assert.ok(assessConditions(run, space, [opinion(id, 'failed', proof.id)], 'record').error)
 })
 
+test('a field objection follows the named result without erasing its siblings', () => {
+  const { run, space, row } = fixture(['order', 'code', 'date'])
+  const answer = row('first', ['pass', 'fail', 'pass'])
+  answer.executionIds = { candidate: 'answer' }
+  for (const item of answer.candidateVerdict!.findings!) item.id = item.reason
+  run.comparisons = [answer]
+  recordResults(run, space)
+  const [proof] = proofIndex(run, space)
+  const reports = ['passed', 'failed', 'passed'].map((status, i) => opinion(space.conditions[i].id, status, proof.id))
+  assert.equal(assessConditions(run, space, reports, 'complete').error, undefined)
+  const link = { comparison: 1, side: 'candidate' as const, observation: 'answer' }
+  const common = { link, cite: 'E1C', execution: 'answer', reason: 'unclear' }
+  space.field = { disputes: [{ ...common, criterion: 'order' }] }
+  assert.deepEqual(acceptanceCoverage(run, space).map(c => c.status), ['unverified', 'failed', 'passed'])
+  assert.deepEqual(proofIndex(run, space)[0].independentFor, ['C2', 'C3'])
+  space.field.disputes = [common]
+  assert.deepEqual(acceptanceCoverage(run, space).map(c => c.status), ['passed', 'failed', 'passed'])
+})
+
 test('locating one failure cannot clear a second counterexample after another task passes', () => {
   const { run, space, row } = fixture()
   run.comparisons = [row('first', ['fail', 'fail', 'pass', 'pass']), row('later')]
@@ -109,11 +128,10 @@ test('locating one failure cannot clear a second counterexample after another ta
   assert.equal(space.conditions[1].status, 'missing')
 })
 
-test('resubmitting an exact proposal reuses its reviewed rubric and leaves unresolved items open', async (t) => {
+test('resubmitting a rubric reuses the recorded review and leaves unresolved items open', async (t) => {
   const { run, space, row } = fixture()
   const reviewed = row('daily', ['pass', 'pass', 'uncertain', 'pass'])
   reviewed.source = 'agent'
-  reviewed.check.requestedMatch = 'exact'
   let reviews = 0
   const tool = probes(
     run,
@@ -131,7 +149,7 @@ test('resubmitting an exact proposal reuses its reviewed rubric and leaves unres
     purpose: 'daily',
     prompt: 'daily',
     expected: 'fields',
-    match: 'exact',
+    match: 'rubric',
     conditionIds: space.conditions.map((c) => c.id),
   }
   const result = await tool.execute(request)
@@ -163,17 +181,9 @@ test('checking an answer again cannot extend independent coverage to a repeated 
   assert.deepEqual(acceptanceCoverage(run, space)[3].independent, [])
 })
 
-test('a later withdrawal preserves an earlier independent pass from another task', async (t) => {
+test('only independent probes add to an earlier pass for the same condition', async (t) => {
   const { run, space, row } = fixture(['amount'])
-  const earlier = row('old')
-  const withdrawn = row('void')
-  withdrawn.reassessment = {
-    outcome: 'invalid',
-    affected: withdrawn.review!.covers,
-    reason: 'key withdrawn',
-    priorMeasurements: 2,
-  }
-  run.comparisons = [earlier, withdrawn]
+  run.comparisons = [row('old')]
   recordResults(run, space)
   const report = opinion('C1', 'passed', 'V1P1')
   assert.deepEqual(proofIndex(run, space)[0].passedFor, ['C1'])
@@ -191,18 +201,14 @@ test('a later withdrawal preserves an earlier independent pass from another task
   for (const purpose of ['repeat', 'new']) {
     await tool.execute({ purpose, conditionIds: ['C1'] })
     recordResults(run, space)
-    assert.deepEqual(acceptanceCoverage(run, space)[0].independent, purpose === 'new' ? [1, 4] : [1])
+    assert.deepEqual(acceptanceCoverage(run, space)[0].independent, purpose === 'new' ? [1, 3] : [1])
   }
-  const measured = opinion('C1', 'passed', 'V1P4')
+  const measured = opinion('C1', 'passed', 'V1P3')
   assert.equal(assessConditions(run, space, [measured], 'complete').error, undefined)
   assert.equal(acceptanceCoverage(run, space)[0].status, 'passed')
-  run.comparisons[3].reassessment = { outcome: 'unresolved', reason: 'review pending' }
-  assert.deepEqual(proofIndex(run, space)[3].passedFor, [])
-  assert.equal(acceptanceCoverage(run, space)[0].status, 'unverified')
-  assert.deepEqual(assessConditions(run, space, [], 'complete').pending, ['C1'])
 })
 
-test('the diagnostic does not reverse a measured failure or open an independent repair request', () => {
+test('a diagnostic computation cannot reverse a measured failure', () => {
   const { run, space, row } = fixture(['amount'])
   run.comparisons = [row('answer', ['fail'])]
   recordResults(run, space)
@@ -232,8 +238,6 @@ test('run_probe binds scoring to registered behavior IDs before observing either
   const request = {
     purpose: 'amount',
     prompt: 'return amount',
-    expected: '3',
-    match: 'exact',
     conditionIds: ['C2'],
     paired: true,
     scoring: { criteria: [{ id: 'value', requirement: 'C2', kind: 'text', expected: '3' }] },
@@ -273,6 +277,8 @@ test('run_probe binds scoring to registered behavior IDs before observing either
   const wrongCondition = await invalidCase({ ...structuredClone(request), purpose: 'wrong condition', conditionIds: ['C1'] })
   assert.match(wrongCondition.error, /behavior/)
   assert.match((await invalidCase({ ...structuredClone(request), purpose: 'empty', scoring: { criteria: [] } })).error, /判项/)
+  assert.match((await invalidCase({ ...request, expected: '3' })).error, /expected.*scoring/)
+  assert.match((await invalidCase({ ...request, match: 'exact' })).error, /expected/)
   assert.equal(reviews, 0)
   await tool.execute(structuredClone(request))
   recordResults(run, space)

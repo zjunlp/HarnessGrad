@@ -10,9 +10,9 @@ import type { ActivityTrace, Run } from '../contract.ts'
 import { currentActivity } from '../src/activity.ts'
 import { Records } from '../src/records.ts'
 import { verifyAcceptance } from '../src/acceptance.ts'
-import { createPlan } from '../src/case-plan.ts'
 import { evaluateAnswers, prepareGrading } from '../src/evaluation/engine.ts'
 import { runSession } from '../src/planner.ts'
+import { plannerSession } from '../src/planner-checkpoint.ts'
 import { reviewLibrary } from '../src/research-review.ts'
 import { reviewTask } from '../src/task-review.ts'
 import { requirementLink } from '../src/protocol.ts'
@@ -28,14 +28,7 @@ const condition = {
   scope: 'required', kind: 'behavior',
   method: '用含多个前导零的编号逐字核对输出。',
 }
-const group = {
-  capability: '保留前导零', purpose: '编号以多个零开头。', category: 'routine',
-  method: 'paired', count: 1, evidence: '逐字比较编号。',
-}
-const plan = {
-  rationale: '验收只涉及一种格式，检查一组不同位数的编号。',
-  items: [{ ...group, conditionIds: ['C1'] }],
-}
+const purpose = '编号以多个零开头。'
 type Payload = {
   tools: { type: string; name?: string; strict?: boolean; parameters?: { required: string[] } }[]
   include?: string[]
@@ -129,7 +122,6 @@ async function loopback(t: TestContext, calls: Call[]) {
     actor: 'fixture',
     harnessVersion: '1',
     activities: [],
-    policy: 'independent',
     deliveryReview: true,
     goal,
   }
@@ -162,11 +154,9 @@ test('real field review keeps a rejected calculation separate from a completed P
     { name: 'tool_search', args: { query: 'read_calculation', limit: 1 } },
     { name: 'read_calculation', args: { index: 1 } },
     { name: 'codemode', args: { code: 'return "private-result"' } },
-    { name: 'probe_locked_script', args: { component: 'sample', path: 'scripts/main.py', publicInput: 'private-cite' } },
+    { name: 'probe_script', args: { component: 'sample', path: 'scripts/main.py', publicInput: 'private-cite' } },
     { name: 'acceptance_state', args: {} },
-    { name: 'submit_assessment', args: {
-      findings: [], limitations: ['没有可用答卷。'], disputes: [],
-    } },
+    { name: 'submit_assessment', args: { text: '没有可用答卷。' } },
   ]
   const { ctx, bodies } = await loopback(t, calls)
   const { run } = ctx
@@ -193,7 +183,7 @@ test('real field review keeps a rejected calculation separate from a completed P
   checkAcceptanceTurns(bodies, calls)
   assert.deepEqual(bodies[1].tools.find(t => t.name === 'recompute_records')?.parameters?.required.toSorted(), ['cites', 'code'])
   const submit = bodies[1].tools.find(t => t.name === 'submit_assessment')!.parameters!
-  assert.deepEqual(submit.required.toSorted(), ['findings', 'limitations'])
+  assert.deepEqual(submit.required, [])
   assert.doesNotMatch(JSON.stringify(submit), /"selection"|"recommendation"/)
   assert.match(JSON.stringify(submit), /"action"/)
   const saved = records.get(run.id)!
@@ -210,7 +200,7 @@ test('real field review keeps a rejected calculation separate from a completed P
   assert.deepEqual(diagnostics.map(d => [d.tool, d.stage, d.kind]), [
     ['recompute_records', 'dispatch', 'invalid_arguments'],
     ['read_calculation', 'read', 'invalid_read'],
-    ['probe_locked_script', 'source', 'public_input'],
+    ['probe_script', 'source', 'public_input'],
   ])
   for (const d of diagnostics)
     assert.equal(traces.filter(t => t.operationId === d.operationId && t.state === 'rejected').length, 1)
@@ -218,6 +208,8 @@ test('real field review keeps a rejected calculation separate from a completed P
   assert.deepEqual(visible.map((d: any) => d.reason), diagnostics.map(d => d.kind))
   assert.doesNotMatch(JSON.stringify([saved.activities, diagnostics, visible]), /private-|print|synthetic-loopback-key|main\.py/)
   assert.equal(saved.acceptance?.status, 'completed')
+  assert.equal(saved.acceptance.field?.report?.findings[0].author, 'reviewer')
+  assert.equal(saved.acceptance.field?.report?.findings[0].text, '没有可用答卷。')
   assert.equal(saved.acceptance.field?.calculations, undefined)
 })
 
@@ -243,12 +235,12 @@ test('real Pi retries rejected assessment proofs without rerunning the case', re
     }
   }
   const calls: Call[] = [
-    { name: 'add_conditions', args: { conditions: [condition] } },
-    { name: 'plan_cases', args: { plan } },
+    { name: 'record_assessment', args: { conditions: [condition] } },
+    { name: 'acceptance_state', args: {} },
     {
       name: 'run_probe',
       args: (body) => ({
-        planId: observed(body, 1).plan.items[0].id,
+        purpose, conditionIds: ['C1'], baseline: true,
         prompt: '请输出编号 00072。',
         expected: '00072',
         match: 'exact',
@@ -263,7 +255,6 @@ test('real Pi retries rejected assessment proofs without rerunning the case', re
   const { ctx, bodies } = await loopback(t, calls)
   const { run } = ctx
   run.stage = 'validating'
-  run.trialPlan = createPlan({ rationale: '试用编号格式', items: [group] })
   run.selectedAttempt = 1
   run.comparisons = []
   const actions: string[] = []
@@ -271,14 +262,14 @@ test('real Pi retries rejected assessment proofs without rerunning the case', re
     async checkIndependent({ check, requirements }) {
       actions.push('review')
       assert.ok(check)
-      assert.equal(check.purpose, group.purpose)
+      assert.equal(check.purpose, purpose)
       assert.equal(check.expected, '00072')
       assert.equal(requirements.length, 1)
       return {
         kind: 'validation',
         source: 'agent',
         check,
-        review: { status: 'accept', reason: '覆盖前导零。', covers: requirements },
+        review: { status: 'accept', reason: '覆盖前导零。', literalBasis: goal, covers: requirements },
       }
     },
     async execute(row) {
@@ -295,7 +286,7 @@ test('real Pi retries rejected assessment proofs without rerunning the case', re
   const required = (name: string) =>
     bodies[0].tools.find((tool) => tool.name === name)?.parameters?.required.toSorted()
   assert.deepEqual(required('run_probe'), [])
-  assert.deepEqual(required('submit_assessment'), ['findings', 'limitations'])
+  assert.deepEqual(required('submit_assessment'), [])
   const proof = toolResult(bodies[4], 3).proofs[0]
   assert.deepEqual(proof.conditionIds, [toolResult(bodies[1], 0).conditions[0].id])
   assert.equal(proof.status, 'fail')
@@ -325,8 +316,8 @@ test(
     const mapping = { requirement, description: '两种输入的映射', method: '逐字比较', scope: 'required', kind: 'behavior' }
     const diagnostic = { ...mapping, scope: 'diagnostic', description: '偏好脚本实现', kind: 'artifact' }
     const calls: Call[] = [
-      { name: 'add_conditions', args: { conditions: [mapping, diagnostic] } },
-      { name: 'plan_cases', args: { stopReason: '没有其他允许的输入' } },
+      { name: 'record_assessment', args: { conditions: [mapping, diagnostic] } },
+      { name: 'acceptance_state', args: {} },
       {
         name: 'submit_assessment',
         args(body) {
@@ -362,17 +353,47 @@ test(
     })
     checkAcceptanceTurns(bodies, calls)
     assert.equal(ctx.run.acceptance?.conditions[0].stopReason, '没有其他允许的输入')
-    assert.deepEqual(ctx.run.acceptance?.casePlan?.items, [])
     assert.deepEqual(ctx.run.coverage, [
       { ...requirementLink(ctx.run, 'goal', requirement), source: 'goal', requirement, status: 'unverified', checks: [1], independent: [] },
     ])
   },
 )
 
+test('delivery review can search directly and keeps completed work after hosted permission is withdrawn', realPi, async t => {
+  const records = new Records(':memory:')
+  t.after(() => records.close())
+  const calls: Call[] = [
+    { name: 'record_assessment', args: { conditions: [condition] } },
+    { name: 'acceptance_state', args() {
+      records.saveServiceOutboundPolicy({ hostedSearch: false })
+      return {}
+    } },
+    { name: 'acceptance_state', args: {} },
+    { name: 'record_assessment', args: { results: [{ id: 'C1', status: 'missing', reason: '缺少独立样例。', proofIds: [] }] } },
+    { name: 'submit_assessment', args: { ...abstain, stopReason: '当前没有可核实的新编号。' } },
+  ]
+  const { ctx, bodies } = await loopback(t, calls)
+  const run = ctx.run
+  run.goalAllowOutboundSearch = true
+  run.stage = 'validating'
+  run.reuseSkill = true
+  run.comparisons = []
+  records.put(run)
+  await verifyAcceptance({
+    ...ctx, records, session: plannerSession(run, records, 'acceptance', runSession),
+  }, {
+    async checkIndependent() { throw new Error('unexpected recheck') },
+    async execute() { throw new Error('unexpected execution') },
+  })
+  assert.deepEqual(bodies.map(body => body.tools.some(tool => tool.type === 'web_search')), [true, true, false, false, false])
+  assert.equal(run.acceptance?.conditions.length, 1)
+  assert.equal(run.acceptance?.status, 'completed')
+})
+
 test('real Pi can save one opinion before its final summary and sees the time left', realPi, async (t) => {
   const calls: Call[] = [
-    { name: 'add_conditions', args: { conditions: [condition] } },
-    { name: 'plan_cases', args: { plan } },
+    { name: 'record_assessment', args: { conditions: [condition] } },
+    { name: 'acceptance_state', args: {} },
     {
       name: 'record_assessment',
       args: { results: [{ id: 'C1', status: 'missing', reason: '没有新的样例。', proofIds: [] }] },
@@ -398,9 +419,6 @@ test('real Pi can save one opinion before its final summary and sees the time le
   )
   checkAcceptanceTurns(bodies, calls)
   const state = toolResult(bodies[4], 3)
-  assert.equal(state.progress.remaining, 1)
-  assert.equal(ctx.run.acceptance?.casePlan?.stopReason, '当前没有可独立核实的新编号。')
-  assert.deepEqual(state.pendingOpinions, [])
   assert.equal(state.conditions[0].status, 'missing')
   assert.ok(state.remainingSeconds > 0 && state.remainingSeconds <= 90)
   assert.equal(ctx.run.acceptance?.status, 'completed')
@@ -411,12 +429,12 @@ test('real Pi can save one opinion before its final summary and sees the time le
 
 test('Pi can correct a rejected scorer before any answer is executed', realPi, async (t) => {
   const probe = (kind: string) => ({
-    purpose: group.purpose, conditionIds: ['C1'], baseline: true,
-    prompt: '请输出编号 00072。', expected: '00072', match: 'exact',
+    purpose, conditionIds: ['C1'], baseline: true,
+    prompt: '请输出编号 00072。',
     scoring: { criteria: [{ id: 'number', kind, expected: '00072', requirement: 'C1' }] },
   })
   const calls: Call[] = [
-    { name: 'add_conditions', args: { conditions: [condition] } },
+    { name: 'record_assessment', args: { conditions: [condition] } },
     { name: 'run_probe', args: probe('typo') },
     {
       name: 'run_probe',
@@ -437,7 +455,6 @@ test('Pi can correct a rejected scorer before any answer is executed', realPi, a
   const { ctx, bodies } = await loopback(t, calls)
   Object.assign(ctx.run, {
     stage: 'validating', selectedAttempt: 1, comparisons: [],
-    trialPlan: createPlan({ rationale: '逐字核对编号', items: [group] }),
   })
   let reviewed = 0
   await verifyAcceptance(ctx, {

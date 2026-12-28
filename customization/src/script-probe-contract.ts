@@ -19,6 +19,7 @@ export type ScriptTiming = {
 
 export type ScriptObservation = {
   ok: boolean
+  detailsWithheld?: boolean
   error?: string
   stdout?: string
   stderr?: string

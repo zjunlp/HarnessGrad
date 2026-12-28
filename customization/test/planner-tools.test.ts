@@ -14,7 +14,7 @@ import { runSession } from '../src/planner.ts'
 import { plannerAccess, plannerSkills, plannerTools, readOnlyTool, withPlannerResults } from '../src/planner-tools.ts'
 import { memoryTool } from '../src/project-memory.ts'
 import { isolatedKnowledge } from './knowledge-rules-fixture.ts'
-import { plannerResults } from '../src/planner-results.ts'
+import { isProtectedToolResult, plannerResults } from '../src/planner-results.ts'
 import { Records } from '../src/records.ts'
 import { dispatchTool, type AgentTool, type SessionInput } from '../src/session-tools.ts'
 
@@ -24,7 +24,7 @@ function tool(name: string, value?: unknown): AgentTool {
 }
 function input(extra: AgentTool[] = [], acceptance = false): SessionInput {
   const finish = acceptance ? 'submit_assessment' : 'finish'
-  const names = acceptance ? ['add_conditions', 'plan_cases'] : ['prepare_trial', 'propose_candidate']
+  const names = acceptance ? ['run_probe'] : ['prepare_trial', 'propose_candidate']
   return {
     model, finish, isDone: () => false, signal: new AbortController().signal, instructions: 'fixture',
     context: {}, tools: [...names.map((name) => tool(name)), ...extra, tool(finish)],
@@ -83,6 +83,20 @@ test('scripts cannot trigger a reserved trial, read grading details or submit an
   assert.deepEqual(calls, ['inspect_records', 'repeat_probe'])
 })
 
+test('scripted inspections default to the three allowed sections without changing direct or summary reads', async () => {
+  const host = input([{ ...tool('inspect_records'), async execute(args) { return args } }], true)
+  const inspect = async (args: Record<string, unknown>, scripted = true) => JSON.parse(
+    (await dispatchTool(host, { kind: 'tool', name: 'inspect_records', args, scripted })).output)
+  const query = { cites: ['E1C'] }
+  assert.deepEqual(await inspect(query), { ...query, sections: ['input', 'answer', 'actions'] })
+  assert.deepEqual(await inspect({ ...query, sections: ['answer'] }), { ...query, sections: ['answer'] })
+  assert.deepEqual(await inspect({ comparison: 1 }), { comparison: 1 })
+  assert.deepEqual(await inspect(query, false), { cites: ['E1C'] })
+  const grading = { ...query, sections: ['check', 'reference'] }
+  await assert.rejects(inspect(grading), /无效/)
+  assert.deepEqual(await inspect(grading, false), grading)
+})
+
 test('result pages round trip the redacted UTF-8 JSON without dropping errors or pretending truncated analysis succeeded', async () => {
   const payload = {
     error: '输出不完整', truncated: true, ok: false, stdout: '🧭小节'.repeat(10_000) + '检索终点',
@@ -118,7 +132,38 @@ test('result pages round trip the redacted UTF-8 JSON without dropping errors or
   assert.deepEqual((await call(author, 'read_session_history', { sequence: 1 })).result, ref)
   assert.deepEqual((await call(review, 'read_session_history')).items, [])
   const results = plannerResults(author.signal, model.apiKey)
-  assert.throws(() => results.save('x', { ...payload, token: model.apiKey }), /不适合/)
+  const blocked = results.save('x', { ...payload, token: model.apiKey })
+  assert.ok(isProtectedToolResult(blocked))
+  assert.equal(isProtectedToolResult({ ...blocked }), false)
+  assert.partialDeepStrictEqual(blocked, { withheld: true, saved: false, failedStep: 'x' })
+  assert.match(blocked.error, /疑似凭据/)
+  assert.doesNotMatch(JSON.stringify(blocked), /fixture-credential|输出不完整|小节|resultRef/)
+  const invalid = results.save('x', { warning: 'unsupported\0value' })
+  assert.ok(isProtectedToolResult(invalid))
+  assert.match(invalid.error, /格式无效/)
+  assert.doesNotMatch(invalid.error, /凭据|unsupported/)
+  const protectedPage = results.save('prepare_trial', { detailsWithheld: true, missing: '部分明细含疑似凭据，已隐藏。',
+    outcomes: [{ execution: 'x', reason: 'large'.repeat(2000) }] })
+  assert.ok(protectedPage.resultRef)
+  assert.match(protectedPage.missing, /疑似凭据/)
+})
+
+test('session-only pages and workspace files recheck the whole result after a credential change', async t => {
+  const env = process.env
+  t.after(() => { process.env = env })
+  const results = plannerResults(t.signal, model.apiKey)
+  const value = { text: 'ordinary page'.repeat(1000) + 'rotated-fixture-value' }
+  const { resultRef } = results.save('read_source', value, undefined, false, 1)
+  const sources = new Set([1])
+  assert.ok(resultRef && results.permits(sources))
+  assert.ok(results.workspaceBody(1))
+  process.env = { ...env, HG_CUSTOMIZATION_SEARCH_API_KEY: 'rotated-fixture-value' }
+  assert.equal(results.permits(sources), false)
+  assert.equal(results.workspaceBody(1), undefined)
+  assert.deepEqual(await results.recall.execute({}), { items: [] })
+  assert.ok((await results.reader.execute({ resultRef, length: 40 }) as { error?: string }).error)
+  process.env = env
+  assert.equal(results.workspaceBody(1), modelJSON(value))
 })
 
 test('history preserves call order, ignores its own reads, checks scope again and never archives arguments', async () => {
@@ -301,7 +346,7 @@ test('Pi sends a scoped native skill index, loads a tool on demand and retrieves
 test('Pi native discovery loads deferred writes for the model, while scripts aggregate only authorized structured reads', native, async (t) => {
   const pi = await import(resolveSdk())
   const names = ['prepare_trial', 'propose_candidate', 'read_candidate', 'read_knowledge', 'save_knowledge',
-    'list_research_jobs', 'wait_research_job', 'cancel_research_job', 'compare_without', 'bind_delivery_probe', 'finish',
+    'list_research_jobs', 'wait_research_job', 'cancel_research_job', 'compare_variant', 'bind_delivery_probe', 'finish',
     'inspect_trial_execution', 'diagnose_trial', 'inspect_trial_job', 'wait_trial_job', 'cancel_trial_job',
     'inspect_records', 'revise_knowledge']
   const loadout = plannerTools(pi, names.map((name) => ({ name })), 'finish', [
@@ -368,13 +413,13 @@ test('Pi native discovery loads deferred writes for the model, while scripts agg
     })),
   })
   assert.ok(declared[1].includes('save_knowledge'))
-  assert.ok(declared[2].includes('compare_without'))
+  assert.ok(declared[2].includes('compare_variant'))
   const output = results[3]
   assert.match(output, /"sum":\s*11/)
   assert.match(output, /"writes":\s*false/)
   assert.match(output, /"end":\s*false/)
   for (const key of ['native', 'http', 'models']) assert.match(output, new RegExp('"' + key + '":\\s*"undefined"'))
-  assert.doesNotMatch(output, /save_knowledge|finish|compare_without|propose_candidate|tool_search/)
+  assert.doesNotMatch(output, /save_knowledge|finish|compare_variant|propose_candidate|tool_search/)
   assert.deepEqual(calls, ['read_knowledge', 'save_knowledge', 'inspect_records', 'revise_knowledge',
     'propose_candidate', 'inspect_trial_execution', 'prepare_trial', 'finish'])
   assert.ok(!declared[10].includes('bind_delivery_probe'))

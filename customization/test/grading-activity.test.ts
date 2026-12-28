@@ -42,7 +42,7 @@ test('partial coverage counts targets once, excluding joint context and a servic
   const activity = await locked(row)
   assert.equal(row.grading!.methods.filter(m => m.path === left).length, 2)
   assert.deepEqual(activity.fileGrading, {
-    declaredFiles: 2, filesWithCriteria: 1, reply: 'optional', replyContent: 'none',
+    declaredFiles: 2, filesWithCriteria: 1, presenceOnly: 0, uncheckedFiles: 1, reply: 'optional', replyContent: 'none',
     service: 'context', environment: false, script: false,
   })
   for (const text of [activity.start, activity.summary]) {
@@ -84,18 +84,17 @@ test('reply content, delivery constraints and environment checks remain independ
   }
 })
 
-test('only an explicit optional setting exempts an empty reply from a separate content criterion', async () => {
-  for (const reply of [undefined, 'optional'] as const) {
+test('a later reply criterion respects the original optional or required obligation', async () => {
+  for (const reply of [undefined, 'optional', 'required'] as const) {
     const row = trial({ reply }, {
       scoring: { criteria: [{ id: 'reply', kind: 'text', requirement: 'private-reply', expected: 'private-answer' }] },
     })
     const activity = await locked(row)
-    assert.equal(activity.fileGrading?.reply, 'optional')
-    assert.equal(activity.fileGrading?.replyContent, reply ? 'ifSubmitted' : 'criterion')
-    assert.match(activity.summary, reply ? /回答正文内容（如有提交）/ : /回答正文内容（含空提交）/)
+    assert.equal(activity.fileGrading?.reply, reply ?? 'optional')
+    assert.equal(activity.fileGrading?.replyContent, reply === 'required' ? 'criterion' : 'ifSubmitted')
     const [verdict] = await evaluateAnswers(row, ['original'], ctx)
     const finding = verdict.findings!.find(item => item.id === 'reply')!
-    assert.equal(finding.outcome ?? finding.status, reply ? 'not_applicable' : 'fail')
+    assert.equal(finding.outcome ?? finding.status, reply === 'required' ? 'fail' : 'not_applicable')
   }
 })
 

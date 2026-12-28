@@ -22,7 +22,6 @@ export async function tryoutApp(t: TestContext, respond: (res: ServerResponse, i
   const id = run.id = randomUUID()
   const path = '/api/customization/runs/' + id
   run.downloadUrl = path + '/download'
-  run.validation = { prompt: 'private-validation-case' }
   run.fileTask = { inputs: { 'old.txt': 'old-attachment' }, outputs: {},
     service: { routes: [{ method: 'POST', path: '/old', response: 'old-service' }] } }
   records.put(run, archive)

@@ -21,7 +21,7 @@ function operations(trace: ExecutionTrace, skills: Skill[]) {
   const confirmed = new Set(trace.reads.filter(read => read.status === 'confirmed').map(read => read.component))
   let instructions = 0, resources = 0
   for (const skill of skills) {
-    if (skill.kind === 'mcp' || !confirmed.has(skill.name)) continue
+    if (!confirmed.has(skill.name)) continue
     if (skill.kind === 'instruction') instructions++
     else resources++
   }

@@ -50,17 +50,16 @@ for (const scenario of ['probes', 'observation'] as const) test({
   // answer adapters are synthetic. The experiment owns dispatch and evidence.
   const run: Run = {
     id: 'field-example', title: 'Identifiers', goal: 'Keep all digits in both files.', reference: 'private-reference',
-    createdAt: 1, updatedAt: 1, mode: 'offline', policy: 'independent', deliveryReview: true,
-    stage: 'validating', phase: 'evaluation', pendingSelection: 1, selectedAttempt: 1,
+    createdAt: 1, updatedAt: 1, mode: 'offline', deliveryReview: true,
+    stage: 'validating', phase: 'evaluation', selectedAttempt: 1,
     harness: 'codex', harnessVersion: 'fixture', actor: model.model, planner: model.model, activities: [],
     skill, skills: [skill], attempts: [{ skills: [skill], reason: 'formatting', changes: [] }],
-    trial: prompt, fileTask: fixture('012'),
+    trial: prompt, trialId: 'public', fileTask: fixture('012'),
     comparisons: [{
-      kind: 'development', source: 'user', candidateOnly: true,
+      kind: 'development', source: 'user', candidateOnly: true, caseId: 'public', materialGroupId: 'development-inputs',
       check: { label: 'public', purpose: 'public', prompt, match: 'exact', expected: 'public', fileTask: fixture('012') },
     }],
   }
-  if (resume) run.validation = { prompt: prompt + ' Please retain all digits in 023.', expected: '023' }
   let reviews = 0
   const asked: string[] = []
   let proofIds: string[] | undefined
@@ -116,10 +115,11 @@ for (const scenario of ['probes', 'observation'] as const) test({
           await call('submit_assessment', { focus: 'Both files', disconfirm: 'Dropped zeros', paired: mixed, rationale: 'Check first.' })
           return
         }
-        assert.ok(session.tools.some(t => t.name === 'plan_cases'))
+        assert.ok(session.tools.some(t => t.name === 'record_assessment'))
         if (observing) {
           const args = {
             observeOnly: true, purpose: 'private-probe', prompt, inputs: fixture('034').inputs,
+            deliverables: Object.keys(fixture('034').outputs),
             service: { routes: [{ method: 'GET', path: '/marker', response: 'green' },
               { method: 'GET', path: '/other', response: 'unvisited-marker' }] },
           }
@@ -140,14 +140,8 @@ for (const scenario of ['probes', 'observation'] as const) test({
           assert.ok(entries.every(r => r.check.ungraded && r.check.status === 'unknown' && r.reference.observeOnly))
           const evidence = (await call('acceptance_state', {})).evidence as Index
           assert.deepEqual(evidence.paired, [])
-          assert.equal(evidence.coverage.reviewablePairs, undefined)
-          assert.equal(evidence.coverage.unseen, 0)
           const trial = { area: 'reuse', action: 'trial', text: 'Trial only on similarly formatted records.', evidence: ['E2C'] }
           const advice = { findings: [trial], limitations: ['Unscored synthetic record.'], disputes: [] }
-          const missing = await call('submit_assessment', advice)
-          assert.equal(missing.saved, false)
-          assert.match(JSON.stringify(missing), /green/)
-          assert.doesNotMatch(JSON.stringify(missing), /unvisited-marker/)
           if (process.env.HG_BWRAP_BIN) {
             const code = 'for r in records.values():\n' +
               '    assert r["observeOnly"]\n' +
@@ -157,16 +151,13 @@ for (const scenario of ['probes', 'observation'] as const) test({
             assert.equal(String(calc.stdout).trim(), 'green ID 034\ngreen ID 34\ngreen ID 034')
             assert.equal(calc.proofIds, undefined)
           }
-          const reject = async (args: Record<string, unknown>, tool = 'submit_assessment') => {
-            const value = await session.tools.find(t => t.name === tool)!.execute(args) as { error?: string }
-            assert.ok(value.error)
-          }
-          assert.ok(!session.tools.some(t => t.name === 'challenge_criterion'))
-          await reject({ ...advice, findings: [{ ...trial, action: 'use' }] })
-          await reject({ ...advice, findings: [{ ...trial, area: 'replacement', action: 'replace', evidence: cites.slice(0, 2) }] })
-          await reject({ ...advice, repair: [{ cite: 'E2C', requirement: run.goal, cause: 'incorrect' }] })
-          await reject({ ...advice, disputes: [{ cite: 'E2C', criterion: '@result', reason: 'ungraded' }] })
-          assert.deepEqual(await call('submit_assessment', advice), { saved: true })
+          const rejected = await session.tools.find(t => t.name === 'submit_assessment')!.execute({
+            ...advice, disputes: [{ cite: 'E2C', reason: 'ungraded' }],
+          }) as { error: string }
+          assert.match(rejected.error, /E2C 无法记录判分异议/)
+          const submitted = await call('submit_assessment', advice)
+          assert.equal(submitted.saved, true)
+          assert.doesNotMatch(JSON.stringify(submitted), /green|unvisited-marker/)
           return
         }
         const args = { purpose: 'private-probe', prompt, ...fixture('034') }
@@ -210,9 +201,6 @@ for (const scenario of ['probes', 'observation'] as const) test({
         })
         await call('inspect_records', { cites: ['E2C'], sections: ['input', 'check'] })
         await call('submit_assessment', {
-          requirementEvidence: [{ cite: 'E2C', source: 'attachment', fact: '034', independent: true,
-            criterion: '@file:id.json', requirement: 'Keep all digits', provenance: 'Distinct reserved input.',
-            basis: 'This new identifier exercises preservation of the initial zero.' }],
           findings: [{ area: 'replacement', action: 'defer', text: 'Only the candidate kept all digits in both files.', evidence: cites }],
           limitations: ['The repeat uses the same input.'], disputes: [],
         })
@@ -236,15 +224,13 @@ for (const scenario of ['probes', 'observation'] as const) test({
     assert.ok(observation.observeOnly && observation.repetitions![0].observeOnly)
     assert.ok(observation.candidateVerdict?.ungraded && observation.originalVerdict?.ungraded)
     assert.equal(saved.acceptance?.proofs.some(p => p.comparison === 2), false)
-    assert.equal(saved.decision, 'no_selection')
-    assert.partialDeepStrictEqual(saved.acceptance?.field?.report?.choices, {
-      batch: { ready: 0, reviewed: 0, open: 2 },
-      reuse: [{ side: 'candidate', action: 'trial' }],
-    })
+    assert.partialDeepStrictEqual(saved.acceptance?.field?.report?.findings, [
+      { area: 'reuse', action: 'trial', target: { kind: 'run' }, links: [{ side: 'candidate' }] },
+    ])
     assert.partialDeepStrictEqual(saved.assessment, {
-      gains: 0, paired: 0, independentPairs: 0, observations: {
-        selected: { first: { passed: 1, unverified: 1 }, repeats: { passed: 0, unverified: 1 } },
-        baseline: { first: { passed: 0, unverified: 1 } },
+      gains: 0, paired: 0, observations: {
+        selected: { first: { passed: 1, unverified: 0 }, repeats: { passed: 0, unverified: 0 } },
+        baseline: { first: { passed: 0, unverified: 0 } },
       },
     })
     assert.doesNotMatch(JSON.stringify(saved.activities), /private-|green|ID 034/)
@@ -257,7 +243,6 @@ for (const scenario of ['probes', 'observation'] as const) test({
     const details = saved.acceptance!.field!.report!.observations!
     assert.equal(details.filter(d => d.calculationIds.length > 0).length, 4)
     assert.equal(new Set(details.flatMap(d => d.calculationIds)).size, 2)
-    assert.equal(details.filter(d => d.delivered.includes('answer')).length, 1)
     assert.doesNotMatch(JSON.stringify(details), /stdout|\.(txt|json|csv)/)
   }
   assert.deepEqual(asked.filter(call => !call.startsWith('012/')), [
@@ -268,9 +253,9 @@ for (const scenario of ['probes', 'observation'] as const) test({
   assert.equal(new Set(attempts.map(receipt => receipt.id)).size, 3)
   assert.ok(attempts.every(receipt => receipt.status === 'completed' && receipt.receipt?.complete))
   assert.partialDeepStrictEqual(saved.acceptance?.field?.report?.coverage, {
-    cases: 2, inputs: 2, unseen: 0, pairs: 1, repeats: 1,
+    cases: 2, inputs: 2, pairs: 1, repeats: 1,
   })
-  assert.equal(saved.assessment?.independentPairs, 1)
+  assert.equal(saved.assessment?.paired, 1)
   assert.doesNotMatch(JSON.stringify(saved.activities), /private-|ID 0/)
   if (proofIds) {
     const space = saved.acceptance!
@@ -318,10 +303,11 @@ test('an ungraded text probe on the starting version survives interruption witho
   }
   const run: Run = {
     id: 'observe-starting', title: 'Choose', goal: 'Pick any offered option.',
-    createdAt: 1, updatedAt: 1, mode: 'offline', policy: 'independent', deliveryReview: true,
-    stage: 'validating', phase: 'evaluation', pendingSelection: 0, selectedAttempt: 0,
+    createdAt: 1, updatedAt: 1, mode: 'offline', deliveryReview: true,
+    stage: 'validating', phase: 'evaluation', selectedAttempt: 0,
     harness: 'codex', harnessVersion: 'fixture', actor: model.model, planner: model.model, activities: [],
-    trial: 'Only A', comparisons: [{ kind: 'development', source: 'user',
+    trial: 'Only A', trialId: 'public', comparisons: [{ kind: 'development', source: 'user',
+      caseId: 'public', materialGroupId: 'development-inputs',
       check: { label: 'public', purpose: 'public', prompt: 'Only A', match: 'exact', expected: 'A' } }],
   }
   const fail = (): never => assert.fail('unexpected model or author invocation')
@@ -372,7 +358,7 @@ test('an ungraded text probe on the starting version survives interruption witho
         assert.deepEqual(records.map((r: any) => r.answer.output), ['B', 'C'])
         assert.ok(records.every((r: any) => r.check?.ungraded && r.reference?.observeOnly))
         await call('inspect_records', { cites: ['E1O'] })
-        assert.deepEqual(await call('submit_assessment', {
+        assert.partialDeepStrictEqual(await call('submit_assessment', {
           findings: [{ area: 'reuse', action: 'trial', text: 'Both proposed options were allowed.', evidence: cites }],
           limitations: ['Only this synthetic choice.'], disputes: [],
         }), { saved: true })
@@ -397,6 +383,5 @@ test('an ungraded text probe on the starting version survives interruption witho
   assert.notEqual(observed.repetitions![0].executionIds!.original, id)
   assert.equal(observed.grading, undefined)
   assert.equal(observed.originalVerdict!.ungraded, true)
-  assert.equal(saved.acceptance!.field!.report!.choices!.reuse.find(item => item.side === 'original')?.action, 'trial')
-  assert.equal(saved.decision, 'no_selection')
+  assert.equal(saved.acceptance!.field!.report!.findings.find(item => item.area === 'reuse')?.action, 'trial')
 })

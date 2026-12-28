@@ -1,41 +1,26 @@
-import type { Comparison, Run } from '../contract.ts'
-import type { KnowledgeText } from './knowledge-contract.ts'
+import { hash } from 'node:crypto'
+import type { Run } from '../contract.ts'
+import type { KnowledgeItem, KnowledgeText } from './knowledge-contract.ts'
+import {
+  canRecallOutbound, canReceiveHistoricalSource, isMaterialGroupRevokedLive,
+  isRootDevelopmentRevoked, isSnapshotArchived, resolveComparisonSource,
+  resolveGroupSource, resolveRunAuthority, sessionRevocations,
+} from './controls.ts'
 import { containsRealCredential } from './planner-data.ts'
 import { normalize, type Records } from './records.ts'
 
 // Plan Section 2.4 & 4.2:
 // Authorization is enforced at entry, read, and execution boundaries — NEVER by
 // word-overlap matching or word-form censorship against ordinary technical prose.
-// This module enforces ONLY real credential hygiene (runtime API keys, concrete
-// secret tokens, PEM private keys, URL credentials, and real secret assignments).
-
-function runtimeApiKeys(): string[] {
-  const keys: string[] = []
-  for (const [name, raw] of Object.entries(process.env)) {
-    if (!/^HG_CUSTOMIZATION_.*API_KEY$/i.test(name)) continue
-    const trimmed = raw?.trim()
-    if (trimmed && trimmed.length >= 8) keys.push(trimmed)
-  }
-  return keys
-}
-
-function hasAnySecret(value: string, apiKey?: string): boolean {
-  if (containsRealCredential(value, apiKey)) return true
-  for (const key of runtimeApiKeys()) {
-    if (containsRealCredential(value, key)) return true
-  }
-  return false
-}
+// Text here uses the same credential checks as live sessions and tool results.
 
 export function publicText(value: unknown) {
-  if (typeof value !== 'string' || !value.trim()) return
-  if (hasAnySecret(value)) return
-  return value
+  return securityCleanText(value)
 }
 
 export function securityCleanText(value: unknown, apiKey?: string) {
   if (typeof value !== 'string' || !value.trim()) return
-  if (hasAnySecret(value, apiKey)) return
+  if (containsRealCredential(value, apiKey)) return
   return value
 }
 
@@ -47,25 +32,52 @@ export function cleanText(item: KnowledgeText) {
   )
 }
 
-export function visibleText(_runs: Run[], _records?: Records) {
-  return (value: unknown) => publicText(value)
+export function runKnowledgeRestrictions(run: Run, records?: Pick<Records, 'get'>) {
+  const live = records?.get(run.id) ?? run
+  const auth = resolveRunAuthority(live, records)
+  return {
+    archived: isSnapshotArchived(live),
+    outboundRestricted: auth.outboundRestricted,
+    trialOnly: auth.distributionRestrictions.length > 0,
+    revoked: isRootDevelopmentRevoked(live) ||
+      isMaterialGroupRevokedLive(live, 'development-inputs', records) || auth.revokedBlocks.length > 0,
+  }
 }
 
-export function historyPrompt(_run: Run, _current: Run, _records: Records, visible: typeof publicText) {
-  return (row: Comparison) => visible(row.check.prompt)
-}
-
-export function visibleTrialText(
-  _run: Run,
-  _records: Records | undefined,
-  _rows: Comparison[],
-  _options?: Record<string, unknown>,
+// Each observation belongs to the session that produced it. Access to a
+// published method or a plugin listing does not authorize all its later uses.
+export function canRecallSession(
+  source: Run,
+  target: Run,
+  records?: Pick<Records, 'get'>,
+  saved?: Pick<KnowledgeItem, 'trialOnly' | 'outboundRestricted'>,
 ) {
-  return (value: unknown) => publicText(value)
+  const src = runKnowledgeRestrictions(source, records)
+  if (src.archived || src.revoked || !canRecallOutbound(source, target, records)) return false
+  const dest = runKnowledgeRestrictions(target, records)
+  if (dest.archived) return false
+  if ((saved?.outboundRestricted || src.outboundRestricted) && !dest.outboundRestricted) return false
+  return !(saved?.trialOnly || src.trialOnly) || dest.trialOnly
 }
 
-// Knowledge summaries are governed by explicit project sharing & real credential
-// hygiene — never by word-overlap blacklists or ordinary prose censorship (Plan §4.2 & 4.3).
-export function safeSummary(item: KnowledgeText, _records?: Records, _current?: Run, _allProjects = false) {
-  return cleanText(item)
+// A partially withdrawn run can still supply public rows from independent
+// sources. Pin the withdrawals and the recipient's access to those rows so a
+// later withdrawal invalidates the transcript, including after a restart.
+export function projectRecordAccess(source: Run, target: Run, records: Records) {
+  const recipient = records.get(target.id) ?? target
+  if (isSnapshotArchived(source) || isSnapshotArchived(recipient) ||
+      isRootDevelopmentRevoked(source) || isMaterialGroupRevokedLive(source, 'development-inputs', records) ||
+      !canRecallOutbound(source, recipient, records) || (source.trialOnly && !recipient.trialOnly)) return
+  const auth = resolveRunAuthority(source, records)
+  const destination = resolveRunAuthority(recipient, records)
+  if ((auth.outboundRestricted && !destination.outboundRestricted) ||
+      (auth.distributionRestrictions.length && !destination.distributionRestrictions.length)) return
+  const rootAllowed = canReceiveHistoricalSource(recipient, resolveGroupSource(source, 'development-inputs', records), records)
+  const excluded = (source.comparisons ?? []).flatMap((row, i) =>
+    row.kind !== 'validation' && !canReceiveHistoricalSource(recipient, resolveComparisonSource(source, row, records), records)
+      ? [i] : [])
+  const digest = hash('sha256', JSON.stringify([
+    rootAllowed, excluded, sessionRevocations(source, records), auth.revokedBlocks,
+  ]))
+  return { grant: 'record/' + digest + '/' + source.id, rootAllowed, sessionAllowed: !auth.revokedBlocks.length }
 }

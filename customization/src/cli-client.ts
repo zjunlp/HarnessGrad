@@ -1,3 +1,4 @@
+import { readFileFrame } from './file-values.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { link, lstat, open, unlink } from 'node:fs/promises'
@@ -121,7 +122,7 @@ export async function query<T>(path: string, body?: object): Promise<T> {
 // snapshot from /runs/:id and discards any stale lower-generation responses.
 export async function* events(id: string, lastEventId?: string): AsyncGenerator<Run> {
   const res = await response(
-    runPath(id) + '/events',
+    runPath(id) + '/events?files=1',
     undefined,
     lastEventId ? { 'Last-Event-ID': lastEventId } : undefined,
   )
@@ -154,7 +155,7 @@ export async function* events(id: string, lastEventId?: string): AsyncGenerator<
     if (res.headers['content-type']?.split(';')[0] !== 'text/event-stream') throw new Error()
     for await (const line of createInterface({ input: res })) {
       if (!line.startsWith('data:')) continue
-      const frame = JSON.parse(line.slice(5)) as
+      const frame = readFileFrame(line.slice(5).trimStart()) as
         | Run
         | { kind: 'auth_changed'; id: string; viewMeta?: { source: string; sequence: number; authGeneration: number } }
       if ('kind' in frame && frame.kind === 'auth_changed') {
@@ -201,13 +202,22 @@ export async function* events(id: string, lastEventId?: string): AsyncGenerator<
 }
 
 export type DownloadScope = {
-  decision?: string | null
+  verification?: 'integrity-only'
+  lightweightSha256?: string
   restricted?: boolean
   operationPermissions?: Record<string, boolean>
   opinions?: {
     id: string
     author: string
     purpose: string
+    at?: number
+    supersedes?: string
+    supersededBy?: string
+    rebuts?: string
+    rebuttedBy?: string[]
+    notices?: string[]
+    target?: { kind: string; candidate?: number }
+    assessment?: string
     action?: string
     decision?: string
     condition?: string
@@ -225,10 +235,13 @@ export type DownloadReceipt = {
 export async function download(
   id: string,
   destination: string,
-  format: 'lightweight' | 'environment' | 'standalone' | 'report' = 'lightweight',
+  target: 'lightweight' | 'environment' | 'standalone' | 'report' | { execution: string; artifact: string } = 'lightweight',
 ): Promise<DownloadReceipt> {
-  const querySuffix = format === 'lightweight' ? '' : '?format=' + encodeURIComponent(format)
-  const res = await response(runPath(id) + '/download' + querySuffix)
+  const format = typeof target === 'string' ? target : 'artifact'
+  const path = typeof target === 'string'
+    ? '/download' + (format === 'lightweight' ? '' : '?format=' + encodeURIComponent(format))
+    : '/executions/' + encodeURIComponent(target.execution) + '/file?' + new URLSearchParams({ path: target.artifact })
+  const res = await response(runPath(id) + path)
   const tmp = join(dirname(destination), '.hg-' + randomUUID())
   const headerHash = typeof res.headers['x-harnessgrad-sha256'] === 'string'
     ? res.headers['x-harnessgrad-sha256'].trim().toLowerCase()
@@ -250,17 +263,14 @@ export async function download(
   }
   try {
     const contentType = res.headers['content-type']?.split(';')[0]
-    if (format === 'report') {
-      if (contentType !== 'application/json') throw new Error()
-      if (headerHash !== undefined && !/^[a-f0-9]{64}$/.test(headerHash)) {
-        throw new CliError('服务端返回的 X-HarnessGrad-SHA256 摘要格式无效，已拒绝保存交付报告。')
-      }
-    } else {
-      if (contentType !== 'application/zip') throw new Error()
-      if (!headerHash || !/^[a-f0-9]{64}$/.test(headerHash)) {
-        throw new CliError('服务端未返回有效的 X-HarnessGrad-SHA256 摘要，已拒绝保存未核验的 ZIP。')
-      }
-    }
+    if (!headerHash || !/^[a-f0-9]{64}$/.test(headerHash))
+      throw new CliError('服务端未返回有效的 X-HarnessGrad-SHA256 摘要，已拒绝保存未核验的交付文件。')
+    const type = format === 'artifact' ? 'application/octet-stream' : format === 'report' ? 'application/json' : 'application/zip'
+    if (res.headers['x-harnessgrad-delivery-format'] !== format || contentType !== type)
+      throw new CliError('返回的交付格式与请求不符，已拒绝保存。')
+    if ((format === 'environment' || format === 'standalone') &&
+        (scope?.verification !== 'integrity-only' || !/^[a-f0-9]{64}$/.test(scope.lightweightSha256 ?? '')))
+      throw new CliError('缺少扩展包的原包摘要或核验范围，已拒绝保存。')
     const hash = createHash('sha256')
     const file = await open(tmp, 'wx+', 0o600)
     try {
@@ -272,12 +282,12 @@ export async function download(
       })
       const actualSha256 = hash.digest('hex')
       if (!res.complete) throw new Error()
-      if (format !== 'report') {
+      if (format !== 'report' && format !== 'artifact') {
         const magic = Buffer.alloc(4)
         await file.read(magic, 0, magic.length, 0)
         if (magic.readUInt32LE() !== 0x04034b50) throw new Error()
       }
-      if (headerHash !== undefined && actualSha256 !== headerHash) {
+      if (actualSha256 !== headerHash) {
         throw new CliError(`交付文件 SHA-256 校验失败：期望 ${headerHash}，实际 ${actualSha256}，已放弃保存。`)
       }
       // Publish in the destination directory only after a complete, digest-verified response.

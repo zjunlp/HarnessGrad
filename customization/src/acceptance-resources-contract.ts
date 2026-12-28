@@ -1,5 +1,5 @@
 import type { ControlScratch } from './evaluation/control-contract.ts'
-import type { ResearchCache, ResearchEvidence, ResearchFinding, ResearchJob, Source } from '../contract.ts'
+import type { DevelopmentFileSource, ResearchCache, ResearchEvidence, ResearchFinding, ResearchJob, Source } from '../contract.ts'
 import type { Control, GradingRecord } from './evaluation/types.ts'
 import type { FileChange } from './acceptance-contract.ts'
 
@@ -32,12 +32,10 @@ export interface EvaluationDiagnostic {
   comparison: number
   version: string
   at: number
-  riskId?: string
   criterion?: string
   positive?: number
   negative?: number
   derivation?: string
-  supportsHypothesis?: boolean
   changes?: FileChange[]
   targets?: string[]
   checks: GradingRecord['checks']
@@ -46,6 +44,8 @@ export interface EvaluationDiagnostic {
 }
 
 export interface EvaluationFile {
+  developmentFiles?: DevelopmentFileSource[]
+  sha256?: string
   id: string
   name: string
   content: string

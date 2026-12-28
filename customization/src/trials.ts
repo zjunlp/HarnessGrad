@@ -1,55 +1,69 @@
+import { confirmed, outcome, refused, validationFailure, withToolValidation, type Gap } from './tool-operations.ts'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import type { Check, Comparison, FileTask, Run, TaskService } from '../contract.ts'
+import type { AcceptanceCase, Check, Comparison, FileTask, Run, TaskService } from '../contract.ts'
 import { conditionTitle } from './acceptance-contract.ts'
+import { isUngradedTrial } from './assessment-score.ts'
 import { observe, type Progress } from './activity.ts'
-import { caseRules, CaseBindingIssue, UndeterminedCase, bindCaseRules, verifyCaseRules } from './case-rules.ts'
-import { checkBrowserMode, NeedsClarification, readBoundCheck, readCheck } from './checks.ts'
+import { AuthoringQuestion, authoringFeedback } from './review-session.ts'
+import { checkBrowserMode, validateAuthoredCheck } from './checks.ts'
 import {
   canCallModelDestination,
   canReceiveHistoricalSource,
-  effectiveOutboundPolicy,
+  comparisonOutbound,
+  developmentFilesRevoked,
+  effectiveMaterialOutbound,
+  isMaterialGroupRevokedLive,
   isSnapshotArchived,
   resolveComparisonSource,
 } from './controls.ts'
 import { taskBrowserStatus } from './environments/task-browser.ts'
 import { currentGrading, prepareGrading } from './evaluation/engine.ts'
-import { scoringFileReferences, ScoringReferenceIssue } from './evaluation/file-references.ts'
-import { bindScoring, readScoring } from './evaluation/plan.ts'
-import { remainingComparison } from './evaluation/remaining.ts'
-import type { ReviewRisk } from './evidence.ts'
-import { binary } from './evidence-overlap.ts'
-import { digest } from './execution.ts'
+import { scoringFileReferences } from './evaluation/file-references.ts'
+import { bindScoring, fileChecks, specifiedCheck, validateScoringIntent } from './evaluation/plan.ts'
+import { digest, taskInput } from './execution.ts'
 import type { Engines } from './experiment.ts'
-import { inputMaterials } from './field/input-history.ts'
-import { deliveryPaths, hasFileReference, replyMode } from './file-contract.ts'
+import { inputMaterials, type PriorMaterials } from './field/input-history.ts'
+import { deliveryPaths, effectiveFileTask, hasFileReference } from './file-contract.ts'
 import { checkFileContract, fileExamples, InvalidTaskInput } from './file-probes.ts'
-import { validateFileTask } from './file-task.ts'
+import { publicFiles, validateFileTask } from './file-task.ts'
 import { FileValidationError } from './file-validation.ts'
-import { sameRules } from './knowledge-state.ts'
-import { SubmissionIssue, type DecisionInput } from './planner.ts'
-import { probeRejection } from './probe-feedback.ts'
+import { sameRules, sameExecution } from './knowledge-state.ts'
+import { currentDisputes, evidenceResult } from './field/disputes.ts'
+import { SubmissionIssue, type SessionInput } from './planner.ts'
+import { answerFocus, probeRejection } from './probe-feedback.ts'
+import { flattenProbeFiles, probeRequest } from './probe-request.ts'
+import { reviewedCheck } from './protocol.ts'
 import { caseKey, type Records } from './records.ts'
-import { researchReference } from './research-review.ts'
+import { researchReference, reviewLibrary } from './research-review.ts'
+import { OutboundBlockedError } from './research-client.ts'
+import type { TrialScope } from './review-session.ts'
+import { retainCitations, verifyCitations } from './trial-citations.ts'
 import { needsDeliveryReview } from './review-policy.ts'
+import { developmentAssignment, type DevelopmentCommission } from './public-cases.ts'
 import { comparisonCaseId } from './opinions.ts'
-import { bindComparisonSample } from './sample-operations.ts'
+import { mandatoryDevelopment, requiredTrialTask, type DevelopmentCaseRecord } from './material-groups.ts'
+import { bindComparisonSample, trialScope } from './sample-operations.ts'
 import {
   hasServiceChecks,
   readServiceInput,
   serviceChecks,
   ServiceValidationError,
-  validateTaskService,
 } from './service-contract.ts'
-import type { GenerationProgress, IndependentDraft } from './task-draft.ts'
+import type { DraftSource, GenerationProgress, IndependentDraft } from './task-draft.ts'
 import { trialSignal } from './trial-control.ts'
 import { scenarioCheck, scenarioProtocol } from './usage-scenarios.ts'
 
 export type { IndependentDraft } from './task-draft.ts'
 
-export type Request = Pick<DecisionInput, 'model' | 'signal' | 'onUsage' | 'onMetrics' | 'beforeSend'>
+export type Request = Pick<SessionInput, 'model' | 'signal' | 'onUsage' | 'onMetrics' | 'beforeSend' | 'onWorkspaceActivity'>
 
 export class CheckIssue extends Error {
+  gap?: Gap
+  constructor(message: string, gap?: Gap) {
+    super(message)
+    this.gap = gap
+  }
   probeReview?: ReturnType<typeof probeRejection>
 }
 class ScoringIssue extends CheckIssue {
@@ -67,15 +81,17 @@ export interface DirectTrialSpec {
   inputs?: Record<string, string>
   outputs?: Record<string, string>
   deliverables?: string[]
+  presenceOnly?: string[]
   reply?: FileTask['reply']
   evaluators?: FileTask['evaluators']
   encodings?: FileTask['encodings']
   actorView?: FileTask['actorView']
+  outputMode?: FileTask['outputMode']
   environment?: string
   environmentRequirement?: FileTask['environmentRequirement']
   service?: TaskService
-  fileTask?: FileTask
-  ruleApplications?: Check['ruleApplications']
+  fileTask?: Partial<FileTask>
+  trialMaterials?: Check['trialMaterials']
   provenance?: Check['provenance']
   conditions?: string[]
   doubts?: string[]
@@ -88,22 +104,22 @@ export interface DirectTrialSpec {
   materialGroupId?: string
   sourceRunId?: string
   reviewExchangeId?: string
-  planId?: string
-  planSample?: number
   prior?: Check[]
   checkRoster?: boolean
 }
 
 export type VerifyPlan = (row: Comparison, prior?: Comparison['grading']) => Promise<Comparison>
 
+type ProbeContext = TrialScope
 type IndependentRequest = {
+  context?: ProbeContext
+  reviewDraft?: boolean
   observeOnly?: true
   purpose: string
   prior: Check[]
   draft: IndependentDraft
   requirements: string[]
   focus?: string[]
-  risks?: ReviewRisk[]
   check?: Check
   input?: IndependentDraft['input']
 }
@@ -112,67 +128,20 @@ function key(c: Pick<Check, 'prompt' | 'fileTask'>) {
   return caseKey(c.prompt, c.fileTask)
 }
 
-function validateDraft(check: Check, prior: Check[], environment?: string): Check {
+function validateDraft(check: Check, prior: Check[], locked?: FileTask): Check {
+  const environment = locked?.environment
   const { fileTask } = check
   try {
     if (fileTask?.environment !== environment) throw new CheckIssue('请保留用户指定的任务环境，不能新增、更换或移除。')
     if (!fileTask) {
-      checkBrowserMode(undefined, prior.some((example) => !!example.fileTask?.service?.browser))
-      if (prior[0]?.fileTask?.service) throw new CheckIssue('请保留任务服务，给出本次独立输入。')
-      return readCheck(check)
+      return validateAuthoredCheck(check, environment)
     }
     const examples = fileExamples(prior)
-    return readBoundCheck({ ...check, fileTask: checkFileContract(check, examples) }, { environment })
+    return validateAuthoredCheck({ ...check, fileTask: checkFileContract(check, examples, false, locked) }, environment)
   } catch (error) {
     if (error instanceof SubmissionIssue) throw new CheckIssue(error.message)
     throw error
   }
-}
-
-function specified(
-  prompt: string,
-  expected: string,
-  exact?: boolean,
-  label = '用户指定试用',
-  fileTask?: Check['fileTask'],
-  scoring?: Check['scoring'],
-): Check {
-  if (scoring)
-    return {
-      label,
-      prompt,
-      scoring,
-      ...(fileTask && { fileTask }),
-      expected: expected || scoring.criteria.map((c) => c.requirement).join('\n'),
-      match: 'rubric',
-      purpose: '按用户提供的评分方案核对',
-    }
-  if (fileTask && expected && (fileTask.reply || !deliveryPaths(fileTask).length))
-    return {
-      label,
-      prompt,
-      fileTask,
-      expected,
-      match: exact ? 'exact' : 'rubric',
-      purpose: '按给定期望核对正文及交付文件',
-      scoring: { criteria: [{ id: 'Q1', kind: exact ? 'text' : 'model', requirement: '回答正文', expected }] },
-    }
-  if (fileTask)
-    return {
-      label,
-      prompt,
-      fileTask,
-      expected: Object.keys(fileTask.outputs).length ? '交付 ' + deliveryPaths(fileTask).join('、') : '',
-      match: 'exact',
-      purpose: fileTask.environment
-        ? '核对环境执行结果与交付要求'
-        : fileTask.service
-          ? '核对服务操作和交付要求'
-          : !Object.keys(fileTask.outputs).length
-            ? '核对交付清单，缺少内容判据'
-            : '按文件类型逐项核对交付内容',
-    }
-  return { label, prompt, expected, match: exact ? 'exact' : 'rubric', purpose: '按用户指定的期望结果核对' }
 }
 
 function normalizeStringList(items?: string[]) {
@@ -214,14 +183,19 @@ export function parseDirectProvenance(value: unknown): DirectTrialSpec['provenan
 // never silently swallow changed criteria, provenance, conditions, doubts, or mode.
 export function trialSpecificationDifferences(existing: Comparison, next: Comparison): string[] {
   const diffs: string[] = []
-  if (Boolean(existing.observeOnly) !== Boolean(next.observeOnly)) diffs.push('observeOnly')
-  const existingDeliverables = existing.check.fileTask ? deliveryPaths(existing.check.fileTask) : []
-  const nextDeliverables = next.check.fileTask ? deliveryPaths(next.check.fileTask) : []
+  if (isUngradedTrial(existing) !== isUngradedTrial(next)) diffs.push('observeOnly')
+  const before = effectiveFileTask(existing.check.fileTask)
+  const after = effectiveFileTask(next.check.fileTask)
+  const existingDeliverables = before ? deliveryPaths(before) : []
+  const nextDeliverables = after ? deliveryPaths(after) : []
   if (!isDeepStrictEqual(existingDeliverables, nextDeliverables)) diffs.push('deliverables')
-  if ((existing.check.fileTask?.reply ?? undefined) !== (next.check.fileTask?.reply ?? undefined)) {
-    diffs.push('reply')
+  for (const key of ['reply', 'outputMode', 'actorView'] as const) {
+    if (before?.[key] !== after?.[key]) diffs.push(key)
   }
+  if (!isDeepStrictEqual(before?.encodings ?? {}, after?.encodings ?? {})) diffs.push('encodings')
   if (!existing.observeOnly && !next.observeOnly) {
+    if (!isDeepStrictEqual(new Set(existing.check.fileTask?.presenceOnly), new Set(next.check.fileTask?.presenceOnly)))
+      diffs.push('presenceOnly')
     if (!isDeepStrictEqual(existing.check.expected, next.check.expected)) diffs.push('expected')
     if (existing.check.match !== next.check.match) diffs.push('match')
     if (!isDeepStrictEqual(existing.check.scoring ?? null, next.check.scoring ?? null)) diffs.push('scoring')
@@ -244,11 +218,9 @@ export function trialSpecificationDifferences(existing: Comparison, next: Compar
     ) {
       diffs.push('serviceChecks')
     }
-    if (!isDeepStrictEqual(existing.check.ruleApplications ?? null, next.check.ruleApplications ?? null)) {
-      diffs.push('ruleApplications')
-    }
   }
   if (!isDeepStrictEqual(existing.check.requirements ?? [], next.check.requirements ?? [])) diffs.push('requirements')
+  if (!isDeepStrictEqual(existing.check.trialMaterials, next.check.trialMaterials)) diffs.push('trialMaterials')
   if (!isDeepStrictEqual(existing.check.provenance ?? null, next.check.provenance ?? null)) {
     diffs.push('provenance')
   }
@@ -268,6 +240,9 @@ export interface BatchTrialResult<T> {
   total: number
   interrupted: boolean
   failedAt?: number
+  authoring?: unknown
+  failedItemDispatched?: false
+  execution?: string
   error?: string
   results: T[]
 }
@@ -279,55 +254,54 @@ export async function runBatchTrials<T>(
   runOne: (item: Record<string, unknown>, index: number) => Promise<T>,
   options?: {
     signal?: AbortSignal
-    formatError?: (error: unknown) => string | undefined
+    formatError?: (error: unknown) => string | { error: string; execution: string } | undefined
+    verified?: (value: T) => boolean
   },
 ): Promise<BatchTrialResult<T>> {
   const results: T[] = []
   for (let i = 0; i < items.length; i++) {
     options?.signal?.throwIfAborted()
     const item = items[i]
-    if (!item || typeof item !== 'object' || Array.isArray(item)) {
-      return {
-        batch: true,
-        count: results.length,
-        completed: results.length,
-        total: items.length,
-        interrupted: true,
-        failedAt: i + 1,
-        error: `第 ${i + 1} 项试验参数无效：每项必须是试验对象。`,
-        results,
+    // A rejection of item N says nothing about the preceding N - 1 writes.
+    // Only the owner can confirm those results against its saved trials.
+    const failure = await withToolValidation(async () => {
+      const target = 'cases/' + (i + 1)
+      if (!item || typeof item !== 'object' || Array.isArray(item))
+        return refused({ error: `第 ${i + 1} 项试验参数无效：每项必须是试验对象。` }, target, ['case'])
+      try {
+        const value = await runOne(item as Record<string, unknown>, i)
+        if (value && typeof value === 'object' && 'error' in value && typeof value.error === 'string')
+          return value as T & { error: string }
+        results.push(value)
+      } catch (error) {
+        if (options?.signal?.aborted) throw error
+        const formatted = options?.formatError?.(error)
+        if (formatted === undefined) throw error
+        if (typeof formatted !== 'string') return formatted
+        const resolution = outcome(error)
+        const detail = { error: formatted,
+          ...(error instanceof AuthoringQuestion && formatted === error.message && { authoring: authoringFeedback(error) }) }
+        if (resolution?.confirmed) return confirmed(detail, resolution.gap)
+        return error instanceof CheckIssue || error instanceof SubmissionIssue
+          ? validationFailure(detail, target, error instanceof CheckIssue ? error.gap : undefined)
+          : { error: formatted }
       }
+    })
+    if (!failure) continue
+    const stopped: BatchTrialResult<T> = {
+      batch: true, count: results.length, completed: results.length, total: items.length,
+      interrupted: true, failedAt: i + 1, error: failure.error, results,
+      ...('authoring' in failure && { authoring: failure.authoring }),
+      ...('execution' in failure && typeof failure.execution === 'string' && { execution: failure.execution }),
     }
-    try {
-      const value = await runOne(item as Record<string, unknown>, i)
-      if (value && typeof value === 'object' && 'error' in value && typeof (value as { error?: unknown }).error === 'string') {
-        return {
-          batch: true,
-          count: results.length,
-          completed: results.length,
-          total: items.length,
-          interrupted: true,
-          failedAt: i + 1,
-          error: (value as { error: string }).error,
-          results,
-        }
-      }
-      results.push(value)
-    } catch (error) {
-      if (options?.signal?.aborted) throw error
-      const formatted = options?.formatError?.(error)
-      if (formatted === undefined) throw error
-      return {
-        batch: true,
-        count: results.length,
-        completed: results.length,
-        total: items.length,
-        interrupted: true,
-        failedAt: i + 1,
-        error: formatted,
-        results,
-      }
+    const resolution = outcome(failure)
+    const gap = resolution?.gap
+    if (!resolution?.confirmed) {
+      if (!gap) return stopped
+      if (!results.length) return refused(stopped, gap.target, gap.missing)
+      stopped.failedItemDispatched = false
     }
+    return results.every(value => options?.verified?.(value)) ? confirmed(stopped, gap) : stopped
   }
   return {
     batch: true,
@@ -339,15 +313,67 @@ export async function runBatchTrials<T>(
   }
 }
 
-// Unified direct trial authoring & validation shared by Main Agent (coordinator.ts),
-// Peer Reviewer (experiment.ts), and Delivery Acceptance Agent (field/probes.ts) (Plan §5.1, §7.2).
-// Validates format, file/service/environment contracts, browser mode, and script controls
-// directly without forcing a multi-model task-writer → answer-deriver → blind-reviewer chain.
-export async function createDirectComparison(
-  run: Run,
-  spec: DirectTrialSpec,
-  verifyPlan?: VerifyPlan,
-): Promise<Comparison> {
+// An association with a plan or list of conditions does not bind a grader.
+// Only an actual criterion carrying that requirement can establish coverage.
+function directReview(check: Check): NonNullable<Comparison['review']> {
+  const covers = check.requirements?.filter(title => check.scoring?.criteria.some(c => c.requirement === title))
+  return {
+    status: 'accept',
+    reason: '已核对试题格式与执行条件，未另行委托验题。',
+    ...(check.trialMaterials?.evidenceIds && { sourceEvidenceIds: check.trialMaterials.evidenceIds }),
+    ...(covers && { covers, independentCoverage: covers }),
+  }
+}
+
+function validateFiles(task: FileTask) {
+  try { validateFileTask(task) }
+  catch (error) {
+    if (error instanceof FileValidationError || error instanceof ServiceValidationError)
+      throw new CheckIssue('文件清单、交付路径或服务配置无效。' + error.message)
+    throw error
+  }
+}
+
+// Only a scored case can supply operation checks. Both observation and
+// delegated drafting receive just the simulated service's starting state.
+function probeService(run: Run, service: TaskService | undefined, inputOnly: boolean) {
+  if (service === undefined) return
+  try {
+    const value = inputOnly ? readServiceInput(service) : structuredClone(service)
+    checkBrowserMode(value, !!requiredTrialTask(run)?.service?.browser, taskBrowserStatus().available)
+    return value
+  } catch (error) {
+    if (error instanceof ServiceValidationError || error instanceof SubmissionIssue)
+      throw new CheckIssue('service ' + error.message)
+    throw error
+  }
+}
+
+export function delegatedProbeInput(run: Run, prompt: string, fields: Partial<DirectTrialSpec>): IndependentDraft['input'] {
+  const { inputs, encodings, deliverables, outputMode, presenceOnly, reply } = fields
+  const service = probeService(run, fields.service, true)
+  const environment = requiredTrialTask(run)?.environment
+  if (!inputs && !deliverables && !outputMode && !presenceOnly && !service && !environment)
+    return { prompt, ...(reply && { reply }) }
+  const task = {
+    inputs: inputs ?? {},
+    ...(encodings && { encodings }),
+    ...((deliverables || inputs) && { deliverables: deliverables ?? [] }),
+    ...(outputMode && { outputMode }),
+    ...(presenceOnly && { presenceOnly }),
+    ...(reply && { reply }),
+    ...(service && { service }),
+    ...(environment && { environment }),
+  }
+  validateFiles({ ...task, outputs: {} })
+  return { prompt, ...task }
+}
+
+// Build a reusable, unregistered case. A duplicate can be identified before
+// binding a sample, validating a grading plan or dispatching an answer.
+export function previewDirectComparison(
+  run: Run, spec: DirectTrialSpec, parsed?: ReturnType<typeof probeRequest>,
+): Comparison {
   const prompt = spec.prompt
   if (typeof prompt !== 'string' || !prompt.trim() || !prompt.isWellFormed() || prompt.includes('\0')) {
     throw new CheckIssue('请提供完整的任务输入 prompt。')
@@ -355,119 +381,44 @@ export async function createDirectComparison(
   const kind = spec.kind ?? 'development'
   const source = spec.source ?? 'agent'
   const validation = kind === 'validation'
-  const observeOnly = spec.observeOnly === true
-  if (
-    observeOnly &&
-    (spec.expected?.trim() ||
-      spec.scoring !== undefined ||
-      spec.match !== undefined ||
-      spec.exact !== undefined ||
-      (spec.outputs && Object.keys(spec.outputs).length > 0) ||
-      (spec.evaluators && Object.keys(spec.evaluators).length > 0))
-  ) {
-    throw new CheckIssue('observeOnly=true 时不能同时提供 expected、match、exact、outputs、evaluators 或 scoring。')
-  }
-  if (spec.match !== undefined && spec.exact !== undefined && (spec.match === 'exact') !== spec.exact)
-    throw new CheckIssue('exact 与 match 的取值矛盾，请明确匹配方式。')
+  const flat = flattenProbeFiles({ ...spec }, true)
+  const { fields, mode } = parsed ?? probeRequest(run, flat, 'reject', validation)
+  const observeOnly = mode === 'observe'
   const purpose = spec.purpose?.trim() || (observeOnly ? '观察实际作答' : '直接验证任务表现')
   const label = spec.label?.trim() || (observeOnly ? (validation ? '独立观察' : '公开观察（未评分）') : purpose)
-  const prior = spec.prior ?? []
-  const expectedEnv = run.fileTask?.environment
-  const expectedEnvReq = run.fileTask?.environmentRequirement
-  const providedEnv = spec.fileTask?.environment ?? spec.environment
+  const requiredTask = requiredTrialTask(run)
+  const expectedEnv = requiredTask?.environment
+  const expectedEnvReq = requiredTask?.environmentRequirement
+  const providedEnv = flat.environment
   if (providedEnv !== undefined && providedEnv !== expectedEnv) {
     throw new CheckIssue('请保留用户指定的任务环境，不能新增、更换或移除。')
   }
-  const browserRequired =
-    !!run.fileTask?.service?.browser || prior.some((item) => !!item.fileTask?.service?.browser)
-  const { available: browserAvailable } = taskBrowserStatus()
+  if (flat.environmentRequirement !== undefined && flat.environmentRequirement !== expectedEnvReq)
+    throw new CheckIssue('请保留用户指定的环境验收要求。')
+  const service = probeService(run, fields.service, observeOnly)
 
-  let service = spec.fileTask?.service ?? spec.service
-  if (service !== undefined) {
-    try {
-      service = observeOnly ? readServiceInput(service) : structuredClone(service)
-      if (!observeOnly) validateTaskService(service)
-      checkBrowserMode(service, browserRequired, browserAvailable)
-    } catch (error) {
-      if (error instanceof ServiceValidationError || error instanceof SubmissionIssue) {
-        throw new CheckIssue('service ' + error.message)
-      }
-      throw error
-    }
-  } else {
-    try {
-      checkBrowserMode(undefined, browserRequired, browserAvailable)
-    } catch (error) {
-      if (error instanceof SubmissionIssue) throw new CheckIssue(error.message)
-      throw error
-    }
-    if (run.fileTask?.service || prior[0]?.fileTask?.service) {
-      throw new CheckIssue('请保留任务服务，给出本次模拟服务数据。')
-    }
-  }
-
-  const hasFileFields = Boolean(
-    spec.fileTask ||
-      spec.inputs !== undefined ||
-      spec.outputs !== undefined ||
-      spec.deliverables !== undefined ||
-      spec.reply !== undefined ||
-      spec.evaluators !== undefined ||
-      spec.encodings !== undefined ||
-      service ||
-      expectedEnv,
-  )
-
+  const { inputs = {}, outputs = {}, evaluators, presenceOnly } = fields
+  const { deliverables, reply, outputMode } = fields
+  const encodings = flat.encodings as FileTask['encodings']
+  const actorView = flat.actorView as FileTask['actorView']
   let fileTask: FileTask | undefined
-  if (hasFileFields) {
-    const base = spec.fileTask
-    const inputs = base ? structuredClone(base.inputs) : structuredClone(spec.inputs ?? {})
-    const outputs = observeOnly ? {} : base ? structuredClone(base.outputs) : structuredClone(spec.outputs ?? {})
-    const deliverables = base?.deliverables
-      ? [...base.deliverables]
-      : spec.deliverables !== undefined
-        ? [...spec.deliverables]
-        : observeOnly && run.fileTask
-          ? deliveryPaths(run.fileTask)
-          : undefined
-    const reply = base?.reply ?? spec.reply
-    const evaluators = observeOnly ? undefined : base?.evaluators ?? spec.evaluators
-    const encodings = base?.encodings ?? spec.encodings
-    const actorView = base?.actorView ?? spec.actorView
-    const env = base?.environment ?? expectedEnv
-    const envReq = base?.environmentRequirement ?? expectedEnvReq
-    const needed =
-      Object.keys(inputs).length > 0 ||
-      Object.keys(outputs).length > 0 ||
-      (deliverables !== undefined && deliverables.length > 0) ||
-      !!service ||
-      !!env ||
-      reply === 'forbidden'
-    if (needed) {
-      fileTask = {
-        inputs,
-        outputs,
-        ...(deliverables !== undefined && { deliverables }),
-        ...(reply && { reply }),
-        ...(evaluators && Object.keys(evaluators).length > 0 && { evaluators: structuredClone(evaluators) }),
-        ...(encodings && Object.keys(encodings).length > 0 && { encodings: { ...encodings } }),
-        ...(actorView && { actorView }),
-        ...(env && { environment: env }),
-        ...(envReq && { environmentRequirement: envReq }),
-        ...(service && { service }),
-      }
-      if (observeOnly || spec.scoring === undefined) {
-        try {
-          validateFileTask(fileTask)
-        } catch (error) {
-          if (error instanceof FileValidationError || error instanceof ServiceValidationError) {
-            throw new CheckIssue('文件清单、交付路径或服务配置无效。' + error.message)
-          }
-          throw error
-        }
-      }
-    }
+  if (Object.keys(inputs).length || Object.keys(outputs).length || deliverables?.length ||
+      outputMode || service || expectedEnv || evaluators || encodings || reply === 'forbidden') {
+    fileTask = structuredClone({
+      inputs, outputs,
+      ...(deliverables && { deliverables }),
+      ...(outputMode && { outputMode }),
+      ...(presenceOnly && { presenceOnly }),
+      ...(reply && { reply }),
+      ...(evaluators && { evaluators }),
+      ...(encodings && { encodings }),
+      ...(actorView && { actorView }),
+      ...(expectedEnv && { environment: expectedEnv }),
+      ...(!observeOnly && expectedEnvReq && { environmentRequirement: expectedEnvReq }),
+      ...(service && { service }),
+    })
   }
+  if (observeOnly && fileTask) validateFiles(fileTask)
 
   const dailyTarget = validation
     ? run.acceptance?.conditions.find((c) => c.dailyRequest === prompt)?.dailyRequest
@@ -479,247 +430,98 @@ export async function createDirectComparison(
   const conditions = normalizeStringList(spec.conditions)
   const doubts = normalizeStringList(spec.doubts)
 
-  if (observeOnly) {
-    const check = scenarioCheck(
-      run,
-      {
-        label,
-        purpose,
-        prompt,
-        expected: '',
-        match: 'rubric',
-        inputSource: source === 'user' ? 'user' : 'agent',
-        ...(fileTask?.service && { serviceSource: source === 'user' ? 'user' : 'agent' }),
-        ...(protocol && { protocol }),
-        ...(fileTask && { fileTask }),
-        ...(provenance && { provenance }),
-        ...(conditions && { conditions }),
-        ...(doubts && { doubts }),
-      },
-      validation,
-    )
-    if (spec.checkRoster && prior.some((other) => key(other) === key(check))) {
-      throw new CheckIssue('当前题单中已有相同输入。请使用原记录或复答，避免重复登记。')
-    }
-    const row: Comparison = {
-      kind,
-      source,
-      observeOnly: true,
-      check,
-      ...(spec.candidateOnly && { candidateOnly: true }),
-      ...(spec.originalOnly && { originalOnly: true }),
-      ...(spec.materialGroupId && { materialGroupId: spec.materialGroupId }),
-      ...(spec.sourceRunId && { sourceRunId: spec.sourceRunId }),
-      ...(spec.reviewExchangeId && { reviewExchangeId: spec.reviewExchangeId }),
-      ...(spec.planId && { planId: spec.planId }),
-      ...(spec.planSample !== undefined && { planSample: spec.planSample }),
-    }
-    bindComparisonSample(row, {
-      groupId: row.materialGroupId,
-      planId: row.planId,
-      scored: false,
-    })
-    return row
+  const inputSource: Check['inputSource'] = source === 'user' ? 'user' : 'agent'
+  const common = {
+    purpose, inputSource,
+    ...(fileTask?.service && { serviceSource: inputSource }),
+    ...(protocol && { protocol }),
+    ...(spec.trialMaterials && { trialMaterials: spec.trialMaterials }),
+    ...(provenance && { provenance }),
+    ...(conditions && { conditions }),
+    ...(doubts && { doubts }),
   }
-
-  let ruleApplications = spec.ruleApplications
-  if (run.protocol?.crossCase?.length) {
-    try {
-      const bound = bindCaseRules(caseRules(run), ruleApplications, {
-        prompt,
-        inputs: fileTask?.inputs,
-        service: fileTask?.service,
-        paths: fileTask ? deliveryPaths(fileTask) : [],
-      })
-      ruleApplications = bound.ruleApplications
-      if (fileTask) {
-        fileTask = {
-          ...fileTask,
-          ...(bound.service && { service: bound.service }),
-          ...(bound.evaluators && { evaluators: { ...fileTask.evaluators, ...bound.evaluators } }),
-        }
-        if (spec.scoring === undefined) validateFileTask(fileTask)
-      }
-    } catch (error) {
-      if (error instanceof SubmissionIssue || error instanceof FileValidationError || error instanceof ServiceValidationError) {
-        throw new CheckIssue(error.message)
-      }
-      throw error
-    }
-  }
-
-  const rawExpected = typeof spec.expected === 'string' ? spec.expected : ''
-  const exact = spec.match ? spec.match === 'exact' : Boolean(spec.exact)
-  let scoring: Check['scoring']
-  if (spec.scoring !== undefined) {
-    try {
-      const parsed = readScoring(spec.scoring)
-      if (fileTask) {
-        const resolved = scoringFileReferences(fileTask, parsed)
-        fileTask = resolved.files
-        scoring = bindScoring({ scoring: resolved.scoring, fileTask })
-      } else {
-        scoring = bindScoring({ scoring: parsed })
-      }
-    } catch (error) {
-      if (error instanceof ScoringReferenceIssue) {
-        throw new CheckIssue(error.message)
-      }
-      throw error
-    }
-  } else if (fileTask && rawExpected.trim()) {
-    if (fileTask.reply === 'forbidden' && spec.fileTask === undefined) {
-      throw new CheckIssue('禁止提交正文时不能提供正文期望 expected。')
-    }
-    const paths = deliveryPaths(fileTask)
-    const explicitReplyExpectation =
-      fileTask.reply !== 'forbidden' &&
-      (spec.fileTask === undefined
-        ? paths.length > 0
-        : fileTask.reply === 'required' && paths.length > 0)
-    if (explicitReplyExpectation) {
-      scoring = {
-        criteria: [{ id: 'Q1', kind: exact ? 'text' : 'model', requirement: '回答正文', expected: rawExpected }],
-      }
-    }
-  }
-
-  if (fileTask) {
-    try {
-      validateFileTask(fileTask)
-    } catch (error) {
-      if (error instanceof FileValidationError || error instanceof ServiceValidationError) {
-        throw new CheckIssue('文件任务格式或服务配置无效。' + error.message)
-      }
-      throw error
-    }
-    const paths = deliveryPaths(fileTask)
-    const needsReply = replyMode({ outputs: paths, reply: fileTask.reply }) === 'required'
-    if (
-      fileTask.reply === 'required' &&
-      paths.length > 0 &&
-      !scoring?.criteria.some((c) => !c.path || c.kind === 'python')
-    ) {
-      throw new CheckIssue('正文和文件均需交付时请同时提供正文期望或正文判项。')
-    }
-    if (
-      needsReply &&
-      !paths.length &&
-      !rawExpected.trim() &&
-      !scoring &&
-      !fileTask.environment &&
-      !hasServiceChecks(fileTask.service)
-    ) {
-      throw new CheckIssue('请提供期望答案 expected 或评分方案 scoring，或设 observeOnly=true 仅观察。')
-    }
-  } else if (!rawExpected.trim() && !scoring) {
-    throw new CheckIssue('请提供期望答案 expected 或评分方案 scoring，或设 observeOnly=true 仅观察。')
-  }
-
-  const paths = fileTask ? deliveryPaths(fileTask) : []
-  const expected =
-    rawExpected ||
-    (scoring
-      ? scoring.criteria.map((c) => c.requirement).join('\n')
-      : paths.length && Object.keys(fileTask?.outputs ?? {}).length
-        ? '交付 ' + paths.join('、')
-        : '')
-  const match: Check['match'] =
-    spec.match ??
-    (scoring
-      ? 'rubric'
-      : spec.exact
-        ? 'exact'
-        : fileTask && Object.keys(fileTask.outputs).length > 0
-          ? 'exact'
-          : 'rubric')
-
-  const requirements = normalizeStringList(spec.requirements)
-  const check = scenarioCheck(
-    run,
-    {
-      label,
-      purpose,
-      prompt,
-      expected,
-      match,
-      inputSource: source === 'user' ? 'user' : 'agent',
-      ...(fileTask?.service && { serviceSource: source === 'user' ? 'user' : 'agent' }),
-      ...(protocol && { protocol }),
-      ...(fileTask && { fileTask }),
-      ...(scoring && { scoring }),
-      ...(ruleApplications && { ruleApplications }),
-      ...(requirements && { requirements }),
-      ...(provenance && { provenance }),
-      ...(conditions && { conditions }),
-      ...(doubts && { doubts }),
-    },
-    validation,
-  )
-
-  if (spec.checkRoster && prior.some((other) => key(other) === key(check))) {
-    throw new CheckIssue('当前题单中已有相同输入。请使用原记录或复答，避免重复登记。')
-  }
-
-  const row: Comparison = {
-    kind,
-    source,
-    check,
-    ...(validation && {
-      review: {
-        status: 'accept',
-        reason: '已由提出方直接编写并完成格式、环境与评分方案核验。',
-        ...(requirements && { covers: requirements, independentCoverage: requirements }),
-      },
-    }),
+  const identity = {
+    kind, source,
     ...(spec.candidateOnly && { candidateOnly: true }),
     ...(spec.originalOnly && { originalOnly: true }),
     ...(spec.materialGroupId && { materialGroupId: spec.materialGroupId }),
     ...(spec.sourceRunId && { sourceRunId: spec.sourceRunId }),
     ...(spec.reviewExchangeId && { reviewExchangeId: spec.reviewExchangeId }),
-    ...(spec.planId && { planId: spec.planId }),
-    ...(spec.planSample !== undefined && { planSample: spec.planSample }),
   }
-  const verified = verifyPlan ? await verifyPlan(row) : row
-  bindComparisonSample(verified, {
-    groupId: verified.materialGroupId,
-    planId: verified.planId,
-    scored: true,
-  })
-  return verified
+  if (observeOnly) {
+    if (spec.trialMaterials?.criterionEvidence) throw new CheckIssue('纯观察没有判项，请在补判时提交判项引用。')
+    const check = scenarioCheck(run, {
+      ...common, label, prompt, expected: '', match: 'rubric', ...(fileTask && { fileTask }),
+    }, validation)
+    return { ...identity, observeOnly: true, check }
+  }
+
+  let scoring = fields.scoring
+  if (fileTask) {
+    if (scoring) {
+      const resolved = scoringFileReferences(fileTask, scoring)
+      fileTask = resolved.files
+      scoring = resolved.scoring
+    }
+    validateFiles(fileTask)
+  }
+  if (!fields.expected && !scoring && !hasFileReference(fileTask))
+    throw new CheckIssue('请提供正文、文件或操作检查依据，或设 observeOnly=true 仅观察。')
+  const defined = specifiedCheck(prompt, fields.expected ?? '', fields.exact ?? fields.match === 'exact', label, fileTask, scoring)
+  if (defined.scoring) defined.scoring = bindScoring(defined)
+  const requirements = normalizeStringList(spec.requirements)
+  // A directly authored plan may contain both bound and additional checks.
+  // Keep the latter active without attributing them to a listed condition.
+  const additional = defined.scoring?.criteria.filter(c => requirements?.length && !requirements.includes(c.requirement))
+  if (additional?.length) defined.originalRequirements = Object.fromEntries(additional.map(c => [c.id, c.requirement]))
+  const check = scenarioCheck(run, {
+    ...defined, ...common,
+    ...(requirements && { requirements }),
+  }, validation)
+  verifyCitations(check)
+  return { ...identity, check, ...(validation && { review: directReview(check) }) }
 }
 
-// Replay only assertions still supported by the review. A structured
-// plan can retain independent criteria when one assertion is withdrawn.
+function checkRoster(check: Check, prior: Check[]) {
+  const identity = key(check)
+  if (prior.some((other) => other.prompt === check.prompt && identity === key(other))) {
+    throw new CheckIssue('当前题单中已有相同输入。请使用原记录或复答，避免重复登记。')
+  }
+}
+
+export async function createDirectComparison(
+  run: Run, spec: DirectTrialSpec, verifyPlan?: VerifyPlan, preview = previewDirectComparison(run, spec),
+): Promise<Comparison> {
+  if (spec.checkRoster) checkRoster(preview.check, spec.prior ?? [])
+  const row = { ...preview }
+  const purpose = spec.purpose?.trim()
+  if (purpose && purpose !== row.check.purpose) {
+    row.check = { ...row.check, purpose, ...(!row.observeOnly && !spec.label?.trim() && { label: purpose }) }
+  }
+  const verified = !row.observeOnly && verifyPlan ? await verifyPlan(row) : row
+  return bindComparisonSample(verified, { scored: !verified.observeOnly })
+}
+
 export function replayable(row: Comparison): Comparison | undefined {
-  if (row.observeOnly) return
+  // The public task owns its replay slot. A review-only control must not
+  // duplicate that input on the next delivery or component comparison.
+  if (row.historyOf || isUngradedTrial(row)) return
   if (row.kind === 'validation' && !row.original && !row.candidate && !row.originalVerdict && !row.candidateVerdict)
     return
-  return remainingComparison(row)
+  return row
 }
 
-// Filtering a withdrawn public trial can leave a validation case first.
 // Preserve its visibility and copy only the reviewed task, never its answers.
 export function contrastRows(
-  previous: Partial<
-    Pick<
-      Run,
-      | 'id'
-      | 'developmentCases'
-      | 'sharedUserMaterials'
-      | 'trial'
-      | 'fileTask'
-      | 'restoreContinuity'
-      | 'materialGroups'
-      | 'comparisons'
-    >
-  >,
+  previous: DevelopmentCommission & Partial<Pick<Run, 'id' | 'restoreContinuity' | 'comparisons' | 'acceptance' | 'variant'>>,
   records?: Records,
 ): Comparison[] {
-  return (previous.comparisons ?? []).flatMap((c) => {
+  return (previous.comparisons ?? []).flatMap(c => {
+    const specified = developmentAssignment(previous, c)
+    if (!specified && !c.original && !c.candidate) return []
     const src = resolveComparisonSource(previous, c, records)
     if (!src.usable) return []
-    const row = replayable(c)
+    const row = specified ? c : replayable(c)
     if (!row) return []
     const materialGroupId = c.materialGroupId ?? src.groupId
     const sourceRunId = (records ? src.sourceRunId : c.sourceRunId || src.sourceRunId) || previous.id
@@ -738,38 +540,48 @@ export function contrastRows(
       bindComparisonSample(next, {
         id: preservedCaseId,
         groupId: materialGroupId,
-        scored: !next.observeOnly,
+        scored: !isUngradedTrial(row),
       }),
     ]
   })
 }
 
-function historicalRows(run: Run, previous: Run | undefined, records: Records): Comparison[] {
-  if (!previous || !sameRules(previous, run, previous.selectedAttempt ?? 0, undefined, records)) return []
-  return (previous.comparisons ?? []).flatMap((c) => {
+// Prior examples may inform the author. They are not added to the new
+// commission's roster or bound to the new version's execution environment.
+export function historicalRows(run: Run, previous: Run | undefined, records: Records): Pick<Comparison, 'check'>[] {
+  if (!previous || previous.id !== run.parentId || run.trialMode === 'observe' ||
+      !run.trialId || !mandatoryDevelopment(run) || !sameExecution(previous, run) ||
+      !sameRules(previous, run, previous.selectedAttempt ?? 0, undefined, records)) return []
+  const currentInputs = new Set([caseKey(run.trial ?? '', run.fileTask),
+    ...(run.developmentCases ?? []).map(entry => key(entry.case))])
+  const disputes = currentDisputes(previous)
+  return (previous.comparisons ?? []).flatMap((c, index) => {
     if (c.review && c.review.status !== 'accept') return []
     if (c.kind !== 'regression' && !(c.kind === 'development' && c.source === 'user')) return []
+    const preservedCaseId = comparisonCaseId(c)
+    if (!preservedCaseId || preservedCaseId === run.trialId || currentInputs.has(key(c.check))) return []
+    const materialGroupId = c.materialGroupId
+    if (materialGroupId !== 'development-inputs') return []
+    const sourceRunId = c.kind === 'regression' ? c.sourceRunId : previous.id
+    if (!sourceRunId) return []
+    const origin = sourceRunId === previous.id ? previous : records.get(sourceRunId, run.projectId)
+    if (!origin || origin.trialId !== preservedCaseId || !mandatoryDevelopment(origin) ||
+        origin.trial !== c.check.prompt || !sameExecution(origin, run) ||
+        !isDeepStrictEqual(
+          effectiveFileTask(scenarioCheck(origin, { ...c.check, fileTask: origin.fileTask }).fileTask),
+          effectiveFileTask(c.check.fileTask),
+        )) return []
+    const originals = origin.comparisons?.filter(row => row.kind === 'development' &&
+      comparisonCaseId(row) === preservedCaseId && row.materialGroupId === materialGroupId)
+    if (originals?.length !== 1 || !isDeepStrictEqual(originals[0].check, c.check)) return []
+    if (!(['candidate', 'original'] as const).some(side => {
+      const result = evidenceResult(previous, { comparison: index + 1, side }, disputes)
+      return result === 'pass' || result === 'fail'
+    })) return []
     const src = resolveComparisonSource(previous, c, records)
     if (!canReceiveHistoricalSource(run, src, records)) return []
     const row = replayable(c)
-    if (!row) return []
-    const materialGroupId = c.materialGroupId ?? src.groupId
-    const sourceRunId = src.sourceRunId || previous.id
-    const preservedCaseId = comparisonCaseId(c)
-    const next: Comparison = {
-      ...row,
-      ...(preservedCaseId && { caseId: preservedCaseId }),
-      ...(c.sample && { sample: { ...c.sample } }),
-      ...(materialGroupId && { materialGroupId }),
-      ...(sourceRunId && { sourceRunId }),
-    }
-    return [
-      bindComparisonSample(next, {
-        id: preservedCaseId,
-        groupId: materialGroupId,
-        scored: !next.observeOnly,
-      }),
-    ]
+    return row ? [{ check: row.check }] : []
   })
 }
 
@@ -790,27 +602,45 @@ export function trials(
     },
   }
   const projectId = run.projectId ?? run.id
-  const privateReview = !!engines.acceptanceSession && needsDeliveryReview(run)
+  const deliveryReview = !!engines.acceptanceSession && needsDeliveryReview(run)
 
-  const inputs = async (validation: boolean, ids?: string[]) => {
-    const research = await researchReference(run, request.signal, validation, ids)
+  const inputs = async (validation: boolean, ids?: string[], context?: ProbeContext, locked = requiredTask) => {
+    const library = ids?.length ? reviewLibrary(request.signal, engines.session) : undefined
+    const files = context?.trialMaterials?.files
+    const grants = files?.flatMap(f => f.developmentFiles ?? [])
+    const research = await researchReference(run, request.signal, validation, ids, library, records, files)
+    const scope = ids?.length ? { ...context, trialMaterials: { ...context?.trialMaterials, evidenceIds: ids } } : context
     const reference = [run.reference, research].filter(Boolean).join('\n\n') || undefined
-    return { ...request, goal: run.goal, reference, userReference: run.reference ?? '' }
+    return { ...request, goal: run.goal, reference, userReference: run.reference ?? '',
+      ...(grants?.length && { beforeSend() {
+        if (developmentFilesRevoked(run, grants, records)) throw new CheckIssue('已选输入的授权已变更。')
+        for (const { groupId } of grants) {
+          const access = canCallModelDestination(request.model.baseUrl, effectiveMaterialOutbound(run, groupId, records))
+          if (!access.allowed) throw new CheckIssue(access.reason)
+        }
+        request.beforeSend?.()
+      } }),
+      ...(locked?.environment && { taskEnvironment: { environment: locked.environment, environmentRequirement: locked.environmentRequirement } }),
+      ...(scope && { scope }),
+      ...(research && { research }), ...(library?.size && { reviewLibrary: library }) }
   }
 
-  let priorMaterials: Map<string, 'development' | 'review'> | undefined
+  let priorMaterials: PriorMaterials | undefined
   function recordPriorMaterials(row: Comparison) {
-    if (!privateReview || row.kind !== 'validation' || row.source === 'history') return
+    if (!deliveryReview || row.kind !== 'validation' || row.source === 'history') return
     const material = inputMaterials(row.check.fileTask)
     if (!material) return
     priorMaterials ??= records.priorMaterials(projectId, run.id)
     const priorUse = priorMaterials.get(material)
     if (priorUse) row.priorFileUse = priorUse
+    const uses = priorMaterials.priorInputs(row.check.fileTask!)
+    if (uses.length) row.priorInputUse = Object.fromEntries(uses)
   }
 
+  const requiredTask = requiredTrialTask(run)
   const sameEnvironment = (check: Check) =>
-    check.fileTask?.environment === run.fileTask?.environment &&
-    check.fileTask?.environmentRequirement === run.fileTask?.environmentRequirement
+    check.fileTask?.environment === requiredTask?.environment &&
+    check.fileTask?.environmentRequirement === requiredTask?.environmentRequirement
 
   let trialFeedback: string | undefined
 
@@ -821,8 +651,19 @@ export function trials(
     return aliases
   }
 
+  const beforeModelCallFor = (row: Comparison) => () => {
+    const liveRun = records.get(run.id) ?? run
+    if (isSnapshotArchived(liveRun)) {
+      throw new Error('该记录来自历史快照归档，已暂停模型调用。')
+    }
+    const perm = canCallModelDestination(request.model.baseUrl, comparisonOutbound(run, row, records))
+    if (!perm.allowed) throw new OutboundBlockedError(perm.reason)
+    request.beforeSend?.()
+  }
+
   const verifyPlan: VerifyPlan = async (row: Comparison, prior?: Comparison['grading']) => {
     const { check, review } = row
+    verifyCitations(check)
     if (
       !check.scoring &&
       !review?.controls?.length &&
@@ -836,19 +677,12 @@ export function trials(
       if (error instanceof SubmissionIssue) throw new ScoringIssue(error.message)
       throw error
     }
-    const beforeModelCall = () => {
-      const liveRun = records.get(run.id) ?? run
-      if (isSnapshotArchived(liveRun)) {
-        throw new Error('该记录来自历史快照归档，已暂停模型判分调用。')
-      }
-      const perm = canCallModelDestination(request.model.baseUrl, effectiveOutboundPolicy(liveRun, records))
-      if (!perm.allowed) throw new Error(perm.reason)
-      request.beforeSend?.()
-    }
+    const beforeModelCall = beforeModelCallFor(row)
+    comparisonOutbound(run, row, records)
     const record = await observe(report, { work: 'grading' }, '用检查样例验证评分方案', () =>
       prepareGrading(
         row,
-        { ...request, grade: engines.grade, gradingProgress: report, beforeModelCall },
+        { ...request, grade: engines.grade, gradingProgress: report, beforeModelCall, beforeSend: beforeModelCall },
         prior,
       ),
     )
@@ -869,13 +703,6 @@ export function trials(
     return row
   }
 
-  function checkRoster(check: Check, prior: Check[]) {
-    const identity = key(check)
-    if (prior.some((other) => identity === key(other))) {
-      throw new CheckIssue('当前题单中已有相同输入。请使用原记录或复答，避免重复登记。')
-    }
-  }
-
   function recordedInput(check: Check) {
     return (
       records.previouslyChecked(projectId, check.prompt, check.fileTask) ||
@@ -883,12 +710,12 @@ export function trials(
     )
   }
 
-  const directProbe = async (spec: DirectTrialSpec): Promise<Comparison> => {
+  const directProbe = async (spec: DirectTrialSpec, preview?: Comparison): Promise<Comparison> => {
     request.signal.throwIfAborted()
     const row = await createDirectComparison(
       run,
       { ...spec, checkRoster: spec.checkRoster ?? true },
-      verifyPlan,
+      verifyPlan, preview,
     )
     if (row.kind === 'validation' && row.source === 'agent' && recordedInput(row.check)) {
       row.source = 'history'
@@ -897,70 +724,114 @@ export function trials(
     return row
   }
 
-  const makeTrial = async (evidenceIds?: string[], purpose?: string): Promise<Comparison> => {
-    const { trial, expected } = run
+  // A supplied case can lock an input without supplying a grader. Derive
+  // only the missing answer contract, never a second prompt or new fixture.
+  const suppliedTrial = async (
+    item: AcceptanceCase,
+    { label, id, groupId, evidenceIds, purpose }: {
+      label?: string; id?: string; groupId: string; evidenceIds?: string[]; purpose?: string
+    },
+  ) => {
+    validateScoringIntent(item)
+    const { prompt, fileTask, scoring, expected, exact } = item
+    const direct = !!(expected?.trim() || scoring || hasFileReference(fileTask))
+    const ungraded = item.mode === 'observe'
     const protocol = scenarioProtocol(run)
-    if (protocol && trial && (expected || run.fileTask || run.scoring)) run.protocol = protocol
-    if (run.policy === 'trial' && trial && !expected && !hasFileReference(run.fileTask) && !run.scoring) {
-      run.criteria = ['只展示两版实际输出，未指定评分依据']
-      const row: Comparison = {
-        kind: 'development',
-        source: 'user',
-        materialGroupId: 'development-inputs',
-        check: scenarioCheck(run, {
-          label: '用户试用',
-          purpose: '查看输出',
-          prompt: trial,
-          expected: '',
-          match: 'rubric',
-          ...(run.fileTask && { fileTask: run.fileTask }),
+    const fixed = scenarioCheck(run, {
+      ...specifiedCheck(prompt, expected ?? '', exact, label, fileTask, scoring),
+      ...(ungraded && { purpose: '查看输出', expected: '', match: 'rubric' as const }),
+      inputSource: 'user',
+      ...(fileTask?.service && { serviceSource: 'user' }),
+      ...(protocol && { protocol }),
+    })
+    const sourceRunId = run.materialGroups?.find(group => group.id === groupId)?.sourceRunId
+    const row: Comparison = {
+      kind: 'development', source: 'user', check: fixed, materialGroupId: groupId,
+      ...(id && { caseId: id }), ...(sourceRunId && { sourceRunId }),
+    }
+    if (!direct && !ungraded) {
+      const files = fixed.fileTask
+      comparisonOutbound(run, row, records)
+      const resumeInput = {
+        prompt,
+        ...(files && {
+          inputs: files.inputs, deliverables: deliveryPaths(files),
+          ...(files.encodings && { encodings: files.encodings }),
+          ...(files.reply && { reply: files.reply }),
+          ...(files.actorView && { actorView: files.actorView }),
+          ...(files.outputMode && { outputMode: files.outputMode }),
+          ...(files.service && { service: files.service }),
+          ...(files.presenceOnly?.length && { presenceOnly: files.presenceOnly }),
         }),
       }
-      return bindComparisonSample(row, { groupId: 'development-inputs', scored: false })
-    }
-    // User supplied prompt + criteria/files/scoring directly: validate and execute directly without reviewTask (Plan §5.1).
-    if (trial && (expected || run.fileTask || run.scoring)) {
-      const check: Check = {
-        ...specified(trial, expected ?? '', run.exact, undefined, run.fileTask, run.scoring),
-        inputSource: 'user',
-        ...(run.fileTask?.service && { serviceSource: 'user' }),
+      const proposed = await observe(report, { work: 'authoring' }, '根据已给的输入推导核对依据', async () =>
+        engines.createTask({
+          ...(await inputs(false, evidenceIds, undefined, files)),
+          beforeSend: beforeModelCallFor(row),
+          ...(protocol && { protocol }),
+          previous: [], ...(files && { files: [] }), resumeInput: structuredClone(resumeInput),
+          purpose: purpose ?? '按给定的日常输入和交付约定核对结果',
+          ...(trialFeedback && { answerFeedback: trialFeedback }),
+        }),
+      )
+      const check = scenarioCheck(run, {
+        ...validateAuthoredCheck(proposed, files?.environment),
         ...(protocol && { protocol }),
-      }
-      if (!sameEnvironment(check)) throw new CheckIssue('公开试用只能使用用户指定的任务环境。')
-      const row = await verifyPlan({
-        kind: 'development',
-        source: 'user',
-        check: scenarioCheck(run, check),
-        materialGroupId: 'development-inputs',
       })
-      bindComparisonSample(row, { groupId: 'development-inputs', scored: !row.observeOnly })
-      run.trial = check.prompt
-      if (check.fileTask) run.fileTask = check.fileTask
-      run.criteria = run.scoring
-        ? [...new Set(run.scoring.criteria.map((c) => c.requirement))]
-        : run.fileTask
-          ? [
-              ...(expected ? ['核对回答正文'] : []),
-              ...(run.fileTask.environment ? ['按指定任务环境中各组件的实际执行结果核对'] : []),
-              ...(hasServiceChecks(run.fileTask.service) ? ['按完整记录核对要求和禁止的服务操作'] : []),
-              ...(Object.keys(run.fileTask.outputs).length
-                ? ['核对参考文件 ' + Object.keys(run.fileTask.outputs).join('、')]
-                : expected || hasFileReference(run.fileTask)
-                  ? []
-                  : ['未提供内容判据，仅核对交付形式']),
-            ]
-          : ['按给定期望检查试用结果']
+      if (check.prompt !== prompt || taskInput(check) !== taskInput(fixed) ||
+          !isDeepStrictEqual(
+            publicFiles({ ...check, fileTask: effectiveFileTask(check.fileTask) }),
+            publicFiles({ ...fixed, fileTask: effectiveFileTask(files) }),
+          ) ||
+          files?.presenceOnly?.some(path => !check.fileTask?.presenceOnly?.includes(path)))
+        throw new CheckIssue('推导判据不能改动已指定的题面、输入、交付约定或核对范围。')
+      row.check = {
+        ...check, inputSource: 'user', ...(label && { label }),
+        ...(files?.service && { serviceSource: 'user' }),
+      }
+    }
+    if (evidenceIds?.length) {
+      if (direct || ungraded) await researchReference(run, request.signal, false, evidenceIds, undefined, records)
+      row.check.trialMaterials = { ...row.check.trialMaterials, evidenceIds }
+    }
+    if (!ungraded) await verifyPlan(row)
+    bindComparisonSample(row, { id, groupId, scored: !ungraded })
+    if (!direct && !ungraded) row.sample!.delegated = true
+    return row
+  }
+
+  const makeTrial = async (evidenceIds?: string[], purpose?: string): Promise<Comparison> => {
+    const { trial, expected } = run
+    if (trial && !expected?.trim() && !run.fileTask && !run.scoring) validateScoringIntent(run)
+    const protocol = scenarioProtocol(run)
+    if (trial && (expected?.trim() || run.fileTask || run.scoring || run.trialMode === 'observe')) {
+      if (protocol) run.protocol = protocol
+      const row = await suppliedTrial(
+        { prompt: trial, mode: run.trialMode, expected, exact: run.exact, fileTask: run.fileTask, scoring: run.scoring },
+        { id: run.trialId, groupId: 'development-inputs', evidenceIds, purpose },
+      )
+      const { check } = row
+      const files = check.fileTask
+      const scope = trialScope(row)
+      const references = fileChecks(check, check.scoring).map(method => method.path)
+      run.criteria = scope.mode === 'observe' ? ['只展示实际输出，未委托判分'] : [
+        ...new Set(check.scoring?.criteria.map(c => c.requirement)),
+        ...(!check.scoring && !files ? ['按给定期望检查试用结果'] : []),
+        ...(files?.environment ? ['按指定任务环境中各组件的实际执行结果核对'] : []),
+        ...(hasServiceChecks(files?.service) ? ['按完整记录核对要求和禁止的服务操作'] : []),
+        ...(references.length ? ['核对参考文件 ' + references.join('、')] : []),
+        ...(scope.presenceOnly?.length ? ['仅核对是否交付 ' + scope.presenceOnly.join('、')] : []),
+        ...(scope.unchecked?.length ? ['尚未单独核对内容 ' + scope.unchecked.join('、')] : []),
+      ]
       return row
     }
 
     // Prompt or criteria omitted: explicitly delegated authoring via designChecks, then direct format/script validation.
     const result = await observe(report, { work: 'authoring' }, '设计公开试用及核对方法', async () =>
       engines.designChecks({
-        ...request,
-        goal: run.goal,
+        ...(await inputs(false, evidenceIds)),
         reference: run.reference,
-        research: await researchReference(run, request.signal, false, evidenceIds),
-        trial: trial ?? protocol?.dailyRequest,
+        trial,
         ...(protocol && { usage: protocol }),
         expected,
         exact: run.exact,
@@ -972,65 +843,49 @@ export function trials(
     if (!sameEnvironment(result.development)) {
       throw new CheckIssue('公开试用只能使用用户指定的任务环境。')
     }
+    const fixture = result.development.fileTask
+    if (trial && !run.fileTask && fixture && (Object.keys(fixture.inputs).length || fixture.service))
+      throw new CheckIssue('用户固定的具体样本不能另加输入文件或服务。')
+    if ((trial ?? protocol?.dailyRequest) && result.development.prompt !== (trial ?? protocol?.dailyRequest))
+      throw new CheckIssue('推导判据不能改动已指定的题面。')
     const check: Check = {
       ...result.development,
+      ...(evidenceIds?.length && { trialMaterials: { ...result.development.trialMaterials, evidenceIds } }),
       inputSource: trial ? 'user' : 'agent',
       ...(result.development.fileTask?.service && { serviceSource: run.fileTask?.service ? 'user' : 'agent' }),
-      ...('protocol' in result &&
-        result.protocol && {
-          protocol: scenarioProtocol(run, protocol?.dailyRequest, result.protocol),
-        }),
+      ...((protocol || result.protocol) && {
+        protocol: scenarioProtocol(run, protocol?.dailyRequest, result.protocol),
+      }),
     }
     const row = await verifyPlan({
       kind: 'development',
       source: expected || run.fileTask || run.scoring ? 'user' : 'agent',
       check: scenarioCheck(run, check),
       materialGroupId: 'development-inputs',
+      ...(run.trialId && { caseId: run.trialId }),
     })
-    bindComparisonSample(row, { groupId: 'development-inputs', scored: !row.observeOnly })
-    if (row.check.protocol) run.protocol = row.check.protocol
-    run.trial = check.prompt
-    if (check.fileTask) run.fileTask = check.fileTask
-    run.criteria = result.criteria
+    bindComparisonSample(row, { id: run.trialId, groupId: 'development-inputs', scored: !row.observeOnly })
+    if (row.check.protocol && !run.interpretation?.requirements) run.protocol = row.check.protocol
+    row.sample!.delegated = true
+    if (result.criteria.length) run.criteria = result.criteria
     return row
   }
 
-  const developmentExtras = async (existing: Check[] = []): Promise<Comparison[]> => {
+  const developmentExtras = async (
+    selected?: ReadonlySet<DevelopmentCaseRecord>,
+  ): Promise<Comparison[]> => {
     const extras = run.developmentCases ?? []
     if (!extras.length) return []
-    const liveRun = records.get(run.id) ?? run
-    const revoked = new Set(
-      [...(run.materialGroups ?? []), ...(liveRun.materialGroups ?? [])]
-        .filter((g) => g.revokedAt !== undefined)
-        .map((g) => g.id),
-    )
-    const seen = new Set(existing.map((c) => key(c)))
     const rows: Comparison[] = []
     for (const [idx, entry] of extras.entries()) {
-      if (revoked.has(entry.groupId)) continue
+      if (selected ? !selected.has(entry) : !mandatoryDevelopment(run, entry)) continue
+      const live = records.get(run.id) ?? run
+      if (isMaterialGroupRevokedLive(live, entry.groupId, records)) continue
       const item = entry.case
-      const k = key({ prompt: item.prompt, fileTask: item.fileTask })
-      if (seen.has(k)) continue
-      seen.add(k)
-      const check: Check = {
-        ...specified(
-          item.prompt,
-          item.expected ?? '',
-          item.exact,
-          '研发补充案例 ' + (idx + 1),
-          item.fileTask,
-          item.scoring,
-        ),
-        inputSource: 'user',
-        ...(item.fileTask?.service && { serviceSource: 'user' as const }),
-      }
-      const row = await verifyPlan({
-        kind: 'development',
-        source: 'user',
-        check: scenarioCheck(run, check),
-        materialGroupId: entry.groupId,
+      const row = await suppliedTrial(item, {
+        label: '研发补充案例 ' + (idx + 1), id: entry.id, groupId: entry.groupId,
       })
-      bindComparisonSample(row, { id: entry.id, groupId: entry.groupId, scored: !row.observeOnly })
+      comparisonOutbound(run, row, records)
       rows.push(row)
     }
     return rows
@@ -1040,7 +895,12 @@ export function trials(
     try {
       return await makeTrial(evidenceIds, purpose)
     } catch (error) {
-      if (error instanceof CheckIssue || error instanceof SubmissionIssue) trialFeedback = error.message
+      if (error instanceof CheckIssue || error instanceof SubmissionIssue) {
+        // The task writer ended without returning a trial to the executor.
+        // A new submission may revise the rejected design using this feedback.
+        trialFeedback = error.message
+        confirmed(error, { target: 'trial', missing: [trialFeedback] })
+      }
       throw error
     }
   }
@@ -1052,14 +912,13 @@ export function trials(
       validation = true,
       evidenceIds,
       focus,
+      context,
       ...progress
-    }: GenerationProgress & { validation?: boolean; feedback?: string; evidenceIds?: string[]; focus?: string[] } = {},
+    }: GenerationProgress & { validation?: boolean; feedback?: string; evidenceIds?: string[]; focus?: string[]; context?: ProbeContext } = {},
   ) => {
-    if (binary(run.fileTask))
-      throw new CheckIssue('二进制文件不自动出题，请给出独立的验收输入和期望文件。')
-    const examples = prior.filter((check) => sameEnvironment(check) && !binary(check.fileTask))
-    const browserRequired = !!run.fileTask?.service?.browser || examples.some((c) => c.fileTask?.service?.browser)
-    const environment = run.fileTask?.environment
+    const examples = prior.filter(sameEnvironment)
+    const browserRequired = !!requiredTask?.service?.browser
+    const environment = requiredTask?.environment
     if (progress.resumeInput?.environment !== undefined && progress.resumeInput.environment !== environment)
       throw new InvalidTaskInput('已保存的输入与用户指定的任务环境不符。')
     const daily = validation
@@ -1072,55 +931,70 @@ export function trials(
       validation ? '生成独立验收任务' : '生成补充试用',
       async () =>
         engines.createTask({
-          ...(await inputs(validation, evidenceIds)),
+          ...(await inputs(validation, evidenceIds, context)),
           ...(protocol && { protocol }),
           reusableScoring: (run.comparisons ?? []).findLast(
             (c) =>
               c.kind === (validation ? 'validation' : 'development') &&
               c.source === 'agent' &&
               c.grading?.status === 'validated' &&
-              !!c.check.scoring &&
-              !c.reassessment,
+              !!c.check.scoring,
           )?.check.scoring,
           ...progress,
           purpose,
-          previous: examples.map((c) => c.prompt),
-          ...((run.fileTask || browserRequired) && { files: fileExamples(examples) }),
+          previous: examples.filter(c => !c.fileTask).map(c => c.prompt),
+          ...((environment || progress.resumeInput?.inputs || progress.resumeInput?.service || (!progress.resumeInput && examples.some(c => c.fileTask))) && { files: fileExamples(examples) }),
         }),
     )
-    checkBrowserMode(check.fileTask?.service, browserRequired || !!progress.resumeInput?.service?.browser)
+    if (check.fileTask?.service) checkBrowserMode(check.fileTask.service, browserRequired || !!progress.resumeInput?.service?.browser)
     if (!sameEnvironment(check))
       throw new InvalidTaskInput('请保留用户指定的任务环境，不能新增、更换或移除。')
     return check
   }
 
-  // Validate directly after format/file/scoring checks without a forced blind multi-model review loop.
+  // A delegated draft can be reviewed before dispatch. Directly authored
+  // checks use checkIndependent's direct path and do not enter this flow.
   const prepare = async (
-    { purpose, prior, draft, check: submitted, input, requirements, focus, risks }: IndependentRequest,
+    { purpose, prior, draft, check: submitted, input, requirements, focus, context, reviewDraft }: IndependentRequest,
     kind: 'validation' | 'development',
   ): Promise<Comparison> => {
     request.signal.throwIfAborted()
     const validation = kind === 'validation'
     const label = validation ? '独立验收' : '补测'
+    // The reviewer sees previous prompts and files. Bind a correction to
+    // those materials even after its draft is replaced or promoted to a row.
+    const sources: DraftSource[] = validation ? [{ groupId: 'development-inputs' }] : []
+    if (validation) {
+      const previous = new Set(prior)
+      for (const row of [...(run.comparisons ?? []), ...(run.unmeasuredProbes ?? [])]) {
+        if (!previous.has(row.check) || !row.materialGroupId) continue
+        if (!sources.some(s => s.groupId === row.materialGroupId && s.sourceRunId === row.sourceRunId))
+          sources.push({ groupId: row.materialGroupId, sourceRunId: row.sourceRunId })
+      }
+    }
     const contextDigest = createHash('sha256')
       .update(
         JSON.stringify([
           run.goal,
           run.reference,
-          (await inputs(validation, draft.evidenceIds)).reference,
+          (await inputs(validation, draft.evidenceIds, context)).reference,
           purpose,
-          run.fileTask,
-          run.protocol,
+          requiredTask,
+          scenarioProtocol(run),
           run.usageScenarios,
           run.dailyRequest,
           run.executionEnvironment,
           requirements,
+          focus,
+          reviewDraft,
+          context,
+          sources,
         ]),
       )
       .digest('hex')
     if (draft.contextDigest && draft.contextDigest !== contextDigest) {
       delete draft.input
-      delete draft.generatedInput
+      delete draft.answerFocus
       delete draft.check
       delete draft.issue
       delete draft.reviewed
@@ -1128,10 +1002,11 @@ export function trials(
       delete draft.scoringFailure
     }
     draft.contextDigest = contextDigest
-    if (input || submitted) delete draft.generatedInput
+    if (validation) draft.sources = sources
     const newInput = input && (!draft.input || digest(input) !== digest(draft.input))
     if (newInput) {
       draft.input = input
+      delete draft.answerFocus
       delete draft.check
       delete draft.issue
       delete draft.reviewed
@@ -1140,10 +1015,12 @@ export function trials(
     }
     if (submitted) {
       draft.check = submitted
+      delete draft.answerFocus
       delete draft.input
       delete draft.issue
     }
     draft.stage = draft.check ? 'review' : draft.input ? 'answer' : 'input'
+    let rejectedReview: Awaited<ReturnType<Engines['reviewTask']>> | undefined
     try {
       if (!draft.check) {
         const progress = newInput
@@ -1154,17 +1031,17 @@ export function trials(
         report(label + progress)
         const check = await generateCheck(purpose, prior, {
           validation,
+          context,
           evidenceIds: draft.evidenceIds,
           requirements,
           focus,
           feedback: draft.input ? undefined : draft.issue,
           resumeInput: draft.input,
           answerFeedback: draft.input && draft.issue,
-          onInput(material, origin) {
+          answerFocus: !newInput && draft.input ? draft.answerFocus : undefined,
+          onInput(material) {
             request.signal.throwIfAborted()
             draft.input = material
-            if (!input && origin === 'generated') draft.generatedInput = true
-            else delete draft.generatedInput
             draft.stage = 'answer'
             delete draft.issue
             report(label + '输入已保存，等待推导判据')
@@ -1173,12 +1050,10 @@ export function trials(
         request.signal.throwIfAborted()
         draft.check = check
         draft.stage = 'review'
+        delete draft.answerFocus
         delete draft.issue
       }
-      const validated = validateDraft(draft.check, prior.filter(sameEnvironment), run.fileTask?.environment)
-      if (draft.check.ruleApplications !== undefined && run.protocol?.crossCase?.length) {
-        Object.assign(validated, verifyCaseRules(caseRules(run), validated, draft.check.ruleApplications))
-      }
+      const validated = validateDraft(draft.check, prior.filter(sameEnvironment), requiredTask)
       const protocol =
         validated.protocol ??
         scenarioProtocol(
@@ -1187,42 +1062,55 @@ export function trials(
             ? run.acceptance?.conditions.find((c) => c.dailyRequest === validated.prompt)?.dailyRequest
             : undefined,
         )
-      const check = scenarioCheck(run, protocol ? { ...validated, protocol } : validated, validation)
+      let check = scenarioCheck(run, { ...validated, ...(protocol && { protocol }), ...context }, validation)
+      if (draft.evidenceIds?.length || validated.trialMaterials)
+        check.trialMaterials = { ...check.trialMaterials, ...validated.trialMaterials,
+          ...(draft.evidenceIds?.length && { evidenceIds: draft.evidenceIds }) }
       draft.check = check
       checkRoster(check, prior)
-      const covers = (focus?.length ? focus : requirements).filter(Boolean)
       let review: Comparison['review']
-      if (validation) {
+      if (reviewDraft) {
         const fixedRequirements = run.acceptance?.conditions
           .filter((c) => c.verification === 'fixed')
           .map((c) => requirements.indexOf(conditionTitle(c)) + 1)
           .filter((n) => n > 0)
-        const base = await inputs(true, draft.evidenceIds)
+        const base = await inputs(validation, draft.evidenceIds, context)
         const files = prior.some((c) => c.fileTask) ? fileExamples(prior) : undefined
         const reviewResult = await observe(report, { work: 'review' }, '核对生成题稿与覆盖范围', () =>
           engines.reviewTask({
             ...base,
             check,
+            kind,
             userProvided: false,
-            previous: prior.map((c) => c.prompt),
+            previous: prior.filter(c => !c.fileTask).map(c => c.prompt),
             ...(files?.length && { files }),
             requirements,
-            ...(risks?.length && { risks }),
             ...(fixedRequirements?.length && { fixedRequirements }),
             ...(focus?.length && { focusRequirements: focus.map((t) => requirements.indexOf(t) + 1).filter((n) => n > 0) }),
           }),
         )
-        if (reviewResult.status === 'clarify') {
-          throw new NeedsClarification(reviewResult.question ?? reviewResult.reason)
-        }
         if (reviewResult.status !== 'accept' && reviewResult.status !== 'overlap') {
+          rejectedReview = reviewResult
+          if (reviewResult.status === 'clarify')
+            throw new AuthoringQuestion(reviewResult.question ?? reviewResult.reason, {
+              check, reason: reviewResult.reason, issues: reviewResult.issues,
+            })
           throw new CheckIssue(reviewResult.reason)
         }
+        const reviewed = reviewedCheck(check, reviewResult, false)
+        retainCitations(check, reviewed)
+        check = reviewed
         review = {
           ...reviewResult,
           ...(draft.evidenceIds && { sourceEvidenceIds: [...draft.evidenceIds] }),
         }
       }
+      if (validation && !review) {
+        if (focus?.length) check.requirements = [...focus]
+        review = directReview(check)
+      }
+      // The grading version includes the entire Check. Add the origin and
+      // caveats before preparing controls so the frozen plan stays reusable.
       const row: Comparison = {
         kind,
         source: validation && recordedInput(check) ? 'history' : 'agent',
@@ -1235,47 +1123,57 @@ export function trials(
       const verified = await verifyPlan(row, draft.scoringFailure?.grading ?? draft.reviewed?.grading)
       bindComparisonSample(verified, {
         groupId: verified.materialGroupId,
-        planId: verified.planId,
         scored: !verified.observeOnly,
       })
+      verified.sample!.delegated = true
       recordPriorMaterials(verified)
       delete draft.issue
       delete draft.scoringFailure
       return verified
     } catch (error) {
       request.signal.throwIfAborted()
-      const regenerate = error instanceof UndeterminedCase && draft.stage === 'answer' && draft.input && draft.generatedInput
       if (error instanceof ScoringIssue && draft.check) {
         draft.issue = error.message
         draft.scoringFailure = { reason: error.message, grading: error.grading }
         report(label + '评分方案待修正，已保留输入与参考。')
-      } else if (!regenerate && error instanceof SubmissionIssue && !(error instanceof InvalidTaskInput)) {
+      } else if (error instanceof AuthoringQuestion) {
+        draft.issue = error.message
+        error.draft ??= draft.check ?? draft.input
+        report(label + '有待核对的问题，已保留原稿交回委托方。')
+      } else if (error instanceof SubmissionIssue && !(error instanceof InvalidTaskInput)) {
         draft.issue = error.message
         report(label + '提交未完成，已保留可继续的步骤')
-        if (error instanceof UndeterminedCase || error instanceof CaseBindingIssue) throw error
       } else if (
-        regenerate ||
         error instanceof CheckIssue ||
-        error instanceof InvalidTaskInput ||
-        error instanceof NeedsClarification
+        error instanceof InvalidTaskInput
       ) {
         draft.issue = error.message
         const savedInput = draft.input ?? (error instanceof InvalidTaskInput ? error.input : undefined)
         ;(draft.rejected ??= []).push({
           stage: draft.stage,
           reason: draft.issue,
+          ...(draft.sources && { sources: draft.sources }),
+          ...(rejectedReview?.issues?.length && { issues: rejectedReview.issues }),
           ...(draft.check ? { check: draft.check } : { input: savedInput }),
         })
-        delete draft.input
-        delete draft.generatedInput
-        if (regenerate) draft.stage = 'input'
+        if (savedInput && rejectedReview?.revise === 'answer') {
+          draft.input = savedInput
+          draft.answerFocus = answerFocus(rejectedReview.issues ?? [])
+          draft.stage = 'answer'
+        } else {
+          delete draft.input
+          delete draft.answerFocus
+          draft.stage = 'input'
+        }
         delete draft.check
         delete draft.review
         delete draft.reviewed
         delete draft.reviewAttempt
         delete draft.scoringFailure
-        report(label + (regenerate ? '推导未定，已留存原稿。重试时会重新设计输入。' : '题稿未通过格式或评分核验，已保留未计分的记录'))
+        report(label + '题稿未通过格式或评分核验，已保留未计分的记录')
       }
+      if ((error instanceof CheckIssue || error instanceof SubmissionIssue) && draft.issue === error.message)
+        confirmed(error, { target: draft.stage, missing: [draft.issue] })
       throw error
     }
   }
@@ -1284,16 +1182,13 @@ export function trials(
     request.signal.throwIfAborted()
     if (args.observeOnly) {
       const { input } = args
-      if (!input || args.check || input.environment || run.fileTask?.environment) {
-        throw new CheckIssue('仅观察需要明确的合成输入。指定了任务环境时请按常规方式核验。')
+      if (!input || args.check) {
+        throw new CheckIssue('仅观察需要明确的合成输入。')
       }
       const row = await directProbe({
-        prompt: input.prompt,
+        ...input,
+        ...args.context,
         purpose: args.purpose,
-        inputs: input.inputs,
-        deliverables: input.deliverables,
-        reply: input.reply,
-        service: input.service,
         observeOnly: true,
         kind: 'validation',
         source: 'agent',
@@ -1302,34 +1197,16 @@ export function trials(
       })
       return row
     }
-    // Direct authored check: validate format/file/scoring directly via createDirectComparison!
+    // A completed Check already contains display summaries and an inferred match.
+    // Keep its bound definition intact on retries, including optional replies.
     if (args.check) {
-      const covers = (args.focus?.length ? args.focus : args.requirements).filter(Boolean)
       const priorGrading = args.draft.scoringFailure?.grading ?? args.draft.reviewed?.grading
-      const verifyWithPrior: VerifyPlan = (row) => verifyPlan(row, priorGrading)
       try {
-        const row = await createDirectComparison(
-          run,
-          {
-            prompt: args.check.prompt,
-            purpose: args.check.purpose || args.purpose,
-            label: args.check.label,
-            expected: args.check.expected,
-            match: args.check.match,
-            scoring: args.check.scoring,
-            fileTask: args.check.fileTask,
-            ruleApplications: args.check.ruleApplications,
-            provenance: args.check.provenance,
-            conditions: args.check.conditions,
-            doubts: args.check.doubts,
-            requirements: covers.length ? covers : args.check.requirements,
-            kind: 'validation',
-            source: 'agent',
-            prior: args.prior,
-            checkRoster: true,
-          },
-          verifyWithPrior,
-        )
+        const check = validateAuthoredCheck(structuredClone(args.check), requiredTask?.environment)
+        if (!sameEnvironment(check)) throw new CheckIssue('请保留用户指定的任务环境。')
+        if (check.fileTask?.service) checkBrowserMode(check.fileTask.service, !!requiredTask?.service?.browser)
+        checkRoster(check, args.prior)
+        const row = await verifyPlan({ check, kind: 'validation', source: 'agent', review: directReview(check) }, priorGrading)
         if (row.kind === 'validation' && row.source === 'agent' && recordedInput(row.check)) {
           row.source = 'history'
         }
@@ -1360,10 +1237,12 @@ export function trials(
     prior: Check[],
     input?: IndependentDraft['input'],
     evidenceIds?: string[],
+    context?: ProbeContext,
+    reviewDraft = false,
   ) => {
     if (run.probeDraft?.purpose !== purpose) run.probeDraft = { purpose }
     run.probeDraft.evidenceIds = [...(evidenceIds ?? [])]
-    const row = await prepare({ purpose, prior, draft: run.probeDraft, input, requirements: [] }, 'development')
+    const row = await prepare({ purpose, prior, draft: run.probeDraft, input, requirements: [], context, reviewDraft }, 'development')
     delete run.probeDraft
     return row
   }
@@ -1379,9 +1258,6 @@ export function trials(
     checkIndependent,
     get history() {
       return historicalRows(run, previous, records).map((row) => row.check)
-    },
-    get regressions() {
-      return historicalRows(run, previous, records)
     },
   }
 }

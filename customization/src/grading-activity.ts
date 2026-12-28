@@ -1,5 +1,5 @@
 import type { Comparison, FileGradingScope } from '../contract.ts'
-import { deliveryPaths, replyMode } from './file-contract.ts'
+import { fileCoverage, isReplyCriterion, replyMode } from './file-contract.ts'
 
 // Use the same frozen method targets as the evaluator. Reading an artifact
 // (aggregate control, model context, script input) does not make it a target.
@@ -8,17 +8,15 @@ export function fileGradingScope(row: Comparison): FileGradingScope | undefined 
   const files = row.check.fileTask
   if (!files || row.grading?.status !== 'validated') return
   const { methods } = row.grading
-  const paths = deliveryPaths(files)
-  const targets = new Set(methods.map(method => method.path))
-  const replyCriterion = methods.some(method => !method.path &&
-    ['text', 'bytes', 'csv', 'json', 'model'].includes(method.kind))
+  const { paths, checked, presenceOnly, unchecked } = fileCoverage(files, methods)
+  const reply = replyMode(files)
   return {
     declaredFiles: paths.length,
-    filesWithCriteria: paths.filter(path => targets.has(path)).length,
-    reply: replyMode({ outputs: paths, reply: files.reply }),
-    // The manifest allows omission by default with files. Only an explicit
-    // optional setting makes a reply criterion inapplicable to an empty reply.
-    replyContent: !replyCriterion ? 'none' : files.reply === 'optional' ? 'ifSubmitted' : 'criterion',
+    filesWithCriteria: checked.length,
+    presenceOnly: presenceOnly.length,
+    uncheckedFiles: unchecked.length,
+    reply,
+    replyContent: !methods.some(isReplyCriterion) ? 'none' : reply === 'optional' ? 'ifSubmitted' : 'criterion',
     script: methods.some(method => method.kind === 'python'),
     service: methods.some(method => method.kind === 'service') ? 'criterion' : files.service ? 'context' : 'none',
     environment: methods.some(method => method.kind === 'environment'),
@@ -34,11 +32,14 @@ function describe(scope: FileGradingScope) {
       ? declaredFiles + ' 个文件' + (declaredFiles === 1 ? '有判据' : '均有判据')
       : '共 ' + declaredFiles + ' 个文件，仅 ' + filesWithCriteria + ' 个有判据'
     checks.push('文件内容（' + coverage + '）')
-  } else if (declaredFiles) {
+  } else if (declaredFiles && !scope.presenceOnly) {
     notes.push(declaredFiles + ' 个文件' + (declaredFiles === 1 ? '无' : '均无') + (script ? '单独的' : '') + '内容判据')
   }
+  if (scope.presenceOnly) notes.push(scope.presenceOnly + ' 个文件按约定不单独检查内容')
+  if (scope.uncheckedFiles && scope.uncheckedFiles !== declaredFiles)
+    notes.push(scope.uncheckedFiles + ' 个文件缺少内容判据，内容仍待核实')
   if (replyContent === 'ifSubmitted') checks.push('回答正文内容（如有提交）')
-  else if (replyContent === 'criterion') checks.push(reply === 'optional' ? '回答正文内容（含空提交）' : '回答正文内容')
+  else if (replyContent === 'criterion') checks.push('回答正文内容')
   else if (reply !== 'optional') checks.push(reply === 'required' ? '是否提交回答正文' : '是否按要求省略正文')
   if (script) checks.push('自定义脚本判项')
   if (environment) checks.push('任务环境记录')

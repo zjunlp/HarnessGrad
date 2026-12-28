@@ -160,8 +160,7 @@ export function study(entries: Entry[]) {
     const evidence = selected.map(({ trial, facts, seenInDevelopment }) => {
       const findings = scope.questions.map(q => ({ ...resolve(facts, q, withdrawals), contextOnly: q.contextOnly }))
       return {
-        // A mechanical reuse screen. Only the reviewer can establish new requirement coverage.
-        ...trial, eligibleAsUnseen: trial.source === 'heldOut' && !trial.fileReuse && !seenInDevelopment && !exposed.has(trial.scenario),
+        ...trial, seenInDevelopment, disclosed: exposed.has(trial.scenario),
         facts: facts.filter(f => scope.questions.some(q => f.check === q.check)), findings,
         state: state(findings.filter((_, i) => !scope.questions[i].contextOnly).map(f => f.state)),
       }
@@ -198,7 +197,7 @@ export function study(entries: Entry[]) {
       .filter(s => !pairs.some(c => c.scenario === s))
     const summary = {
       attempts: tested.length, scenarios: new Set(tested.map(t => t.scenario)).size,
-      unseen: new Set(tested.filter(t => t.eligibleAsUnseen).map(t => t.scenario)).size,
+      priorExposure: new Set(tested.filter(t => t.seenInDevelopment || t.disclosed).map(t => t.scenario)).size,
       pass: counts('pass'), fail: counts('fail'), conflict: counts('conflict'), unknown: counts('unknown'),
     }
     // New counterexamples invalidate advice even if the agent never cited

@@ -1,27 +1,25 @@
-import { bindTrial, publicRef } from './public-trial-fixture.ts'
+import { publicRef } from './public-trial-fixture.ts'
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { promisify } from 'node:util'
+
 import { strFromU8, unzipSync } from 'fflate'
 import type { Comparison, Run, Skill } from '../contract.ts'
 import { answerRuntimes } from '../src/answer-runtimes.ts'
 import { example, type Runtime } from '../src/config.ts'
 import { consoleSnapshot } from '../src/console-snapshot.ts'
+import { canSelectForProject, resolveComparisonSource } from '../src/controls.ts'
 import { bindDeliveryProbeTool, deliveryInstallProbes, deliveryProbes } from '../src/delivery-bindings.ts'
-import { deliveryReport, summarizeEntries } from '../src/delivery-report.ts'
+import { deliveryReport, packageRestriction, summarizeEntries } from '../src/delivery-report.ts'
+
 import { deliverBundle } from '../src/delivery.ts'
 import { designTool } from '../src/designer.ts'
-import { prepareGrading } from '../src/evaluation/engine.ts'
+import { evaluateAnswers, prepareGrading } from '../src/evaluation/engine.ts'
 import { runExperiment, type Engines } from '../src/experiment.ts'
-import { Records } from '../src/records.ts'
+import { Records, terminal } from '../src/records.ts'
 import { dispatchTool } from '../src/session-tools.ts'
 import { verifyInstall } from '../src/verify-install.ts'
 import { nativeFixture } from './native-fixture.ts'
-import { digest, taskInput } from '../src/execution.ts'
+
 import { api } from '../src/api.ts'
 import { Workflow } from '../src/workflow.ts'
 
@@ -76,18 +74,30 @@ async function fixture(t: TestContext, check: Partial<Comparison['check']> = {})
   return { run, row, tool, probes }
 }
 
+test('a revoked trial or incomplete environment cannot be executed as an installation probe', async t => {
+  const { run, row } = await fixture(t)
+  run.attempts![0].skills[0].origin = { id: 'sample/convert', version: '1', licensePending: true }
+  const tool = bindDeliveryProbeTool(run, [row], {
+    ...context(t), records: { componentLicense: () => ({ uses: [], basis: 'no trial', at: 1 }) },
+  })
+  assert.match(JSON.stringify(await tool.execute(args)), /隔离试用/)
+  run.attempts![0].preparationError = 'missing runtime'
+  assert.match(JSON.stringify(await tool.execute(args)), /missing runtime/)
+  assert.equal(run.deliveryProbes, undefined)
+})
+
 test('only registered scripts and complete, approved public references can be bound', async t => {
   const { run, row, tool } = await fixture(t)
   run.comparisons!.push(
     { ...row, kind: 'validation' }, { ...row, kind: 'regression' }, { ...row, kind: 'ablation' },
     { ...row, source: 'agent' }, { ...row, source: 'history' },
     { ...row, review: { status: 'revise', reason: 'wrong' } },
-    { ...row, reassessment: { outcome: 'invalid', reason: 'retired' } },
     { ...row, grading: undefined },
   )
   for (const patch of [
     { candidate: 0 }, { candidate: 2 }, { path: '../script' }, { component: 'other' },
-    { argv: [model.apiKey] }, { argv: ['PUBLIC-EXAMPLE'] }, { argv: ['arg;echo'] }, { argv: ['--upper=private'] },
+    { argv: [model.apiKey] }, { argv: ['--input=../other'] }, { argv: ['arg;echo'] }, { argv: ['/private'] },
+    { argv: ['--output=nested/unknown'] }, { argv: ['..'] },
     { outputs: task.outputs }, { inputs: task.inputs }, { expected: 'hidden-answer' }, { script: code },
     { timeout: 1 }, { timing: { timedOut: false } },
     ...Array.from({ length: run.comparisons!.length - 1 }, (_, i) => ({ example: i + 2 })),
@@ -109,6 +119,17 @@ test('only registered scripts and complete, approved public references can be bo
     criteria: [{ id: 'j', kind: 'model', requirement: 'check', expected: 'hidden', path: 'result.txt' }],
   } })
   assert.equal((await judged.tool.execute(args) as { ok: boolean }).ok, false)
+})
+
+test('script probes bind structured public arguments absent from the source and recheck the original grant', async t => {
+  const { run, tool, probes } = await fixture(t)
+  const argv = ['--limit=12.5', '--locale', 'New York', 'sample.txt', 'result.txt']
+  assert.equal((await tool.execute({ ...args, argv }) as { ok: boolean }).ok, true)
+  assert.deepEqual(probes()[0].argv, argv)
+  run.materialGroups = [{ id: 'development-inputs', label: 'input', purpose: 'development', caseCount: 1,
+    mandatory: false, allowOutboundSearch: false, allowDistribution: false, revokedAt: 1 }]
+  assert.deepEqual(probes(), [])
+  assert.equal((await tool.execute(args) as { ok: boolean }).ok, false)
 })
 
 test('a binding survives public reordering but never a changed version, case, argument or private substitution', async t => {
@@ -149,7 +170,7 @@ test('file-only checks reuse deterministic scoring and ignore the simulated assi
   const { tool, probes } = await fixture(t, {
     fileTask: { inputs: task.inputs, outputs: {}, deliverables: ['result.txt'], reply: 'required' },
     scoring: { criteria: [
-      { id: 'reply', requirement: 'body', kind: 'model', expected: 'hidden' },
+      { id: 'reply', requirement: 'body', kind: 'text', expected: 'hidden' },
       { id: 'file', requirement: 'artifact', kind: 'json', path: 'result.txt', expected: '{"score":2}', absoluteTolerance: 0.1 },
     ] },
   })
@@ -160,37 +181,123 @@ test('file-only checks reuse deterministic scoring and ignore the simulated assi
   assert.equal(await verify('{ "score" : 21 }'), 'fail')
 })
 
-test('a validated Python file criterion runs privately and inconclusive output stays unverified',
-  { skip: !process.env.HG_BWRAP_BIN && !process.env.HG_CODEX_BIN && 'Requires Bubblewrap' }, async t => {
-    const { tool, probes } = await fixture(t, {
-      fileTask: { inputs: task.inputs, outputs: {}, deliverables: ['result.txt'], reply: 'required' },
-      scoring: {
-        criteria: [
-          { id: 'q', kind: 'python', script: 'oracle', path: 'result.txt', requirement: 'upper' },
-          { id: 'r', kind: 'python', script: 'reply', requirement: 'body' },
-        ],
-        scripts: {
-          reply: `def grade(task, answer, params):
-    status = "pass" if answer["output"] == "OK" else "fail"
-    return {"r":{"status":status,"reason":"body","evidence":"checked"}}`,
-          oracle: `def grade(task, answer, params):
+test('installation preserves open collection and still checks every named target', async t => {
+  for (const custom of [true, false]) {
+    for (const mode of ['daily', 'open', 'fixed'] as const) {
+      const { tool, probes } = await fixture(t, {
+        fileTask: { ...task, ...(mode === 'daily' ? { actorView: mode } : { outputMode: mode }) },
+        ...(custom && { scoring: { criteria: [
+          { id: 'file', requirement: 'artifact', kind: 'text', path: 'result.txt', expected: 'PUBLIC-EXAMPLE' },
+        ] } }),
+      })
+      assert.equal((await tool.execute(args) as { bound: boolean }).bound, true)
+      const [probe] = probes()
+      assert.equal(probe.files.outputMode, mode === 'fixed' ? 'fixed' : 'open')
+      assert.equal(probe.files.actorView, undefined)
+      const verify = (artifacts?: Record<string, string>) => probe.verifyArtifacts({ output: 'done', skillRead: null, artifacts })
+      assert.equal(await verify({ ...task.outputs, 'index.txt': 'extra' }), mode === 'fixed' ? 'fail' : 'pass')
+      assert.equal(await verify({ 'other.txt': 'PUBLIC-EXAMPLE' }), mode === 'fixed' ? 'fail' : 'uncertain')
+      assert.equal(await verify({ 'result.txt': 'wrong' }), 'fail')
+      assert.equal(await verify(), 'uncertain')
+    }
+  }
+})
+
+test('a retained unmeasured public example keeps its own source grant without becoming a scored row', async t => {
+  const { run, row } = await fixture(t)
+  const group = { id: 'development-inputs', label: 'shared', purpose: 'development' as const, caseCount: 1,
+    mandatory: false, allowOutboundSearch: false, allowDistribution: true }
+  const origin: Run = { ...run, id: 'source', projectId: 'project', materialGroups: [group] }
+  run.projectId = origin.projectId
+  run.materialGroups = [{ ...group, sourceRunId: origin.id }]
+  row.materialGroupId = group.id
+  row.sourceRunId = origin.id
+  const records = { get: (id: string) => id === run.id ? run : id === origin.id ? origin : undefined }
+  const tool = bindDeliveryProbeTool(run, [row], { ...context(t), records })
+  assert.equal((await tool.execute(args) as { bound: boolean }).bound, true)
+  run.unmeasuredProbes = [row]
+  const report = deliveryReport('codex', run.harnessVersion, run.skills!, run.deliveryProbes)
+  const trialAccess = (sample: Comparison) => resolveComparisonSource(run, sample, records).usable
+  const restore = () => deliveryProbes(run, report, { ...context(t), trialAccess })
+  assert.deepEqual(restore(), []) // An ambiguous binding is never resolved by position.
+  run.comparisons = []
+  assert.deepEqual(deliveryInstallProbes(run, report, context(t)), [])
+  const [probe] = restore()
+  assert.equal(probe.authorized(), true)
+  assert.equal(await probe.verifyArtifacts({ output: 'done', skillRead: null, artifacts: task.outputs }), 'pass')
+  run.unmeasuredProbes = []
+  run.comparisons = [{ ...row, error: 'Candidate execution failed.' }]
+  assert.equal(restore().length, 1)
+  origin.materialGroups![0].revokedAt = 1
+  assert.equal(probe.authorized(), false)
+  assert.deepEqual(restore(), [])
+  assert.equal(run.comparisons[0].candidateVerdict, undefined)
+})
+
+test('a task requiring model grading needs a separate fixture even when its file rule is deterministic', async t => {
+  const { run, tool } = await fixture(t, {
+    fileTask: { ...task, reply: 'required' },
+    scoring: { criteria: [{ id: 'reply', requirement: 'body', kind: 'model', expected: 'hidden' }] },
+  })
+  const result = await tool.execute(args) as { ok: boolean; error: string }
+  assert.equal(result.ok, false)
+  assert.match(result.error, /fixture/)
+  assert.equal(run.deliveryProbes, undefined)
+})
+
+test('a reply judged together with the file requires an independent fixture', async t => {
+  const { run, tool } = await fixture(t, {
+    fileTask: { ...task, reply: 'required' },
+    scoring: { criteria: [
+      { id: 'reply', kind: 'model', requirement: 'body', expected: 'hidden', contextFiles: ['result.txt'] },
+    ] },
+  })
+  const reply = await tool.execute(args) as { ok: boolean; error: string }
+  assert.equal(reply.ok, false)
+  assert.match(reply.error, /fixture/)
+  assert.equal(run.deliveryProbes, undefined)
+})
+
+function pythonGrading(joint: boolean): Partial<Comparison['check']> {
+  return {
+    fileTask: { inputs: task.inputs, outputs: {}, deliverables: ['result.txt'], reply: 'required' },
+    scoring: {
+      criteria: [{ id: 'q', kind: 'python', script: 'oracle', path: 'result.txt', requirement: 'upper' }],
+      scripts: {
+        oracle: `def grade(task, answer, params):
     actual = answer["artifacts"]["result.txt"]
     wanted = task["inputs"]["sample.txt"].upper()
-    status = "uncertain" if actual == "?" else "pass" if actual == wanted else "fail"
+    correct = actual == wanted${joint ? ' and answer["output"] == actual' : ''}
+    status = "uncertain" if actual == "?" else "pass" if correct else "fail"
     return {"q":{"status":status, "reason":"private-grading", "evidence":wanted}}`,
-        },
-        tests: [
-          { name: 'positive', output: 'OK', artifacts: task.outputs, expected: { q: 'pass', r: 'pass' } },
-          { name: 'negative', output: 'no', artifacts: { 'result.txt': 'wrong' }, expected: { q: 'fail', r: 'fail' } },
-        ],
       },
-    })
-    await tool.execute(args)
-    const [probe] = probes()
-    assert.doesNotMatch(JSON.stringify(probe), /private-grading|PUBLIC-EXAMPLE|oracle/)
-    for (const [value, status] of [['PUBLIC-EXAMPLE', 'pass'], ['wrong', 'fail'], ['?', 'uncertain']]) {
-      const answer = { output: 'done', skillRead: null, artifacts: { 'result.txt': value } }
-      assert.equal(await probe.verifyArtifacts(answer), status)
+      tests: [
+        { name: 'positive', output: 'PUBLIC-EXAMPLE', artifacts: task.outputs, expected: { q: 'pass' } },
+        { name: 'negative', output: 'no', artifacts: { 'result.txt': 'wrong' }, expected: { q: 'fail' } },
+        { name: 'reply', output: 'no', artifacts: task.outputs, expected: { q: joint ? 'fail' : 'pass' } },
+      ],
+    },
+  }
+}
+
+test('validated Python grading remains available for full answers but cannot authorize a file-only probe',
+  { skip: !process.env.HG_BWRAP_BIN && !process.env.HG_CODEX_BIN && 'Requires Bubblewrap' }, async t => {
+    for (const joint of [false, true]) {
+      const { run, row, tool, probes } = await fixture(t, pythonGrading(joint))
+      for (const [value, status] of [['PUBLIC-EXAMPLE', 'pass'], ['wrong', 'fail'], ['?', 'uncertain']]) {
+        const candidate = { output: 'PUBLIC-EXAMPLE', durationMs: 0, skillRead: null, artifacts: { 'result.txt': value } }
+        const [result] = await evaluateAnswers({ ...row, candidate }, ['candidate'], context(t))
+        assert.equal(result.status, status)
+      }
+      for (const mode of [undefined, 'test', 'bind', 'test_and_bind']) {
+        const reply = await tool.execute({ ...args, mode }) as { ok: boolean; error: string; dispatched: boolean }
+        assert.equal(reply.ok, false)
+        assert.equal(reply.dispatched, false)
+        assert.match(reply.error, /Python.*fixture.*获准.*业务实测/)
+        assert.doesNotMatch(JSON.stringify(reply), /private-grading|PUBLIC-EXAMPLE|oracle/)
+      }
+      assert.equal(run.deliveryProbes, undefined)
+      assert.deepEqual(probes(), [])
     }
   })
 
@@ -228,12 +335,14 @@ async function experiment(t: TestContext, env: Runtime, script: string, register
         assert.ok(!value?.error, value?.error)
         return value
       }
-      await call('prepare_trial', { baseline: false })
+      // Establish a measured recommendation before checking whether an
+      // installation failure leaves its business evidence intact.
+      await call('prepare_trial', { baseline: true })
       const result = await call('propose_candidate', {
         reason: 'Convert input', author: [{
           name: skill.name, summary: skill.summary, description: 'Convert to uppercase',
           body: 'Run scripts/uppercase.py --upper INPUT OUTPUT.' + (partial ? ' Also scripts/other.py.' : ''),
-          files: { [path]: script, ...(partial && { 'scripts/other.py': 'print(123)' }) },
+          files: { [path]: script, ...(partial && { 'scripts/other.py': 'raise ValueError("operator example")' }) },
         }],
       })
       assert.equal(result.candidate, 1)
@@ -243,7 +352,7 @@ async function experiment(t: TestContext, env: Runtime, script: string, register
       if (register) assert.equal((await call('bind_delivery_probe', args)).ok, true)
       const listed = await call('list_candidates', { candidate: 1 })
       assert.deepEqual(listed.deliveryChecks.entries.find((entry: { path: string }) => entry.path === path),
-        { ...published, required: register, registered: register })
+        { ...published, registered: register })
       assert.doesNotMatch(JSON.stringify(listed.deliveryChecks), /public-example|sample.txt|result.txt|fixture-key/i)
       await call('finish', { candidate: 1, reason: 'Public task succeeded', recommendation: 'adopt' })
     },
@@ -251,23 +360,18 @@ async function experiment(t: TestContext, env: Runtime, script: string, register
       verify: env.binaries ? verifyInstall : async () => {},
       answer: async input => {
         assert.doesNotMatch(JSON.stringify(input), /PUBLIC-EXAMPLE|hidden-answer/)
-        return { output: '', skillRead: true, artifacts: task.outputs }
+        const candidate = !!input.skills?.length
+        return { output: '', skillRead: candidate, artifacts: candidate ? task.outputs : { 'result.txt': 'public-example' } }
       },
     } },
   }
   await runExperiment(run, undefined, env, engines, records, t.signal)
   const stored = records.get(run.id)!
   assert.ok(stored.delivery?.assessment, stored.error ?? JSON.stringify(stored.steps))
-  if (stored.delivery.status === 'ready') {
-    assert.equal(stored.delivery.assessment.decision, stored.decision)
-    assert.equal(stored.delivery.assessment.conclusion, stored.conclusion)
-  } else {
-    assert.equal(stored.delivery.assessment.decision, 'adopt')
-    assert.equal(stored.decision, 'no_selection')
-    assert.equal(stored.downloadUrl, undefined)
-  }
+  if (stored.delivery.status === 'failed') assert.equal(stored.downloadUrl, undefined)
   assert.equal(stored.delivery.counterevidence, undefined)
-  assert.equal(stored.delivery?.smoke, 'pass', stored.error)
+  assert.equal(stored.delivery?.smoke, undefined)
+  assert.equal(stored.delivery?.report?.task.status, 'not-applicable')
   assert.equal(stored.deliveryProbes?.length ?? 0, register ? 1 : 0)
   const bytes = records.archive(run.id)
   if (bytes) {
@@ -285,46 +389,46 @@ test('an accepted binding or a task pass alone cannot certify script output',
       const { run, bytes } = await experiment(t, runtime, code, register)
       assert.ok(bytes)
       assert.equal(run.delivery?.status, 'unverified')
-      assert.equal(run.decision, 'no_selection')
       assert.equal(run.downloadUrl, undefined)
       assert.equal(run.delivery?.report?.tools.status, 'uncertain')
       assert.equal(run.delivery?.report?.unresolvedBindings, register ? 1 : undefined)
     }
   })
 
-test('automatic delivery uses a real offline CLI and blocks a wrong artifact even when the task passed',
+test('automatic delivery reports optional output failures independently from required checks',
   nativeFixture('codex'), async t => {
     const native = { ...runtime, ...answerRuntimes() }
     const { run: partial } = await experiment(t, native, code, true, true)
     assert.equal(partial.delivery?.status, 'ready', partial.error)
     assert.equal(partial.delivery?.report?.tools.status, 'uncertain')
     assert.deepEqual(partial.delivery?.report?.entries.map(e => e.tool.status), ['uncertain', 'pass'])
-    assert.deepEqual(partial.delivery?.report?.entries.map(e => e.required), [false, true])
+    assert.deepEqual(partial.delivery?.report?.entries.map(e => e.required), [false, false])
     const { run: optional } = await experiment(t, native, code, false)
     assert.equal(optional.delivery?.status, 'ready', optional.error)
     assert.equal(optional.delivery?.report?.tools.status, 'uncertain')
-    assert.deepEqual(optional.delivery?.report?.entries[0].replay, { succeeded: 0, failed: 0, unknown: 0 })
+    assert.equal(optional.delivery?.report?.entries[0].replay, undefined)
     for (const correct of [true, false]) {
       const { run, bytes } = await experiment(t, native, correct ? code : code.replace('.upper()', ''))
       const report = run.delivery!.report!
       assert.equal(report.entries[0].probeSha256, run.deliveryProbes![0].sha256)
       assert.equal(report.tools.status, correct ? 'pass' : 'fail', JSON.stringify(report))
       assert.equal(report.remove.status, 'pass')
-      assert.equal(run.stage, correct ? 'ready' : 'failed', run.error)
-      assert.equal(run.delivery?.status, correct ? 'ready' : 'failed')
+      assert.equal(run.stage, 'ready', run.error)
+      assert.equal(run.delivery?.status, 'ready')
+      assert.equal(canSelectForProject(run).allowed, true)
       assert.equal(run.assessment?.fulfillment, partial.assessment?.fulfillment)
-      assert.equal(run.decision, correct ? partial.decision : 'no_selection')
-      assert.equal(!!bytes, correct)
+      assert.ok(bytes)
     }
   })
 
-test('interactive trials explain why a standalone script probe cannot replay them', async t => {
-  const { row, tool } = await fixture(t)
-  row.check.fileTask!.service = { routes: [{ method: 'GET', path: '/info', response: 'public' }] }
-  assert.match((await tool.execute(args) as { error: string }).error, /纯文件案例/)
-  delete row.check.fileTask!.service
-  row.check.fileTask!.environment = 'external'
-  assert.match((await tool.execute(args) as { error: string }).error, /完整任务的重装复测/)
+test('public file checks keep only existing files from mixed tasks', async t => {
+  const { tool, probes } = await fixture(t, {
+    fileTask: { ...task, service: { routes: [{ method: 'GET', path: '/info', response: 'public' }] } },
+  })
+  assert.equal((await tool.execute({ ...args, getFiles: {} }) as { ok: boolean }).ok, false)
+  assert.equal((await tool.execute(args) as { ok: boolean }).ok, true)
+  assert.deepEqual(probes()[0].files.inputs, task.inputs)
+  assert.equal(probes()[0].files.service, undefined)
 })
 
 function liveTool(t: TestContext, run: Run) {
@@ -333,60 +437,13 @@ function liveTool(t: TestContext, run: Run) {
   return bindDeliveryProbeTool(run, run.comparisons!, { ...context(t), runtime: native })
 }
 
-test('an isolated check reads only the selected public GET response and rechecks provenance on reinstall',
-  nativeFixture('codex'), async t => {
-    const { run, row, probes } = await fixture(t, {
-      fileTask: { ...task, service: { routes: [
-        { method: 'GET', path: '/source', response: 'public-example' },
-        { method: 'GET', path: '/unvisited', response: 'other' },
-        { method: 'POST', path: '/update', response: 'changed' },
-      ] } },
-    })
-    const tool = liveTool(t, run)
-    row.original = { skillRead: null, output: '', durationMs: 1, service: { calls: [
-      { method: 'GET', path: '/source', status: 200 }, { method: 'POST', path: '/update', status: 200 },
-    ] } }
-    row.executionIds = { original: 'public-1' }
-    const [execution] = run.executionHistory = [{
-      id: 'public-1', scope: 'development', side: 'original', status: 'completed', revision: 1, at: 1,
-      task: 'test', components: '', version: 'version', environment: 'env',
-      input: taskInput(row.check), answerDigest: digest(row.original),
-    }]
-    bindTrial(run, row, execution)
-    const base = { ...args, argv: ['--upper', 'read.txt', 'result.txt'] }
-    for (const [name, path] of [
-      ['read.txt', '/unvisited'], ['read.txt', '/update'], ['sample.txt', '/source'],
-      ['../read.txt', '/source'], ['result.txt', '/source'],
-    ]) {
-      const res = await tool.execute({ ...base, getFiles: { [name]: path } })
-      assert.equal((res as { ok: boolean }).ok, false, JSON.stringify(res))
-    }
-    const request = { ...base, executionId: execution.id, getFiles: { 'read.txt': '/source' } }
-    const missing = await tool.execute({ ...request, executionId: 'not-public' }) as { ok: boolean }
-    assert.equal(missing.ok, false)
-    const res = await tool.execute(request) as { bound: boolean; executionId: string }
-    assert.equal(res.bound, true, JSON.stringify(res))
-    assert.equal(res.executionId, execution.id)
-    assert.doesNotMatch(JSON.stringify([run.deliveryProbes, res]), /public-example/i)
-    const [probe] = probes()
-    assert.deepEqual(probe.files, { inputs: { ...task.inputs, 'read.txt': 'public-example' }, outputs: ['result.txt'] })
-    assert.equal(await probe.verifyArtifacts({ output: 'done', skillRead: null, artifacts: task.outputs }), 'pass')
-    run.comparisons!.push({ ...row, kind: 'validation' })
-    assert.deepEqual(probes(), [])
-    run.comparisons!.pop()
-    execution.answerDigest = 'other'
-    assert.deepEqual(probes(), [])
-    row.original.service!.calls.push({ method: 'GET', path: '/source', status: 200 })
-    execution.answerDigest = digest(row.original)
-    assert.deepEqual(probes(), [])
-  })
-
 test('synthetic component tests run outside the business environment and bind only successful trials',
   nativeFixture('codex'), async t => {
-    const { run } = await fixture(t)
+    const { run } = await fixture(t, pythonGrading(true))
+    run.skills![0].files![path] = code.replace("flag == '--upper'", 'len(flag.split()) == 2')
     const tool = liveTool(t, run)
     const vector = { inputs: task.inputs, outputs: task.outputs }
-    const request = { ...args, example: undefined, fixture: vector }
+    const request = { ...args, example: undefined, fixture: vector, argv: ['May 2026', 'sample.txt', 'result.txt'] }
     for (const patch of [
       { fixture: { ...vector, command: '/bin/sh' } }, { fixture: { ...vector, inputs: { 'sample.txt': model.apiKey } } },
       { mode: 'bind' }, { timeout: 1 }, { fixture: { ...vector, inputs: { 'sample.txt': 'incorrect' } } },
@@ -408,70 +465,86 @@ test('synthetic component tests run outside the business environment and bind on
     assert.deepEqual(deliveryInstallProbes(run, report, context(t)), [])
   })
 
-test('supplemental component results append per ZIP without changing the original report or accepting forged status',
-  nativeFixture('codex'), async t => {
+test('a linked active run can retain an unverified parent, verify an installed call and publish its own report',
+  { ...nativeFixture('codex'), timeout: 90_000 }, async t => {
     const native = { ...runtime, ...answerRuntimes() }
-    const { run, bytes } = await experiment(t, native, code, false)
-    assert.ok(bytes && run.delivery?.archiveSha256)
+    const [version] = native.binaries.codex.keys()
+    native.status = { ...native.status, harnesses: [{ id: 'codex', versions: [version] }] }
     const records = new Records(':memory:')
+    let sessions = 0
     const unexpected = (): never => assert.fail('Unexpected model call')
     const flow = new Workflow(native, records, {
-      grade: unexpected, designChecks: unexpected, designTool: unexpected, session: unexpected,
-      actors: { codex: { answer: unexpected, verify: unexpected } }, createTask: unexpected, reviewTask: unexpected,
+      grade: unexpected, designChecks: unexpected, designTool, createTask: unexpected, reviewTask: unexpected,
+      actors: { codex: { answer: unexpected, verify: verifyInstall } },
+      async session(session) {
+        async function call(name: string, args: Record<string, unknown>) {
+          const result = await dispatchTool(session, { kind: 'tool', name, args })
+          const value = JSON.parse(result.output)
+          assert.ok(!value?.error, value?.error)
+          return value
+        }
+        if (++sessions === 1) {
+          const { candidate, deliveryChecks } = await call('propose_candidate', {
+            reason: 'Provide a stdout command', test: false, author: [{
+              name: skill.name, kind: 'tool', summary: 'Status', description: 'Print a status code', entry: path,
+              body: 'Run python3 .agents/skills/convert/scripts/uppercase.py.', files: { [path]: 'print("OK")' },
+            }],
+          })
+          assert.deepEqual(deliveryChecks.entries[0].missingPlan, ['invocation', 'output'])
+          await call('finish', { candidate, reason: 'No installed sample yet.' })
+          return
+        }
+        assert.equal(sessions, 2)
+        const { candidate, deliveryChecks } = await call('propose_candidate', {
+          baseCandidate: 0, retain: [skill.name], reason: 'Keep installed command', test: false,
+        })
+        assert.deepEqual(deliveryChecks.entries[0].missingPlan, ['invocation', 'output'])
+        const result = await call('bind_delivery_probe', {
+          candidate, component: skill.name, path, fixture: { inputs: {}, outputs: {} },
+        })
+        assert.equal(result.bound, true)
+        assert.deepEqual(result.deliveryChecks.entries[0].missingPlan, ['output'])
+        await call('finish', { candidate, reason: 'Verify invocation only. No independent output available.' })
+      },
     })
     const app = api(flow)
-    const home = await mkdtemp(join(tmpdir(), 'hg-deploy-'))
-    t.after(async () => {
-      await flow.close()
-      await app.close()
-      records.close()
-      await rm(home, { recursive: true, force: true })
-    })
-    const socket = join(home, 'run.sock')
-    await app.listen({ path: socket })
-    await writeFile(join(home, 'service.json'), JSON.stringify({ socket, pid: process.pid }), { mode: 0o600 })
-    records.put(run, bytes)
-    const saved = records.get(run.id)!
-    const route = '/api/customization/runs/' + run.id
-    const post = (payload: object) => app.inject({ method: 'POST', url: route + '/delivery-checks', payload })
-    const probe = { component: skill.name, entry: path, argv: args.argv, inputs: task.inputs, outputs: task.outputs }
-    const archiveSha256 = run.delivery.archiveSha256
-    assert.equal((await post({ archiveSha256: '0'.repeat(64), probes: [probe] })).statusCode, 409)
-    assert.equal((await post({ archiveSha256, probes: [{ ...probe, status: 'pass' }] })).statusCode, 400)
-    const controller = new AbortController()
-    const submission = { archiveSha256, probes: [probe] }
-    const checking = flow.verifyComponents(saved, submission, controller.signal)
-    assert.equal(flow.busy, true)
-    await assert.rejects(flow.verifyComponents(saved, submission, controller.signal), { statusCode: 409 })
-    controller.abort()
-    await assert.rejects(checking, { statusCode: 408 })
-    assert.equal(flow.busy, false)
-    assert.deepEqual(records.deliverySupplements(run.id, archiveSha256), [])
-    const vectors = join(home, 'vectors.json')
-    await writeFile(vectors, JSON.stringify([probe]))
-    const { stdout } = await promisify(execFile)(process.execPath, [
-      join(import.meta.dirname, '../src/deploy.ts'), 'verify-run', run.id, '--sha256', archiveSha256,
-      '--probes', vectors, '--json',
-    ], { env: { HG_CUSTOMIZATION_DIR: home } })
-    const failed = await post({ archiveSha256, probes: [{ ...probe, outputs: { 'result.txt': 'incorrect' } }] })
-    assert.equal(failed.statusCode, 200, failed.body)
-    assert.equal(JSON.parse(stdout).status, 'pass', stdout)
-    assert.equal(failed.json().status, 'fail', failed.body)
-    for (const body of [stdout, failed.body]) {
-      const supplement = JSON.parse(body)
-      assert.equal(supplement.archiveSha256, archiveSha256)
-      assert.equal(supplement.report.entries[0].source, 'operator')
-      assert.equal(supplement.report.task.status, 'not-applicable')
-      assert.doesNotMatch(body, /public-example|incorrect|fixture-key/i)
+    t.after(async () => { await flow.close(); await app.close(); records.close() })
+    const route = '/api/customization/runs'
+    const read = async (id: string) => (await app.inject(route + '/' + id)).json()
+    const start = async (payload: object) => {
+      const response = await app.inject({ method: 'POST', url: route, payload })
+      assert.equal(response.statusCode, 202, response.body)
+      const id: string = response.json().id
+      if (!terminal(records.get(id)!.stage)) await new Promise<void>(resolve => {
+        const off = records.watch(id, run => {
+          if (terminal(run.stage)) { off(); resolve() }
+        })
+      })
+      const result = await read(id)
+      assert.equal(result.stage, 'ready', result.error ?? JSON.stringify(result.steps))
+      return result
     }
-    const supplements = records.deliverySupplements(run.id, archiveSha256)
-    assert.deepEqual(supplements.map(r => r.status), ['pass', 'fail'])
-    assert.deepEqual(records.deliverySupplements(run.id, '0'.repeat(64)), [])
-    assert.deepEqual(records.get(run.id), saved)
-    assert.deepEqual(Buffer.from(records.archive(run.id)!), Buffer.from(bytes))
-    assert.deepEqual((await app.inject(route)).json().delivery.supplements, supplements)
-    const report = (await app.inject(route + '/download?format=report')).json()
-    assert.partialDeepStrictEqual(report, { ...run.delivery.report, supplements })
-    assert.equal(report.archiveSha256, archiveSha256)
-    assert.equal(report.decision, (await app.inject(route)).json().decision)
+    const prior = await start({ goal: 'Provide a status command', harness: 'codex', harnessVersion: version })
+    assert.equal(prior.delivery.status, 'unverified')
+    assert.equal(prior.operationPermissions.selfDownload.allowed, true)
+    assert.equal(prior.operationPermissions.selectForProject.allowed, false)
+    const download = (id: string) => app.inject(route + '/' + id + '/download')
+    assert.deepEqual((await download(prior.id)).rawPayload, records.archive(prior.id))
+    const child = await start({
+      parentId: prior.id, baselineId: prior.id, goal: 'Retain and verify the installed command',
+    })
+    assert.notEqual(child.id, prior.id)
+    assert.equal(child.parentId, prior.id)
+    assert.equal(child.delivery.status, 'ready')
+    assert.equal(child.delivery.report.entries[0].invocation.status, 'pass')
+    assert.equal(child.delivery.report.entries[0].tool.status, 'not-applicable')
+    assert.equal(child.operationPermissions.selectForProject.allowed, true)
+    assert.ok(packageRestriction(child.delivery, 'share'))
+    const activate = await app.inject({ method: 'POST', url: route + '/' + child.id + '/activate', payload: {
+      expectedSelection: null, expectedArchiveSha256: child.delivery.archiveSha256, expectedReview: child.selectionReview.fingerprint,
+    } })
+    assert.equal(activate.statusCode, 200, activate.body)
+    const unchanged = await read(prior.id)
+    assert.deepEqual(unchanged.delivery, prior.delivery)
+    assert.equal(unchanged.operationPermissions.selectForProject.allowed, false)
   })

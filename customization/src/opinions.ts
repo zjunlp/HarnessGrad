@@ -1,51 +1,48 @@
-import type { Comparison, Run, Skill, Verdict } from '../contract.ts'
-import type { AcceptanceSpace } from './acceptance-contract.ts'
+import { ifFilesAvailable } from './run-files.ts'
+import type { Comparison, Run, Skill } from '../contract.ts'
 import type { Runtime } from './config.ts'
 import { sameDeployment } from './contrast-contract.ts'
 import {
-  canRegradeComparison,
+  canReceiveHistoricalSource,
   canRunIsolatedUse,
-  canSelectForProject,
   canSelfDownload,
   canShareOrRelease,
   canUseAsBaseline,
   isRootDevelopmentRevoked,
-  isSnapshotArchived,
-  resolveRunAuthority,
+  isMaterialGroupRevokedLive,
+  resolveComparisonSource,
+  resolvePackageAuthority,
   type AuthorityRecords,
 } from './controls.ts'
-import { deliveryEvidenceStatus } from './delivery-attempt.ts'
-import { failedInstallationChecks } from './delivery-report.ts'
-import {
-  selectionFor,
-  type FieldAction,
-  type FieldChoices,
-  type ReplacementAction,
-  type ReuseAction,
-  type ScopedReplacementChoice,
-  type ScopedReuseChoice,
-} from './field/choice-contract.ts'
+import { selectionTarget } from './selection-target.ts'
+import { digest, taskInput } from './execution.ts'
+import { failedTrials } from './delivery-history.ts'
+import { deliveryEvidenceStatus } from './delivery-status.ts'
+import { releasedAssessments } from './diagnostic-observations.ts'
 import { resolveComparisonReceipt, type ResolvedComparisonReceipt } from './sealed-submission.ts'
-import { dailyLimitations } from './field/publication.ts'
+import { isUngradedTrial, reusedExecution } from './assessment-score.ts'
+import { citedFinding, evidenceResult, currentDisputes, disputeAffects, disputeLimitations } from './field/disputes.ts'
+import { dailyLimitations, postHocLimitations } from './field/publication.ts'
 import type {
   FieldLink,
   FieldReport,
-  OpinionAuthor,
-  OpinionPurpose,
   OpinionTarget,
-  OpinionValidity,
   OriginalRef,
 } from './field/types.ts'
 import { securityCleanText } from './knowledge-filter.ts'
+import { authorizedReview } from './knowledge-store.ts'
+import { Records } from './records.ts'
 import type {
   OperationCheck,
   OperationPermissions,
   OpinionEvidenceRef,
-  OpinionRevision,
+  UserOpinionInput,
+  OpinionMeasurement,
   ProjectedOpinion,
-  UserVerificationReport,
 } from './material-groups.ts'
-import { privateContent, securitySecret } from './planner-data.ts'
+import { privateContent } from './planner-data.ts'
+import { publicResearch } from './public-research.ts'
+import { peerExchange } from './cooperation-text.ts'
 
 export type OpinionReader = 'user' | 'delivery' | 'development'
 
@@ -53,17 +50,13 @@ export function comparisonCaseId(row?: Pick<Comparison, 'caseId' | 'publicCase' 
   return row?.caseId ?? row?.publicCase?.id ?? row?.sample?.id
 }
 
-export function hasRunCandidate(run: Pick<Run, 'skills' | 'selectedAttempt' | 'versionKind'>): boolean {
-  return Boolean(run.skills?.length || run.selectedAttempt || run.versionKind === 'bare')
-}
+type OpinionRuntime = Partial<Pick<Runtime, 'actor' | 'planner'>>
 
-export function isTextCredentialSafe(value: unknown, runtime?: Runtime): value is string {
+export function isTextCredentialSafe(value: unknown, runtime?: OpinionRuntime): value is string {
   if (typeof value !== 'string') return false
   if (
     privateContent(value, runtime?.planner?.apiKey) ||
-    privateContent(value, runtime?.actor?.apiKey) ||
-    securitySecret(value, runtime?.planner?.apiKey) ||
-    securitySecret(value, runtime?.actor?.apiKey)
+    privateContent(value, runtime?.actor?.apiKey)
   ) {
     return false
   }
@@ -98,17 +91,6 @@ export function isSameDeploymentRun(run: Run, records?: AuthorityRecords): boole
   return before.size === 1 && after.size === 1 && [...before].some((id) => after.has(id))
 }
 
-function inferTargetFromLinks(
-  links: FieldLink[] | undefined,
-  candidate?: number,
-): OpinionTarget | undefined {
-  if (!links?.length) return undefined
-  const sides = [...new Set(links.map((l) => l.side))] as ('candidate' | 'original')[]
-  if (sides.length === 2) return { kind: 'comparison', ...(candidate !== undefined && { candidate }), sides }
-  if (sides[0] === 'candidate') return { kind: 'candidate', ...(candidate !== undefined && { candidate }), side: 'candidate' }
-  return { kind: 'baseline', side: 'original' }
-}
-
 function findingIdFor(finding: FieldReport['findings'][number], index: number): string {
   return finding.id?.trim() || `F-${index + 1}`
 }
@@ -121,8 +103,9 @@ export function resolveComparisonForRef(
   if (ref.caseId !== undefined) {
     const targetId = ref.caseId.trim()
     if (!targetId) return undefined
-    const idx = rows.findIndex((row) => comparisonCaseId(row) === targetId)
-    return idx >= 0 ? { index: idx + 1, row: rows[idx]! } : undefined
+    const matches = rows.flatMap((row, idx) => comparisonCaseId(row) === targetId &&
+      (ref.comparison === undefined || ref.comparison === idx + 1) ? [{ index: idx + 1, row }] : [])
+    return matches.length === 1 ? matches[0] : undefined
   }
   if (
     ref.comparison !== undefined &&
@@ -135,317 +118,63 @@ export function resolveComparisonForRef(
   return undefined
 }
 
-type VerdictState = 'pass' | 'fail' | 'uncertain' | 'ungraded'
-
-function verdictState(verdict?: Verdict): VerdictState {
-  if (!verdict || verdict.ungraded) return 'ungraded'
-  return verdict.status
-}
-
-function revisionTransitionForSide(
-  targetRow: Comparison,
-  side: 'original' | 'candidate',
-  ref: OpinionEvidenceRef,
-  op: ProjectedOpinion,
-): {
-  applied: boolean
-  before?: VerdictState
-  after: VerdictState
-  criteriaDriftedWithoutProof: boolean
-} {
-  const afterVerdict = side === 'candidate' ? targetRow.candidateVerdict : targetRow.originalVerdict
-  const after = verdictState(afterVerdict)
-  const currentVersion = ref.evaluationVersion
-    ? afterVerdict?.version
-    : (targetRow.grading?.version ?? afterVerdict?.version)
-  const refVersion = ref.evaluationVersion ?? ref.criteriaVersion
-  const allApplied = (targetRow.revisions ?? []).filter((rev) => !rev.status || rev.status === 'applied')
-
-  let relevant = allApplied
-  if (refVersion) {
-    const matchIdx = allApplied.findIndex((rev) => {
-      const priorVerdict = side === 'candidate' ? rev.candidate : rev.original
-      const priorVersion = ref.evaluationVersion
-        ? priorVerdict?.version
-        : (rev.grading?.version ?? priorVerdict?.version)
-      return priorVersion === refVersion
-    })
-    if (matchIdx >= 0) {
-      relevant = allApplied.slice(matchIdx)
-    } else if (currentVersion && refVersion === currentVersion) {
-      relevant = op.at !== undefined ? allApplied.filter((rev) => rev.at > op.at!) : []
-    }
-  } else if (op.at !== undefined) {
-    relevant = allApplied.filter((rev) => rev.at >= op.at!)
-  }
-
-  if (!relevant.length) {
-    const criteriaDriftedWithoutProof = Boolean(
-      (ref.criteriaVersion && targetRow.grading?.version && ref.criteriaVersion !== targetRow.grading.version) ||
-        (ref.evaluationVersion && afterVerdict?.version && ref.evaluationVersion !== afterVerdict.version),
-    )
-    return { applied: false, after, criteriaDriftedWithoutProof }
-  }
-
-  const first = relevant[0]!
-  const beforeVerdict = side === 'candidate' ? first.candidate : first.original
-  return {
-    applied: true,
-    before: verdictState(beforeVerdict),
-    after,
-    criteriaDriftedWithoutProof: false,
-  }
-}
-
-function flipContradictsOpinion(
-  op: ProjectedOpinion,
-  side: 'original' | 'candidate',
-  before: VerdictState,
-  after: 'pass' | 'fail',
-): boolean {
-  if (before === after) return false
-  if (op.purpose === 'batch') {
-    if (op.assessment === 'meets') return after === 'fail'
-    if (op.assessment === 'violates') return after === 'pass'
-    return false
-  }
-  if (op.purpose === 'replacement') {
-    if (op.action === 'replace') {
-      return (side === 'candidate' && after === 'fail') || (side === 'original' && after === 'pass')
-    }
-    if (op.action === 'retain') {
-      return (side === 'candidate' && after === 'pass') || (side === 'original' && after === 'fail')
-    }
-    if (op.action === 'split') return true
-  }
-  if (op.purpose === 'reuse') {
-    const targetSide: 'candidate' | 'original' =
-      op.target?.kind === 'candidate'
-        ? 'candidate'
-        : op.target?.kind === 'baseline'
-          ? 'original'
-          : side
-    if (op.action === 'use' || op.action === 'trial') {
-      return side === targetSide && after === 'fail'
-    }
-    if (op.action === 'avoid') {
-      return side === targetSide && after === 'pass'
-    }
-  }
-  if (op.decision === 'adopt') {
-    return (side === 'candidate' && after === 'fail') || (side === 'original' && after === 'pass')
-  }
-  if (op.decision === 'keep') {
-    return (side === 'candidate' && after === 'pass') || (side === 'original' && after === 'fail')
-  }
-  if (op.decision === 'alternatives') return true
-  return false
-}
-
-function opinionDependsOnCandidateUse(op: ProjectedOpinion): boolean {
-  if (op.source === 'selection_rationale') {
-    return op.decision !== 'keep' && op.decision !== 'no_selection'
-  }
-  if (op.purpose === 'reuse') {
-    const isCandidate =
-      op.target?.kind === 'candidate' ||
-      op.target?.kind === 'comparison' ||
-      op.links?.some((l) => l.side === 'candidate') ||
-      op.evidenceRefs?.some((r) => r.side === 'candidate')
-    return Boolean(isCandidate && (op.action === 'use' || op.action === 'trial'))
-  }
-  if (op.purpose === 'replacement') {
-    return op.action === 'replace' || op.action === 'split'
-  }
-  if (op.decision === 'adopt' || op.decision === 'alternatives') return true
-  return false
-}
-
-function opinionClaimsSwitch(op: ProjectedOpinion): boolean {
-  if (op.purpose === 'replacement' && (op.action === 'replace' || op.action === 'retain' || op.action === 'split')) {
-    return true
-  }
-  if (op.source === 'opinion_revision' && (op.decision === 'adopt' || op.decision === 'alternatives')) {
-    return true
-  }
-  return false
-}
-
-function allEvidenceRefs(op: ProjectedOpinion): OpinionEvidenceRef[] {
-  const refs: OpinionEvidenceRef[] = []
-  for (const l of op.links ?? []) {
-    refs.push({
-      comparison: l.comparison,
-      caseId: l.caseId,
-      side: l.side,
-      repeat: l.repeat,
-      executionId: l.executionId,
-      sourceRunId: l.sourceRunId,
-      criteriaVersion: l.criteriaVersion,
-      evaluationVersion: l.evaluationVersion,
-      observation: l.observation,
-    })
-  }
-  for (const r of op.evidenceRefs ?? []) refs.push(r)
-  return refs
-}
-
-export function sanitizeChoices(choices: FieldChoices, runtime?: Runtime): FieldChoices {
-  const cleanCondition = (condition?: string, validity?: string) => {
-    if (!condition || validity === 'withheld_access') return undefined
-    return isTextCredentialSafe(condition, runtime) ? condition : undefined
-  }
-  return {
-    batch: { ...choices.batch },
-    reuse: choices.reuse.map(({ condition, validityReason, ...item }) => {
-      const safeCondition = cleanCondition(condition, item.validity)
-      const safeReason =
-        validityReason && isTextCredentialSafe(validityReason, runtime) ? validityReason : undefined
-      return {
-        ...item,
-        ...(safeCondition && { condition: safeCondition }),
-        ...(safeReason && { validityReason: safeReason }),
-      }
-    }),
-    replacement: choices.replacement.map(({ condition, validityReason, ...item }) => {
-      const safeCondition = cleanCondition(condition, item.validity)
-      const safeReason =
-        validityReason && isTextCredentialSafe(validityReason, runtime) ? validityReason : undefined
-      return {
-        ...item,
-        ...(safeCondition && { condition: safeCondition }),
-        ...(safeReason && { validityReason: safeReason }),
-      }
-    }),
-    ...(choices.reviewedPairs !== undefined && { reviewedPairs: choices.reviewedPairs }),
-  }
+// Redact only after resolving the original citation. Preserve the distinction
+// between an omitted criterion (the entire answer) and a withheld identifier.
+export function publicLink<T extends { criterion?: string }>(link: T, runtime?: OpinionRuntime): T {
+  return !link.criterion || isTextCredentialSafe(link.criterion, runtime) ? link : { ...link, criterion: '' }
 }
 
 export type OpinionProjection = {
   opinions: ProjectedOpinion[]
-  choices?: FieldChoices
-  businessDecision?: Run['decision']
-  decision?: Run['decision']
-  unverifiedDeliveryReason?: string
+  reviewUnavailable?: true
   limitations: string[]
-  suspensionNotice?: string
-  supplementRestriction?: NonNullable<Run['delivery']>['supplementRestriction']
-  userVerificationConstraint?: {
-    status: 'failed' | 'incomplete' | 'blocked' | 'missing'
-    reason: string
-  }
 }
 
-function failedSupplementInfo(
-  run: Run,
-  records?: AuthorityRecords,
-): NonNullable<Run['delivery']>['supplementRestriction'] | undefined {
-  if (run.delivery?.supplementRestriction) return run.delivery.supplementRestriction
-  const sha = run.delivery?.archiveSha256
-  if (!sha || !records?.deliverySupplements) return undefined
-  const supplements = records.deliverySupplements(run.id, sha)
-  if (!supplements.length) return undefined
-  const failedEntries: string[] = []
-  let latestFailedAt = 0
-  for (const supplement of supplements) {
-    const issues = failedInstallationChecks(supplement.report)
-    failedEntries.push(...issues)
-    if (issues.length) latestFailedAt = Math.max(latestFailedAt, supplement.at)
-  }
-  if (!failedEntries.length) return undefined
-  const uniqueFailed = [...new Set(failedEntries)]
-  return {
-    at: latestFailedAt || Date.now(),
-    archiveSha256: sha,
-    failedEntries: uniqueFailed,
-    reason: `同包补验证明必需入口或安装条件已失败（${uniqueFailed.join('、')}），已立即限制该交付包可用性并撤回依赖该包的候选版建议（原始交付记录与 ZIP 未修改）。`,
-  }
-}
-
-function failedRequiredDeliveryReason(
-  run: Run,
-  supplement?: NonNullable<Run['delivery']>['supplementRestriction'],
-): { fact: 'delivery_counterevidence' | 'required_entry_failed'; reason: string } | undefined {
-  if (supplement) return { fact: 'required_entry_failed', reason: supplement.reason }
-  const status = deliveryEvidenceStatus(run.delivery)
-  if (!status || status.kind === 'unverified') return undefined
-  if (status.kind === 'counterevidence') {
-    return { fact: 'delivery_counterevidence', reason: status.reason }
-  }
-  // During a retryable packaging attempt whose prior delivery report was cleared
-  // for retry, do not retroactively wipe the saved task decision before re-running.
-  if (
-    run.phase === 'packaging' &&
-    run.stage !== 'ready' &&
-    !run.delivery?.report &&
-    !run.delivery?.supplementRestriction
-  ) {
-    return undefined
-  }
-  return { fact: 'required_entry_failed', reason: status.reason }
-}
-
-function resolveUserVerificationConstraint(
-  run: Run,
-  records: AuthorityRecords | undefined,
-  report: UserVerificationReport | undefined,
-): OpinionProjection['userVerificationConstraint'] | undefined {
-  const targetFinished = run.stage === 'ready' || run.stage === 'unchanged'
-  if (report) {
-    if (report.mandatoryFailed > 0) {
-      return {
-        status: 'failed',
-        reason: `用户单独核验中有 ${report.mandatoryFailed} 项必检未通过，已限制受影响的候选版建议（原始研发意见与不相关结论保持不变）。`,
-      }
+// Authorship links point only to previously issued IDs. Resolve them after
+// audience filtering, so a private reply cannot change a shared projection.
+export function relatedOpinions(opinions: ProjectedOpinion[], matches: (op: ProjectedOpinion) => boolean) {
+  const relevant = new Set<string>()
+  return opinions.filter(op => {
+    if (matches(op) || (op.rebuts && relevant.has(op.rebuts)) || (op.supersedes && relevant.has(op.supersedes))) {
+      relevant.add(op.id)
+      return true
     }
-    if (report.mandatoryUnmeasured > 0 || report.status === 'blocked' || report.status === 'incomplete') {
-      return {
-        status: report.status === 'blocked' ? 'blocked' : 'incomplete',
-        reason:
-          report.constraintReason ||
-          `用户单独核验存在 ${report.mandatoryUnmeasured} 项必检未完成或受阻，相关候选版建议待核实（不宣称全面达标）。`,
-      }
-    }
-    return undefined
-  }
-  if (targetFinished && records?.userVerificationCases) {
-    const mandatoryCases = records.userVerificationCases(run.id).filter((c) => c.mandatory)
-    if (mandatoryCases.length) {
-      return {
-        status: 'missing',
-        reason: `用户指定的 ${mandatoryCases.length} 项必检核验尚未完成，对应承诺未满足，受影响的候选版建议暂不可作为最终推荐。`,
-      }
-    }
-  }
-  return undefined
+    return false
+  })
 }
 
 export function projectRunOpinions(
   run: Run,
   records?: AuthorityRecords,
-  runtime?: Runtime,
-  options: { reader?: OpinionReader; space?: AcceptanceSpace; userVerification?: UserVerificationReport } = {},
+  runtime?: OpinionRuntime,
+  options: { reader?: OpinionReader; recipient?: Run } = {},
 ): OpinionProjection {
   const reader = options.reader ?? 'user'
-  const space = options.space ?? run.acceptance
-  const report = space?.field?.report
-  const candidateNo = space?.candidate ?? run.selectedAttempt
+  const space = run.acceptance
+  const recipient = options.recipient ?? run
+  const store = records instanceof Records ? records : undefined
+  const permittedReport = authorizedReview(recipient, store, space?.field?.reportGrants ?? [])
+  const report = permittedReport ? space?.field?.report : undefined
   const opinions: ProjectedOpinion[] = []
   const limitations: string[] = []
+  if (!permittedReport && space?.field?.report) limitations.push('独立复核所依赖的材料当前不可访问。')
 
-  // 1. Lead agent's selection rationale (only on top-level run projection).
-  if (space === run.acceptance && run.selectionRationale?.reason?.trim()) {
+  // 1. Lead agent's selection rationale.
+  if (run.selectionRationale?.reason?.trim()) {
     opinions.push({
       id: 'lead-selection',
       author: 'planner',
+      at: run.selectionRationale.at,
       purpose: 'selection',
       target:
         run.selectionRationale.candidate > 0
           ? { kind: 'candidate', candidate: run.selectionRationale.candidate, side: 'candidate' }
           : { kind: 'baseline', side: 'original' },
       text: run.selectionRationale.reason,
-      decision: run.recommendation ?? (run.decision === 'adopt' || run.decision === 'keep' || run.decision === 'alternatives' || run.decision === 'no_selection' ? run.decision : undefined),
-      validity: 'valid',
+      ...(run.stopReason && authorizedReview(recipient, store, run.stopReasonGrants ?? run.selectionRationale.reasonGrants ?? [])
+          && isTextCredentialSafe(run.stopReason, runtime) && { authorNote: run.stopReason }),
+      decision: run.selectionRationale.decision,
+      ...(run.selectionRationale.evidenceRefs && { evidenceRefs: run.selectionRationale.evidenceRefs }),
       source: 'selection_rationale',
     })
   }
@@ -457,9 +186,9 @@ export function projectRunOpinions(
       opinions.push({
         id,
         at: finding.at,
-        author: finding.author ?? 'reviewer',
+        author: 'reviewer',
         purpose: finding.area,
-        target: finding.target ?? inferTargetFromLinks(finding.links, candidateNo),
+        target: finding.target,
         condition: finding.condition,
         action: finding.action,
         assessment: finding.assessment,
@@ -469,418 +198,247 @@ export function projectRunOpinions(
         originalRefs: finding.originalRefs,
         supersedes: finding.supersedes,
         rebuts: finding.rebuts,
-        validity: 'valid',
         source: 'field_finding',
       })
     }
   }
 
-  // 3. Formal opinion revisions / rebuttals (only on top-level run projection).
-  if (space === run.acceptance && run.opinionRevisions?.length) {
+  // 3. Formal opinion revisions and rebuttals.
+  if (run.opinionRevisions?.length) {
     for (const rev of run.opinionRevisions) {
+      if (rev.audience === 'private' && reader !== 'user') continue
       opinions.push({
+        ...(rev.audience && { audience: rev.audience }),
         id: rev.id,
         at: rev.at,
         author: rev.author,
-        purpose: rev.area ?? (rev.rebuts ? 'note' : rev.decision ? 'selection' : 'note'),
+        purpose: 'note',
         target: rev.target,
         condition: rev.condition,
-        action: rev.action,
-        decision: rev.decision,
         text: rev.basis,
         limitations: rev.limitations,
         evidenceRefs: rev.evidenceRefs,
         originalRefs: rev.originalRefs,
         supersedes: rev.supersedes,
         rebuts: rev.rebuts,
-        validity: 'valid',
         source: 'opinion_revision',
       })
     }
   }
 
-  // Apply explicit same-author supersedes links (never altering other opinions).
-  const byId = new Map(opinions.map((op) => [op.id, op]))
+  const byId = new Map(opinions.map(op => [op.id, op]))
   for (const op of opinions) {
-    if (!op.supersedes) continue
-    const target = byId.get(op.supersedes)
-    if (target && target.author === op.author) {
-      target.validity = 'superseded'
-      target.supersededBy = op.id
-      target.validityReason = `已被原作者于意见 ${op.id} 正式更正。`
-    }
+    const previous = op.supersedes && byId.get(op.supersedes)
+    if (previous && previous.author === op.author && previous.audience === op.audience)
+      previous.supersededBy = op.id
+    const disputed = op.rebuts && byId.get(op.rebuts)
+    if (disputed) (disputed.rebuttedBy ??= []).push(op.id)
   }
 
-  // Gather current facts for per-opinion invalidation.
-  const sameDeploy = space === run.acceptance && isSameDeploymentRun(run, records)
-  const supplement = space === run.acceptance ? failedSupplementInfo(run, records) : undefined
-  const deliveryFailure = space === run.acceptance ? failedRequiredDeliveryReason(run, supplement) : undefined
-  const deliveryStatus = space === run.acceptance ? deliveryEvidenceStatus(run.delivery) : undefined
-  const unverifiedDelivery = deliveryStatus?.kind === 'unverified' ? deliveryStatus : undefined
-  const authority = space === run.acceptance ? resolveRunAuthority(run, records) : undefined
-  const revokedReason = authority?.revokedBlocks[0]?.reason
-  const suspendedSet = new Set(run.regradeSuspension?.affectedComparisons ?? [])
-  const userReport =
-    reader === 'user' && space === run.acceptance
-      ? (options.userVerification ?? records?.userVerificationReport?.(run.id))
-      : undefined
-  const userConstraint =
-    reader === 'user' && space === run.acceptance
-      ? resolveUserVerificationConstraint(run, records, userReport)
-      : undefined
-
-  const markInvalid = (
-    op: ProjectedOpinion,
-    nextValidity: Exclude<OpinionValidity, 'valid' | 'superseded'>,
-    fact: string,
-    reason: string,
-  ) => {
-    if (op.validity === 'superseded') return
-    const facts = (op.invalidatedFacts ??= [])
-    if (!facts.includes(fact)) facts.push(fact)
-    // Priority: withheld_access > invalidated > pending_review
-    if (
-      op.validity === 'valid' ||
-      (op.validity === 'pending_review' && (nextValidity === 'invalidated' || nextValidity === 'withheld_access')) ||
-      (op.validity === 'invalidated' && nextValidity === 'withheld_access')
-    ) {
-      op.validity = nextValidity
-      op.validityReason = reason
-    }
+  const delivery = deliveryEvidenceStatus(run.delivery)
+  const restriction = resolvePackageAuthority(run, records).revokedBlocks[0]?.reason
+  if (delivery) limitations.push(delivery.reason)
+  if (restriction) limitations.push(restriction)
+  if (report) {
+    if (reader !== 'development' || options.recipient) limitations.push(...report.limitations)
+    limitations.push(...postHocLimitations(report, run), ...disputeLimitations(run))
+    if (run.dailyRequest && !isRootDevelopmentRevoked(run))
+      limitations.push(...dailyLimitations(report, run, space?.candidate ? 'candidate' : 'original'))
   }
-
+  for (const entry of run.delivery?.report?.entries ?? []) {
+    if (entry.replay?.unrecovered)
+      limitations.push(entry.component + '/' + entry.entry + ' 在 ' + entry.replay.unrecovered +
+        ' 次装后业务作答中调用失败，未见同次作答恢复。入口独立检查另计。')
+  }
+  const sameDeployment = opinions.length && isSameDeploymentRun(run, records)
+  const availableOriginal = originalAccess(run, records, runtime)
+  const safe = (value: string) => isTextCredentialSafe(value, runtime)
+  const evidence = opinions.length && opinionEvidence(run, records, runtime, options.recipient, permittedReport)
   for (const op of opinions) {
-    // A. Real credential safety check (never hides clean text for commitment gaps or sameDeployment).
-    if (!isTextCredentialSafe(op.text, runtime) || (op.authorNote && !isTextCredentialSafe(op.authorNote, runtime))) {
-      markInvalid(op, 'withheld_access', 'credential_protected', '该条意见包含受保护凭据或受限路径，按访问边界未展示原文。')
+    if (op.source === 'selection_rationale' &&
+        !authorizedReview(recipient, store, run.selectionRationale?.reasonGrants ?? []))
+      op.withheld = '主 Agent 的选版依据当前不可访问。'
+    else if (!safe(op.text) || (op.authorNote && !safe(op.authorNote)) || (op.condition && !safe(op.condition)))
+      op.withheld = '该条意见包含受保护凭据或受限路径，按访问边界未展示原文。'
+    if (op.withheld) {
       op.text = ''
       delete op.authorNote
+      delete op.condition
+      delete op.decision
+      delete op.action
+      delete op.assessment
+      delete op.links
+      delete op.originalRefs
+      delete op.evidenceRefs
+      delete op.limitations
       continue
     }
-    if (op.validity === 'superseded') continue
-
-    // B. Identical deployments on both sides: cannot claim switch gain, keep factual text & reuse intact.
-    if (sameDeploy && opinionClaimsSwitch(op)) {
-      markInvalid(
-        op,
-        'invalidated',
-        'same_deployment',
-        '两侧实际部署相同，重复作答不能声称测出了换版收益；原意见保留供查阅，不再作为换版推荐。',
-      )
+    const notices = new Set<string>()
+    if (op.limitations) op.limitations = op.limitations.filter(safe)
+    if (op.originalRefs?.length) {
+      const cited = op.originalRefs
+      op.originalRefs = cited.filter(ref => availableOriginal(ref) && (!ref.label || safe(ref.label)))
+      if (op.originalRefs.length !== cited.length) notices.add('部分引用原件当前不可访问或无法核实。')
+      if (!op.originalRefs.length) delete op.originalRefs
     }
-
-    // C. Failed required entry / installation / delivery counterevidence: invalidate ONLY candidate-dependent opinions.
-    if (deliveryFailure && opinionDependsOnCandidateUse(op)) {
-      markInvalid(op, 'invalidated', deliveryFailure.fact, deliveryFailure.reason)
-    }
-
-    // D. Direct material revocation on the run: invalidate candidate adoption/use opinions depending on revoked materials.
-    if (revokedReason && opinionDependsOnCandidateUse(op)) {
-      markInvalid(op, 'invalidated', 'material_revoked', `${revokedReason}，依赖该材料的建议已失效。`)
-    }
-
-    // E. Partial regrade suspension & directional formal regrade flip checks on cited (case, side, repeat).
-    const refs = allEvidenceRefs(op)
-    if (space === run.acceptance && suspendedSet.size && !refs.length && op.source === 'selection_rationale') {
-      markInvalid(
-        op,
-        'pending_review',
-        'regrade_suspended',
-        `案例 ${[...suspendedSet].map((n) => '#' + n).join('、')} 处于共同判据重判暂缓范围，该选版理由待核实。`,
-      )
-    }
-    if (refs.length && space === run.acceptance) {
-      const citedRepeats = new Set(
-        refs
-          .filter((r) => r.repeat !== undefined)
-          .map((r) => {
-            const res = resolveComparisonForRef(run, r)
-            const c = res?.index ?? (r.caseId === undefined ? r.comparison : undefined)
-            return c !== undefined ? `${c}:${r.side ?? '*'}:${r.repeat}` : ''
-          })
-          .filter(Boolean),
-      )
-      for (const ref of refs) {
-        const resolved = resolveComparisonForRef(run, ref)
-        const compNo = resolved?.index ?? (ref.caseId === undefined ? ref.comparison : undefined)
-        if (compNo !== undefined && suspendedSet.has(compNo)) {
-          markInvalid(
-            op,
-            'pending_review',
-            'regrade_suspended',
-            `引用的案例 #${compNo} 处于共同判据重判暂缓范围，该条意见待核实。`,
-          )
-        }
-        if (!resolved) continue
-        const targetRow =
-          ref.repeat !== undefined && ref.repeat >= 1
-            ? resolved.row.repetitions?.[ref.repeat - 1]
-            : resolved.row
-        if (!targetRow) continue
-
-        const sides: ('original' | 'candidate')[] = ref.side
-          ? [ref.side]
-          : (['original', 'candidate'] as const).filter(
-              (s) => Boolean(targetRow[s] || (s === 'candidate' ? targetRow.candidateVerdict : targetRow.originalVerdict)),
-            )
-
-        for (const side of sides) {
-          const transition = revisionTransitionForSide(targetRow, side, ref, op)
-          if (transition.applied && transition.before !== transition.after) {
-            if (transition.after === 'uncertain' || transition.after === 'ungraded') {
-              markInvalid(
-                op,
-                'pending_review',
-                'regrade_uncertain',
-                `正式重判使该意见引用的案例 #${resolved.index} 结论变为未定，该条意见待复核。`,
-              )
-            } else if (ref.repeat !== undefined) {
-              markInvalid(
-                op,
-                'invalidated',
-                'regrade_overturned',
-                `正式重判改变了该意见明确引用的案例 #${resolved.index} 第 ${ref.repeat} 次复答结论，原意见保留供查阅，不再作为该范围的当前推荐。`,
-              )
-            } else if (flipContradictsOpinion(op, side, transition.before!, transition.after)) {
-              markInvalid(
-                op,
-                'invalidated',
-                'regrade_overturned',
-                `正式重判推翻了该意见引用的案例 #${resolved.index} 结果，原意见保留供查阅，不再作为该范围的当前推荐。`,
-              )
-            } else {
-              markInvalid(
-                op,
-                'pending_review',
-                'regrade_changed',
-                `正式重判改变了该意见引用的案例 #${resolved.index} 结果，原意见待复核。`,
-              )
-            }
-          } else if (!transition.applied && transition.criteriaDriftedWithoutProof) {
-            markInvalid(
-              op,
-              'pending_review',
-              'criteria_changed',
-              `案例 #${resolved.index} 的判据版本已更新，该意见引用的旧判据结果待复核。`,
-            )
-          }
-
-          // When citing only a first answer (`ref.repeat === undefined`), never mechanically
-          // overturn the opinion for an uncited repeat flip; surface the repeat counterexample
-          // as a factual limitation alongside the intact opinion for author and user review.
-          if (ref.repeat === undefined && resolved.row.repetitions?.length) {
-            for (const [repIndex, rep] of resolved.row.repetitions.entries()) {
-              const repNo = repIndex + 1
-              if (
-                citedRepeats.has(`${resolved.index}:${side}:${repNo}`) ||
-                citedRepeats.has(`${resolved.index}:*:${repNo}`)
-              ) {
-                continue
-              }
-              const repTransition = revisionTransitionForSide(
-                rep,
-                side,
-                { ...ref, criteriaVersion: undefined, evaluationVersion: undefined },
-                op,
-              )
-              if (!repTransition.applied || repTransition.before === repTransition.after) continue
-              if (
-                repTransition.after === 'fail' ||
-                repTransition.after === 'uncertain' ||
-                repTransition.after === 'ungraded'
-              ) {
-                limitations.push(
-                  `正式重判使案例 #${resolved.index}（${side === 'candidate' ? '候选版' : '起始版'}）未被意见 ${op.id} 引用的第 ${repNo} 次同题复答变为${repTransition.after === 'fail' ? '未通过' : '未定'}，原意见与该复答反例一并保留供作者与用户核对。`,
-                )
-              }
-            }
-          }
-        }
+    if (op.rebuts && !byId.has(op.rebuts)) notices.add('被反驳的意见当前不可访问。')
+    if (op.action || op.decision) {
+      if (sameDeployment) notices.add('两侧实际部署相同，重复作答无法测出换版收益。')
+      if (op.target?.kind !== 'baseline') {
+        if (restriction) notices.add(restriction)
+        if (delivery) notices.add(delivery.reason)
       }
     }
-
-    // F. Mandatory user-only checks (STRICTLY reader === 'user'; never leaked into delivery/development!).
-    if (userConstraint && opinionDependsOnCandidateUse(op)) {
-      if (userConstraint.status === 'failed') {
-        markInvalid(op, 'invalidated', 'mandatory_user_check_failed', userConstraint.reason)
-      } else {
-        markInvalid(op, 'pending_review', 'mandatory_user_check_incomplete', userConstraint.reason)
-      }
-    }
+    if (evidence) evidence(op, notices)
+    if (op.links) op.links = op.links.map(link => publicLink(link, runtime))
+    if (op.evidenceRefs) op.evidenceRefs = op.evidenceRefs.map(ref => publicLink(ref, runtime))
+    if (notices.size) op.notices = [...notices].filter(safe)
   }
-
-  // Project multi-scoped FieldChoices solely from projected opinions[] validity
-  // so opinions[id], field.findings[id], and field.choices.*[id] never disagree.
-  let projectedChoices: FieldChoices | undefined
-  if (report?.choices) {
-    const opinionById = new Map(opinions.map((op) => [op.id, op]))
-    const reuse: ScopedReuseChoice[] = report.choices.reuse.map((item) => {
-      const linked = item.findingId ? opinionById.get(item.findingId) : undefined
-      if (!linked) return { ...item }
-      const { validity: _v, validityReason: _r, ...cleanItem } = item
-      return {
-        ...cleanItem,
-        validity: linked.validity,
-        ...(linked.validityReason && { validityReason: linked.validityReason }),
-      }
-    })
-    const replacement: ScopedReplacementChoice[] = report.choices.replacement.map((item) => {
-      const linked = item.findingId ? opinionById.get(item.findingId) : undefined
-      if (!linked) return { ...item }
-      const { validity: _v, validityReason: _r, ...cleanItem } = item
-      return {
-        ...cleanItem,
-        validity: linked.validity,
-        ...(linked.validityReason && { validityReason: linked.validityReason }),
-      }
-    })
-    // Include valid standalone/superseding opinion_revisions that declare explicit reuse/replacement actions.
-    // Never silently default an unspecified reuse target to 'candidate'.
-    for (const op of opinions) {
-      if (op.source !== 'opinion_revision' || op.validity !== 'valid') continue
-      if (op.purpose === 'reuse' && (op.action === 'trial' || op.action === 'use' || op.action === 'avoid')) {
-        const resolvedTarget =
-          op.target?.kind === 'candidate' || op.target?.kind === 'baseline'
-            ? op.target
-            : op.supersedes
-              ? byId.get(op.supersedes)?.target
-              : undefined
-        if (resolvedTarget?.kind === 'candidate' || resolvedTarget?.kind === 'baseline') {
-          reuse.push({
-            findingId: op.id,
-            side: resolvedTarget.kind === 'baseline' ? 'original' : 'candidate',
-            action: op.action as ReuseAction,
-            ...(op.condition && { condition: op.condition }),
-            validity: op.validity,
-          })
-        }
-      } else if (op.purpose === 'replacement' && (op.action === 'replace' || op.action === 'retain' || op.action === 'split')) {
-        replacement.push({
-          findingId: op.id,
-          action: op.action as ReplacementAction,
-          ...(op.condition && { condition: op.condition }),
-          validity: op.validity,
-        })
-      }
-    }
-    const activeReviewedPairs = replacement
-      .filter((item) => !item.validity || item.validity === 'valid')
-      .reduce((max, item) => Math.max(max, item.reviewedPairs ?? 0), 0)
-    const rawChoices: FieldChoices = {
-      batch: { ...report.choices.batch },
-      reuse,
-      replacement,
-      ...(activeReviewedPairs
-        ? { reviewedPairs: activeReviewedPairs }
-        : report.choices.reviewedPairs && replacement.some((r) => !r.validity || r.validity === 'valid')
-          ? { reviewedPairs: report.choices.reviewedPairs }
-          : {}),
-    }
-    projectedChoices = sanitizeChoices(rawChoices, runtime)
-  }
-
-  // Separate business decision (from opinions & true factual invalidations) from
-  // top-level operational decision (which is also constrained by unverified technical probes).
-  let businessDecision = run.decision
-  if (projectedChoices && businessDecision !== 'clarify') {
-    businessDecision = selectionFor(projectedChoices)
-  } else if (space === run.acceptance && businessDecision !== 'clarify') {
-    const validSelectionOpinions = opinions.filter(
-      (op) => op.purpose === 'selection' && op.validity === 'valid' && op.decision,
-    )
-    const leadSelection = byId.get('lead-selection')
-    const hasServiceRegradeSelection = Boolean(
-      run.opinionRevisions?.some(
-        (rev) =>
-          rev.author === 'service' &&
-          rev.trigger === 'regrade' &&
-          (rev.area === 'selection' || rev.decision !== undefined),
-      ),
-    )
-    const baseClosingDecision =
-      run.decision === 'adopt' ||
-      run.decision === 'keep' ||
-      run.decision === 'alternatives' ||
-      run.decision === 'no_selection'
-        ? run.decision
-        : undefined
-    // Aggregate all active non-superseded selection opinions order-independently.
-    const activeDecisions = new Set<NonNullable<Run['decision']>>()
-    for (const op of validSelectionOpinions) {
-      if (op.decision && op.decision !== 'clarify') activeDecisions.add(op.decision)
-    }
-    if (!leadSelection && !hasServiceRegradeSelection && baseClosingDecision) {
-      activeDecisions.add(baseClosingDecision)
-    }
-    if (activeDecisions.size === 1) {
-      businessDecision = [...activeDecisions][0]
-    } else if (activeDecisions.size > 1) {
-      businessDecision = 'no_selection'
-      limitations.push('存在未通过明确替代关系解决的并列选版意见分歧，保留全部有效意见供核对，暂不给出单一选版结论。')
-    }
-    if (
-      (sameDeploy || deliveryFailure || revokedReason || userConstraint || run.regradeSuspension) &&
-      (businessDecision === 'adopt' || businessDecision === 'alternatives')
-    ) {
-      businessDecision = 'no_selection'
-    }
-  }
-
-  let decision = businessDecision
-  if (unverifiedDelivery) {
-    if (decision === 'adopt' || decision === 'alternatives') {
-      decision = 'no_selection'
-    }
-    limitations.push(unverifiedDelivery.reason)
-  }
-
-  // Single source of truth for projected limitations (deduplicated, credential-safe).
-  if (reader !== 'development' && report?.limitations?.length) {
-    for (const note of report.limitations) {
-      if (isTextCredentialSafe(note, runtime)) limitations.push(note)
-    }
-  }
-  for (const op of opinions) {
-    if (op.source === 'opinion_revision' && op.validity === 'valid' && op.limitations?.length) {
-      for (const note of op.limitations) {
-        if (isTextCredentialSafe(note, runtime)) limitations.push(note)
-      }
-    }
-  }
-  if (report && run.dailyRequest && !isRootDevelopmentRevoked(run)) {
-    const dailyNotes = dailyLimitations(
-      { ...report, ...(projectedChoices && { choices: projectedChoices }) },
-      space === run.acceptance ? run : undefined,
-      space?.candidate ? 'candidate' : 'original',
-    )
-    limitations.push(...dailyNotes)
-  }
-  if (opinions.some((op) => op.validity === 'withheld_access')) {
-    limitations.push('部分意见包含受保护凭据或受限路径，按访问边界未展示原文，对应建议未计入汇总。')
-  }
-  let suspensionNotice: string | undefined
-  if (space === run.acceptance && run.regradeSuspension) {
-    const gaps = run.regradeSuspension.gaps.length
-      ? run.regradeSuspension.gaps
-      : run.regradeSuspension.failedComparisons.length
-        ? run.regradeSuspension.failedComparisons.map((f) => `案例 #${f.comparison} 重判失败：${f.reason}`)
-        : run.regradeSuspension.affectedComparisons.map((c) => `案例 #${c} 尚待按同批共同判据完成重判`)
-    suspensionNotice = '共同判据重判存在未完成项，已暂缓受影响比较与建议，不混用新旧分数：' + gaps.join('；')
-    limitations.push(suspensionNotice, ...gaps)
-  }
-  if (supplement) limitations.push(supplement.reason)
-  if (userConstraint) limitations.push(userConstraint.reason)
-
   return {
     opinions,
-    ...(projectedChoices && { choices: projectedChoices }),
-    businessDecision,
-    decision,
-    ...(unverifiedDelivery && { unverifiedDeliveryReason: unverifiedDelivery.reason }),
-    limitations: [...new Set(limitations)],
-    ...(suspensionNotice && { suspensionNotice }),
-    ...(supplement && { supplementRestriction: supplement }),
-    ...(userConstraint && { userVerificationConstraint: userConstraint }),
+    ...(!permittedReport && space?.field?.report && { reviewUnavailable: true as const }),
+    limitations: [...new Set(limitations.filter(safe))],
+  }
+}
+
+// Read a measurement once per projection. A citation records what the author
+// used. Other failures are context on the object, never attributed to the author.
+function opinionEvidence(
+  run: Run, records: AuthorityRecords | undefined, runtime: OpinionRuntime | undefined,
+  recipient: Run | undefined, permittedReport: boolean,
+) {
+  const allowed = (row: Comparison) => {
+    const source = resolveComparisonSource(run, row, records)
+    return source.usable && (!recipient || canReceiveHistoricalSource(recipient, source, records))
+  }
+  const laterGrades = ifFilesAvailable(() => releasedAssessments(run, records instanceof Records ? records : undefined)) ?? []
+
+  const installed = run.delivery ? failedTrials(run.delivery).filter(item => allowed(item.row)) : []
+  const evidence = collectEvidenceSlots(run)
+  const disputes = currentDisputes(run)
+  const cache = new Map<string, ResolvedComparisonReceipt | null>()
+  const read = (slot: EvidenceSlot) => {
+    const { first, row, side, executionId, comparison, candidate, caseId, repeat, criteriaVersion, evaluationVersion } = slot
+    if (!row || !first) return { issue: '无法核对所引答卷。' }
+    const label = (comparison ? '#' + comparison : '候选版 ' + candidate + ' · ' + executionId) +
+      (side === 'original' ? ' 起始版' : ' 候选版') + (repeat ? '复答 ' + repeat : '首答')
+    if (!allowed(first) || (first !== row && !allowed(row)))
+      return { issue: label + '所用原件当前不可访问。' }
+    const receipt = resolveComparisonReceipt(run, row, side, { records, localById: evidence.execById, cache })
+    const ticket = receipt?.ticket
+    const verified = ticket && row[side] && ticket.side === side && ticket.receipt?.complete &&
+      ['completed', 'reused'].includes(ticket.status) && (receipt.crossRun || ticket.scope === row.kind) &&
+      ifFilesAvailable(() => ticket.input === taskInput(row.check) && ticket.answerDigest === digest(row[side]))
+    const issue = !verified ? label + '的实际执行或封存答卷待核实。'
+      : reusedExecution(row, side, ticket) ? label + '沿用既有答卷，不计作新的同题对照。' : undefined
+    const source = comparison ? run : { comparisons: [first], executionHistory: run.executionHistory }
+    const measure = (criterion?: string): OpinionMeasurement | undefined => {
+      if (isUngradedTrial(row)) return
+      const ref = { comparison: comparison ?? 1, side, repeat, executionId, criterion }
+      const result = evidenceResult(source, ref, disputes)
+      return publicLink({
+        comparison, candidate, side, repeat, executionId, criterion, caseId, criteriaVersion, evaluationVersion,
+        historyOf: first.historyOf, at: ticket?.endedAt ?? ticket?.at,
+        status: result === 'fail' || result === 'pass' ? result : 'uncertain' as const,
+        ...(disputeAffects(disputes, row, ref) && { disputed: true as const }),
+      }, runtime)
+    }
+    return { ticket, issue, measure, fact: measure(), verified, label, key: first.historyOf ?? comparisonCaseId(first) }
+  }
+  const rows = new Map<EvidenceSlot, ReturnType<typeof read>>()
+  const entry = (slot: EvidenceSlot) => {
+    if (!rows.has(slot)) rows.set(slot, read(slot))
+    return rows.get(slot)!
+  }
+  return (op: ProjectedOpinion, notices: Set<string>) => {
+    const cited = new Set<EvidenceSlot>()
+    for (const ref of [...(op.links ?? []), ...(op.evidenceRefs ?? [])]) {
+      if (!ref.comparison && !ref.caseId && !ref.observation && !ref.executionId &&
+          !ref.criteriaVersion && !ref.evaluationVersion) continue
+      const matches = matchingRefs(evidence, ref)
+      if (!matches.length) notices.add('引用与现存答卷、执行或判分版本无法对应。')
+      for (const { slot, link } of matches) {
+        cited.add(slot)
+        const row = entry(slot)
+        if (row.issue) notices.add(row.issue)
+        if (!row.verified) continue
+        const measurement = row.measure?.(link.criterion)
+        if (measurement?.disputed) notices.add(row.label + '有判分异议。')
+        if (measurement) (op.measurements ??= []).push(measurement)
+      }
+    }
+    const target = op.target
+    const candidate = (target && 'candidate' in target && target.candidate) || run.selectedAttempt
+    const selected = !candidate || candidate === run.selectedAttempt
+    const compare = op.decision === 'keep' || op.decision === 'alternatives' || target?.kind === 'comparison'
+    if (selected && (op.action || op.decision || op.assessment || target)) {
+      const details = run.assessment?.gapDetails
+      const gaps = details && !compare && target?.kind === 'candidate' ? details.selected
+        : details && !compare && target?.kind === 'baseline' && run.selectedAttempt ? details.baseline : run.assessment?.gaps
+      for (const gap of gaps ?? []) notices.add(gap)
+    }
+    if (!target && !cited.size && !op.action && !op.decision && !op.assessment) return
+    const matchesVersion = (version: number) => version === 0
+      ? target?.kind !== 'candidate' || compare
+      : target?.kind !== 'baseline' && version === candidate
+    const references = [...cited].map(entry)
+    const citedVersions = new Set([...cited].map(slot => slot.side === 'original' ? 0 : slot.candidate ?? run.selectedAttempt))
+    for (const slot of evidence.slots) {
+      const version = slot.side === 'original' ? 0 : slot.candidate ?? run.selectedAttempt
+      const onTarget = version === undefined ? target?.kind !== 'baseline' : matchesVersion(version)
+      if (!onTarget && version && !citedVersions.has(version) && version !== run.selectedAttempt) continue
+      const row = entry(slot)
+      const fact = row.fact
+      if (!fact) continue
+      const prior = row.key && (references.find(ref => ref.key === row.key && ref.fact?.side === slot.side) ??
+        references.find(ref => ref.key === row.key))
+      if (!onTarget && !prior) continue
+      if (fact.status === 'pass' && !fact.disputed) continue
+      if (row.issue) notices.add(row.issue)
+      if (fact.disputed) notices.add(row.label + '有判分异议。')
+      const changed: string[] = []
+      if (prior) {
+        if (prior.fact?.criteriaVersion !== fact.criteriaVersion) changed.push('判据')
+        if (prior.ticket?.input !== row.ticket?.input) changed.push('输入')
+        if (prior.ticket?.components !== row.ticket?.components) changed.push('组件')
+        if (prior.ticket?.environment !== row.ticket?.environment ||
+            prior.ticket?.taskEnvironment !== row.ticket?.taskEnvironment) changed.push('运行环境')
+      }
+      const adverse = op.counterexamples ??= []
+      adverse.push({ ...fact, ...(prior && { sameCase: true }), ...(changed.length && { changed }) })
+    }
+    if (selected && target?.kind !== 'baseline') {
+      for (const { row, attempt, sample } of installed) {
+        const delivery = run.delivery?.history?.[attempt - 1] ?? run.delivery
+        const link = delivery?.trialLinks?.find(item => item.sample === sample)
+        const executionId = row.executionIds?.candidate
+        const caseId = link?.caseId ?? comparisonCaseId(row)
+        const sameCase = [...cited].some(item => (link?.originalExecutionId && item.executionId === link.originalExecutionId) ||
+          (caseId && item.caseId === caseId))
+        const adverse = op.counterexamples ??= []
+        adverse.push({ installation: { attempt, sample }, status: 'fail', side: 'candidate', caseId, executionId,
+          at: (executionId && evidence.execById.get(executionId)?.at) || delivery?.endedAt,
+          criteriaVersion: row.grading?.version, evaluationVersion: row.candidateVerdict?.version,
+          ...(sameCase && { sameCase: true, changed: ['重装后执行'] }) })
+      }
+    }
+    for (const grade of laterGrades) {
+      if (grade.status === 'pass' || (!permittedReport && grade.author === 'reviewer')) continue
+      const observation = run.publicObservations?.find(item => item.executionIds?.[grade.side] === grade.execution)
+      const prior = [...cited].some(slot => slot.executionId === grade.execution ||
+        (observation?.repeatOf && slot.executionId === observation.repeatOf.execution) ||
+        (grade.caseId && slot.caseId === grade.caseId && citedVersions.has(grade.candidate)))
+      if (!prior && !matchesVersion(grade.candidate)) continue
+      const slot = evidence.slots.find(item => item.executionId === grade.execution)
+      const row = slot?.row ?? observation
+      if (!row || !allowed(row)) continue
+      const adverse = op.counterexamples ??= []
+      adverse.push({ postHoc: true, at: grade.at, executionId: grade.execution, side: grade.side,
+        comparison: slot?.comparison, candidate: grade.candidate || undefined, caseId: comparisonCaseId(row),
+        sourceRunId: grade.sourceRunId, criteriaVersion: grade.criteriaVersion, evaluationVersion: grade.evaluationVersion,
+        repeat: grade.repeat, status: grade.status === 'fail' ? 'fail' : 'uncertain',
+        ...(prior && { sameCase: true }), ...(grade.priorVersion !== grade.criteriaVersion && { changed: ['判据'] }) })
+    }
   }
 }
 
@@ -908,37 +466,11 @@ function validSourceRunIds(run: Run): Set<string> {
       add(rep.candidateVerdict?.reusedFrom?.sourceRunId)
     }
   }
-  for (const exec of run.executionHistory ?? []) {
-    add(exec.reusedFrom?.runId)
-  }
-  for (const item of run.sharedUserMaterials ?? []) add(item.sourceRunId)
-  for (const item of run.developmentCases ?? []) add(item.sharedFromUserVerification?.sourceRunId)
+  for (const exec of run.executionHistory ?? []) add(exec.reusedFrom?.runId)
   return ids
 }
 
-function rowGradingVersions(row: Comparison, side?: 'original' | 'candidate'): Set<string> {
-  const versions = new Set<string>()
-  const add = (value?: string) => {
-    if (value?.trim()) versions.add(value.trim())
-  }
-  add(row.grading?.version)
-  if (!side || side === 'original') add(row.originalVerdict?.version)
-  if (!side || side === 'candidate') add(row.candidateVerdict?.version)
-  for (const rev of row.revisions ?? []) {
-    add(rev.version)
-    add(rev.grading?.version)
-    if (!side || side === 'original') add(rev.original?.version)
-    if (!side || side === 'candidate') add(rev.candidate?.version)
-  }
-  return versions
-}
-
-export function validateOriginalRefs(
-  run: Run,
-  refs: OriginalRef[],
-  options?: { baseline?: Skill[] },
-): { ok: true } | { ok: false; error: string } {
-  const sourceRuns = validSourceRunIds(run)
+function originalIds(run: Run, baseline: Skill[] = []) {
   const validByKind = new Map<OriginalRef['kind'], Set<string>>([
     ['case', new Set()],
     ['plan', new Set()],
@@ -958,7 +490,6 @@ export function validateOriginalRefs(
     add('case', comparisonCaseId(row))
     for (const key of Object.keys(row.check.fileTask?.inputs ?? {})) add('material', key)
     add('material', row.materialGroupId)
-    add('plan', row.planId)
     add('component', row.check.fileTask?.environment)
     for (const c of row.original?.environment?.components ?? []) add('component', c.id)
     for (const c of row.candidate?.environment?.components ?? []) add('component', c.id)
@@ -977,26 +508,11 @@ export function validateOriginalRefs(
     add('material', entry.id)
     add('material', entry.groupId)
   }
-  for (const entry of run.sharedUserMaterials ?? []) {
-    add('case', entry.id)
-    add('case', entry.caseId)
-    add('material', entry.id)
-    add('material', entry.groupId)
-  }
   add('case', run.primaryCaseId)
+  add('case', run.trialId)
   add('case', run.repairTargetCaseId)
-  add('case', run.validation?.id)
-  for (const v of run.additionalValidations ?? []) add('case', v.id)
 
   // plan
-  if (run.trialPlan) {
-    add('plan', 'trialPlan')
-    for (const item of run.trialPlan.items) add('plan', item.id)
-  }
-  if (run.acceptance?.casePlan) {
-    add('plan', 'casePlan')
-    for (const item of run.acceptance.casePlan.items) add('plan', item.id)
-  }
   for (const cond of run.acceptance?.conditions ?? []) add('plan', cond.id)
 
   // material
@@ -1013,7 +529,7 @@ export function validateOriginalRefs(
   const allSkills: Skill[] = [
     ...(run.skills ?? []),
     ...(run.skill ? [run.skill] : []),
-    ...(options?.baseline ?? []),
+    ...baseline,
     ...(run.attempts?.flatMap((a) => a.skills) ?? []),
   ]
   for (const skill of allSkills) {
@@ -1056,7 +572,6 @@ export function validateOriginalRefs(
       add('delivery', entry.entry)
       add('delivery', `${entry.component}:${entry.entry}`)
     }
-    for (const sup of run.delivery.supplements ?? []) add('delivery', sup.archiveSha256)
   }
   for (const probe of run.deliveryProbes ?? []) {
     add('delivery', probe.sha256)
@@ -1072,71 +587,121 @@ export function validateOriginalRefs(
   for (const proof of run.acceptance?.proofs ?? []) {
     if (proof.kind === 'recompute_records') add('recomputation', proof.id)
   }
-  for (const ref of run.acceptance?.field?.references ?? []) add('recomputation', ref.receipt)
-  for (const ref of run.acceptance?.field?.report?.coverage.referenceReviews ?? []) add('recomputation', ref.receipt)
-  add('recomputation', run.acceptance?.field?.investigation?.receipt)
+  return validByKind
+}
 
+function originalAccess(run: Run, records?: AuthorityRecords, runtime?: OpinionRuntime) {
+  const store = records instanceof Records ? records : undefined
+  const issued = new Map<Run, ReturnType<typeof originalIds>>()
+  function exists(owner: Run, kind: OriginalRef['kind'], id: string) {
+    if (!issued.has(owner)) issued.set(owner, originalIds(owner))
+    return issued.get(owner)!.get(kind)?.has(id)
+  }
+  let availableSources: Set<string> | undefined
+  function visibleSource(id: string) {
+    if (!availableSources) {
+      const { visible, findings, sources } = publicResearch(run, records)
+      availableSources = new Set([
+        ...visible, ...findings.map(f => f.id),
+        ...sources.flatMap(s => s.id ? [s.id, s.url] : [s.url]),
+        ...(run.collaboration?.exchanges ?? [])
+          .filter(e => peerExchange({ run, records: store }, runtime?.planner?.apiKey ?? '', e)).map(e => e.id),
+        ...(run.acceptance?.proofs ?? []).filter(p => !p.id.startsWith('ace-')).map(p => p.id),
+      ])
+    }
+    return availableSources.has(id)
+  }
+  const originals = new Map<string, boolean>()
+  function availableOriginal(ref: OriginalRef) {
+    const id = ref.id.trim()
+    const key = JSON.stringify([ref.sourceRunId, ref.kind, id])
+    if (originals.has(key)) return originals.get(key)!
+    let available = isTextCredentialSafe(id, runtime)
+    if (ref.kind === 'source') available &&= visibleSource(id)
+    // Original references carry no permission of their own. Recheck the
+    // original and the local grant even if the two runs share identifiers.
+    const origin = ref.sourceRunId && ref.sourceRunId !== run.id ? records?.get?.(ref.sourceRunId, run.projectId) : run
+    if (!origin || (ref.sourceRunId && origin.id !== ref.sourceRunId)) available = false
+    else for (const owner of origin === run ? [run] : [run, origin]) {
+      // The baseline component may belong to a different locked package.
+      if (ref.kind !== 'component' && !exists(owner, ref.kind, id)) available = false
+      if (ref.kind === 'material' || ref.kind === 'case') {
+        const live = records?.get?.(owner.id, owner.projectId) ?? owner
+        const revoked = (groupId: string) => isMaterialGroupRevokedLive(live, groupId, records)
+        if (ref.kind === 'material' && owner.materialGroups?.some(g => g.id === id && revoked(g.id))) available = false
+        if ((ref.kind === 'material' && (['goal', 'reference', 'trial', 'dailyRequest', 'protocol'].includes(id) ||
+            Object.hasOwn(owner.fileTask?.inputs ?? {}, id) || Object.hasOwn(owner.fileTask?.outputs ?? {}, id)) ||
+            ref.kind === 'case' && owner.trialId === id) && revoked('development-inputs')) available = false
+        if (owner.developmentCases?.some(c => (c.id === id ||
+            ref.kind === 'material' && Object.hasOwn(c.case.fileTask?.inputs ?? {}, id)) && revoked(c.groupId))) available = false
+        if (owner.comparisons?.some((row, i) => (ref.kind === 'case'
+          ? id === String(i + 1) || comparisonCaseId(row) === id
+          : Object.hasOwn(row.check.fileTask?.inputs ?? {}, id)) && !resolveComparisonSource(owner, row, records).usable))
+          available = false
+      }
+    }
+    originals.set(key, available)
+    return available
+  }
+  return availableOriginal
+}
+
+export function validateOriginalRefs(
+  run: Run,
+  refs: OriginalRef[],
+  options?: { baseline?: Skill[]; records?: AuthorityRecords },
+): { ok: true } | { ok: false; error: string } {
+  const sourceRuns = validSourceRunIds(run)
+  const validByKind = originalIds(run, options?.baseline)
+  const sources = new Map<string, ReturnType<typeof originalIds>>()
   for (const ref of refs) {
     const id = ref.id?.trim()
     if (!id) {
       return { ok: false, error: 'originalRefs 条目缺少有效的 id。' }
     }
-    if (ref.sourceRunId !== undefined && !sourceRuns.has(ref.sourceRunId.trim())) {
+    const origin = ref.sourceRunId?.trim()
+    if (origin !== undefined && !sourceRuns.has(origin)) {
       return { ok: false, error: `originalRefs 中的 sourceRunId（${ref.sourceRunId}）与当前运行来源不匹配。` }
     }
     const allowed = validByKind.get(ref.kind)
     if (!allowed || !allowed.has(id)) {
       return { ok: false, error: `originalRefs 引用的 ${ref.kind} 对象（${id}）在当前运行中不存在。` }
     }
+    if (origin && origin !== run.id) {
+      if (!sources.has(origin)) {
+        const source = options?.records?.get?.(origin)
+        if (source?.id === origin) sources.set(origin, originalIds(source))
+      }
+      if (!sources.get(origin)?.get(ref.kind)?.has(id))
+        return { ok: false, error: `originalRefs 无法在指定来源 ${origin} 核实 ${ref.kind} 对象（${id}）。` }
+    }
   }
   return { ok: true }
 }
 
 type EvidenceSlot = {
+  // Only unselected candidates lack a numbered result row.
+  candidate?: number
+  first?: Comparison
   comparison?: number
   caseId?: string
   repeat?: number
-  side: 'original' | 'candidate'
-  executionIds: Set<string>
+  side: FieldLink['side']
+  executionId?: string
   sourceRunIds: Set<string>
-  criteriaVersions: Set<string>
-  evaluationVersions: Set<string>
-  observations: Set<string>
+  row?: Comparison
+  criteriaVersion?: string
+  evaluationVersion?: string
 }
 
-function collectEvidenceSlots(run: Run): EvidenceSlot[] {
-  const issuedLinks = new Map<
-    string,
-    {
-      observations: Set<string>
-      sourceRunIds: Set<string>
-      criteriaVersions: Set<string>
-      evaluationVersions: Set<string>
-    }
-  >()
-  const recordLink = (link?: FieldLink) => {
-    if (!link) return
-    const key = `${link.comparison}:${link.side}:${link.repeat ?? 0}`
-    let bucket = issuedLinks.get(key)
-    if (!bucket) {
-      bucket = {
-        observations: new Set(),
-        sourceRunIds: new Set(),
-        criteriaVersions: new Set(),
-        evaluationVersions: new Set(),
-      }
-      issuedLinks.set(key, bucket)
-    }
-    if (link.observation?.trim()) bucket.observations.add(link.observation.trim())
-    if (link.sourceRunId?.trim()) bucket.sourceRunIds.add(link.sourceRunId.trim())
-    if (link.criteriaVersion?.trim()) bucket.criteriaVersions.add(link.criteriaVersion.trim())
-    if (link.evaluationVersion?.trim()) bucket.evaluationVersions.add(link.evaluationVersion.trim())
-  }
+function collectEvidenceSlots(run: Run) {
+  const issued = new Map<string, FieldLink>()
   for (const finding of run.acceptance?.field?.report?.findings ?? []) {
-    for (const link of finding.links ?? []) recordLink(link)
+    for (const link of finding.links) issued.set(link.observation, link)
   }
-  for (const dispute of run.acceptance?.field?.report?.disputes ?? []) {
-    recordLink(dispute.link)
+  for (const dispute of run.acceptance?.field?.disputes ?? []) {
+    if (!issued.has(dispute.link.observation))
+      issued.set(dispute.link.observation, dispute.link)
   }
 
   const execById = new Map((run.executionHistory ?? []).map((e) => [e.id, e]))
@@ -1147,8 +712,7 @@ function collectEvidenceSlots(run: Run): EvidenceSlot[] {
     if (value?.trim()) set.add(value.trim())
   }
 
-  for (const [idx, row] of (run.comparisons ?? []).entries()) {
-    const comparison = idx + 1
+  const addRow = (row: Comparison, comparison?: number, candidate?: number) => {
     const parentCaseId = comparisonCaseId(row)
     const entries: Array<[Comparison, number | undefined]> = [
       [row, undefined],
@@ -1157,21 +721,14 @@ function collectEvidenceSlots(run: Run): EvidenceSlot[] {
     for (const [item, repeatNo] of entries) {
       const slotCaseId = comparisonCaseId(item) ?? parentCaseId
       for (const side of ['original', 'candidate'] as const) {
+        if (candidate && side === 'original') continue
         const verdict = side === 'candidate' ? item.candidateVerdict : item.originalVerdict
         const execId = item.executionIds?.[side]
         const reuse = item.reusedExecutions?.[side]
         if (!item[side] && !verdict && !execId && !reuse) continue
 
-        const executionIds = new Set<string>()
-        if (execId?.trim()) {
-          executionIds.add(execId.trim())
-          comparisonExecIds.add(execId.trim())
-        }
-        if (reuse?.executionId?.trim()) {
-          executionIds.add(reuse.executionId.trim())
-          comparisonExecIds.add(reuse.executionId.trim())
-        }
-
+        const executionId = execId ?? reuse?.executionId
+        if (executionId) comparisonExecIds.add(executionId)
         const localExec = execId ? execById.get(execId) : undefined
         const sourceRunIds = new Set<string>()
         addIfNonEmpty(sourceRunIds, run.id)
@@ -1181,68 +738,94 @@ function collectEvidenceSlots(run: Run): EvidenceSlot[] {
         addIfNonEmpty(sourceRunIds, verdict?.reusedFrom?.sourceRunId)
         addIfNonEmpty(sourceRunIds, localExec?.reusedFrom?.runId)
 
-        const criteriaVersions = rowGradingVersions(item, side)
-        if (!item.grading?.version) addIfNonEmpty(criteriaVersions, row.grading?.version)
-        addIfNonEmpty(criteriaVersions, localExec?.grading)
-
-        const evaluationVersions = new Set<string>()
-        addIfNonEmpty(evaluationVersions, verdict?.version)
-        for (const rev of item.revisions ?? []) {
-          addIfNonEmpty(evaluationVersions, (side === 'candidate' ? rev.candidate : rev.original)?.version)
-        }
-
-        const observations = new Set<string>()
-        const linkMeta = issuedLinks.get(`${comparison}:${side}:${repeatNo ?? 0}`)
-        if (linkMeta) {
-          for (const obs of linkMeta.observations) observations.add(obs)
-          for (const src of linkMeta.sourceRunIds) sourceRunIds.add(src)
-          for (const cv of linkMeta.criteriaVersions) criteriaVersions.add(cv)
-          for (const ev of linkMeta.evaluationVersions) evaluationVersions.add(ev)
-        }
-
         slots.push({
-          comparison,
+          candidate, first: row, comparison,
           caseId: slotCaseId,
           repeat: repeatNo,
           side,
-          executionIds,
+          executionId,
           sourceRunIds,
-          criteriaVersions,
-          evaluationVersions,
-          observations,
+          row: item,
+          criteriaVersion: item.grading?.version ?? verdict?.version,
+          evaluationVersion: verdict?.version,
         })
       }
     }
   }
+
+  run.comparisons?.forEach((row, i) => addRow(row, i + 1))
+  run.attempts?.forEach((attempt, i) => {
+    if (run.selectedAttempt === i + 1) return
+    for (const row of attempt.comparisons ?? [])
+      if (row.kind === 'development') addRow(row, undefined, i + 1)
+  })
 
   for (const exec of run.executionHistory ?? []) {
     if (comparisonExecIds.has(exec.id)) continue
     const sourceRunIds = new Set<string>()
     addIfNonEmpty(sourceRunIds, run.id)
     addIfNonEmpty(sourceRunIds, exec.reusedFrom?.runId)
-    const criteriaVersions = new Set<string>()
-    addIfNonEmpty(criteriaVersions, exec.grading)
     slots.push({
       side: exec.side,
-      executionIds: new Set([exec.id]),
+      executionId: exec.id,
       sourceRunIds,
-      criteriaVersions,
-      evaluationVersions: new Set(),
-      observations: new Set(),
+      criteriaVersion: exec.grading,
     })
   }
 
-  return slots
+  return { issued, slots, execById, selected: run.selectedAttempt }
 }
 
-function validateEvidenceRefs(
+// An observation and any supplied coordinates must identify the same measurement.
+function matchingRefs({ issued, slots, selected }: ReturnType<typeof collectEvidenceSlots>, ref: OpinionEvidenceRef) {
+  const observation = ref.observation ? issued.get(ref.observation) : undefined
+  if (ref.observation && !observation) return []
+  if (observation) {
+    if (ref.repeat !== undefined && observation.repeat !== ref.repeat) return []
+    for (const key of ['comparison', 'caseId', 'side', 'executionId', 'sourceRunId', 'criteriaVersion', 'evaluationVersion'] as const)
+      if (ref[key] !== undefined && observation[key] !== undefined && ref[key] !== observation[key]) return []
+    const { criterion: _criterion, ...coordinates } = observation
+    ref = { ...coordinates, ...ref }
+  }
+  const matches: { slot: EvidenceSlot; link: OpinionEvidenceRef }[] = []
+  for (const slot of slots) {
+    const { comparison, caseId, side, repeat, executionId, row, criteriaVersion, evaluationVersion } = slot
+    if (slot.candidate && !ref.executionId && !ref.candidate) continue
+    if (ref.candidate !== undefined && (side !== 'candidate' || (slot.candidate ?? selected) !== ref.candidate)) continue
+    if (ref.comparison !== undefined && comparison !== ref.comparison) continue
+    if (ref.caseId !== undefined && caseId !== ref.caseId) continue
+    if ((ref.repeat !== undefined || ref.comparison !== undefined || ref.caseId !== undefined) &&
+        repeat !== ref.repeat) continue
+    if (ref.side !== undefined && side !== ref.side) continue
+    if (ref.executionId !== undefined && executionId !== ref.executionId) continue
+    if (ref.sourceRunId !== undefined && !slot.sourceRunIds.has(ref.sourceRunId)) continue
+    if (ref.criteriaVersion && ref.criteriaVersion !== criteriaVersion) continue
+    if (ref.evaluationVersion && ref.evaluationVersion !== evaluationVersion) continue
+    if (ref.criterion && (!row || !citedFinding(row, side, ref.criterion))) continue
+    if (!row) {
+      matches.push({ slot, link: { ...ref, side, executionId } })
+      continue
+    }
+    matches.push({ slot, link: {
+      ...ref, ...(comparison && { comparison }), ...(slot.candidate && { candidate: slot.candidate }), ...(caseId && { caseId }), side,
+      ...(!ref.sourceRunId && row.reusedExecutions?.[side] && { sourceRunId: row.reusedExecutions[side].sourceRunId }),
+      ...(repeat && { repeat }), ...(executionId && { executionId }),
+      ...(criteriaVersion && { criteriaVersion }), ...(evaluationVersion && { evaluationVersion }),
+    } })
+  }
+  return matches
+}
+
+export function validateEvidenceRefs(
   run: Run,
   refs: OpinionEvidenceRef[],
-): { ok: true } | { ok: false; error: string } {
+): { ok: true; evidenceRefs: OpinionEvidenceRef[] } | { ok: false; error: string } {
   const sourceRuns = validSourceRunIds(run)
   const slots = collectEvidenceSlots(run)
 
-  for (const ref of refs) {
+  const evidenceRefs: OpinionEvidenceRef[] = []
+  for (const raw of refs) {
+    const ref = { ...raw }
     const hasAnyKey =
       ref.caseId !== undefined ||
       ref.comparison !== undefined ||
@@ -1264,6 +847,7 @@ function validateEvidenceRefs(
       return { ok: false, error: `evidenceRefs 中的 repeat（${ref.repeat}）无效。` }
     }
     for (const [label, value] of [
+      ['criterion', ref.criterion],
       ['caseId', ref.caseId],
       ['executionId', ref.executionId],
       ['observation', ref.observation],
@@ -1271,12 +855,15 @@ function validateEvidenceRefs(
       ['criteriaVersion', ref.criteriaVersion],
       ['evaluationVersion', ref.evaluationVersion],
     ] as const) {
-      if (value !== undefined && !value.trim()) {
+      if (value === undefined) continue
+      if (typeof value !== 'string' || !value.trim()) {
         return { ok: false, error: `evidenceRefs 中的 ${label} 不能为空。` }
       }
+      ref[label] = value.trim()
     }
 
     const hasSlotField =
+      ref.criterion !== undefined ||
       ref.caseId !== undefined ||
       ref.comparison !== undefined ||
       ref.repeat !== undefined ||
@@ -1291,41 +878,23 @@ function validateEvidenceRefs(
       if (!sourceRuns.has(src)) {
         return { ok: false, error: `evidenceRefs 中的 sourceRunId（${ref.sourceRunId}）与当前运行来源不匹配。` }
       }
+      evidenceRefs.push(ref)
       continue
     }
 
-    const caseId = ref.caseId?.trim()
-    const executionId = ref.executionId?.trim()
-    const observation = ref.observation?.trim()
-    const sourceRunId = ref.sourceRunId?.trim()
-    const criteriaVersion = ref.criteriaVersion?.trim()
-    const evaluationVersion = ref.evaluationVersion?.trim()
-
-    const matched = slots.some((slot) => {
-      if (ref.comparison !== undefined && slot.comparison !== ref.comparison) return false
-      if (caseId !== undefined && slot.caseId !== caseId) return false
-      if (ref.repeat !== undefined) {
-        if (slot.repeat !== ref.repeat) return false
-      } else if (ref.comparison !== undefined || caseId !== undefined) {
-        if (slot.repeat !== undefined) return false
-      }
-      if (ref.side !== undefined && slot.side !== ref.side) return false
-      if (executionId !== undefined && !slot.executionIds.has(executionId)) return false
-      if (observation !== undefined && !slot.observations.has(observation)) return false
-      if (sourceRunId !== undefined && !slot.sourceRunIds.has(sourceRunId)) return false
-      if (criteriaVersion !== undefined && !slot.criteriaVersions.has(criteriaVersion)) return false
-      if (evaluationVersion !== undefined && !slot.evaluationVersions.has(evaluationVersion)) return false
-      return true
-    })
-
-    if (!matched) {
+    const matched = matchingRefs(slots, ref).map(m => m.link)
+    if (matched.length > 1 && ((!ref.comparison && !ref.caseId) || new Set(matched.map(m => m.comparison)).size > 1)) {
+      return { ok: false, error: '引用对应多条实测记录，请明确指定案例、侧别和复答次序。' }
+    }
+    if (!matched.length) {
       return {
         ok: false,
-        error: 'evidenceRefs 中的引用字段未匹配到当前运行的同一实测槽位（请核对案例、侧别、复答次序、执行编号、判据/评判版本、来源运行或 observation 是否属于同一条记录）。',
+        error: 'evidenceRefs 中的引用字段未匹配到当前运行的同一实测槽位（请核对案例、侧别、复答次序、执行编号、criterion 判项编号、判据/评判版本、来源运行或 observation 是否属于同一条记录）。',
       }
     }
+    evidenceRefs.push(...matched)
   }
-  return { ok: true }
+  return { ok: true, evidenceRefs }
 }
 
 function validCandidateNumbers(run: Run): Set<number> {
@@ -1343,35 +912,21 @@ function validCandidateNumbers(run: Run): Set<number> {
     }
   }
   for (const item of run.contrasts ?? []) add(item.candidate)
-  for (const item of run.rounds ?? []) add(item.candidate)
   if (run.skills?.length || run.versionKind === 'bare') add(1)
   return candidates
 }
 
 export function validateOpinionRevisionInput(
   run: Run,
-  input: {
-    // Note: `author` is the caller-declared role label for opinion attribution,
-    // not a cryptographically authenticated identity.
-    author: OpinionAuthor
-    supersedes?: string
-    rebuts?: string
-    area?: OpinionPurpose
-    target?: OpinionTarget
-    action?: FieldAction
-    condition?: string
-    decision?: OpinionRevision['decision']
-    evidenceRefs?: OpinionEvidenceRef[]
-    originalRefs?: OriginalRef[]
-    limitations?: string[]
-    basis: string
-  },
+  input: UserOpinionInput,
   records?: AuthorityRecords,
-): { ok: true } | { ok: false; error: string } {
+): { ok: true; target?: OpinionTarget; evidenceRefs?: OpinionEvidenceRef[] } | { ok: false; error: string } {
   if (!input.basis.trim()) {
     return { ok: false, error: '需要提供非空的意见依据（basis）。' }
   }
-  const projected = projectRunOpinions(run, records, undefined, { reader: 'development' })
+  const projected = (input.supersedes || input.rebuts) ? projectRunOpinions(run, records, undefined, {
+    reader: input.audience === 'shared' ? 'development' : 'user',
+  }) : { opinions: [] }
   const byId = new Map(projected.opinions.map((op) => [op.id, op]))
 
   let supersededOp: ProjectedOpinion | undefined
@@ -1380,13 +935,15 @@ export function validateOpinionRevisionInput(
     if (!target) {
       return { ok: false, error: `要更正的原意见 ${input.supersedes} 不存在。` }
     }
-    if (target.author !== input.author) {
+    if (target.author !== 'user') {
       return {
         ok: false,
         error: `不能替原作者（${target.author}）修改意见 ${input.supersedes}；其他角色请使用 rebuts 署名提出反驳。`,
       }
     }
-    if (target.validity === 'superseded') {
+    if ((target.audience ?? 'shared') !== (input.audience ?? 'private'))
+      return { ok: false, error: '更正须与原意见使用相同的可见范围。如需单独记录请使用 rebuts。' }
+    if (target.supersededBy) {
       return {
         ok: false,
         error: `意见 ${input.supersedes} 已被 ${target.supersededBy} 替代，不再是当前版本；请指向最新有效意见。`,
@@ -1401,119 +958,32 @@ export function validateOpinionRevisionInput(
     }
   }
 
-  // Validate target internal consistency and candidate number existence when supplied.
-  if (input.target) {
-    if (input.target.kind === 'candidate' && input.target.side && input.target.side !== 'candidate') {
-      return { ok: false, error: 'target.kind 为 candidate 时，side 必须为 candidate。' }
-    }
-    if (input.target.kind === 'baseline' && input.target.side && input.target.side !== 'original') {
-      return { ok: false, error: 'target.kind 为 baseline 时，side 必须为 original。' }
-    }
-    if (
-      (input.target.kind === 'candidate' || input.target.kind === 'comparison') &&
-      input.target.candidate !== undefined
-    ) {
-      const validCandidates = validCandidateNumbers(run)
-      if (!Number.isSafeInteger(input.target.candidate) || !validCandidates.has(input.target.candidate)) {
-        return {
-          ok: false,
-          error: `target.candidate（${input.target.candidate}）不是当前运行中存在的候选版本编号。`,
-        }
-      }
-    }
-  }
-
-  // Plain notes and rebuttals cannot override global decisions or carry directional actions.
-  if (input.area === 'note') {
-    if (input.decision !== undefined) {
-      return { ok: false, error: '普通补充或反驳（area=note）不能附带顶层选版决定（decision）。' }
-    }
-    if (input.action !== undefined) {
-      return { ok: false, error: '普通补充或反驳（area=note）不能附带方向性动作（action）。' }
-    }
-  }
-  if (input.rebuts && input.decision !== undefined) {
-    return { ok: false, error: '跨角色反驳（rebuts）不能直接覆盖顶层选版决定（decision）。' }
-  }
-  if ((input.area === 'batch' || input.area === 'permission') && (input.decision !== undefined || input.action !== undefined)) {
-    return { ok: false, error: `area=${input.area} 不能附带 action 或顶层 decision。` }
-  }
-
-  // `area === 'reuse'` requires an explicit target (`candidate` or `baseline`),
-  // inheriting only from a same-author superseded opinion that already has one.
-  let effectiveReuseTarget: OpinionTarget | undefined = input.target
-  if (input.area === 'reuse') {
-    if (input.decision !== undefined) {
-      return { ok: false, error: '复用意见（area=reuse）请使用 action 而非顶层 decision。' }
-    }
-    if (input.action !== undefined && !['trial', 'use', 'avoid', 'defer'].includes(input.action)) {
-      return { ok: false, error: '复用意见（area=reuse）的 action 仅支持 trial、use、avoid 或 defer。' }
-    }
-    if (!effectiveReuseTarget && supersededOp?.target && (supersededOp.target.kind === 'candidate' || supersededOp.target.kind === 'baseline')) {
-      effectiveReuseTarget = supersededOp.target
-    }
-    if (!effectiveReuseTarget || (effectiveReuseTarget.kind !== 'candidate' && effectiveReuseTarget.kind !== 'baseline')) {
-      return { ok: false, error: '复用意见（area=reuse）必须明确指定 target（candidate 或 baseline）。' }
-    }
-  }
-
-  if (input.area === 'replacement') {
-    if (input.decision !== undefined) {
-      return { ok: false, error: '换版意见（area=replacement）请使用 action 而非顶层 decision。' }
-    }
-    if (input.action !== undefined && !['replace', 'retain', 'split', 'defer'].includes(input.action)) {
-      return { ok: false, error: '换版意见（area=replacement）的 action 仅支持 replace、retain、split 或 defer。' }
-    }
-  }
-
-  if (input.decision !== undefined && run.acceptance?.field?.report?.choices) {
-    return {
-      ok: false,
-      error: '当前运行已有分用途验收意见，请使用 area=replacement 与 action（或 supersedes）更正建议，不要直接传全局 decision。',
-    }
-  }
-
-  // Runs without a candidate cannot accept candidate-directed actions, decisions, or targets.
-  const hasCandidate = hasRunCandidate(run)
-  if (!hasCandidate) {
-    const rawTarget = input.target as { kind?: string; side?: string; sides?: string[] } | undefined
-    const candidateTarget =
-      rawTarget?.kind === 'candidate' ||
-      rawTarget?.kind === 'comparison' ||
-      rawTarget?.side === 'candidate' ||
-      Boolean(rawTarget?.sides?.includes('candidate'))
-    const candidateDecision = input.decision === 'adopt' || input.decision === 'alternatives'
-    const candidateAction =
-      input.action === 'replace' ||
-      input.action === 'split' ||
-      ((input.action === 'use' || input.action === 'trial') && effectiveReuseTarget?.kind !== 'baseline')
-    if (candidateTarget || candidateDecision || candidateAction) {
-      return { ok: false, error: '当前运行没有候选版本，不能提交指向候选版或换版对照的意见与决定。' }
-    }
-  }
-
-  if (isSameDeploymentRun(run, records)) {
-    const claimsSwitch =
-      (input.area === 'replacement' &&
-        (input.action === 'replace' || input.action === 'retain' || input.action === 'split')) ||
-      input.decision === 'adopt' ||
-      input.decision === 'alternatives'
-    if (claimsSwitch) {
-      return { ok: false, error: '两侧实际部署相同，不能提交声称测出换版收益的意见。' }
-    }
-  }
-
-  if (input.evidenceRefs?.length) {
-    const refCheck = validateEvidenceRefs(run, input.evidenceRefs)
-    if (!refCheck.ok) return refCheck
-  }
-
+  let target = input.target ?? supersededOp?.target ?? (input.rebuts ? byId.get(input.rebuts)?.target : undefined)
+  if (target?.kind === 'candidate' || target?.kind === 'comparison') {
+    const known = validCandidateNumbers(run)
+    if (!known.size) return { ok: false, error: '当前运行没有候选版本。' }
+    if (target.candidate !== undefined && !known.has(target.candidate))
+      return { ok: false, error: '指定的候选版本编号不存在。' }
+    if (target.kind === 'candidate' && target.side && target.side !== 'candidate')
+      return { ok: false, error: '指定的候选版本与侧别不符。' }
+    const candidate = target.candidate ?? run.selectedAttempt ?? (known.size === 1 ? [...known][0] : undefined)
+    if (!candidate) return { ok: false, error: '请指定所指候选版本的编号。' }
+    target = target.kind === 'candidate' ? { kind: 'candidate', side: 'candidate', candidate }
+      : { kind: 'comparison', sides: ['original', 'candidate'], candidate }
+  } else if (target?.kind === 'baseline') {
+    if (target.side && target.side !== 'original') return { ok: false, error: '起始版本与侧别不符。' }
+    target = { kind: 'baseline', side: 'original' }
+  } else if (target?.kind === 'run') target = { kind: 'run' }
   if (input.originalRefs?.length) {
-    const origCheck = validateOriginalRefs(run, input.originalRefs)
+    const origCheck = validateOriginalRefs(run, input.originalRefs, { records })
     if (!origCheck.ok) return origCheck
+    if (!input.originalRefs.every(originalAccess(run, records)))
+      return { ok: false, error: '部分原件当前不可访问，请核对原件授权。' }
   }
 
-  return { ok: true }
+  if (!input.evidenceRefs?.length) return { ok: true, target }
+  const checked = validateEvidenceRefs(run, input.evidenceRefs)
+  return checked.ok ? { ...checked, target } : checked
 }
 
 function toCheck(res: { allowed: true } | { allowed: false; reason: string }, code?: string): OperationCheck {
@@ -1527,7 +997,7 @@ export function computeOperationPermissions(
   const isReady = run.stage === 'ready'
   const isFinished = isReady || run.stage === 'unchanged'
   const hasBundle = isReady && Boolean(run.delivery?.archiveSha256)
-  const hasArchive = hasBundle && (!records?.archive || Boolean(records.archive(run.id)))
+  const hasArchive = hasBundle && (!records?.archive || Boolean(records.archive(run.id, run.delivery?.archiveSha256)))
 
   // 1. Isolated local tryout / workbench: NOT blocked by block_publication or trialOnly!
   let isolatedUse: OperationCheck
@@ -1539,7 +1009,7 @@ export function computeOperationPermissions(
     isolatedUse = toCheck(canRunIsolatedUse(run, records), 'blocked')
   }
 
-  // 2. Personal self-download (ZIP): blocked by block_publication, trialOnly, allowDistribution:false, revoked, broken supplement.
+  // 2. Personal self-download (ZIP): blocked by block_publication, trialOnly, allowDistribution:false, revoked.
   let selfDownload: OperationCheck
   if (!hasBundle) {
     selfDownload = { allowed: false, reason: '当前运行未生成可下载的交付包。', code: 'no_bundle' }
@@ -1554,36 +1024,8 @@ export function computeOperationPermissions(
     ? { allowed: true }
     : { allowed: false, reason: '运行尚未结束，暂不能导出只读报告。', code: 'not_finished' }
 
-  // 4. Local project selection: checks BOTH run and target (for unchanged+baselineId) AND archive; NOT blocked by block_publication!
-  let selectForProject: OperationCheck
-  if (!isFinished) {
-    selectForProject = { allowed: false, reason: '运行尚未完成，暂不可在项目中选用。', code: 'not_finished' }
-  } else if (run.stage === 'unchanged' && run.versionKind !== 'bare' && !run.baselineId) {
-    selectForProject = { allowed: false, reason: '本轮未生成候选包，且无指定起始基线可供选用。', code: 'no_target' }
-  } else {
-    const runCheck = canSelectForProject(run, records)
-    if (!runCheck.allowed) {
-      selectForProject = { allowed: false, reason: runCheck.reason, code: 'blocked' }
-    } else if (run.stage === 'unchanged' && run.versionKind !== 'bare' && run.baselineId) {
-      const target = records?.get?.(run.baselineId)
-      if (!target) {
-        selectForProject = { allowed: false, reason: `无法核实目标基线版本 ${run.baselineId}，已暂停选用。`, code: 'missing_target' }
-      } else {
-        const targetCheck = canSelectForProject(target, records)
-        if (!targetCheck.allowed) {
-          selectForProject = { allowed: false, reason: targetCheck.reason, code: 'blocked' }
-        } else if (target.stage === 'ready' && records?.archive && !records.archive(target.id)) {
-          selectForProject = { allowed: false, reason: '目标基线版本的交付归档缺失，已暂停选用。', code: 'missing_archive' }
-        } else {
-          selectForProject = { allowed: true }
-        }
-      }
-    } else if (isReady && !hasArchive) {
-      selectForProject = { allowed: false, reason: '交付归档文件缺失或无法核实，已暂停选用。', code: 'missing_archive' }
-    } else {
-      selectForProject = { allowed: true }
-    }
-  }
+  const target = selectionTarget(run, records, hasArchive)
+  const selectForProject = toCheck(target, target.allowed ? undefined : target.code)
 
   // 5. Project share & public release: fail-closed on missing bundle/archive or missing license/required probes.
   const shareProject: OperationCheck = !hasBundle
@@ -1598,30 +1040,7 @@ export function computeOperationPermissions(
       ? { allowed: false, reason: '交付归档文件缺失或无法核实，已阻止公开发布。', code: 'missing_archive' }
       : toCheck(canShareOrRelease(run, records, 'public'), 'blocked')
 
-  // 6. Internal regrade: NOT blocked by block_publication! Matches regradeScoped (development OR validation).
-  let regrade: OperationCheck
-  if (!isFinished) {
-    regrade = { allowed: false, reason: '运行尚未完成，暂不可发起重判。', code: 'not_finished' }
-  } else if (isSnapshotArchived(run)) {
-    regrade = { allowed: false, reason: '该记录来自历史快照归档（只读），不可原地修改或重判。', code: 'archived' }
-  } else {
-    const regradableRows = (run.comparisons ?? []).filter(
-      (r) => (r.kind === 'development' || r.kind === 'validation') && !r.observeOnly,
-    )
-    if (!regradableRows.length) {
-      regrade = { allowed: false, reason: '当前运行没有可重判的案例。', code: 'no_cases' }
-    } else {
-      const anyAllowed = regradableRows.some((row) => canRegradeComparison(run, [row], records).allowed)
-      if (anyAllowed) {
-        regrade = { allowed: true }
-      } else {
-        const first = canRegradeComparison(run, [regradableRows[0]!], records)
-        regrade = toCheck(first, 'revoked')
-      }
-    }
-  }
-
-  // 7. Baseline reuse (auto vs explicit).
+  // 6. Baseline reuse (auto vs explicit).
   const useAsBaselineAuto = toCheck(canUseAsBaseline(run, records, { explicit: false }), 'blocked')
   const useAsBaselineExplicit = toCheck(canUseAsBaseline(run, records, { explicit: true }), 'blocked')
 
@@ -1632,7 +1051,6 @@ export function computeOperationPermissions(
     selectForProject,
     shareProject,
     releasePublic,
-    regrade,
     useAsBaselineAuto,
     useAsBaselineExplicit,
   }

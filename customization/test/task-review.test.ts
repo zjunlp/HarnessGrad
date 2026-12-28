@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Check, EvaluationProtocol } from '../contract.ts'
-import { NeedsClarification } from '../src/checks.ts'
+import { AuthoringQuestion } from '../src/review-session.ts'
 import { SubmissionIssue } from '../src/planner.ts'
 import { numbered } from '../src/protocol.ts'
 import { createTask, reviewTask } from '../src/task-review.ts'
@@ -72,7 +72,7 @@ test('separate author and reviewer receive minimal inputs and preserve usage and
       userProvided: false,
     })
     assert.equal(tool.name, 'submit_task_review')
-    assert.deepEqual(tool.parameters.required, Object.keys(accepted))
+    assert.deepEqual(tool.parameters.required, [])
     assert.equal(signal, task.signal)
     onUsage?.({ input: 42, output: 8 })
     return { ...accepted, reason: check.expected, check }
@@ -89,8 +89,10 @@ test('the protocol is shared by derivation and review, never by the input author
     information: '日常请求不附私有规则。',
     requirements: [{ id: 'R1', source: 'reference', quote: input.reference, comparison: '按优先级判定' }],
   }
-  const actual = await createTask({ ...task, protocol }, async ({ context, tool }) => {
+  const research = 'External passage selected for this task.'
+  const actual = await createTask({ ...task, protocol, research }, async ({ context, tool }) => {
     if (tool.name === 'submit_input') {
+      assert.partialDeepStrictEqual(context, { research })
       assert.doesNotMatch(JSON.stringify(context), /protocol|私有规则|丙/)
       return { prompt: check.prompt }
     }
@@ -114,16 +116,15 @@ test('a generated exact comparison can only cite literal user text from the goal
     })
     assert.equal(res.literalBasis, basis)
   }
-  for (const literalBasis of [basis, undefined, ' ', check.expected, check.prompt]) {
-    const res = await reviewTask(exact, async () => ({ ...accepted, literalBasis }))
-    assert.equal(res.status, 'accept')
-    assert.equal(res.literalBasis, undefined)
-  }
-  const external = await reviewTask(
+  const uncited = await reviewTask(exact, async () => accepted)
+  assert.equal(uncited.status, 'accept')
+  assert.equal(uncited.literalBasis, undefined)
+  for (const literalBasis of [basis, ' ', check.expected, check.prompt])
+    await assert.rejects(reviewTask(exact, async () => ({ ...accepted, literalBasis })), /literalBasis/)
+  await assert.rejects(reviewTask(
     { ...exact, reference: input.reference + basis, userReference: input.reference },
     async () => ({ ...accepted, literalBasis: basis }),
-  )
-  assert.equal(external.literalBasis, undefined)
+  ), /literalBasis/)
   for (const example of [{ ...exact, userProvided: true }, review]) {
     await reviewTask(example, async ({ tool }) => {
       assert.ok(!Object.hasOwn(tool.parameters.properties as object, 'literalBasis'))
@@ -137,7 +138,7 @@ test('independence and exploration each select a subset of the actual coverage',
   const task = { ...review, kind: 'validation', requirements }
   const mixed = await reviewTask(task, async ({ tool }) => {
     assert.ok(!(tool.parameters.required as string[]).includes('novelCoverage'))
-    assert.ok((tool.parameters.required as string[]).includes('origins'))
+    assert.ok(!(tool.parameters.required as string[]).includes('origins'))
     return { ...accepted, origins: [
       { requirement: 1, method: 'original', independent: false, novel: true },
       { requirement: 2, method: 'original' },
@@ -172,12 +173,16 @@ test('creation preserves exact whitespace, asks one question on missing rules, a
   assert.deepEqual(await createTask(task, replies({ check: exact })), exact)
   const question = '退款和发货冲突时，以哪个状态为准？'
   await assert.rejects(
-    createTask(task, replies({ question })),
-    (e) => e instanceof NeedsClarification && e.message === question,
+    createTask(task, replies({ question, check })),
+    (e) => {
+      assert.ok(e instanceof AuthoringQuestion)
+      assert.equal(e.message, question)
+      assert.deepEqual(e.draft, { prompt: check.prompt, check })
+      return true
+    },
   )
   for (const submission of [
     {},
-    { question, check },
     { check: { ...check, expected: ' ' } },
     { check: { ...check, prompt: input.previous[0] } },
     { invalid: true },
@@ -257,7 +262,6 @@ test('any semantic, evidence, answer, format or independence defect prevents acc
     const decision = {
       ...accepted,
       reason: check.prompt,
-      question: check.expected,
       issues: [counterexample(field)],
     }
     const result = await reviewTask(review, async () => decision)
@@ -276,7 +280,7 @@ test('any semantic, evidence, answer, format or independence defect prevents acc
     const user = await reviewTask({ ...review, userProvided: true }, async () => decision)
     assert.equal(user.status, 'clarify')
     assert.ok(user.question)
-    assert.doesNotMatch(JSON.stringify(user), /1067|丙|私有验题/)
+    assert.doesNotMatch(user.reason, /1067|丙|私有验题/)
   }
 })
 
@@ -305,6 +309,16 @@ test('a reviewer cannot discard an answer with a missing, invented or mismatched
     reviewTask(review, async () => ({ issues: [valid, { ...counterexample('prompt'), blindCheck: true }] })),
     SubmissionIssue,
   )
+})
+
+test('a requested review can report an uncategorized conflict or omit a coverage claim', async () => {
+  const { basis, excerpt, conflict } = counterexample('answer')
+  const disputed = await reviewTask(review, async () => ({ issues: [{ basis, excerpt, conflict }] }))
+  assert.equal(disputed.status, 'revise')
+  assert.equal(disputed.issues?.[0].conflict, conflict)
+  const checked = await reviewTask({ ...review, requirements: ['按状态标记'] }, async () => ({ issues: [] }))
+  assert.equal(checked.status, 'accept')
+  assert.deepEqual(checked.independentCoverage, [])
 })
 
 test('review keeps multiple independent defects and cites contiguous original lines', async () => {
@@ -348,6 +362,23 @@ test('a clarification can use business terms shared with the expected answer', a
   assert.equal(result.question, question)
 })
 
+test('generated questions retain exact technical identifiers and earlier input lines, and withhold credentials', async () => {
+  for (const term of ['交付周期', 'token: BytePairEncoding', 'password: cost_factor_12', 'authorization: Content-Type']) {
+    const question = '请确认 ' + term + ' 的适用范围。'
+    await assert.rejects(
+      createTask({ ...task, previous: [term] }, async ({ tool }) =>
+        tool.name === 'submit_input' ? { prompt: '请求\n' + term } : { question }),
+      (e) => e instanceof AuthoringQuestion && e.message === question,
+    )
+  }
+  for (const value of [task.model.apiKey, 'Authorization: Bearer unknown-token', 'password=sk-protected-cred-1234']) {
+    await assert.rejects(
+      createTask(task, async ({ tool }) => tool.name === 'submit_input' ? { prompt: '请求' } : { question: '请确认 ' + value }),
+      (e) => e instanceof AuthoringQuestion && !e.message.includes(value),
+    )
+  }
+})
+
 test('previous cases must supply prompts only', async () => {
   const previous = [check] as unknown as string[]
   await assert.rejects(createTask({ ...task, previous }, noCall), /只应提供题面/)
@@ -355,10 +386,10 @@ test('previous cases must supply prompts only', async () => {
 })
 
 test('missing or invalid issue lists cannot silently pass', async () => {
-  await assert.rejects(
-    reviewTask(review, async () => ({ ...accepted, question: '缺少哪项规则？' })),
-    /相互矛盾/,
-  )
+  const question = '缺少哪项规则？'
+  for (const result of [{ question }, { ...accepted, question }, { question, issues: [counterexample('evidence')] }]) {
+    assert.partialDeepStrictEqual(await reviewTask(review, async () => result), { status: 'clarify', question })
+  }
   for (const result of [
     {},
     { status: 'accept' },

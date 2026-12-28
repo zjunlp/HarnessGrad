@@ -1,8 +1,7 @@
 import type { MetricPair } from './assessment-score.ts'
 import type { Comparison } from '../contract.ts'
-import type { Metric } from './evaluation/types.ts'
 
-export { sameFiles, metricPairs, pairOutcome as comparisonOutcome, type MetricPair } from './assessment-score.ts'
+export { sameDeployment, sameFiles, metricPairs, pairOutcome as comparisonOutcome, type MetricPair } from './assessment-score.ts'
 
 export interface Variant {
   // Explicitly compare without any components. Omit remove to remove all.
@@ -15,30 +14,14 @@ export interface Variant {
 export interface ComponentObservation {
   name: string
   access?: 'loaded' | 'read'
+  // For an exported tool, reading the instructions and invoking this
+  // entry are separate observations.
+  entry?: string
   calls?: Partial<Record<'succeeded' | 'failed' | 'unknown', number>>
 }
 
-export interface RepeatedMetric extends Metric {
-  id: string
-  count: number
-  unresolved: number
-  meanDelta?: number
-  minDelta?: number
-  maxDelta?: number
-  // Sample standard deviation of observed differences, only with two or more pairs.
-  sdDelta?: number
-}
-
-// Counts include the current pair. Each run contributes once for this case.
-export interface RepeatSummary {
-  gain: number
-  loss: number
-  bothPass: number
-  bothFail: number
-  unresolved: number
-  scoringConflict: boolean
-  varied: boolean
-  metrics?: RepeatedMetric[]
+export function usedComponent(item: ComponentObservation) {
+  return Boolean(item.calls?.succeeded || (item.access && !item.entry))
 }
 
 export interface ContrastReport {
@@ -59,7 +42,6 @@ export interface ContrastReport {
     after: string[]
     observations?: { before: ComponentObservation[]; after: ComponentObservation[] }
     scoringConflict?: boolean
-    repeats?: RepeatSummary
     metrics?: MetricPair[]
     beforeMs?: number
     afterMs?: number
@@ -74,10 +56,6 @@ export function contrastScope(changes: ContrastReport['changes']): NonNullable<C
 
 export function deploymentChange(change: ContrastReport['changes'][number]) {
   return change.parts.length !== 1 || change.parts[0] !== 'source'
-}
-
-export function sameDeployment(scope?: ContrastReport['scope']) {
-  return scope === 'unchanged' || scope === 'sourceOnly'
 }
 
 // Apply the same visibility boundary before grouping repeats, checking

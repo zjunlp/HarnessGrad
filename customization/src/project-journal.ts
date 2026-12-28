@@ -1,8 +1,8 @@
+import { readSnapshot } from './run-files.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Inputs, Run } from '../contract.ts'
-import { isMaterialGroupRevokedLive, isSharedMaterialRevoked } from './controls.ts'
+import { isMaterialGroupRevokedLive } from './controls.ts'
 import { digest } from './execution.ts'
-import type { DevelopmentCaseRecord } from './material-groups.ts'
 import type { Execution } from './project-contract.ts'
 
 // Project requirements and execution receipts have a different lifetime from
@@ -26,16 +26,12 @@ export const projectSchema = `
   CREATE INDEX IF NOT EXISTS dispatched_executions ON execution_receipts(run_id)
     WHERE data->>'status'='running';`
 
-export type SubmittedRequirements = Inputs & {
-  sharedDevelopmentCases?: DevelopmentCaseRecord[]
-}
-
 function dbRunLookup(db: DatabaseSync) {
   const stmt = db.prepare('SELECT data FROM runs WHERE id=?')
   return {
     get(id: string): Run | undefined {
       const row = stmt.get(id)
-      return row ? (JSON.parse(String(row.data)) as Run) : undefined
+      return row ? readSnapshot(db, id, row.data) : undefined
     },
   }
 }
@@ -43,14 +39,14 @@ function dbRunLookup(db: DatabaseSync) {
 export function submittedRequirements(
   run: Run,
   records?: { get(id: string): Run | undefined },
-): SubmittedRequirements {
+): Inputs {
   const {
     goal,
     dailyRequest,
     reference,
     policy,
     deliveryReview,
-    validationPurpose,
+    trialMandatory,
     outboundPolicy,
     trial,
     fileTask,
@@ -58,65 +54,22 @@ export function submittedRequirements(
     exact,
     scoring,
   } = run
-  // Reconstruct non-revoked development material groups only;
-  // user_only cases stay isolated in user_verification_cases and never enter project_requirements.
   const explicitGroups: NonNullable<Inputs['materialGroups']> = []
   for (const group of run.materialGroups ?? []) {
-    if (group.purpose === 'user_only' || isMaterialGroupRevokedLive(run, group.id, records)) continue
-    if (group.id === 'development-inputs') {
-      const extra = (run.developmentCases ?? [])
-        .filter((c) => c.groupId === group.id && !c.sharedFromUserVerification)
-        .map((c) => c.case)
-      if (extra.length || group.allowOutboundSearch || !group.allowDistribution) {
-        explicitGroups.push({
-          id: group.id,
-          label: group.label,
-          purpose: 'development',
-          allowOutboundSearch: group.allowOutboundSearch,
-          allowDistribution: group.allowDistribution,
-          ...(extra.length && { cases: extra }),
-        })
-      }
-      continue
-    }
-    if (group.id === 'validation-cases') continue
+    if (isMaterialGroupRevokedLive(run, group.id, records)) continue
     const cases = (run.developmentCases ?? [])
-      .filter((c) => c.groupId === group.id && !c.sharedFromUserVerification)
-      .map((c) => c.case)
+      .filter(c => c.groupId === group.id)
+      .map(c => ({ ...c.case, id: c.id }))
     explicitGroups.push({
       id: group.id,
       label: group.label,
-      purpose: 'development',
+      purpose: group.purpose,
       mandatory: group.mandatory,
-      allowOutboundSearch: group.allowOutboundSearch,
+      ...(group.searchInputs ? { searchInputs: group.searchInputs } : { allowOutboundSearch: group.allowOutboundSearch }),
       allowDistribution: group.allowDistribution,
       cases,
     })
   }
-  const devCasesInValidationGroup = isMaterialGroupRevokedLive(run, 'validation-cases', records)
-    ? []
-    : (run.developmentCases ?? [])
-        .filter((c) => c.groupId === 'validation-cases' && !c.sharedFromUserVerification)
-        .map((c) => c.case)
-  // Preserve direct shared-user-verification provenance (sourceRunId, sourceGroupId, sourceCaseId)
-  // and check live upstream revocation instead of collapsing into a synthetic development group.
-  const sharedDevelopmentCases = (run.developmentCases ?? [])
-    .filter((c) => {
-      const shared = c.sharedFromUserVerification
-      if (!shared) return false
-      return !isSharedMaterialRevoked(
-        run,
-        {
-          groupId: c.groupId,
-          sourceRunId: shared.sourceRunId,
-          sourceGroupId: shared.sourceGroupId,
-        },
-        records,
-      )
-    })
-    .map((c) => structuredClone(c))
-  const [defaultVal, ...defaultAdditional] = devCasesInValidationGroup
-  const inferredPurpose = validationPurpose ?? (devCasesInValidationGroup.length ? 'development' : undefined)
   return {
     goal,
     ...(dailyRequest && { dailyRequest }),
@@ -124,21 +77,25 @@ export function submittedRequirements(
     reference,
     policy,
     ...(deliveryReview !== undefined && { deliveryReview }),
-    ...(inferredPurpose && { validationPurpose: inferredPurpose }),
+    ...(run.installationTrials && { installationTrials: run.installationTrials }),
+    ...(trialMandatory !== undefined && { trialMandatory }),
     ...(explicitGroups.length && { materialGroups: explicitGroups }),
-    ...(sharedDevelopmentCases.length && { sharedDevelopmentCases }),
     ...(outboundPolicy && { outboundPolicy }),
     trial,
+    trialId: run.trialId,
+    trialMode: run.trialMode,
+    trialSide: run.trialSide,
+    trialRepeats: run.trialRepeats,
+    recommendationRequest: run.recommendationRequest,
+    repairTargetCaseId: run.repairTargetCaseId,
     fileTask,
     expected,
     exact,
     scoring,
-    ...(defaultVal && { validation: defaultVal }),
-    ...(defaultAdditional.length && { additionalValidations: defaultAdditional }),
   }
 }
 
-export function requirements(db: DatabaseSync, run: Run): SubmittedRequirements | undefined {
+export function requirements(db: DatabaseSync, run: Run): Inputs | undefined {
   const revision = run.conversation?.revision
   if (!revision || !run.projectId) return
   const row = db
@@ -154,7 +111,6 @@ export function keepRevision(db: DatabaseSync, previous: Run, next: Run) {
   // may carry a generated input that did not appear in the user's request.
   return !!(
     next.variant ||
-    next.omitSkill ||
     digest(saved) === digest(submittedRequirements(next, dbRunLookup(db)))
   )
 }
@@ -164,7 +120,7 @@ export function saveRequirements(db: DatabaseSync, run: Run) {
   if (!revision || !run.projectId) return
   if (requirements(db, run)) {
     const parent = run.parentId && db.prepare('SELECT data FROM runs WHERE id=?').get(run.parentId)
-    if (!parent || !keepRevision(db, JSON.parse(String(parent.data)), run))
+    if (!parent || !keepRevision(db, readSnapshot(db, run.parentId!, parent.data), run))
       throw new Error('需求版本已存在，请重新打开项目。')
     return
   }

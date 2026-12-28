@@ -1,3 +1,4 @@
+import { MaterialRevoked, PlannerAccessChanged } from './planner-tools.ts'
 import { fieldSession } from './field/session.ts'
 import { withActivity, type Progress } from './activity.ts'
 import type { Run, Skill } from '../contract.ts'
@@ -30,7 +31,15 @@ export type Context = {
 // never satisfy or deduct this review, and its findings report directly without triggering rework.
 export async function verifyAcceptance(ctx: Context, runner: Runner) {
   if (!needsDeliveryReview(ctx.run)) throw new Error('当前委托未要求交付版独立复核。')
-  await withActivity({ work: 'acceptance', candidate: ctx.run.selectedAttempt ?? 0 }, () =>
-    fieldSession(ctx, runner),
-  )
+  await withActivity({ work: 'acceptance', candidate: ctx.run.selectedAttempt ?? 0 }, async () => {
+    for (;;) {
+      ctx.request.signal.throwIfAborted()
+      try {
+        return await fieldSession(ctx, runner)
+      } catch (error) {
+        if (error instanceof MaterialRevoked || !(error instanceof PlannerAccessChanged)) throw error
+        ctx.log('授权范围已变化，验收 Agent 将从已保存的核查进度继续。')
+      }
+    }
+  })
 }

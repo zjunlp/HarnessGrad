@@ -2,7 +2,7 @@ import { serviceTrace } from './service.ts'
 import { isDeepStrictEqual } from 'node:util'
 import type { Answer, Check } from '../../contract.ts'
 import { analysisTool } from '../analysis-tool.ts'
-import { deliveryPaths } from '../file-contract.ts'
+import { artifactEncoding, deliveryInventory, openCollection, submittedPaths } from '../file-contract.ts'
 import { researchSecret } from '../research-privacy.ts'
 import type { Criterion, Finding } from './types.ts'
 
@@ -58,15 +58,11 @@ function payload({ check, answer, code }: ScriptInput, group: Criterion[]) {
     [value, fileTask?.encodings?.[path] === 'base64'],
   ])
   const artifacts: [string, [string, boolean]][] = []
-  let extraArtifactCount = answer.extraArtifactCount ?? 0
-  for (const [path, content] of Object.entries(answer.artifacts ?? {})) {
-    if (!fileTask || !deliveryPaths(fileTask).includes(path)) {
-      extraArtifactCount++
-      continue
-    }
-    const encoding = answer.artifactEncodings?.[path] ?? fileTask.encodings?.[path]
-    artifacts.push([path, [content, encoding === 'base64']])
+  for (const path of fileTask ? submittedPaths(fileTask, answer) : []) {
+    const encoding = artifactEncoding(fileTask, answer, path)
+    artifacts.push([path, [answer.artifacts![path], encoding === 'base64']])
   }
+  const extraArtifactCount = (answer.extraArtifactCount ?? 0) + Object.keys(answer.artifacts ?? {}).length - artifacts.length
   return {
     code,
     modules: group[0].modules ?? {},
@@ -197,8 +193,25 @@ export async function runScript(input: ScriptInput): Promise<Finding[]> {
     else groups.push([c])
   }
   const results = new Map<string, Finding>()
+  const files = input.check.fileTask
+  const inventory = files && deliveryInventory(files, input.answer)
+  if (inventory?.extra === null)
+    return criteria.map(c => error(c, '缺少有效的文件采集记录，无法核对脚本输入。'))
   for (const group of groups) {
-    for (const item of await execute(input, group)) results.set(item.id!, item)
+    for (const c of group) {
+      const missing = inventory?.missing.filter(path => c.path === path || c.requiredFiles?.includes(path))
+      if (missing?.length) results.set(c.id, {
+        ...identity(c), status: 'uncertain', reason: files && openCollection(files)
+          ? '无法按核对路径定位脚本所需的文件，未核实本项。'
+          : '缺少脚本核对所需的交付文件，未核实本项。',
+        observation: missing.join('、'),
+      })
+    }
+    // A shared script sees its complete ordered group, but cannot claim a
+    // result for a sibling whose declared inputs were absent.
+    if (group.every(c => results.has(c.id))) continue
+    for (const item of await execute(input, group))
+      if (!results.has(item.id!)) results.set(item.id!, item)
   }
   return criteria.map((c) => results.get(c.id)!)
 }

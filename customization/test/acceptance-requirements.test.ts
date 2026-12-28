@@ -4,10 +4,9 @@ import type { Run } from '../contract.ts'
 import { conditionTitle, type AcceptanceProof } from '../src/acceptance-contract.ts'
 import {
   acceptanceCoverage, addConditions, assessConditions, evidenceScope, proofIndex,
-  recordResults, selectedPlanGaps, workspace,
+  recordResults, workspace,
 } from '../src/acceptance-evidence.ts'
 import { considerationReport, requirementCapabilities } from '../src/acceptance/requirements/index.ts'
-import { planGaps } from '../src/case-plan.ts'
 
 function fixture(): Run {
   return {
@@ -54,6 +53,7 @@ test('non-binding statements survive review without entering coverage, proof IDs
   assert.deepEqual(view.context?.map(c => c.scope), ['context', 'permission'])
   const report = considerationReport(space, value => value.includes('本地') ? '' : value)
   assert.equal(report.considerations?.length, 3)
+  assert.ok(report.considerations?.every(c => c.registeredAt))
   assert.doesNotMatch(JSON.stringify(report), /本地|私有检查|诊断意见/)
 })
 
@@ -88,6 +88,11 @@ test('multi-passage citations retain authorization, adjacent context and immutab
     passages, authorityLines: { first: 2, last: 2 },
   }
   assert.throws(() => addConditions(run, space, [{ ...item, authorityLines: undefined }]), /授权/)
+  assert.throws(() => addConditions(run, space, [{ ...item, authorityQuote: '核对客户编号。' }]), /授权/)
+  const paraphrased = addConditions(run, workspace(fixture()), [{ ...item, requirement: '退货工单不得丢失前缀零。' }])[0]
+  assert.deepEqual(paraphrased.passages, passages)
+  assert.equal(paraphrased.requirement, '退货工单不得丢失前缀零。')
+  assert.throws(() => addConditions(run, space, [{ ...item, applicability: '仅在周末' }]), /applicability/)
   const [condition] = addConditions(run, space, [item])
   assert.equal(condition.requirement, '原样保留。')
   assert.equal(condition.authorityQuote, '按资料核对文字。')
@@ -123,16 +128,14 @@ test('conditional implementation checks need a linked inventory, mandatory deliv
   assert.deepEqual(proofIndex(run, space)[0].failedFor, ['C3'])
 })
 
-test('preflight reports capabilities for a selected target, with or without a trial plan', () => {
+test('preflight reports capabilities for a selected target', () => {
   const run = fixture()
   run.selectedAttempt = 1
   const space = workspace(run)
   addConditions(run, space, [installed, { ...component, artifactScope: 'internal' }])
-  const plan = { rationale: '测试', items: [] }
   run.baselineId = 'unknown'
   run.skills = [{ name: 'private-name', markdown: 'private-code', summary: 'private-description' }]
   const preview = requirementCapabilities(run, space)
-  assert.deepEqual(requirementCapabilities({ ...run, trialPlan: plan }, space), preview)
   assert.equal(preview.capabilities.components, 'available')
   assert.equal(preview.capabilities.baselineKnown, false)
   assert.match(JSON.stringify(preview.preflight[1]), /无法读取实现/)
@@ -185,7 +188,7 @@ test('a linked empty inventory is decisive even if omitted, downgraded, or misre
   }
 })
 
-test('unknown, failed, unlinked and unseen inspections cannot settle a required item', () => {
+test('only a valid linked inventory can establish a missing required item when recording an opinion', () => {
   const run = fixture()
   const space = workspace(run)
   addConditions(run, space, [component, installed])
@@ -196,10 +199,11 @@ test('unknown, failed, unlinked and unseen inspections cannot settle a required 
     assert.equal(evidenceScope(run, space).currentStatus(space.conditions[0]), 'missing')
   }
   space.proofs = [empty]
-  const attempt = assessConditions(run, space, [result('C1', 'unverified', [])], 'record', 0)
-  assert.ok(attempt.error)
-  assert.equal(attempt.confirmedMissing, undefined)
-  assert.equal(space.conditions[0].reason, undefined)
+  const attempt = assessConditions(run, space, [result('C1', 'unverified', [])], 'record')
+  assert.equal(attempt.error, undefined)
+  assert.deepEqual(attempt.confirmedMissing, ['C1'])
+  assert.equal(space.conditions[0].status, 'failed')
+  assert.deepEqual(space.conditions[0].proofIds, [empty.id])
 })
 
 test('only a genuine contradictory delivery receipt invalidates an empty inventory', () => {
@@ -222,31 +226,23 @@ test('only a genuine contradictory delivery receipt invalidates an empty invento
   ], 'record').saved, [])
 })
 
-test('one-sided fulfillment preserves paired progress, repeats and the original plan', () => {
+test('one-sided fulfillment uses the conditional evidence of the selected version', () => {
   const run = fixture()
   run.selectedAttempt = 1
   const space = workspace(run)
   const [condition] = addConditions(run, space, [{ scope: 'required', kind: 'behavior', requirement: '审核发票', description: '格式', method: '逐项核对' }])
-  const item = {
-    id: 'V1', capability: '格式', purpose: '核对', evidence: '比对字段', category: 'routine' as const,
-    method: 'paired' as const, count: 1, conditionIds: ['C1'], repeats: 0,
-  }
-  space.casePlan = { rationale: '格式核对', items: [item] }
   run.comparisons = [{
-    planId: 'V1', planSample: 1, source: 'user', kind: 'validation',
-    check: { label: '核对', purpose: '核对', prompt: '样例', expected: '已核对', match: 'exact' },
+    source: 'user', kind: 'validation',
+    check: { label: '核对', purpose: '核对', prompt: '样例', expected: '已核对', inputSource: 'user', match: 'exact',
+      requirements: [conditionTitle(condition)] },
     review: { status: 'accept', reason: '有效', covers: [conditionTitle(condition)] },
     candidate: { output: '已核对', durationMs: 1, skillRead: true },
     candidateVerdict: { status: 'pass', reason: '一致' },
   }]
   recordResults(run, space)
   assert.equal(assessConditions(run, space, [result('C1', 'passed', [space.proofs[0].id])], 'complete').error, undefined)
-  assert.equal(selectedPlanGaps(run, space)?.conditions.has('C1'), false)
   assert.equal(acceptanceCoverage(run, space)[0].status, 'passed')
-  assert.equal(planGaps(space.casePlan, run.comparisons, 1, space).progress.remaining, 1)
-  assert.equal(item.method, 'paired')
-  item.repeats = 1
-  assert.equal(acceptanceCoverage(run, space)[0].status, 'unverified')
+
 })
 
 test('a joint behavior cites user requirements and cannot absorb another behavior after registration', () => {

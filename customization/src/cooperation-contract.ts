@@ -22,6 +22,8 @@ export interface Exchange {
   examples?: number[]
   grants?: string[]
   responseGrants?: string[]
+  // Material in the context of the question or reply can be quoted verbatim.
+  materialGroupIds?: string[]
   materialDigest?: string
   exchangeDigest?: string
   requestedAt: number
@@ -29,13 +31,12 @@ export interface Exchange {
   repliedAt?: number
   // Locatable file/trial findings returned by the acceptance agent.
   findings?: ReviewFinding[]
-  // Execution IDs created by the acceptance agent during this exchange.
+  // Executions referenced by the trial results in this exchange, including reused answers.
   trialExecutions?: string[]
   error?: string
 }
 
 export interface Cooperation {
   exchanges: Exchange[]
-  author?: { revision: number; round: number }
   continuation?: number
 }

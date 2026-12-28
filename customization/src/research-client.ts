@@ -66,7 +66,8 @@ export const publicAddress: LookupFunction = (host, _options, done) => {
 }
 
 export function publicUrl(value: string, base?: URL) {
-  if (!safeOutbound(value.split('#')[0])) throw new Error()
+  const address = value.split('#')[0]
+  if (/%(?![a-f\d]{2})/iu.test(address) || !safeOutbound(address)) throw new Error()
   const url = new URL(value, base)
   // IP literals bypass https.request's lookup hook. The URL parser has
   // already normalized decimal, octal and hexadecimal IPv4 spellings.

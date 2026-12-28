@@ -1,13 +1,14 @@
 import type { Run, Skill } from '../../../contract.ts'
 import type { AcceptanceCondition, AcceptanceSpace } from '../../acceptance-contract.ts'
 import { isRootDevelopmentRevoked } from '../../controls.ts'
+import { requirementMessage } from '../../conversation.ts'
 
 export { requirementFields, requirementInstructions } from './register.ts'
 
 // Same inventory as inspect_component. An unavailable prior installation
 // cannot be treated as a known empty installation.
 export function componentInventory(run: Run, space: AcceptanceSpace, prior?: Skill[]) {
-  const baseline = prior ?? (run.baselineId || run.variant || run.omitSkill ? undefined : [])
+  const baseline = prior ?? (run.baselineId || run.variant ? undefined : [])
   const selected = space.candidate ? run.attempts?.[space.candidate - 1]?.skills ?? run.skills : baseline
   return { baseline, selected }
 }
@@ -19,7 +20,7 @@ function preflight(condition: AcceptanceCondition, components: 'unknown' | 'empt
     case 'execution':
       return { subject: '实际答题过程', tool: 'inspect_records', limit: '只记录可观测的读取、命令和执行结果，不能审查临时代码。' }
     case 'research':
-      return { subject: '主 Agent 查阅记录', tool: 'inspect_research' }
+      return { subject: '主 Agent 直接或委托查阅的记录', tool: 'inspect_research' }
     case 'source':
       return { subject: '来源与引用', tool: 'inspect_citation' }
     case 'artifact': {
@@ -52,18 +53,19 @@ export function requirementCapabilities(run: Run, space: AcceptanceSpace, prior?
   const refAvailable = !isRootDevelopmentRevoked(run) ? run.reference : undefined
   const lines = { goal: run.goal.split('\n'), reference: refAvailable?.split('\n') ?? [] }
   function surrounding(c: AcceptanceCondition) {
+    const message = requirementMessage(run, c.messageId)
+    if (c.messageId && !message) return { messageId: c.messageId, unavailable: true }
     const locations = [...(c.passages ?? [])]
     if (c.authorityLines) locations.push({ source: 'goal', ...c.authorityLines })
-    if (!locations.length) return {}
-    return { context: locations.map(({ source, first, last }) => {
+    const origin = message ? { messageId: message.id, inReplyTo: message.inReplyTo } : {}
+    if (!locations.length) return origin
+    return { ...origin, context: locations.map(({ source, first, last }) => {
       const start = Math.max(1, first - 1)
-      return { source, first, last, start, lines: lines[source].slice(start - 1, last + 1) }
+      const original = message && source === 'goal' ? message.text.split('\n') : lines[source]
+      return { source, first, last, start, lines: original.slice(start - 1, last + 1) }
     }) }
   }
-  const daily = !isRootDevelopmentRevoked(run) ? run.dailyRequest : undefined
   return {
-    ...(daily && !space.conditions.some(c => c.kind === 'behavior' && c.dailyRequest === daily) &&
-      { missingDailyRequest: '如需专项核实日常触发行为，可用 add_conditions 绑定 dailyRequest 原话。' }),
     capabilities: {
       components,
       baselineKnown,
@@ -79,6 +81,7 @@ export function requirementCapabilities(run: Run, space: AcceptanceSpace, prior?
 export function considerationReport(space: AcceptanceSpace, label: (value: string) => string) {
   const considerations = space.considerations?.filter(c => c.scope !== 'diagnostic').map(c => ({
     scope: c.scope,
+    ...(c.registeredAt && { registeredAt: c.registeredAt }),
     source: c.source,
     requirement: label(c.requirement),
     description: label(c.description),

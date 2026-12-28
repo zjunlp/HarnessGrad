@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply } from 'fastify'
-import { hash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { recallProject } from './project-memory.ts'
+import { publicText } from './knowledge-filter.ts'
+import { projectDependencies, recallProject } from './project-memory.ts'
 import type { Run } from '../contract.ts'
 import {
   knowledgeFindings,
@@ -10,7 +10,8 @@ import {
   type KnowledgeText,
 } from './knowledge-contract.ts'
 import { type MethodHost, useMethod } from './knowledge-execution.ts'
-import { closeKnowledge, KnowledgeError, knowledgeStore } from './knowledge-store.ts'
+import { accessStamp, authorizedReview, closeKnowledge, KnowledgeError, knowledgeStore } from './knowledge-store.ts'
+import { validationFailure, withToolValidation } from './tool-operations.ts'
 import type { AgentTool } from './planner.ts'
 import { methodAccess, type MethodProvider } from './planner-tools.ts'
 import { normalize, type Records } from './records.ts'
@@ -25,7 +26,7 @@ const fields = {
   appliesTo: {
     type: 'string',
     enum: ['rules', 'general'],
-    description: '默认 rules 跟随项目要求和资料。仅不依赖规则的方法或经验选 general。',
+    description: 'rules 标记依赖特定要求或资料的条目，general 标记通用条目。适用性由你判断。',
   },
   script: {
     type: 'string',
@@ -81,31 +82,7 @@ function testCase(input: Args) {
   }
 }
 
-// A public discussion can quote an earlier read. Bind that discussion to
-// the same access generation without storing knowledge IDs, bodies or project IDs.
-// Per Plan Section 4.3: merely deactivating or updating a method does NOT revoke
-// existing use permissions or invalidate past observations and opinions — only
-// explicit permission revocation (changing `authorized` or access `generation`) or deletion does.
-function accessStamp(run: Run, records: Records, item: KnowledgeItem) {
-  return hash('sha256', JSON.stringify([run.projectId ?? run.id, item.id, item.version, item.authorized,
-    knowledgeStore(records).generation(run, item.id, item.version)]))
-}
-
-export function currentKnowledgeGrants(run: Run, records: Records) {
-  const store = knowledgeStore(records)
-  return new Set(store.list(run).filter(store.visibility(run)).map(item => accessStamp(run, records, item)))
-}
-
-// An explicit empty list means the decision used no shared material.
-// A new grant for the same item never restores the original discussion.
-export function authorizedReview(run: Run, records: Records | undefined, grants?: Iterable<string>) {
-  if (!Array.isArray(grants) && !(grants instanceof Set)) return false
-  const required = [...grants]
-  if (!required.length) return true
-  if (!records) return false
-  const current = currentKnowledgeGrants(run, records)
-  return required.every(tag => current.has(tag))
-}
+export { authorizedReview, currentKnowledgeGrants } from './knowledge-store.ts'
 
 export function knowledgeTools(run: Run, records: Records, host?: MethodHost): AgentTool[] {
   const runId = run.id
@@ -129,31 +106,34 @@ export function knowledgeTools(run: Run, records: Records, host?: MethodHost): A
         const rows = recallProject(run, records, args, new Set(prior.keys())).records
         return rows.length === prior.size && rows.every(row => isDeepStrictEqual(prior.get(row.runId), row))
       })
-      // For tools without a structured projection, check free text directly.
+      // Track structured references only. Mentioning an unrelated ID in free
+      // text must not make a session depend on that entry's later grants.
+      const ids = new Set<string>()
+      const history = new Set<string>()
       const excerpts: string[] = []
       function collect(item: unknown, field = '') {
-        if (Array.isArray(item)) item.forEach((v) => collect(v, field))
-        else if (item && typeof item === 'object')
+        if (Array.isArray(item)) item.forEach(v => collect(v, field))
+        else if (item && typeof item === 'object') {
+          if ('id' in item && typeof item.id === 'string' && 'version' in item && typeof item.version === 'number')
+            ids.add(JSON.stringify([item.id, item.version]))
           for (const [key, entry] of Object.entries(item)) collect(entry, key)
-        else if (typeof item === 'string' && item.trim() &&
-            ['goal', 'reference', 'prompt', 'expected', 'original', 'candidate', 'skills', 'omitted', 'stdout'].includes(field))
-          excerpts.push(item)
+        } else if (typeof item === 'string' && item.trim()) {
+          if (['references', 'runId'].includes(field)) history.add(item)
+          if (field === 'stdout' || field === 'reason') excerpts.push(item)
+        }
       }
       if (!recalled) collect(value)
-      // Include links to related entries, shared methods inside list_plugins
-      // and the script version behind test_method, even without an output id.
-      const text = JSON.stringify(value ?? null)
-      const evidence = (item: KnowledgeItem) => accessStamp(run, records, item)
-      const visibleAtRead = visible().filter((item) => item.id === args.id || text.includes(item.id))
-        .map((item) => [item.id, evidence(item)] as const)
-      const check = () => {
-        if (recalled && !recalled()) return false
-        if (excerpts.length && !excerpts.every(store().projectText(run))) return false
-        if (!visibleAtRead.length) return true
-        const current = new Map(visible().map((item) => [item.id, item]))
-        return visibleAtRead.every(([id, grant]) => current.has(id) && evidence(current.get(id)!) === grant)
+      const grants = [...history].filter(id => id !== run.id).map(id => 'history/' + id)
+      for (const row of prior?.values() ?? [])
+        grants.push(...(row[projectDependencies] ?? ['history/' + row.runId]))
+      if (ids.size) {
+        const entries = store().list(run, undefined, true).filter(store().visibility(run))
+        for (const item of entries)
+          if (ids.has(JSON.stringify([item.id, item.version]))) grants.push(accessStamp(run, records, item))
       }
-      return Object.assign(check, { grants: visibleAtRead.map(([, grant]) => grant) })
+      const check = () => (!recalled || recalled()) && excerpts.every(publicText) &&
+        authorizedReview(run, records, grants)
+      return Object.assign(check, { grants })
     },
   }
   function tool(
@@ -167,19 +147,21 @@ export function knowledgeTools(run: Run, records: Records, host?: MethodHost): A
       name,
       description,
       parameters: { type: 'object', properties, required: requiredKeys, additionalProperties: false },
-      async execute(input) {
-        try {
-          return await call(args(input, Object.keys(properties)))
-        } catch (error) {
-          if (error instanceof KnowledgeError) return { error: error.message }
-          throw error
-        }
+      execute(input) {
+        return withToolValidation(async () => {
+          try {
+            return await call(args(input, Object.keys(properties)))
+          } catch (error) {
+            if (error instanceof KnowledgeError) return validationFailure({ error: error.message }, name)
+            throw error
+          }
+        })
       },
     }
   }
 
   // Always recheck visibility. Never spread the database row into model context.
-  function describe(item: KnowledgeItem) {
+  function describe(item: KnowledgeItem, historical = false) {
     const local = item.projectId === project
     return {
       id: item.id,
@@ -187,8 +169,8 @@ export function knowledgeTools(run: Run, records: Records, host?: MethodHost): A
       kind: item.kind,
       title: item.title,
       scope: local ? 'project' : 'shared',
-      editable: local && item.author === 'agent' && item.state === 'active',
-      deletable: local && !!item.agentCanDelete && item.state === 'active',
+      editable: !historical && local && item.author === 'agent' && item.state === 'active',
+      deletable: !historical && local && !!item.agentCanDelete && item.state === 'active',
       state: item.state,
       appliesTo: item.appliesTo,
       ...(item.outboundRestricted && { outboundRestricted: true }),
@@ -197,18 +179,22 @@ export function knowledgeTools(run: Run, records: Records, host?: MethodHost): A
       ...(item.script && {
         hasScript: true,
         authorized: item.authorized,
-        test: item.lastTest?.result,
+        test: item.lastTest?.result ?? 'untested',
         lastUse: item.lastUse?.result,
       }),
     }
   }
-  function read(id: string) {
-    const item = store().catalog(run, id)[0]
-    if (!item?.effectiveness) throw new KnowledgeError(404, '找不到可用的条目。')
-    if (item.state !== 'active')
-      return { ...describe(item), warning: '此条目失效或待复核，请先让用户确认适用性。' }
+  function read(id: string, revision?: number) {
+    const versions = store().catalog(run, id, true).filter(item => item.effectiveness)
+    const latest = store().list(run, id)[0]?.version
+    const item = versions.find(row => row.version === (revision ?? latest))
+    if (!item) throw new KnowledgeError(404, '找不到可用的条目。')
+    const historical = item.version !== latest
     return {
-      ...describe(item),
+      ...describe(item, historical),
+      ...(historical && { historical: true }),
+      versions: versions.map(row => ({ version: row.version, author: row.author, updatedAt: row.updatedAt })),
+      ...(item.state !== 'active' && { warning: '此版本已停用，仅供查阅。' }),
       body: item.body,
       basis: item.basis,
       ...(item.lastTest?.receipt && { testReceipt: item.lastTest.receipt }),
@@ -223,7 +209,7 @@ export function knowledgeTools(run: Run, records: Records, host?: MethodHost): A
   return [
     tool(
       'search_knowledge',
-      '检索本项目和用户共享的条目。用 finding 查重复、潜在冲突、过期或失败记录，用 feedback 查用户反馈。先核对适用条件和反例。关联任务只反映整套方案，不能归因于方法。传 nextOffset 继续查询。',
+      '检索本项目和用户共享的条目。用 finding 查重复、潜在冲突、条件变化或失败记录，用 feedback 查用户反馈。references 指向本项目使用过此版本的运行，可用 recall_project 查原件。传 nextOffset 继续查询。',
       {
         query: { type: 'string' },
         kind: kindField,
@@ -231,7 +217,7 @@ export function knowledgeTools(run: Run, records: Records, host?: MethodHost): A
           type: 'string',
           enum: knowledgeFindings,
           description:
-            'duplicate 正文重复，conflict 同名内容不同，stale 规则已变，inactive 已停用，failure 脚本曾失败，mixed 观察不一致，repeat_issue 公开复测失败、未核实或无效，not_applicable 有不适用反馈。',
+            'duplicate 正文重复，conflict 同名内容不同，context_changed 与保存条件不同或无法核对，inactive 已停用，failure 脚本曾失败，mixed 观察不一致，not_applicable 有不适用反馈。',
         },
         feedback: { type: 'string', enum: ['effective', 'not_applicable'] },
         offset: { type: 'integer', minimum: 0 },
@@ -255,11 +241,11 @@ export function knowledgeTools(run: Run, records: Records, host?: MethodHost): A
               (!finding || item.effectiveness.findings.includes(finding)) &&
               (!feedback ||
                 item.effectiveness.feedback[feedback === 'effective' ? 'effective' : 'notApplicable'] > 0) &&
-              (item.state === 'active' ? [item.title, item.body, item.basis] : [item.title]).some((field) =>
+              [item.title, item.body, item.basis].some((field) =>
                 normalize(field).toLowerCase().includes(query),
               ),
           )
-        const items = rows.slice(offset, offset + 6).map(describe)
+        const items = rows.slice(offset, offset + 6).map(item => describe(item))
         const nextOffset = offset + items.length
         return { items, ...(nextOffset < rows.length && { nextOffset }) }
       },
@@ -267,9 +253,10 @@ export function knowledgeTools(run: Run, records: Records, host?: MethodHost): A
     ),
     Object.assign(tool(
       'read_knowledge',
-      '查看当前正文、依据、试用与失败记录、用户反馈及相关条目。比较 related 中的版本和适用范围，勿直接合并、删除或以旧规则覆盖新需求。查阅不计作引用。',
-      { id: string },
-      (input) => read(required(input.id)),
+      '查看正文、依据、脚本试算与失败、使用记录、用户反馈及更正。可用 version 指定历史版本，省略时读最新版。查阅不计作引用。',
+      target,
+      (input) => read(required(input.id), input.version === undefined ? undefined : version(input.version)),
+      ['id'],
     ), { [methodAccess]: methods }),
     tool(
       'cite_knowledge',
@@ -284,14 +271,14 @@ export function knowledgeTools(run: Run, records: Records, host?: MethodHost): A
     ),
     tool(
       'test_method',
-      '先用公开合成案例在隔离 Python 试用指定脚本，核对 print 与 expected（允许 print 末尾换行）。需本项目执行权限。试用不读取本轮材料。可用 observationId 核对 read_knowledge 的 testReceipt。失败看 failure，warning 表示标准错误有输出。',
+      '可选。用公开合成案例在隔离 Python 试用指定脚本，核对 print 与 expected（允许 print 末尾换行）。需本项目执行权限。试用不读取本轮材料。可用 observationId 核对 read_knowledge 的 testReceipt。失败看 failure，warning 表示标准错误有输出。',
       { ...target, trial: string, expected: string, reference: string },
       (input) => useMethod(store(), run, required(input.id), version(input.version), host, testCase(input)),
       ['id', 'version', 'trial', 'expected'],
     ),
     tool(
       'apply_method',
-      '引用指定版本的方法。脚本需本项目授权且先通过 test_method，应用时在隔离 Python 中读取本轮公开 trial 和 reference。可用 observationId 核对 read_knowledge 的 useReceipt。执行成功不证明业务有效。',
+      '引用指定版本的方法。脚本需本项目执行授权，试算可选。应用时在隔离 Python 中读取本轮公开 trial 和 reference。可用 observationId 核对 read_knowledge 的 useReceipt。执行成功不证明业务有效。',
       target,
       async (input) => {
         const id = required(input.id)
@@ -421,10 +408,11 @@ export function registerKnowledge(app: FastifyInstance, flow: { records: Records
   )
   app.post<ById>(path + '/:id/feedback', (req, reply) =>
     respond(reply, () => {
-      const input = args(req.body, ['version', 'runId', 'result'])
+      const input = args(req.body, ['version', 'runId', 'result', 'reason'])
       if (input.result !== 'effective' && input.result !== 'not_applicable' && input.result !== 'clear')
         invalid()
-      store().feedback(owner(input.runId), req.params.id, version(input.version), input.result)
+      store().feedback(owner(input.runId), req.params.id, version(input.version), input.result,
+        input.reason === undefined ? undefined : required(input.reason))
       return { ok: true }
     }),
   )
@@ -460,7 +448,7 @@ export function registerKnowledge(app: FastifyInstance, flow: { records: Records
           removed: ['knowledge_entry_content', 'method_script', 'active_access_grants', 'share_grants'],
           preserved: ['retired_usage_receipts', 'correction_audit_records'],
           unhandledCopies: ['offline_backups', 'already_sent_model_requests', 'external_workbenches_or_tryouts'],
-          notice: '已清除本机知识库原文与脚本并撤回所有活跃共享授权；允许留存的收据已保留，原件现不可复核。历史离线备份及此前已发出的远端请求内容无法自动追回。',
+          notice: '已删除本机知识库原文与脚本并撤回所有共享授权。保留获准留存的记录，原件现不可复核。已有的备份、工作台或试跑副本以及此前发给模型的内容不在删除范围内。',
         },
       }
     }),

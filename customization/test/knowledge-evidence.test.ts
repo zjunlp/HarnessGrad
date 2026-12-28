@@ -11,7 +11,7 @@ import { checkOperations } from '../src/evaluation/service.ts'
 import type { KnowledgeItem } from '../src/knowledge-contract.ts'
 import { rules, sameRules } from '../src/knowledge-state.ts'
 import { closeKnowledge, knowledgeStore } from '../src/knowledge-store.ts'
-import { knowledgeTools, registerKnowledge } from '../src/knowledge.ts'
+import { authorizedReview, knowledgeTools, registerKnowledge } from '../src/knowledge.ts'
 import { memoryTool, recallProject } from '../src/project-memory.ts'
 import { methodAccess } from '../src/planner-tools.ts'
 import { caseKey, Records } from '../src/records.ts'
@@ -98,6 +98,147 @@ function fixture(t: TestContext) {
   return { records, first, second, other, http, call, get, dir }
 }
 
+test('sharing checks each receiving session separately and rechecks changes before use', async t => {
+  const { first, other, records, call, http } = fixture(t)
+  const open = task('open', { projectId: other.projectId, goalAllowOutboundSearch: true })
+  records.put(open)
+  const saved = await call(first, 'save_knowledge', note)
+  const { id, version } = saved
+  await http('/' + id + '/share', { version, shared: true, targetProjectId: other.projectId })
+  const reader = knowledgeTools(other, records).find(tool => tool.name === 'read_knowledge')!
+  assert.ok(methodAccess in reader)
+  const item = await reader.execute({ id })
+  const permit = (reader[methodAccess] as import('../src/planner-tools.ts').MethodProvider)
+    .permission(item, {}, 'read_knowledge')
+  assert.ok(permit())
+  assert.equal((await call(other, 'read_knowledge', { id })).body, note.body)
+  assert.equal((await call(other, 'apply_method', saved)).result, 'referenced')
+  assert.deepEqual((await call(open, 'search_knowledge')).items, [])
+  assert.ok((await call(open, 'read_knowledge', { id })).error)
+  assert.ok((await call(open, 'apply_method', saved)).error)
+  records.put({ ...other, goalAllowOutboundSearch: true })
+  assert.equal(permit(), false)
+  assert.deepEqual((await call(other, 'search_knowledge')).items, [])
+  assert.ok((await call(other, 'apply_method', saved)).error)
+})
+
+test('deactivation and revision preserve prior local observations until content is withdrawn', async t => {
+  const { first, records, call, http } = fixture(t)
+  const saved = await call(first, 'save_knowledge', note)
+  await call(first, 'apply_method', saved)
+  const reader = knowledgeTools(first, records).find(tool => tool.name === 'read_knowledge')!
+  assert.ok(methodAccess in reader)
+  const item = await reader.execute(saved)
+  const permit = (reader[methodAccess] as import('../src/planner-tools.ts').MethodProvider)
+    .permission(item, saved, 'read_knowledge')
+  const { id, version } = saved
+  await http('/' + id + '/review', { runId: first.id, version, enabled: false })
+  assert.ok(permit())
+  assert.ok((await call(first, 'apply_method', saved)).error)
+  await http('/' + id + '/review', { runId: first.id, version, enabled: true })
+  const { kind: _, ...text } = note
+  const next = await call(first, 'revise_knowledge', { ...saved, ...text, body: '先明确输入时区，再排序。' })
+  assert.equal(next.version, version + 1)
+  assert.ok(permit())
+  const old = await call(first, 'read_knowledge', saved)
+  assert.equal(old.historical, true)
+  assert.equal(old.editable, false)
+  assert.deepEqual(old.effectiveness.references, [first.id])
+  await http('/' + id + '/delete', { version: next.version })
+  assert.equal(permit(), false)
+})
+
+test('recalling one authorized comparison survives an unrelated withdrawal and stops on its own withdrawal', async t => {
+  const { first, second, records } = fixture(t)
+  const group = (id: string) => ({
+    id, label: id, purpose: 'development' as const,
+    mandatory: true, caseCount: 1, allowOutboundSearch: true, allowDistribution: true,
+  })
+  first.materialGroups = [{ ...group('past'), revokedAt: 12 }, group('present')]
+  first.comparisons = ['past', 'present'].map(materialGroupId => ({
+    ...pair(materialGroupId, 'fail', 'pass'), materialGroupId,
+  }))
+  records.put(first)
+  const args = { runId: first.id }
+  const value = recallProject(second, records, args)
+  assert.deepEqual(value.records[0]?.examples?.map(example => example.prompt), ['present'])
+  assert.equal(value.records[0].goal, undefined)
+  const reader = knowledgeTools(second, records).find(tool => tool.name === 'read_knowledge')!
+  assert.ok(methodAccess in reader)
+  const permit = (reader[methodAccess] as import('../src/planner-tools.ts').MethodProvider)
+    .permission(value, args, 'recall_project')
+  assert.ok(permit())
+  assert.ok(authorizedReview(second, records, permit.grants))
+  assert.doesNotMatch(JSON.stringify(value), /record\//)
+  first.materialGroups[1].revokedAt = 13
+  records.put(first)
+  assert.equal(permit(), false)
+  assert.equal(authorizedReview(second, records, permit.grants), false)
+  assert.deepEqual(recallProject(second, records, args).records, [])
+})
+
+test('recall keeps the originating permissions for an opinion without binding independent public evidence to them', async t => {
+  const { first, second, other, records, call, http } = fixture(t)
+  const { id, version } = await call(other, 'save_knowledge', note)
+  const share = (shared: boolean) => http('/' + id + '/share', { version, shared, targetProjectId: first.projectId })
+  await share(true)
+  function reader(run: Run) {
+    const tool = knowledgeTools(run, records).find(tool => tool.name === 'read_knowledge')!
+    assert.ok(methodAccess in tool)
+    return tool[methodAccess] as import('../src/planner-tools.ts').MethodProvider
+  }
+  const read = await call(first, 'read_knowledge', { id })
+  const opinion = reader(first).permission(read, { id }, 'read_knowledge')
+  first.comparisons = [pair('independent example', 'fail', 'pass')]
+  first.selectionRationale = {
+    decision: 'keep', candidate: 0, revision: 1, reason: 'advice derived from shared material',
+    reasonGrants: [...opinion.grants ?? []],
+  }
+  records.put(first)
+  const args = { runId: first.id }
+  const value = recallProject(second, records, args)
+  assert.partialDeepStrictEqual(value.records[0].opinions?.[0], { text: first.selectionRationale.reason })
+  const permit = reader(second).permission(value, args, 'recall_project')
+  assert.ok(permit())
+  await share(false)
+  assert.equal(authorizedReview(second, records, permit.grants), false)
+  const row = recallProject(second, records, args).records[0]
+  assert.equal(row.examples?.[0].prompt, 'independent example')
+  assert.ok(row.opinions?.[0].withheld)
+  assert.doesNotMatch(JSON.stringify(row), /advice derived/)
+})
+
+test('withdrawing one application removes its measurements and feedback without hiding the shared method', async t => {
+  const { first, second, records, call, http, get } = fixture(t)
+  const saved = await call(first, 'save_knowledge', note)
+  second.materialGroups = [{
+    id: 'extra', label: 'extra', purpose: 'development',
+    mandatory: true, caseCount: 1, allowOutboundSearch: true, allowDistribution: true,
+  }]
+  for (const run of [first, second]) {
+    run.comparisons = [pair(run.id, 'fail', 'pass')]
+    records.put(run)
+    assert.equal((await call(run, 'apply_method', saved)).result, 'referenced')
+    await http('/' + saved.id + '/feedback', { version: 1, runId: run.id, result: 'effective' })
+  }
+  const reader = knowledgeTools(first, records).find(tool => tool.name === 'read_knowledge')!
+  assert.ok(methodAccess in reader)
+  const value = await reader.execute({ id: saved.id })
+  const permit = (reader[methodAccess] as import('../src/planner-tools.ts').MethodProvider).permission(value, {}, 'read_knowledge')
+  assert.ok(permit())
+  assert.deepEqual((await get(saved.id)).effectiveness!.references, [second.id, first.id])
+  second.materialGroups[0].revokedAt = 12
+  records.put(second)
+  for (const item of [await get(saved.id), await call(first, 'read_knowledge', { id: saved.id })]) {
+    assert.equal(item.body, note.body)
+    assert.deepEqual(item.effectiveness.references, [first.id])
+    assert.equal(permit(), false)
+    assert.equal(authorizedReview(first, records, permit.grants), false)
+    assert.equal(item.effectiveness.feedback.effective, 1)
+    assert.equal(item.effectiveness.uses.referenced, 1)
+  }
+})
+
 test('user feedback is reversible per run, scoped to the visible version, and cannot change permissions', async (t) => {
   const { first, second, other, http, get, call, records } = fixture(t)
   const saved = await call(first, 'save_knowledge', note)
@@ -127,13 +268,17 @@ test('user feedback is reversible per run, scoped to the visible version, and ca
     'not_applicable',
   )
   assert.equal((await call(second, 'apply_method', saved)).result, 'referenced')
-  await rate(second, 'effective')
+  await http(url, { version: 1, runId: second.id, result: 'effective', reason: 'Verified in the updated template' })
   assert.deepEqual((await get(id)).effectiveness!.feedback, {
     effective: 2,
     notApplicable: 0,
     current: 'effective',
   })
   await rate(second, 'clear')
+  const corrections = (await get(id)).effectiveness!.feedbackHistory.filter(row => row.runId === second.id)
+  assert.deepEqual(corrections.map(row => row.result), ['clear', 'effective', 'not_applicable'])
+  assert.equal(corrections[1].reason, 'Verified in the updated template')
+  await http(url, { version: 1, runId: first.id, result: 'effective', reason: 'Authorization: Bearer secret-token-123' }, 400)
   assert.deepEqual((await get(id, second)).effectiveness!.feedback, { effective: 1, notApplicable: 0 })
   await http('/' + id + '/share', { targetProjectId: 'different', version: 1, shared: true })
   assert.deepEqual((await get(id, other)).effectiveness!.feedback, { effective: 0, notApplicable: 0 })
@@ -158,6 +303,12 @@ test('user feedback is reversible per run, scoped to the visible version, and ca
   )
   assert.equal(versions[0].effectiveness.uses.referenced, 0)
   assert.equal(versions[1].effectiveness.uses.referenced, 1)
+  const original = await call(first, 'read_knowledge', saved)
+  assert.equal(original.body, note.body)
+  assert.equal(original.historical, true)
+  assert.equal(original.editable, false)
+  assert.deepEqual(original.effectiveness.feedbackHistory, versions[1].effectiveness.feedbackHistory)
+  assert.ok((await call(other, 'read_knowledge', saved)).error)
 })
 
 test('sharing targets a single recipient and deletion preserves each project’s own receipts without the content', async (t) => {
@@ -212,29 +363,51 @@ test('sharing targets a single recipient and deletion preserves each project’s
   assert.deepEqual(await call(other, 'search_knowledge'), { items: [] })
 })
 
-test('a revoked script cannot reuse a test or return an old execution after reauthorization', async (t) => {
+test('removing one session hides only its tests and leaves the other observations accessible', async t => {
+  const { records, first, second, call, get } = fixture(t)
+  const { id, version } = await call(first, 'save_knowledge', { ...note, script: 'print(123)' })
+  const store = knowledgeStore(records)
+  const sample = { operation: 'test' as const, result: 'pass' as const, receipt: { observationId: 'sample' } }
+  store.finish(first, id, version, sample)
+  store.finish(second, id, version, sample)
+  assert.equal((await get(id)).lastTest?.runId, second.id)
+  second.materialGroups = [{
+    id: 'extra', label: 'extra', purpose: 'development',
+    mandatory: true, caseCount: 1, allowOutboundSearch: true, allowDistribution: true, revokedAt: 12,
+  }]
+  records.put(second)
+  const item = await get(id)
+  assert.equal(item.effectiveness!.tests.pass, 1)
+  assert.equal(item.lastTest?.runId, first.id)
+  assert.deepEqual(item.effectiveness!.observations.map(row => row.runId), [first.id])
+  assert.ok(store.ready(first, id, version).authorized)
+})
+
+test('reauthorization keeps prior outcomes without restoring access to earlier receipts or in-flight execution', async (t) => {
   const { first, other, records, call, http, get } = fixture(t)
   const saved = await call(first, 'save_knowledge', { ...note, script: 'print(123)' })
   const store = knowledgeStore(records)
   const { id, version } = saved
   const grant = () => http('/' + id + '/authorize', { runId: other.id, version, enabled: true })
   const share = (shared: boolean) => http('/' + id + '/share', { version, shared, targetProjectId: other.projectId })
-  const sample = { operation: 'test' as const, result: 'pass' as const, fingerprint: 'test' }
+  const sample = { operation: 'test' as const, result: 'pass' as const, receipt: { observationId: 'test' } }
   await share(true)
   await grant()
   const firstGrant = store.generation(other, id, version)
   store.finish(other, id, version, sample, firstGrant)
   await share(true)
-  assert.equal(store.ready(other, id, version).lastTest?.result, 'pass')
+  assert.equal((await get(id, other)).lastTest?.result, 'pass')
   await share(false)
   await share(true)
   assert.equal((await get(id, other)).authorized, false)
   await grant()
   assert.equal((await get(id, other)).effectiveness!.tests.pass, 1)
-  assert.throws(() => store.ready(other, id, version), /test_method/)
+  assert.ok(store.ready(other, id, version).authorized)
+  assert.equal((await get(id, other)).lastTest?.receipt, undefined)
   assert.throws(() => store.finish(other, id, version, sample, firstGrant), /授权发生变更/)
-  store.finish(other, id, version, sample, store.generation(other, id, version))
-  assert.equal(store.ready(other, id, version).lastTest?.result, 'pass')
+  store.finish(other, id, version, { ...sample, receipt: { observationId: 'new' } }, store.generation(other, id, version))
+  assert.equal((await get(id, other)).lastTest?.receipt?.observationId, 'new')
+  assert.equal((await get(id, other)).lastTest?.result, 'pass')
 })
 
 test('a development method database is left untouched', async t => {
@@ -273,24 +446,21 @@ test('optional experience citations are self-reported once per run and never rev
   const empty = await get(saved.id, other)
   assert.equal(empty.applications, 0)
   assert.equal(empty.effectiveness!.uses.referenced, 0)
-  assert.equal(empty.effectiveness!.tasks.total, 0)
-  assert.equal(empty.publicResult, undefined)
+  assert.deepEqual(empty.effectiveness!.references, [])
   assert.equal((await cite(other)).result, 'referenced')
   records.put({ ...other, comparisons: [pair('target public task', 'pass', 'fail')] })
   const source = await get(saved.id, second)
   assert.equal(source.applications, 1)
   assert.deepEqual(source.effectiveness!.uses, { referenced: 1, completed: 0, error: 0 })
-  assert.equal(source.effectiveness!.tasks.improved, 1)
-  assert.equal(source.effectiveness!.tasks.regressed, 0)
+  assert.deepEqual(source.effectiveness!.references, [first.id])
   assert.match(source.effectiveness!.reasons.join(''), /自报引用该经验/)
   const target = await call(other, 'read_knowledge', { id: saved.id })
-  assert.equal(target.effectiveness.tasks.improved, 0)
-  assert.equal(target.effectiveness.tasks.regressed, 1)
-  assert.match(target.effectiveness.reasons.join(''), /退步/)
+  assert.deepEqual(target.effectiveness.references, [other.id])
+  assert.equal(target.effectiveness.tasks, undefined)
   assert.doesNotMatch(JSON.stringify(target), /first|second|local|source public task/)
   assert.equal((await get(saved.id, other)).applications, 1)
   assert.equal((await http('/' + saved.id)).item.applications, 2)
-  assert.ok((await cite({ ...other, goal: 'new requirements' })).error)
+  assert.equal((await cite({ ...other, goal: 'new requirements' })).result, 'referenced')
   await http('/' + saved.id + '/review', { version: 1, runId: other.id, enabled: false })
   assert.ok((await cite(other)).error)
   await share(false)
@@ -298,68 +468,32 @@ test('optional experience citations are self-reported once per run and never rev
   assert.equal((await get(saved.id)).applications, 1)
 })
 
-test('only adopting a new citation separates earlier method use from the final results', async (t) => {
-  const { first, records, call, get } = fixture(t)
-  const saved = await call(first, 'save_knowledge', { ...note, appliesTo: 'general' })
-  const apply = (run: Run) => call(run, 'apply_method', saved)
-  assert.equal((await apply(first)).result, 'referenced')
-  const changed = { ...first, ...citedDocuments('updated'), comparisons: [pair('case', 'fail', 'pass')] }
-  const browsed = { ...changed, selectedAttempt: undefined }
-  records.put(browsed)
-  assert.equal((await get(saved.id, browsed)).effectiveness!.tasks.improved, 1)
-  records.put(changed)
-  const unverified = await get(saved.id, changed)
-  assert.equal(unverified.applications, 1)
-  assert.equal(unverified.effectiveness!.tasks.total, 0)
-  assert.equal(unverified.publicResult, undefined)
-  assert.match(unverified.effectiveness!.reasons.join(''), /规则或资料版本不匹配/)
-  assert.equal((await apply(changed)).result, 'referenced')
-  const matched = await get(saved.id, changed)
-  assert.equal(matched.applications, 1)
-  assert.equal(matched.effectiveness!.uses.referenced, 1)
-  assert.equal(matched.effectiveness!.tasks.improved, 1)
-  assert.equal((await call(first, 'read_knowledge', { id: saved.id })).effectiveness.tasks.total, 0)
-})
-
-test('a changed public answer needs review, stays changed on descendants and never inherits the old gain', async (t) => {
-  const { first, second, records, get, call, http } = fixture(t)
+test('a change to the same input remains visible on this branch without granting or blocking use', async (t) => {
+  const { first, second, records, get, call } = fixture(t)
   const trial = 'priority support'
   const source = { ...first, trial, exact: true, expected: 'PRIVATE answer', comparisons: [pair(trial, 'fail', 'pass')] }
   records.put(source)
   const saved = await call(source, 'save_knowledge', { ...note, kind: 'experience' })
   const generic = await call(source, 'save_knowledge', { ...note, appliesTo: 'general' })
   await call(source, 'cite_knowledge', saved)
-  await call(source, 'apply_method', generic)
-  assert.equal((await get(saved.id)).effectiveness!.tasks.improved, 1)
   const corrected = { ...second, parentId: source.id, trial, exact: true, expected: 'PRIVATE incorrect output' }
   const otherTrial = task('different-public-input', { trial: 'another issue', parentId: source.id })
   const child = task('later', { trial: 'another issue', parentId: corrected.id })
   for (const run of [corrected, child, otherTrial]) records.put(run)
-  assert.equal((await get(saved.id, otherTrial)).state, 'active')
-  assert.equal((await get(saved.id, otherTrial)).effectiveness!.tasks.improved, 1)
+  assert.equal((await get(saved.id, otherTrial)).contextChanged, undefined)
   for (const current of [corrected, child]) {
     const seen = await call(current, 'read_knowledge', { id: saved.id })
-    assert.equal(seen.state, 'review')
-    assert.equal(seen.body, undefined)
-    assert.equal(seen.editable, false)
-    assert.equal(seen.deletable, false)
-    assert.equal(seen.effectiveness.tasks.total, 0)
-    assert.ok((await call(current, 'cite_knowledge', saved)).error)
-    const { kind: _, ...fields } = note
-    assert.ok((await call(current, 'revise_knowledge', { ...saved, ...fields })).error)
-    assert.ok((await call(current, 'revise_knowledge', { ...saved, ...fields, appliesTo: 'general' })).error)
-    assert.ok((await call(current, 'delete_knowledge', saved)).error)
-    assert.equal((await get(generic.id, current)).state, 'active')
-    assert.equal((await get(generic.id, current)).effectiveness!.tasks.total, 0)
-    const result = await memoryTool(current, records).execute({ runId: source.id }) as any
-    assert.equal(result.records[0].publicCheckChanged, true)
-    assert.equal(result.records[0].examples, undefined)
-    assert.doesNotMatch(JSON.stringify(result), /PRIVATE|improved/)
+    assert.equal(seen.state, 'active')
+    assert.equal(seen.body, note.body)
+    assert.ok(seen.effectiveness.findings.includes('context_changed'))
+    assert.equal((await call(current, 'cite_knowledge', saved)).result, 'referenced')
+    assert.equal((await get(generic.id, current)).contextChanged, undefined)
+    const result = recallProject(current, records, { runId: source.id }).records[0]
+    assert.equal(result.publicCheckChanged, true)
+    assert.equal(result.examples?.[0].expected, source.expected)
+    assert.equal(result.publicPairs?.improved, 1)
+    assert.equal(current.comparisons, undefined)
   }
-  await http('/' + saved.id + '/review', { runId: corrected.id, version: 1, enabled: true })
-  assert.equal((await call(child, 'cite_knowledge', saved)).result, 'referenced')
-  assert.equal((await get(saved.id, corrected)).effectiveness!.tasks.total, 0)
-  assert.equal((await get(saved.id, source)).state, 'review')
 })
 
 test('public comparator identity includes the plan, exactness and file outputs without treating new inputs as edits', () => {
@@ -403,11 +537,10 @@ test('public comparator identity includes the plan, exactness and file outputs w
   assert.equal(sameRules(file, { ...file, fileTask: {
     inputs: { 'data.txt': 'two' }, outputs: { 'out.csv': '2,1' },
   } }), true)
-  assert.equal(rules(first), rules({ ...first, validation: { prompt: trial, expected: 'private key' } }))
   assert.doesNotMatch(rules(revised), /public user example|abc|answer/)
 })
 
-test('a service grading reversal does not change the input but retires prior method gains', async t => {
+test('a service grading reversal preserves input identity and marks the prior conditions', async t => {
   const { first, second, records, call, get } = fixture(t)
   const trial = '按当前流程处理订单'
   const service = (expect?: 'required' | 'forbidden'): TaskService => ({
@@ -433,10 +566,8 @@ test('a service grading reversal does not change the input but retires prior met
   assert.deepEqual(grades(fileTask.service), ['fail', 'pass'])
   assert.deepEqual(grades(next.fileTask.service), ['pass', 'fail'])
   assert.equal(caseKey(trial, fileTask), caseKey(trial, next.fileTask))
-  assert.equal((await get(saved.id, source)).effectiveness!.tasks.improved, 1)
-  assert.equal((await get(saved.id, next)).state, 'review')
-  assert.equal((await get(saved.id, next)).effectiveness!.tasks.total, 0)
-  assert.match((await call(next, 'apply_method', saved)).error, /重新确认/)
+  assert.equal((await get(saved.id, next)).contextChanged, true)
+  assert.equal((await call(next, 'apply_method', saved)).result, 'referenced')
   assert.equal(recallProject(next, records, { runId: first.id }).records[0].sameRules, false)
   assert.equal(sameRules(source, revised(service())), false)
   const extended = revised({ ...service(), checks: [
@@ -453,7 +584,7 @@ test('a service grading reversal does not change the input but retires prior met
   assert.equal(sameRules(extended, changed), false)
 })
 
-test('same daily prompt with distinct files preserves only the public comparison and rechecks its history grant', async t => {
+test('same daily prompt with distinct files preserves only the public comparison in project history', async t => {
   const { first, second, records, call, get } = fixture(t)
   const trial = '请按日常要求整理。'
   const file = (body: string) => ({ inputs: { 'a.txt': body }, outputs: { 'b.txt': body + '-result' } })
@@ -464,7 +595,7 @@ test('same daily prompt with distinct files preserves only the public comparison
   held.kind = 'validation'
   Object.assign(held.check, validation)
   row.candidate!.output = validation.expected
-  const source = { ...first, trial, dailyRequest: trial, fileTask: row.check.fileTask, validation, comparisons: [row, held] }
+  const source = { ...first, trial, dailyRequest: trial, fileTask: row.check.fileTask, comparisons: [row, held] }
   const current = { ...second, trial, dailyRequest: trial, parentId: first.id, fileTask: row.check.fileTask }
   records.put(source)
   records.put(current)
@@ -477,20 +608,15 @@ test('same daily prompt with distinct files preserves only the public comparison
   assert.equal(item.examples?.[0].prompt, trial)
   assert.doesNotMatch(JSON.stringify(result), /reserved-content/)
   assert.equal(item.publicPairs?.improved, 1)
-  assert.equal((await get(saved.id, current)).effectiveness!.tasks.improved, 1)
+  assert.deepEqual((await get(saved.id, current)).effectiveness!.references, [source.id])
   const reader = knowledgeTools(current, records).find(t => t.name === 'read_knowledge')!
   assert.ok(methodAccess in reader)
   const permit = (reader[methodAccess] as import('../src/planner-tools.ts').MethodProvider)
     .permission({ ...result, remainingSeconds: 42 }, args, 'recall_project')
   assert.equal(permit(), true)
-  // Per Plan Section 4.2, a later run's holdout does not retroactively censor
-  // completed public trials or project memory by word similarity.
-  records.put({ ...current, validation: { prompt: trial, fileTask: row.check.fileTask } })
-  assert.equal(permit(), true)
-  assert.equal(recallProject(current, records, args).records[0].examples?.length, 1)
 })
 
-test('an improved first answer keeps its failed, uncertain and invalid repeats in recall and method history', async t => {
+test('an improved first answer retains failed and uncertain repeats only in project history', async t => {
   const { first, second, records, call, get } = fixture(t)
   const row = pair('公开算术', 'fail', 'pass')
   const repeat = (id: string, status: 'pass' | 'fail' | 'uncertain'): Comparison => ({
@@ -498,10 +624,8 @@ test('an improved first answer keeps its failed, uncertain and invalid repeats i
     candidate: { ...row.candidate!, output: 'repeat-only-' + id },
     candidateVerdict: { status, reason: 'hidden-repeat-reason' },
   })
-  const invalid = repeat('invalid', 'fail')
-  invalid.reassessment = { outcome: 'invalid', reason: 'invalid criterion' }
   row.repetitions = [repeat('one', 'fail'), repeat('two', 'fail'), repeat('two', 'fail'),
-    repeat('three', 'uncertain'), repeat('four', 'pass'), invalid,
+    repeat('three', 'uncertain'), repeat('four', 'pass'),
     { ...repeat('other-kind', 'pass'), kind: 'validation' }]
   const privateRow = { ...pair('sealed probe', 'fail', 'pass'), kind: 'validation' as const,
     repetitions: [repeat('private', 'fail')] }
@@ -509,32 +633,30 @@ test('an improved first answer keeps its failed, uncertain and invalid repeats i
   await call(first, 'apply_method', saved)
   records.put({ ...first, comparisons: [row, privateRow] })
   const history = recallProject(second, records, { runId: first.id }).records[0]
-  const counts = { candidate: { pass: 1, fail: 2, uncertain: 1, invalid: 1 } }
+  const counts = { candidate: { pass: 1, fail: 2, uncertain: 1 } }
   assert.equal(history.publicPairs?.improved, 1)
   assert.equal(history.publicPairs?.total, 1)
   assert.deepEqual(history.publicPairs?.repeats, counts)
   assert.deepEqual(history.examples?.[0].repeats, counts)
   assert.doesNotMatch(JSON.stringify(history), /hidden-repeat-reason|repeat-only-|sealed probe/)
-  const methods = (await call(second, 'search_knowledge', { finding: 'repeat_issue' })).items
-  assert.equal(methods[0].id, saved.id)
-  assert.equal(methods[0].effectiveness.tasks.total, 1)
-  assert.deepEqual(methods[0].effectiveness.tasks.repeats, counts)
+  assert.deepEqual((await get(saved.id, second)).effectiveness!.references, [first.id])
+  assert.doesNotMatch(JSON.stringify(await call(second, 'search_knowledge')), /repeat_issue|repeats|improved/)
   for (const baselineId of ['other', 'missing']) {
     records.put({ ...first, comparisons: [row], baselineId })
     assert.equal(recallProject(second, records, { runId: first.id }).records[0].publicPairs, undefined)
-    assert.equal((await get(saved.id, second)).effectiveness!.tasks.total, 0)
+    assert.deepEqual((await get(saved.id, second)).effectiveness!.references, [first.id])
   }
   const identical = { name: 'sample', markdown: 'test', summary: 'same' }
   records.put(task('start', { skills: [identical] }))
   records.put({ ...first, comparisons: [row], baselineId: 'start', skills: [identical] })
   assert.equal(recallProject(second, records, { runId: first.id }).records[0].replay, true)
-  assert.equal((await get(saved.id, second)).effectiveness!.tasks.total, 0)
+  assert.deepEqual((await get(saved.id, second)).effectiveness!.references, [first.id])
   const assessment: NonNullable<Run['assessment']> = { comparison: 'repeat', fulfillment: 'met',
-    contribution: 'unchanged', gains: 0, losses: 0, independentGains: 0 }
+    contribution: 'unchanged', gains: 0, losses: 0 }
   for (const summary of [assessment, { ...assessment, comparison: 'gain' as const, scope: 'sourceOnly' as const }]) {
     records.put({ ...first, comparisons: [row], assessment: summary })
     assert.equal(recallProject(second, records, { runId: first.id }).records[0].publicPairs, undefined)
-    assert.equal((await get(saved.id, second)).effectiveness!.tasks.total, 0)
+    assert.deepEqual((await get(saved.id, second)).effectiveness!.references, [first.id])
   }
 })
 
@@ -554,11 +676,11 @@ test('the same answer graded both ways on a public repeat invalidates its first 
   const disputed = history(repeat)
   assert.equal(disputed.examples?.[0].assessment, 'conflict')
   assert.equal(disputed.publicPairs, undefined)
-  assert.equal((await get(saved.id, second)).effectiveness!.tasks.total, 0)
+  assert.deepEqual((await get(saved.id, second)).effectiveness!.references, [first.id])
   const changed = history({ ...repeat, candidate: { ...row.candidate!, output: 'different' } })
   assert.equal(changed.publicPairs?.improved, 1)
   assert.equal(changed.publicPairs?.repeats?.candidate?.fail, 1)
-  assert.equal((await get(saved.id, second)).effectiveness!.tasks.total, 1)
+  assert.deepEqual((await get(saved.id, second)).effectiveness!.references, [first.id])
 })
 
 test('identical outcomes with contradictory public grading contracts never count as a gain', async (t) => {
@@ -571,7 +693,7 @@ test('identical outcomes with contradictory public grading contracts never count
     records.put({ ...first, comparisons })
     const item = await get(saved.id, second)
     assert.equal(item.applications, 1)
-    assert.equal(item.effectiveness!.tasks.total, 0)
+    assert.deepEqual(item.effectiveness!.references, [first.id])
     const recall = await memoryTool(second, records).execute({ runId: first.id }) as any
     const record = recall.records[0]
     assert.equal(record.publicPairs?.total ?? 0, 0)
@@ -579,7 +701,7 @@ test('identical outcomes with contradictory public grading contracts never count
   }
 })
 
-test('a new answering environment keeps methods available but excludes earlier comparisons', async (t) => {
+test('a new answering environment keeps original comparisons with explicit context differences', async (t) => {
   const { first, second, records, get, call } = fixture(t)
   const saved = await call(first, 'save_knowledge', note)
   await call(first, 'apply_method', saved)
@@ -588,19 +710,19 @@ test('a new answering environment keeps methods available but excludes earlier c
   records.put(another)
   const item = await get(saved.id, another)
   assert.equal(item.state, 'active')
-  assert.equal(item.effectiveness!.tasks.total, 0)
+  assert.deepEqual(item.effectiveness!.references, [first.id])
   assert.equal(item.applications, 1)
   const result = await memoryTool(another, records).execute({ runId: first.id }) as any
   assert.equal(result.records[0].executionChanged, true)
-  assert.equal(result.records[0].publicPairs, undefined)
-  assert.equal(result.records[0].examples[0].assessment, 'unmeasured')
+  assert.equal(result.records[0].publicPairs.improved, 1)
+  assert.equal(result.records[0].examples[0].candidateStatus, 'pass')
   for (const executionEnvironment of ['different-installation', undefined]) {
     const moved = { ...second, executionEnvironment }
     records.put(moved)
     const old = await memoryTool(moved, records).execute({ runId: first.id }) as any
     assert.equal(old.records[0].executionChanged, true)
-    assert.equal(old.records[0].publicPairs, undefined)
-    assert.equal((await get(saved.id, moved)).effectiveness!.tasks.total, 0)
+    assert.equal(old.records[0].publicPairs.improved, 1)
+    assert.deepEqual((await get(saved.id, moved)).effectiveness!.references, [first.id])
   }
 })
 
@@ -657,7 +779,7 @@ test('a cited calculation identifies its code and output without adopting every 
   assert.equal(rules(refreshed), '')
 })
 
-test('task context aggregates all complete matching public runs without rating the method', async (t) => {
+test('method references identify related tasks while project comparisons stay separate', async (t) => {
   const { first, second, records, get, call } = fixture(t)
   const saved = await call(first, 'save_knowledge', { ...note, appliesTo: 'general' })
   const gain = pair('visible one', 'fail', 'pass')
@@ -687,19 +809,12 @@ test('task context aggregates all complete matching public runs without rating t
   })
   records.put({ ...second, comparisons: [{ ...loss, kind: 'regression' }, pair('steady', 'pass', 'pass')] })
   const item = await get(saved.id, later)
-  assert.deepEqual(item.publicResult, { runId: second.id, original: 2, candidate: 1, total: 2 })
-  assert.deepEqual(item.effectiveness!.tasks, {
-    runs: 2,
-    total: 3,
-    original: 2,
-    candidate: 2,
-    improved: 1,
-    regressed: 1,
-  })
+  assert.deepEqual(new Set(item.effectiveness!.references),
+    new Set([first.id, second.id, later.id, changed.id, incomplete.id]))
+  assert.doesNotMatch(JSON.stringify(item), /improved|regressed|publicResult|tasks/)
   assert.deepEqual(item.effectiveness!.feedback, { effective: 0, notApplicable: 0 })
   assert.deepEqual(item.effectiveness!.findings, [])
   assert.equal(item.effectiveness!.uses.referenced, 5)
-  assert.match(item.effectiveness!.reasons.join(''), /不能归因/)
   assert.doesNotMatch(JSON.stringify(item), /PRIVATE|holdout|visible one/)
   const recall = memoryTool(later, records)
   const history = (await recall.execute({ runId: second.id })) as any
@@ -711,10 +826,7 @@ test('task context aggregates all complete matching public runs without rating t
     regressed: 1,
   })
   const old = (await recall.execute({ runId: changed.id })) as any
-  assert.equal(old.records[0].publicPairs, undefined)
-  records.put(task('new-reservation', { validation: { prompt: 'visible one', expected: 'hidden' } }))
-  // a later run's holdout does not retroactively censor completed public effectiveness by word match.
-  assert.equal((await get(saved.id, later)).effectiveness!.tasks.runs, 2)
+  assert.equal(old.records[0].publicPairs.improved, 1)
 })
 
 test('reinstallation neither suppresses a completed public pair nor contributes a second observation', async (t) => {
@@ -736,18 +848,15 @@ test('reinstallation neither suppresses a completed public pair nor contributes 
     delivery: { trial: replay, trials: [replay, extra] },
   }, Uint8Array.of(1))
   const item = await get(saved.id, second)
-  assert.equal(item.effectiveness!.tasks.total, 1)
-  assert.equal(item.effectiveness!.tasks.improved, 1)
+  assert.deepEqual(item.effectiveness!.references, [first.id])
+  assert.equal(recallProject(second, records, { runId: first.id }).records[0].publicPairs?.improved, 1)
   const recall = await memoryTool(second, records).execute({ runId: first.id })
   assert.match(JSON.stringify(recall), /visible development/)
   assert.doesNotMatch(JSON.stringify(recall), /installation-only value|unmatched replay/)
   assert.ok((await call(second, 'save_knowledge', { ...note, body: 'Authorization: Bearer sk-secret-token' })).error)
-  // Holdouts in another run do not retroactively wipe out completed public effectiveness metrics (Plan Section 4.2).
-  records.put(task('reservation', { validation: { prompt: gain.check.prompt, expected: 'hidden answer' } }))
-  assert.equal((await get(saved.id, second)).effectiveness!.tasks.total, 1)
 })
 
-test('discovery names duplicate and competing active entries without exposing stale, foreign or masked material', async (t) => {
+test('discovery names duplicate and competing active entries without exposing foreign or masked material', async (t) => {
   const { records, first, second, other, call, http, get } = fixture(t)
   const own = await call(first, 'save_knowledge', note)
   const copy = await call(first, 'save_knowledge', {
@@ -774,52 +883,23 @@ test('discovery names duplicate and competing active entries without exposing st
   assert.ok((await call(first, 'search_knowledge', { feedback: 'forged' })).error)
   const changed = task('changed', { reference: '新政策' })
   records.put(changed)
-  const stale = await call(changed, 'search_knowledge', { finding: 'stale' })
-  assert.equal(stale.items.length, 4)
-  assert.equal(stale.items[0].effectiveness.related.length, 0)
-  assert.ok((await call(changed, 'apply_method', own)).error)
+  const different = await call(changed, 'search_knowledge', { finding: 'context_changed' })
+  assert.equal(different.items.length, 4)
+  assert.equal((await call(changed, 'apply_method', own)).result, 'referenced')
   await http('/' + opposite.id + '/review', { runId: first.id, version: 1, enabled: false })
   assert.deepEqual((await filter('conflict')).items, [])
   assert.equal((await filter('inactive')).items[0].id, opposite.id)
-  // A later run's validation text does not retroactively hide or break feedback on an existing method (Plan Section 4.2).
-  records.put(task('reserved', { validation: { prompt: '新保留题', expected: '再检查' } }))
   assert.equal((await filter('duplicate')).items.length, 2)
   assert.ok((await get(copy.id)).effectiveness)
   await http('/' + copy.id + '/feedback', { version: 1, runId: first.id, result: 'effective' }, 200)
 })
 
-test('a stored rule digest that counted an uncited download needs review and cannot be reattributed', async (t) => {
-  const { records, first, get, call, dir, http } = fixture(t)
-  const { sources } = citedDocuments('downloaded')
-  const current = { ...first, sources, comparisons: [pair('public', 'fail', 'pass')] }
-  records.put(current)
-  const saved = await call(current, 'save_knowledge', note)
-  await call(current, 'apply_method', saved)
-  closeKnowledge(records)
-  const db = new DatabaseSync(join(dir, 'knowledge.sqlite'))
-  try {
-    const before = createHash('sha256')
-      .update(JSON.stringify([first.goal, first.reference, [JSON.stringify([sources[0].url, 'downloaded'])]]))
-      .digest('hex')
-    db.prepare('UPDATE method_specs SET rules=? WHERE id=?').run(before, saved.id)
-    db.prepare('UPDATE application_context SET rules=? WHERE id=?').run(before, saved.id)
-  } finally {
-    db.close()
-  }
-  assert.equal((await get(saved.id)).state, 'review')
-  await http('/' + saved.id + '/review', { version: 1, runId: current.id, enabled: true })
-  const reviewed = await get(saved.id)
-  assert.equal(reviewed.state, 'active')
-  assert.equal(reviewed.applications, 1)
-  assert.equal(reviewed.effectiveness!.tasks.total, 0)
-})
-
-test('reopening the method store retains the latest test gate and all distinct retry outcomes without counting replays', async (t) => {
+test('the method store preserves actual retries and deduplicates replayed receipts', async (t) => {
   const { records, first, get, call, dir, http } = fixture(t)
   const saved = await call(first, 'save_knowledge', { ...note, script: 'print(123)' })
   const store = () => knowledgeStore(records)
-  const testReceipt = (result: 'pass' | 'error' | 'mismatch', fingerprint = 'synthetic-fingerprint') =>
-    store().finish(first, saved.id, saved.version, { operation: 'test', result, fingerprint })
+  const testReceipt = (result: 'pass' | 'error' | 'mismatch', sample = 'synthetic-fingerprint') =>
+    store().finish(first, saved.id, saved.version, { operation: 'test', result, receipt: { observationId: sample + result } })
   testReceipt('pass')
   closeKnowledge(records)
   const file = join(dir, 'knowledge.sqlite')
@@ -827,21 +907,21 @@ test('reopening the method store retains the latest test gate and all distinct r
   assert.equal((await get(saved.id)).lastTest?.receipt, undefined)
   testReceipt('error')
   testReceipt('error')
-  assert.throws(() => store().ready(first, saved.id, saved.version), /test_method/)
+  assert.ok(store().ready(first, saved.id, saved.version).authorized)
   testReceipt('mismatch', 'second-public-case')
   testReceipt('pass')
   for (const result of ['error', 'error', 'completed'] as const) {
     store().finish(first, saved.id, saved.version, {
       operation: 'apply',
       result,
-      fingerprint: 'trial-fingerprint',
+      receipt: { observationId: 'trial-' + result },
     })
   }
   closeKnowledge(records)
   const item = await get(saved.id)
   assert.deepEqual(item.effectiveness!.tests, { pass: 1, mismatch: 1, error: 1 })
   assert.deepEqual(item.effectiveness!.uses, { referenced: 0, completed: 1, error: 1 })
-  assert.equal(item.lastTest?.result, 'pass')
+  assert.equal(item.lastTest?.result, 'mismatch')
   assert.equal(item.lastUse?.result, 'completed')
   assert.equal(item.applications, 1)
   assert.ok(item.effectiveness!.findings.includes('mixed'))
@@ -853,7 +933,7 @@ test('reopening the method store retains the latest test gate and all distinct r
   const db = new DatabaseSync(file, { readOnly: true })
   try {
     assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, formats.knowledge)
-    assert.equal(db.prepare('SELECT count(*) AS n FROM application_context').get()!.n, 1)
+    assert.equal(db.prepare('SELECT count(*) AS n FROM applications').get()!.n, 1)
     assert.equal(db.prepare('SELECT count(*) AS n FROM method_observations').get()!.n, 5)
     assert.equal(db.prepare('SELECT count(*) AS n FROM method_feedback').get()!.n, 1)
     assert.equal(db.prepare('SELECT script FROM method_specs').get()!.script, null)
