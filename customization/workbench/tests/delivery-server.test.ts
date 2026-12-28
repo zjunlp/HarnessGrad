@@ -21,23 +21,16 @@ const delivery = {
 };
 const evaluation = {
   version: 2,
-  reuse: "trial",
-  replacement: "split",
   passed: 4,
   failed: 2,
   unverified: 3,
   missing: 0,
-  ready: 3,
-  reviewed: 1,
-  hold: 2,
-  open: 3,
   repeats: 6,
   original: 0,
 };
 const detailed = {
   ...evaluation,
   original: 5,
-  originalReuse: "use",
   repeatFailed: 2,
   repeatUnverified: 3,
   repeatMissing: 1,
@@ -168,70 +161,32 @@ test("delivery validates the entire optional evaluation before exposing its publ
   for (const valid of [
     evaluation,
     detailed,
-    { ...detailed, historical: "changed" },
     { ...evaluation, historical: "unknown" },
-    { ...evaluation, original: 1, originalReuse: "trial", originalMissing: 1 },
-    { ...evaluation, original: 2, originalReuse: "avoid", repeatFailed: 1 },
-    { ...evaluation, reviewedPairs: 1 },
-    { ...evaluation, ready: 4, reviewed: 3, open: 0, reuse: "undecided", replacement: "undecided" },
-  ])
-    assert.deepEqual(parse({ ...valid, notes: "hidden", evidence: ["private"] }), {
+    { ...detailed, excluded: 3 },
+  ]) {
+    assert.deepEqual(parse({ ...valid, opinion: "private", task: "private" }), {
       ...delivery,
       evaluation: valid,
     });
+  }
   for (const invalid of [
     null,
-    true,
-    "trial",
     [],
-    {},
+    "result",
+    { ...detailed, historical: "secret" },
+    { ...evaluation, version: 0 },
+    { ...evaluation, passed: Number.MAX_SAFE_INTEGER },
+    { ...evaluation, repeatMissing: 7 },
+    { ...detailed, originalUnverified: 1 },
+    { ...detailed, repeatFailed: 3 },
     ...Object.keys(evaluation).map((key) => ({ ...evaluation, [key]: undefined })),
   ])
     assert.throws(() => parse(invalid), /Invalid HG_WORKBENCH_DELIVERY/);
-  for (const key of [
-    "version",
-    "passed",
-    "failed",
-    "unverified",
-    "missing",
-    "ready",
-    "reviewed",
-    "hold",
-    "open",
-    "repeats",
-    "original",
-    "reviewedPairs",
-    "repeatFailed",
-    "repeatUnverified",
-    "repeatMissing",
-    "originalFailed",
-    "originalUnverified",
-    "originalMissing",
-  ])
-    for (const value of [null, false, "1", -1, 0.5, Number.MAX_SAFE_INTEGER + 1])
+  for (const key of [...Object.keys(detailed), "excluded"]) {
+    for (const value of [null, -1, 0.5, Number.MAX_SAFE_INTEGER + 1, "1"]) {
       assert.throws(() => parse({ ...evaluation, [key]: value }), /Invalid HG_WORKBENCH_DELIVERY/);
-  for (const invalid of [
-    { version: 0 },
-    { reviewedPairs: 0 },
-    { replacement: "undecided", reviewedPairs: 1 },
-    { reviewed: 4, open: 0 },
-    { ready: 5, open: 1 },
-    { hold: 3 },
-    { open: 2 },
-    { passed: Number.MAX_SAFE_INTEGER, ready: Number.MAX_SAFE_INTEGER, open: 3 },
-    { reuse: "adopt" },
-    { reuse: ["use"] },
-    { replacement: "avoid" },
-    { replacement: "__proto__" },
-    { originalReuse: "undecided" },
-    { originalReuse: ["trial"] },
-    { originalReuse: null },
-    { repeatFailed: 4, repeatUnverified: 2, repeatMissing: 1 },
-    { originalMissing: 1 },
-    { original: 2, originalFailed: 1, originalUnverified: 2 },
-    { repeats: Number.MAX_SAFE_INTEGER, repeatFailed: Number.MAX_SAFE_INTEGER, repeatMissing: 1 },
-  ])
-    assert.throws(() => parse({ ...evaluation, ...invalid }), /Invalid HG_WORKBENCH_DELIVERY/);
+    }
+  }
 });
 
 async function launch(t: TestContext, fail = "", assessment?: object) {
@@ -257,8 +212,8 @@ async function launch(t: TestContext, fail = "", assessment?: object) {
   return { ...fixtureInfo, event, child, closed };
 }
 
-test("bootstrap shares only the version counts and recommendations with the browser", async (t) => {
-  const publicFields = { ...detailed, reviewedPairs: 2 };
+test("bootstrap shares only the version counts with the browser", async (t) => {
+  const publicFields = { ...detailed, excluded: 2 };
   const { event, prefix } = await launch(t, "", { ...publicFields, notes: "private-review" });
   assert.equal(event.type, "ready");
   const response = await fetch(`http://127.0.0.1:${event.port}${prefix}/api/bootstrap`);

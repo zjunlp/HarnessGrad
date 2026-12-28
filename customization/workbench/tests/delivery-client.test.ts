@@ -81,131 +81,43 @@ test("project composer uses the installed delivery and keeps chat and attachment
   assert.doesNotMatch(standalone, /delivery-summary/);
 });
 
-test("candidate use remains visible independently of replacement and automatic first-answer counts", () => {
-  const counts = {
-    version: 3,
-    passed: 2,
-    failed: 1,
-    unverified: 4,
-    missing: 5,
-    ready: 1,
-    reviewed: 3,
-    hold: 2,
-    open: 6,
-    repeats: 6,
-    original: 0,
-  };
-  for (const [reuse, useLabel, replacement, decision] of [
-    ["trial", "有限试用", "retain", "建议保留起始版"],
-    ["use", "按条件使用", "split", "按条件分用两版"],
-    ["avoid", "暂不使用", "undecided", "换版未定"],
-    ["undecided", "后续使用未定", "replace", "建议换用候选版"],
-  ] as const) {
-    const evaluation = {
-      ...counts,
-      reuse,
-      replacement,
-      ...(replacement === "split" && { reviewedPairs: 2, original: 7 }),
-    };
-    const html = renderToStaticMarkup(
-      createElement(Composer, { ...composerProps, delivery: { ...delivery, evaluation } }),
-    );
-    const [summary, dialog] = html.split('<dialog class="delivery-dialog"');
-    const caution = reuse === "avoid" ? "" : " · 有未通过项，请核对条件";
-    assert.ok(summary.includes(`<strong>候选第 3 版 · ${useLabel}${caution}</strong>`));
-    assert.ok(summary.includes("#abc0123"));
-    assert.ok(dialog.includes(`<dt>使用意见</dt><dd>${useLabel}</dd>`));
-    assert.ok(dialog.includes(`<dt>换版意见</dt><dd>${decision}`));
-    assert.match(dialog, /本批首答的使用建议[^]*可用 4 · 暂缓 2 · 未确认 6/);
-    assert.match(dialog, /候选版首答的系统判定[^]*系统通过 2 · 未通过 1 · 未核实 4 · 缺测 5/);
-    assert.match(dialog, /未核实的首答中有 3 份经验收者复核后建议可用，不计入系统通过/);
-    assert.match(dialog, /候选版复测 6 条/);
-    assert.match(dialog, /使用条件和适用范围请查看 Console 中的验收报告/);
-    if (replacement === "split") {
-      assert.match(dialog, /换版建议中有 2 组同题对照经验收者补核，不计入系统自动判定。/);
-      assert.match(dialog, /起始版记录 7 条/);
-    } else {
-      assert.doesNotMatch(dialog, /同题对照/);
-      assert.match(dialog, /起始版未测/);
-    }
-  }
-});
-
-test("delivery cautions separate first answers, retests and the recommended original", () => {
+test("the delivery shows factual counts for each version including unresolved retests", () => {
   type Evaluation = NonNullable<ComponentProps<typeof DeliveryDetails>["delivery"]["evaluation"]>;
   const render = (changes: Partial<Evaluation>) => {
     const evaluation: Evaluation = {
       version: 1,
-      reuse: "use",
-      replacement: "undecided",
       passed: 1,
       failed: 0,
       unverified: 0,
       missing: 0,
-      ready: 1,
-      reviewed: 0,
-      hold: 0,
-      open: 0,
       repeats: 6,
       original: 3,
       ...changes,
     };
     return renderToStaticMarkup(
-      createElement(DeliveryDetails, {
-        delivery: { ...delivery, evaluation },
-        workspace,
-      }),
+      createElement(DeliveryDetails, { delivery: { ...delivery, evaluation }, workspace }),
     ).split('<dialog class="delivery-dialog"');
   };
   const [changed, changedDetails] = render({ historical: "changed" });
   assert.match(changed, /历史结果 · 答题配置已变化/);
   assert.match(changedDetails, /历史结果 · 答题配置已变化/);
   assert.match(render({ historical: "unknown" })[0], /历史结果 · 答题配置一致性未核实/);
-  const [old, oldDetails] = render({});
-  assert.match(old, /<strong>候选第 1 版 · 按条件使用<\/strong>/);
-  assert.doesNotMatch(oldDetails, /使用前核对适用条件|起始版使用意见/);
-  // A passing first answer still needs a caution if a retest failed.
+  assert.match(render({ original: 0 })[1], /起始版合计<\/dt><dd>未测/);
+  assert.match(render({ originalUnverified: 2 })[0], /未核实/);
+  assert.match(render({ repeatMissing: 1 })[0], /缺测/);
   const [summary, details] = render({
     repeatFailed: 1,
     repeatUnverified: 2,
     repeatMissing: 3,
     originalFailed: 2,
+    excluded: 1,
   });
-  assert.match(summary, /有未通过项，请核对条件/);
-  assert.match(details, /候选版复测 · 未通过 1 · 未核实 2 · 缺测 3/);
-  assert.match(details, /系统通过 1 · 未通过 0/);
-  assert.doesNotMatch(details, /起始版 · 未通过|候选版首答 ·/);
-  // An original-only recommendation must not inherit candidate failures.
-  const [baseline, baselineDetails] = render({
-    originalReuse: "trial",
-    reuse: "avoid",
-    repeatFailed: 2,
-    originalMissing: 1,
-  });
-  assert.match(baseline, /起始版有缺测项，请核对条件/);
-  assert.match(baselineDetails, /起始版使用意见<\/dt><dd>有限试用/);
-  assert.match(baselineDetails, /起始版 · 缺测 1/);
-  assert.doesNotMatch(baselineDetails, /候选版复测 ·|起始版 · 未通过/);
-  assert.match(render({ repeatUnverified: 1 })[0], /有未核实项，请核对条件/);
-  for (const replacement of ["retain", "replace", "split", "undecided"] as const) {
-    const [button, dialog] = render({
-      reuse: "undecided",
-      replacement,
-      repeatFailed: 1,
-      originalFailed: 1,
-      originalUnverified: 1,
-      originalMissing: 1,
-    });
-    assert.equal(button.includes("有未通过项"), replacement !== "undecided");
-    assert.equal(
-      dialog.includes("候选版复测 · 未通过 1"),
-      replacement === "replace" || replacement === "split",
-    );
-    assert.equal(
-      dialog.includes("起始版 · 未通过 1 · 未核实 1 · 缺测 1"),
-      replacement === "retain" || replacement === "split",
-    );
-  }
+  assert.match(summary, /候选第 1 版 · 有未通过项/);
+  assert.match(details, /候选版首答<\/dt><dd>通过 1 · 未通过 0/);
+  assert.match(details, /候选版复测<\/dt><dd>通过 0 · 未通过 1 · 未核实 2 · 缺测 3/);
+  assert.match(details, /起始版合计<\/dt><dd>通过 1 · 未通过 2/);
+  assert.match(details, /另有 1 项判据无效或不适用/);
+  assert.doesNotMatch(details, /推荐版本|本次委托主结论|建议换版|建议可用/);
 });
 
 test("project file drawer keeps both file scopes without a folder picker", () => {

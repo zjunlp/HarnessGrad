@@ -3,54 +3,22 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { IncomingMessage } from "node:http";
 
-type OpinionValidity =
-  | "valid"
-  | "superseded"
-  | "invalidated"
-  | "pending_review"
-  | "withheld_access";
-
-type ScopedReuseChoice = {
-  findingId?: string;
-  side: "candidate" | "original";
-  action: "trial" | "use" | "avoid";
-  condition?: string;
-  validity?: OpinionValidity;
-};
-
-type ScopedReplacementChoice = {
-  findingId?: string;
-  action: "replace" | "retain" | "split";
-  condition?: string;
-  reviewedPairs?: number;
-  validity?: OpinionValidity;
-};
-
 type Evaluation = {
   historical?: "changed" | "unknown";
   version: number;
-  reuse: "trial" | "use" | "avoid" | "multiple" | "undecided";
-  replacement: "replace" | "retain" | "split" | "multiple" | "undecided";
-  reuseChoices?: ScopedReuseChoice[];
-  replacementChoices?: ScopedReplacementChoice[];
   passed: number;
   failed: number;
   unverified: number;
   missing: number;
-  ready: number;
-  reviewed: number;
-  hold: number;
-  open: number;
   repeats: number;
   original: number;
-  originalReuse?: "trial" | "use" | "avoid" | "multiple";
   repeatFailed?: number;
   repeatUnverified?: number;
   repeatMissing?: number;
   originalFailed?: number;
   originalUnverified?: number;
   originalMissing?: number;
-  reviewedPairs?: number;
+  excluded?: number;
 };
 
 export type Delivery = {
@@ -63,16 +31,6 @@ export type Delivery = {
   evaluation?: Evaluation;
 };
 
-const VALID_VALIDITIES = new Set<OpinionValidity>([
-  "valid",
-  "superseded",
-  "invalidated",
-  "pending_review",
-  "withheld_access",
-]);
-
-// Older summaries have totals only. Check any supplied breakdown against
-// its own total without adding potentially overflowing counts.
 function within(total: number, ...counts: (number | undefined)[]) {
   for (const count of counts) {
     if (count === undefined) continue;
@@ -82,139 +40,57 @@ function within(total: number, ...counts: (number | undefined)[]) {
   return true;
 }
 
-function publicReuseChoices(value: unknown): ScopedReuseChoice[] | undefined {
-  if (value === undefined) return;
-  if (!Array.isArray(value)) throw new Error("Invalid HG_WORKBENCH_DELIVERY evaluation");
-  return value.map((item) => {
-    if (
-      !item ||
-      typeof item !== "object" ||
-      Array.isArray(item) ||
-      (item.side !== "candidate" && item.side !== "original") ||
-      !["trial", "use", "avoid"].includes(item.action) ||
-      (item.condition !== undefined && typeof item.condition !== "string") ||
-      (item.findingId !== undefined && typeof item.findingId !== "string") ||
-      (item.validity !== undefined && !VALID_VALIDITIES.has(item.validity))
-    )
-      throw new Error("Invalid HG_WORKBENCH_DELIVERY evaluation");
-    const condition = item.condition?.trim();
-    const findingId = item.findingId?.trim();
-    return {
-      ...(findingId && { findingId }),
-      side: item.side,
-      action: item.action,
-      ...(condition && { condition }),
-      ...(item.validity !== undefined && { validity: item.validity }),
-    };
-  });
-}
-
-function publicReplacementChoices(value: unknown): ScopedReplacementChoice[] | undefined {
-  if (value === undefined) return;
-  if (!Array.isArray(value)) throw new Error("Invalid HG_WORKBENCH_DELIVERY evaluation");
-  return value.map((item) => {
-    if (
-      !item ||
-      typeof item !== "object" ||
-      Array.isArray(item) ||
-      !["replace", "retain", "split"].includes(item.action) ||
-      (item.condition !== undefined && typeof item.condition !== "string") ||
-      (item.findingId !== undefined && typeof item.findingId !== "string") ||
-      (item.reviewedPairs !== undefined &&
-        (!Number.isSafeInteger(item.reviewedPairs) || item.reviewedPairs < 1)) ||
-      (item.validity !== undefined && !VALID_VALIDITIES.has(item.validity))
-    )
-      throw new Error("Invalid HG_WORKBENCH_DELIVERY evaluation");
-    const condition = item.condition?.trim();
-    const findingId = item.findingId?.trim();
-    return {
-      ...(findingId && { findingId }),
-      action: item.action,
-      ...(condition && { condition }),
-      ...(item.reviewedPairs !== undefined && { reviewedPairs: item.reviewedPairs }),
-      ...(item.validity !== undefined && { validity: item.validity }),
-    };
-  });
-}
-
-// Never expose free-form review notes, case identifiers or supporting evidence.
+// Only allow named aggregate measurements across the workspace boundary.
 function publicEvaluation(value: Evaluation | undefined): Evaluation | undefined {
   if (value === undefined) return;
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Invalid HG_WORKBENCH_DELIVERY evaluation");
   const {
-    historical,
     version,
-    reuse,
-    replacement,
-    reuseChoices: rawReuseChoices,
-    replacementChoices: rawReplacementChoices,
     passed,
     failed,
     unverified,
     missing,
-    ready,
-    reviewed,
-    hold,
-    open,
     repeats,
     original,
-    originalReuse,
+    historical,
+    excluded,
     repeatFailed,
     repeatUnverified,
     repeatMissing,
     originalFailed,
     originalUnverified,
     originalMissing,
-    reviewedPairs,
   } = value;
-  const reuseChoices = publicReuseChoices(rawReuseChoices);
-  const replacementChoices = publicReplacementChoices(rawReplacementChoices);
   if (
     !Number.isSafeInteger(version) ||
     version < 1 ||
-    !["trial", "use", "avoid", "multiple", "undecided"].includes(reuse) ||
-    (originalReuse !== undefined &&
-      !["trial", "use", "avoid", "multiple"].includes(originalReuse)) ||
-    !["replace", "retain", "split", "multiple", "undecided"].includes(replacement) ||
-    [passed, failed, unverified, missing, ready, reviewed, hold, open, repeats, original].some(
-      (count) => !Number.isSafeInteger(count) || count < 0,
+    (historical !== undefined && historical !== "changed" && historical !== "unknown") ||
+    [passed, failed, unverified, missing, repeats, original].some(
+      (n) => !Number.isSafeInteger(n) || n < 0,
     ) ||
+    !within(Number.MAX_SAFE_INTEGER, passed, failed, unverified, missing) ||
+    !within(Number.MAX_SAFE_INTEGER, excluded) ||
     !within(repeats, repeatFailed, repeatUnverified, repeatMissing) ||
-    !within(original, originalFailed, originalUnverified, originalMissing) ||
-    ready > passed ||
-    reviewed > unverified ||
-    BigInt(ready) + BigInt(reviewed) + BigInt(hold) + BigInt(open) !==
-      BigInt(passed) + BigInt(failed) + BigInt(unverified) + BigInt(missing) ||
-    (reviewedPairs !== undefined &&
-      (!Number.isSafeInteger(reviewedPairs) || reviewedPairs < 1 || replacement === "undecided"))
+    !within(original, originalFailed, originalUnverified, originalMissing)
   )
     throw new Error("Invalid HG_WORKBENCH_DELIVERY evaluation");
   return {
-    ...(historical === "changed" || historical === "unknown" ? { historical } : {}),
     version,
-    reuse,
-    replacement,
-    ...(reuseChoices?.length ? { reuseChoices } : {}),
-    ...(replacementChoices?.length ? { replacementChoices } : {}),
     passed,
     failed,
     unverified,
     missing,
-    ready,
-    reviewed,
-    hold,
-    open,
     repeats,
     original,
-    ...(originalReuse !== undefined && { originalReuse }),
+    ...(historical && { historical }),
+    ...(excluded !== undefined && { excluded }),
     ...(repeatFailed !== undefined && { repeatFailed }),
     ...(repeatUnverified !== undefined && { repeatUnverified }),
     ...(repeatMissing !== undefined && { repeatMissing }),
     ...(originalFailed !== undefined && { originalFailed }),
     ...(originalUnverified !== undefined && { originalUnverified }),
     ...(originalMissing !== undefined && { originalMissing }),
-    ...(reviewedPairs !== undefined && { reviewedPairs }),
   };
 }
 
