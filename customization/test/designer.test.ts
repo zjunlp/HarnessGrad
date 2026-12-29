@@ -188,8 +188,9 @@ test('catalog helpers and licenses survive retention and cannot be replaced by a
         },
       ],
     }),
-    /不能覆盖目录技能/,
+    /不能覆盖目录/,
   )
+  assert.deepEqual(first.skills, [readSkill(id)])
 })
 
 test('publicExample preserves only public check fields without leaking private extras', () => {

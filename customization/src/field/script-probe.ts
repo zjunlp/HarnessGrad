@@ -222,10 +222,11 @@ export function reviewScripts({ run, records, space, field, current, baseline, r
           }
         },
         record(result) {
-          const { timing, exitCode, dependencies, componentSha256, ok, error, stdout, stderr, artifacts, extraArtifactCount, truncated } = result
-          const saved = { timing, exitCode, truncated, componentSha256, dependencySha256: dependencies?.sha256,
+          const { timing, exitCode, launcherExitCode, signal, dependencies, componentSha256, ok, error, stdout, stderr, artifacts,
+            extraArtifactCount, truncated, command, detailsWithheld, unavailable } = result
+          const saved = { timing, exitCode, launcherExitCode, signal, truncated, componentSha256, dependencySha256: dependencies?.sha256,
             ...(sensitive(result) ? { ok: false, error: '结果含受保护内容。' }
-              : { ok, error, stdout, stderr, artifacts, extraArtifactCount }) }
+              : { ok, command, error, stdout, stderr, artifacts, extraArtifactCount, detailsWithheld, unavailable }) }
           batch.receipt = digest([batch.receipt, saved])
           batch.results.push(saved)
           log('脚本诊断 ' + index + ' 已记录 ' + batch.results.length + '/' + samples.length + ' 项。')
@@ -238,8 +239,8 @@ export function reviewScripts({ run, records, space, field, current, baseline, r
           if (status.error) throw new CheckIssue(status.error)
           return {
             diagnosticOnly: true, ...status, ...detail(batch),
-            variants: batch.results.map(({ ok, error, exitCode, timing, truncated, artifacts }, i) =>
-              ({ item: i + 1, name: samples[i].name, ok, error, exitCode, timing, truncated, files: Object.keys(artifacts ?? {}) })),
+            variants: batch.results.map(({ ok, error, exitCode, signal, timing, truncated, artifacts }, i) =>
+              ({ item: i + 1, name: samples[i].name, ok, error, exitCode, signal, timing, truncated, files: Object.keys(artifacts ?? {}) })),
           }
         },
       }

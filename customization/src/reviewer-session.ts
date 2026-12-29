@@ -4,6 +4,7 @@ import { cleanResearchTool } from './clean-research.ts'
 import { checkSessionOutboundSearch } from './controls.ts'
 import type { discoveryTransport } from './discovery-http.ts'
 import { discoveryTools } from './discovery-tools.ts'
+import { originalTool } from './original-tool.ts'
 import { nativeActivity } from './native-events.ts'
 import type { runSession } from './planner.ts'
 import { isMaterialGroupRevoked } from './public-execution-evidence.ts'
@@ -57,6 +58,7 @@ export function reviewerSession(host: ReviewHost, purpose: Purpose, grants = new
   const { readAttachments, canUseInputs, checkDependencies } = researchInputs(run, records)
   const research = researchSession({
     actor: 'reviewer',
+    originalReader: catalog,
     runId: owner,
     cache: (store.researchCache ??= { owner }),
     idPrefix,
@@ -104,6 +106,7 @@ export function reviewerSession(host: ReviewHost, purpose: Purpose, grants = new
   const tools = [
     ...research.tools.filter(tool => direct.allowed || !networkResearchTools.has(tool.name)),
     ...discovery,
+    ...(catalog ? [originalTool(catalog, model.apiKey)] : []),
     ...(clean ? [clean] : []),
   ]
   return {

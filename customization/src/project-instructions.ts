@@ -17,8 +17,9 @@ export function projectInstructions(skills: readonly Component[]): string | unde
 
 // Called only for a tool result. A directory listing, discovery description
 // or an incomplete excerpt alone does not establish that the entry was read.
-export function observedResource(skill: Pick<Skill, 'kind' | 'entry' | 'files'>, text: string) {
+export function observedResource(skill: Pick<Skill, 'kind' | 'entry' | 'files' | 'fileEncodings'>, text: string) {
   if ((skill.kind !== 'reference' && skill.kind !== 'template') || !skill.entry) return false
+  if (skill.fileEncodings?.[skill.entry]) return false
   const content = skill.files?.[skill.entry]
   if (!content?.trim()) return false
   const value = content.replaceAll('\r\n', '\n').trim()

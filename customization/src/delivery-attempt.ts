@@ -19,8 +19,9 @@ import { deployedComponentDigest } from './components.ts'
 import type { InstalledProject } from './deploy-files.ts'
 import { deliverBundle, type DeliveryEnvironment, type Reinstall } from './delivery.ts'
 import { digest, environmentDigest, execution, installationBinding, matchingAnswer } from './execution.ts'
-import { deliveryReport, check, deliveryVerified, requireBindings } from './delivery-report.ts'
+import { deliveryReport, check, deliveryVerified, requireBindings, selectedEntries } from './delivery-report.ts'
 import { deliveryInstallProbes } from './delivery-bindings.ts'
+import { collectDeliveryDetails } from './delivery-component.ts'
 import { launcherFor } from './answer-runtimes.ts'
 
 type Context = {
@@ -327,7 +328,8 @@ export function beginDelivery(run: Run, summary: DeliverySummary, runtime: Runti
         ...(run.grader ? [run.grader, run.graderThinkingLevel] : []),
       ])
       const registered = run.deliveryProbes?.filter(b => b.candidate === run.selectedAttempt) ?? []
-      const report = deliveryReport(run.harness ?? 'codex', run.harnessVersion, run.skills!, registered)
+      const requiredEntries = selectedEntries(run)
+      const report = deliveryReport(run.harness ?? 'codex', run.harnessVersion, run.skills!, registered, requiredEntries)
       delivery.report = report
       if (delivery.business) report.task = check('uncertain', '装后业务实测待执行。')
       const nativeProbes = Boolean(runtime.binaries && harnessBin)
@@ -341,8 +343,9 @@ export function beginDelivery(run: Run, summary: DeliverySummary, runtime: Runti
         selected.has(entry.id) && entry.side === 'candidate' && entry.dependencies &&
         (entry.status === 'completed' || entry.status === 'reused') ? [entry.dependencies.sha256] : [])
       const archive = await deliverBundle(run.skills!, run.harnessVersion, signal, verify, {
+        ...collectDeliveryDetails(delivery.diagnostics = {}, runtime.actor.apiKey, runtime.planner.apiKey),
         taskEnvironments: deliveryEnvironments(run),
-        report, expectedDependencies, nativeProbes, probes, authorize,
+        report, requiredEntries, expectedDependencies, nativeProbes, probes, authorize,
         executions: () => delivery.trials?.flatMap((row, trial) => {
           const link = delivery.trialLinks?.[trial]
           if (!link?.origin || link.origin === 'unknown' || !link.reinstallExecutionId ||

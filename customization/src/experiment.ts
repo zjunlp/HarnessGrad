@@ -66,6 +66,7 @@ import { launcherFor } from './answer-runtimes.ts'
 import { UnconfirmedArtifacts } from './unconfirmed-artifacts.ts'
 import { currentActivity, observe, withActivity, type Progress } from './activity.ts'
 import { type DeliverySummary } from './delivery-contract.ts'
+import { inheritedEntries, selectedEntries } from './delivery-report.ts'
 import { beginDelivery, retryDeliverySummary } from './delivery-attempt.ts'
 import { registryComponentSources } from './registry-store.ts'
 import { RunCatalog } from './run-catalog.ts'
@@ -806,7 +807,7 @@ export async function runExperiment(
               const perm = canCallModelDestination(runtime.actor.baseUrl, actorOutbound())
               if (!perm.allowed) throw new ActorUnavailable(new OutboundBlockedError(perm.reason))
             },
-            captureOutputExcerpt: c.kind === 'development' &&
+            captureDiagnostics: c.kind === 'development' &&
               (ticket.scope === 'development' || ticket.scope === 'installation') &&
               isPublicRowAuthorized(run, c, records),
             onTrace: (trace) => {
@@ -1354,6 +1355,8 @@ export async function runExperiment(
         run.attempts!.push({
           id: randomUUID(),
           reason,
+          requiredEntries: inheritedEntries(run.skills, skill =>
+            run.variant?.replace?.some(item => item.name === skill.name) ? undefined : selectedEntries(previous)),
           versionKind: run.versionKind === 'bare' ? 'bare' : 'bundle',
           ...(run.versionKind === 'bare' && {
             lineage: { base: 0, components: [], removed: prior.map(s => s.name) },

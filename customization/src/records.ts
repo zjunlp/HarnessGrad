@@ -1,4 +1,4 @@
-import { ifFilesAvailable, readSnapshot, runFilesSchema, snapshotFiles } from './run-files.ts'
+import { ifFilesAvailable, readOriginalFiles, readSnapshot, runFilesSchema, snapshotFiles } from './run-files.ts'
 import { interruptTrialJobs } from './trial-control.ts'
 import {
   projectSchema,
@@ -21,6 +21,8 @@ import { EventEmitter } from 'node:events'
 import { isDeepStrictEqual } from 'node:util'
 import type { LicenseReview } from './component-license.ts'
 import type { DiscoverySettings } from './discovery-contract.ts'
+import { archivedFiles, type ComponentOriginals } from './import-contract.ts'
+import { verifyInventory } from './registry-inventory.ts'
 import type { Activity, Run, RunSummary, Stage, FileTask, Skill } from '../contract.ts'
 import type { OutboundPolicy, RestoreContinuity, ViewMeta } from './material-groups.ts'
 import type { ProjectMessage } from './project-contract.ts'
@@ -312,8 +314,12 @@ export class Records {
       CREATE INDEX component_license_history ON component_licenses(component,id);
       CREATE TABLE run_components(
         run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-        catalog_id TEXT NOT NULL, skill TEXT NOT NULL,
+        catalog_id TEXT NOT NULL, skill TEXT NOT NULL, originals TEXT,
         PRIMARY KEY (run_id, catalog_id)
+      ) STRICT;
+      CREATE TABLE run_component_files(
+        run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        sha256 TEXT NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY(run_id,sha256)
       ) STRICT;
       CREATE TABLE run_activities(
         run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -1025,10 +1031,10 @@ export class Records {
   }
   // Write immutable components before recording their references. After a
   // crash only IDs present in the committed run snapshot can be restored.
-  storeComponents(runId: string, skills: Skill[]) {
+  storeComponents(runId: string, skills: Skill[], originals?: ReadonlyMap<string, ComponentOriginals>) {
     this.wrapStorage(() => {
       const get = this.db.prepare('SELECT skill FROM run_components WHERE run_id=? AND catalog_id=?')
-      const insert = this.db.prepare('INSERT INTO run_components VALUES(?,?,?)')
+      const insert = this.db.prepare('INSERT INTO run_components(run_id,catalog_id,skill) VALUES(?,?,?)')
       this.db.exec('BEGIN IMMEDIATE')
       try {
         for (const skill of skills) {
@@ -1044,6 +1050,46 @@ export class Records {
           // bytes are unchanged. JSON key order is immaterial on replay.
           if (prior.skill !== data && !isDeepStrictEqual(JSON.parse(String(prior.skill)), JSON.parse(data)))
             throw new Error('本次运行已保存相同 ID 的不同组件，请核对来源和版本。')
+        }
+        // Installed bytes already have an immutable copy in skill. Shared
+        // originals and archived files are stored once per run and digest.
+        for (const [id, source] of originals ?? []) {
+          const skill = this.savedComponent(runId, id)
+          if (!skill) throw new Error('未找到原件对应的组件版本。')
+          const { subdir, inventory, archive = {} } = structuredClone(source)
+          verifyInventory(skill, inventory, archive)
+          const previous = this.savedOriginals(runId, id)
+          if (previous) {
+            if (subdir !== previous.subdir || previous.inventory.files.length !== inventory.files.length)
+              throw new Error('同一固定版本的组件原件发生变化。')
+            for (const [index, file] of previous.inventory.files.entries()) {
+              const next = inventory.files[index]
+              if (isDeepStrictEqual(file, next)) continue
+              if (file.path !== next.path || file.sourcePath !== next.sourcePath || file.action === 'install' ||
+                  next.action === 'install' || (file.sha256 && next.sha256 && file.sha256 !== next.sha256))
+                throw new Error('同一固定版本的组件原件发生变化。')
+              if (file.sha256 && !next.sha256) {
+                inventory.files[index] = file
+                archive[file.path] = previous.archive![file.path]
+              }
+            }
+            const additions = new Map(inventory.related?.map(file => [file.path, file]))
+            for (const file of previous.inventory.related ?? []) {
+              const next = additions.get(file.path)
+              if (file.sha256 && next?.sha256 && file.sha256 !== next.sha256)
+                throw new Error('同一固定版本的共享文件发生变化。')
+              if (!next || (file.sha256 && !next.sha256)) {
+                additions.set(file.path, file)
+                if (file.sha256) archive['/' + file.path] = previous.archive!['/' + file.path]
+              }
+            }
+            if (additions.size) inventory.related = [...additions.values()]
+          }
+          const store = this.db.prepare('INSERT OR IGNORE INTO run_component_files VALUES(?,?,?)')
+          for (const { file, key } of archivedFiles(inventory))
+            store.run(runId, file.sha256!, Buffer.from(archive[key], 'base64'))
+          this.db.prepare('UPDATE run_components SET originals=? WHERE run_id=? AND catalog_id=?')
+            .run(JSON.stringify({ subdir, inventory }), runId, id)
         }
         this.db.exec('COMMIT')
       } catch (error) {
@@ -1063,6 +1109,13 @@ export class Records {
       const skill = JSON.parse(String(row.skill))
       if (skill?.origin?.id !== catalogId) throw new Error('已保存的插件来源与运行记录不一致。')
       return skill
+    })
+  }
+  savedOriginals(runId: string, catalogId: string): ComponentOriginals | undefined {
+    return this.wrapStorage(() => {
+      const row = this.db.prepare('SELECT originals FROM run_components WHERE run_id=? AND catalog_id=?').get(runId, catalogId)
+      if (!row?.originals) return
+      return readOriginalFiles(this.db, runId, row.originals)
     })
   }
   loadedComponents(run: Run): Skill[] {

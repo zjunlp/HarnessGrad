@@ -46,8 +46,8 @@ export const traceGaps = {
 
 export type TraceGap = keyof typeof traceGaps
 
-// IDs are local to one execution receipt. Native IDs and raw arguments are
-// transient. Only authorized public trials can retain diagnostic excerpts.
+// Raw invocation details belong only to authorized trial records. Harness
+// command labels alone do not reconstruct arguments or output.
 export interface TrialCall {
   id: number
   kind: 'shell' | 'python' | 'node' | 'mcp' | 'read' | 'write' | 'edit' | 'skill' | 'patch'
@@ -62,8 +62,10 @@ export interface TrialCall {
   entry?: string
   issue?: string
   line?: number
-  // Bounded, security-sanitized excerpt of stderr/output on failed calls.
-  outputExcerpt?: string
+  request?: unknown
+  // Adapter result. Most harnesses combine both streams.
+  output?: string
+  unavailable?: string[]
 }
 
 export interface ExecutionTrace {
@@ -75,7 +77,8 @@ export interface ExecutionTrace {
   gaps: string[]
   reads: { component: string; status: 'confirmed' | 'notObserved' | 'unobservable' }[]
   calls: TrialCall[]
-  // Bounded, security-sanitized excerpt of child process stderr when non-empty.
-  stderrExcerpt?: string
+  // Process stderr is distinct from tool output.
+  stderr?: string
+  stderrUnavailable?: string
   interruption?: 'cancelled' | 'timeout'
 }

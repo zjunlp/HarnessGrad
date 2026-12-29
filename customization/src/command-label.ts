@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
 import type { Answer, Skill } from '../contract.ts'
-import { isNodeHelper, isPythonHelper, pythonFlags } from './bundle-files.ts'
+import { isExecutableScript, isNodeHelper, isPythonHelper, pythonFlags } from './bundle-files.ts'
 
 // A bare activity label comes from this fixed vocabulary. A script path or
 // any other detail belongs to the run and may be private.
@@ -63,14 +63,12 @@ export function commandLabel(raw: string, skills: Installed) {
 const pythonOptions = new RegExp(`^(?:(?:-[${pythonFlags}]+|-[WX][ \\t]*[a-zA-Z0-9_:.,=+-]+)[ \\t]+)*(?:--[ \\t]+)?`)
 
 // Codex renders a shell invocation as e.g. /bin/bash -lc 'python3 …'.
-// Only attribute a script when it is the interpreter's literal first operand.
+// Attribute literal script operands and directly executable installed files.
 // Never copy arguments, inline code or output into the public activity log.
 export function commandEvidence(raw: string, skills: Installed): { command: string, relative?: string } {
   const shell = { command: 'shell' }
   const wrapper = raw.match(/^\/(?:usr\/)?bin\/(?:bash|sh) -l?c (['"])([\s\S]*)\1$/)
   let inner = (wrapper?.[2] ?? raw).replace(/^[ \t]+/, '')
-  const tool = inner.match(/^(?:\/(?:usr\/)?bin\/)?([^ \t\n]+)(?=[ \t]|$)/)?.[1]
-  if (!tool || !isGenericCommandLabel(tool)) return shell
   // Accept a single shell word as the wrapper payload. Codex escapes JSON
   // quotes when it renders a command containing a single-quoted delimiter.
   if (wrapper?.[1] === "'" && inner.includes("'")) return shell
@@ -82,9 +80,11 @@ export function commandEvidence(raw: string, skills: Installed): { command: stri
   // be credited with that result. Ignore only unambiguous literal arguments.
   const header = scriptHeader(inner)
   if (!header || /[^\p{L}\p{M}\p{N}._/+=:@%,\t -]/u.test(header.replace(/'[^']*'|"[^"\\$`]*"/g, ''))) return shell
-  const generic = { command: tool }
-  if (tool !== 'python3' && tool !== 'node' && tool !== 'cat') return generic
-  const args = header.replace(/^[^ \t]+[ \t]+/, '')
+  const tool = header.match(/^(?:\/(?:usr\/)?bin\/)?([^ \t\n]+)(?=[ \t]|$)/)?.[1]
+  const named = tool && isGenericCommandLabel(tool)
+  const generic = named ? { command: tool } : shell
+  if (named && tool !== 'python3' && tool !== 'node' && tool !== 'cat') return generic
+  const args = named ? header.replace(/^[^ \t]+[ \t]+/, '') : header
   const direct = tool === 'python3' ? args.replace(pythonOptions, '') : args
   const operand = direct.split(/[ \t]+/, 1)[0].replace(/^(['"])(.+)\1$/, '$2')
   if (!operand) return generic
@@ -93,10 +93,15 @@ export function commandEvidence(raw: string, skills: Installed): { command: stri
   const [, name, file] = match
   const skill = skills.find(item => item.name === name)
   if (!skill) return generic
-  if (tool === 'cat') {
+  let program = tool
+  if (!named) {
+    const source = skill.files?.[file]
+    if (!source || !isExecutableScript(file, source)) return shell
+    program = isPythonHelper(file) ? 'python3' : 'node'
+  } else if (tool === 'cat') {
     if (file !== 'SKILL.md' || !directReadPath(header)) return generic
   } else if (!scriptKind(tool, file) || !Object.hasOwn(skill.files ?? {}, file)) return generic
-  const command = tool + ' ' + skill.name + '/' + file
+  const command = program + ' ' + skill.name + '/' + file
   return operand.startsWith('/work/') ? { command } : { command, relative: commandId(inner) }
 }
 

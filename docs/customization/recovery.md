@@ -66,7 +66,7 @@ Each store checks SQLite’s `user_version` when it opens a database. A writable
 
 | Store | Default path under the data directory | Required `user_version` |
 | --- | --- | ---: |
-| Runs | `customization.sqlite` | 23 |
+| Runs | `customization.sqlite` | 24 |
 | [Methods](memory.md) | `knowledge.sqlite` | 9 |
 | Private component library | `library/library.sqlite` | 4 |
 | Project component library | `project-library/library.sqlite` | 5 |
@@ -75,7 +75,7 @@ Each store checks SQLite’s `user_version` when it opens a database. A writable
 
 `HG_CUSTOMIZATION_PROJECT_LIBRARY` overrides the project library directory. Its `library.sqlite` follows the same version check. `tryouts/history.sqlite` and `workbenches/<hash>/history.sqlite` use the same strict `PRAGMA user_version` check (`store-schema.ts`) and are excluded from default offline backups. If a version check fails, preserve the files and check the configured paths and service version. To restore a [verified backup](backup.md), choose a destination that does not exist yet.
 
-The run database keeps user requirements in `project_requirements`, attempts in `execution_receipts` (fenced by monotonic `execution_epoch` across `pause`, `cancel`, and workers so stale workers cannot overwrite newer decisions or control states), transactional activities in `run_activities` (with monotonic `seq` assigned inside SQLite transactions), service-level direct outbound controls in `service_controls`, backup continuity state in `restore_state`, and explicit selections in `selection_receipts`. It also stores request identities, ZIP digests (`delivery_archives`).
+The run database keeps user requirements in `project_requirements`, attempts in `execution_receipts` (fenced by monotonic `execution_epoch` across `pause`, `cancel`, and workers so stale workers cannot overwrite newer decisions or control states), transactional activities in `run_activities` (with monotonic `seq` assigned inside SQLite transactions), service-level direct outbound controls in `service_controls`, backup continuity state in `restore_state`, and explicit selections in `selection_receipts`. It also stores request identities and ZIP digests (`delivery_archives`). `run_components` preserves the component inventory and references to retained source files. Resumed sessions can inspect those files offline under the current permissions.
 
 If a critical SQLite write or storage failure occurs, the host aborts the affected work immediately without pretending a failure state was persisted, returns HTTP 503 with `code: "storage_unavailable"`, and surfaces unconfirmed storage errors under `/api/customization/status` (`storageErrors`) so operators can restore storage and reconcile receipts before retrying.
 
@@ -115,7 +115,7 @@ Before replaying a task, the service checks earlier installation attempts even w
 
 Check [delivery history](delivery.md#交付失败后继续) for wrong answers after installation. A failed task appears beside advice that relied on the affected result. You can download the package for repair when personal use is permitted and the installation, safety and identity checks pass. The service retains failed replays with their original evidence. A read-only JSON delivery report remains available if export is blocked.
 
-If a required entry was never exercised, [continue the commission and verify a new package](delivery.md#重新交付). Local `verify` leaves the service report and selection permissions unchanged.
+If the only gap is a missing installed call or an unspecified use for a script, review that gap before confirming a [project selection](process.md#select-or-install-a-version). To obtain service-side evidence, [continue the commission and verify a new package](delivery.md#重新交付). Local `verify` leaves the service report and selection permissions unchanged.
 
 A point-in-time `snapshot` restore preserves each run's original stage and measurements, marks it `archived: true`, and empties `pending_runs`. The service does not resume archived work or retry uncertain operations. You may read the report, revoke a material group, block publication or tighten outbound permissions. Archived data stays outside automatic calls, recall and default baseline selection. Explicit reuse in a new commission requires current authorization and matching execution conditions.
 

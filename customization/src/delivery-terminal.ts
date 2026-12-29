@@ -61,6 +61,7 @@ function chat(res: ServerResponse, index: number, cmd: string, harness: Exclude<
 
 export async function terminalCommand(
   input: Install, files: ActorInput['files'], command: (port: number) => string, target: DeliveryReport['target'],
+  onTrace?: (trace: ExecutionTrace) => void,
 ) {
   const apiKey = randomUUID()
   let calls = 0
@@ -85,7 +86,8 @@ export async function terminalCommand(
       signal: input.signal, skills: input.skills,
       ...(input.deployment && { [installedProject]: input.deployment.runtime }),
       harnessBin: input.harnessBin, harnessVersion: input.version, launcher: input.launcher,
-      dependencySha256: target.dependencySha256, onActivity() {}, onTrace: value => { trace = value },
+      dependencySha256: target.dependencySha256, onActivity() {},
+      captureDiagnostics: !!onTrace, onTrace: value => { trace = value; onTrace?.(value) },
     })
     if (calls !== 2) throw new Error('终端检查没有完成。')
     return { ...answer, trace }

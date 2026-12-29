@@ -564,12 +564,12 @@ export function consoleSnapshot(
     }
   })
   if (run.delivery) {
-    const { trial, trials, history, ...checks } = run.delivery
+    const { trial, trials, history, diagnostics: _details, ...checks } = run.delivery
     view.delivery = {
       ...checks,
       trial: trial && (full || trial.kind !== 'validation') ? project(trial) : undefined,
       trials: trials?.filter((row) => full || row.kind !== 'validation').map(project),
-      history: history?.map(({ trials, ...attempt }) => ({
+      history: history?.map(({ trials, diagnostics: _details, ...attempt }) => ({
         ...attempt,
         trials: trials?.filter((row) => full || row.kind !== 'validation').map(project),
       })),

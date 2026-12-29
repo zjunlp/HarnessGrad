@@ -351,6 +351,30 @@ test('backup, verification and restore always resolve every original, including 
   assert.equal(existsSync(restored), false)
 })
 
+test('retained plugin originals must survive a backup even if no candidate used them', t => {
+  const { home, snapshot, restored, ok, fail } = sandbox(t)
+  const path = 'customization.sqlite'
+  const records = new Records(join(home, path))
+  const markdown = '---\nname: reader\ndescription: Reader\n---\nRead a table.'
+  const origin = { id: 'reader@v1', version: 'v1', author: 'fixture', source: 'fixture' }
+  records.put({ ...project(ticket), executionHistory: undefined })
+  records.storeComponents('project', [{ name: 'reader', markdown, summary: 'Reader', origin }], new Map([[origin.id, {
+    subdir: 'skills/reader', archive: { '/shared/table.bin': file.toString('base64') },
+    inventory: {
+      phase: 'imported',
+      files: [{ path: 'SKILL.md', action: 'install', bytes: Buffer.byteLength(markdown), sha256: digest(markdown) }],
+      related: [{ path: 'shared/table.bin', action: 'archive', bytes: file.length, sha256: digest(file) }],
+      dependencies: { python: [], packages: [], services: [], commands: [], network: false, notes: [] },
+    },
+  }]]))
+  records.close()
+  ok('create', snapshot)
+  modify(join(snapshot, 'data', path), "UPDATE run_component_files SET bytes=x'20'")
+  updateEntry(snapshot, path)
+  assert.match(fail('restore', snapshot, restored), /文件缺失/)
+  assert.equal(existsSync(restored), false)
+})
+
 test('an intact evidence file cannot replace a matching operation and execution receipt', async (t) => {
   const { home, snapshot, fail, database, dir } = await sealed(t)
   const before = readFileSync(database)

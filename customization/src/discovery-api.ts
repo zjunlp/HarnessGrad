@@ -81,7 +81,7 @@ export function registerDiscovery(
     requireToolNetwork()
     return perform(reply, (ctx) => session.inspect(ctx, req.body?.id))
   })
-  app.post<{ Body: { inspectionId: string; subdirs: string[]; scope?: ImportInput['scope'] } }>(
+  app.post<{ Body: { inspectionId: string; subdirs: string[]; originalPaths?: string[]; scope?: ImportInput['scope'] } }>(
     root + '/import',
     async (req, reply) => {
       requireToolNetwork()
@@ -91,7 +91,7 @@ export function registerDiscovery(
         if (!['private', 'project'].includes(scope) || (scope === 'project' && !projectId))
           throw new RequestError(400, '请选择私人草稿或已打开的项目。')
         if (!Array.isArray(subdirs)) throw new RequestError(400, '请选择要导入的组件。')
-        const { input, items } = await session.load(ctx, inspectionId, subdirs)
+        const { input, items } = await session.load(ctx, inspectionId, subdirs, req.body.originalPaths)
         const created = registry().draft({ ...input, scope }, items, projectId)
         return { projectId, entries: registry().list(projectId), created }
       })

@@ -11,6 +11,9 @@ import { deployedComponentDigest } from './components.ts'
 import { isMaterialGroupRevokedLive } from './controls.ts'
 import type { AgentTool, DecisionInput } from './planner.ts'
 import type { Records } from './records.ts'
+import type { RunCatalog } from './run-catalog.ts'
+import { readOriginal } from './original-tool.ts'
+import { skillFileInfo } from './skill-files.ts'
 import { passage } from './research-files.ts'
 import { researchInputs, researchWorkspace } from './research-workspace.ts'
 import { researchFindings } from './research-findings.ts'
@@ -22,6 +25,7 @@ import { researchReceipts } from './research-receipts.ts'
 type Options = {
   run: Run
   records?: Records
+  catalog?: RunCatalog
   baseline?: Skill[]
   readOriginal?: (catalogId: string) => Skill | undefined
   space: AcceptanceSpace
@@ -82,6 +86,11 @@ export function acceptanceChecks(options: Options): AgentTool[] {
   const components: Record<string, Record<string, string>> = Object.fromEntries(
     skills.filter(skill => !internalOnly(skill)).map(({ name, markdown, files }) => [name, { 'SKILL.md': markdown, ...files }]),
   )
+  function fileInfo(skill: Skill, path: string) {
+    if (path !== 'SKILL.md' && !Object.hasOwn(skill.files ?? {}, path)) return { text: null }
+    const file = skillFileInfo(skill, path)
+    return file.encoding ? { file, binary: true } : { file, text: path === 'SKILL.md' ? skill.markdown : skill.files![path] }
+  }
   const rootRevoked = () =>
     isMaterialGroupRevokedLive(options.records?.get(run.id) ?? run, 'development-inputs', options.records)
   const { readAttachments } = researchInputs(run, options.records)
@@ -104,7 +113,7 @@ export function acceptanceChecks(options: Options): AgentTool[] {
         !catalogRead ||
         outcome !== 'done' ||
         endedAt === undefined ||
-        (tool !== 'inspect_skill' && tool !== 'read_skill_file')
+        (tool !== 'inspect_skill' && tool !== 'read_skill_file' && tool !== 'read_plugin_source')
       )
         return []
       return [{ tool, at: endedAt, catalogId: catalogRead.id, path: catalogRead.path }]
@@ -172,7 +181,7 @@ export function acceptanceChecks(options: Options): AgentTool[] {
   return [
     tool(
       'inspect_component',
-      '省略 component 和 catalogId 核对锁定版本清单及新增或修改的组件，未知不能当空清单。component 读交付内容，catalogId 读主 Agent 查过的目录原件（用 inspect_research 的 catalog=true 找 ID）。同时传入可逐文件比较。path 默认 SKILL.md。传 conditionIds 登记证据。清单不能证明实现细节。',
+      '省略 component 和 catalogId 核对锁定版本清单及新增或修改的组件。component 读交付内容，catalogId 独立查阅获准的目录原件（用 inspect_research 的 catalog=true 找 ID）。同时传入可逐文件比较。path 默认 SKILL.md，归档和共享文件用原路径。传 conditionIds 登记证据。',
       { component: name, catalogId: name, path: name },
       [],
       async ({ component, catalogId, path = 'SKILL.md', conditionIds }) => {
@@ -180,44 +189,59 @@ export function acceptanceChecks(options: Options): AgentTool[] {
         if (catalogId !== undefined) {
           if (
             typeof catalogId !== 'string' ||
-            !catalogReads().some((row) => row.catalogId === catalogId) ||
             (component !== undefined &&
               (typeof component !== 'string' || !Object.hasOwn(components, component)))
           )
-            return { error: '请用 inspect_research 的 catalog=true 查已读版本 ID，component 填交付组件名。' }
-          const original = options.readOriginal?.(catalogId)
+            return { error: '请用 inspect_research 的 catalog=true 查可读版本 ID，component 填交付组件名。' }
+          let original: Skill | undefined
+          try {
+            original = options.catalog ? options.catalog.readSource(catalogId) : options.readOriginal?.(catalogId)
+          } catch {
+            return { error: '该目录版本已撤回、变更或不可读取。' }
+          }
           if (!original || original.origin?.id !== catalogId)
             return { error: '缺少当时的目录原件，不能用当前版本代替。' }
           if (internalOnly(original)) return { error: notice }
           const files: Record<string, string> = { 'SKILL.md': original.markdown, ...original.files }
           const current = typeof component === 'string' ? components[component] : undefined
+          const delivered = current && skills.find(s => s.name === component)
+          let originals
+          try { originals = options.catalog?.originals(catalogId) }
+          catch { return { error: '原件清单缺失、已变更或当前不可读取。' } }
+          const source = originals?.files.find(f => f.target === path) ?? originals?.files.find(f => f.path === path)
           if (
             typeof path !== 'string' ||
-            (!Object.hasOwn(files, path) && !(current && Object.hasOwn(current, path)))
+            (!source && !Object.hasOwn(files, path) && !(current && Object.hasOwn(current, path)))
           )
             return { error: '未找到该文件。请省略 path 查看原件清单。' }
+          let raw
+          if (source && !source.target && options.catalog) {
+            try { raw = readOriginal(options.catalog, catalogId, source.path) }
+            catch { return { error: source.reason ?? '未取得可核实的原件。' } }
+          }
           return {
-            authorActivity: true,
+            ...(catalogReads().some(row => row.catalogId === catalogId && row.path === path) && { authorActivity: true }),
             ...(typeof component === 'string' && current && Object.hasOwn(current, path) && { artifact: contents(component) }),
-            summary: current ? '已核对目录原件与交付组件的文件差异。' : '已读取本次查阅时保存的目录原件。',
+            summary: current ? '已核对目录原件与交付组件的文件差异。' : '已独立查阅固定版本的目录原件。',
             data: {
               catalogId,
               name: original.name,
               path,
               paths: Object.keys(files),
-              text: Object.hasOwn(files, path) ? files[path] : null,
-              ...(current && {
+              ...(originals && { originals }),
+              ...raw ?? fileInfo(original, source?.target ?? path),
+              ...(current && delivered && {
                 delivery: {
                   component,
                   entryChanges: compareEntry(
                     original,
                     skills.find((s) => s.name === component)!,
                   ),
-                  text: Object.hasOwn(current, path) ? current[path] : null,
+                  ...fileInfo(delivered, path),
                   added: Object.keys(current).filter((p) => !Object.hasOwn(files, p)),
                   removed: Object.keys(files).filter((p) => !Object.hasOwn(current, p)),
                   changed: Object.keys(files).filter(
-                    (p) => Object.hasOwn(current, p) && files[p] !== current[p],
+                    (p) => Object.hasOwn(current, p) && skillFileInfo(original, p).sha256 !== skillFileInfo(delivered, p).sha256,
                   ),
                 },
               }),
@@ -239,6 +263,7 @@ export function acceptanceChecks(options: Options): AgentTool[] {
                 kind: skill.kind,
                 ...(internalOnly(skill) ? { internalOnly: true, notice } : {
                   entry: skill.entry, requires: skill.requires, runtime: skill.runtime, paths: Object.keys(components[skill.name]),
+                  requiredEntries: version?.requiredEntries?.[skill.name],
                 }),
                 provenance: selectedSource(skill),
               })),
@@ -262,7 +287,7 @@ export function acceptanceChecks(options: Options): AgentTool[] {
           data: {
             component,
             path,
-            text: components[component][path],
+            ...fileInfo(skills.find(s => s.name === component)!, path),
             provenance: selectedSource(skills.find((s) => s.name === component)!),
           },
         }
@@ -348,7 +373,8 @@ export function acceptanceChecks(options: Options): AgentTool[] {
                 authorActivity: true,
                 summary: '已核对主 Agent 打开插件正文或附件的记录。',
               }),
-            data: { records },
+            data: { records, ...(options.catalog && { catalog: options.catalog.entries().map(({ id, name, version }) =>
+              ({ catalogId: id, name, version })) }) },
           }
         }
         if (sourceId !== undefined && (typeof sourceId !== 'string' || !sourceId.trim()))

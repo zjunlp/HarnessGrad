@@ -82,7 +82,7 @@ Start with `acceptance_state`. Read the original user instructions, `commissionP
 
 A single batch of orders might exercise both routing and ordering. Check each conclusion against the actual data. If every order has the same priority, the batch cannot distinguish two priority rules. Where two inputs were explicitly required, this batch still counts as one input.
 
-[Check a reference program](scoring.md#reuse-private-programs-across-cases) or [run a component script](field-study.md#compare-locked-python-scripts-on-the-same-files) when that can answer a narrower question. Neither diagnostic supplies a new end-to-end answer.
+[Check a reference program](scoring.md#reuse-private-programs-across-cases) or [run a component script](field-study.md#compare-locked-scripts-on-the-same-files) when that can answer a narrower question. Neither diagnostic supplies a new end-to-end answer.
 
 ### Resuming or revising a run
 
@@ -121,7 +121,7 @@ Before measuring, inspect `capabilities` and each condition's `preflight` in `ac
 | Condition | Supporting evidence | What to check |
 | --- | --- | --- |
 | Behavior | `run_probe`, `compare_probe`, `repeat_probe`, or authorized development cases | Check the applicable findings and whether the inputs came from development, selection or a fresh trial. |
-| Component or script | `inspect_component` reads the selected inventory, files or a comparison with an original. `probe_script` exercises a bundled Python script offline. | Reading an original alone leaves the delivered component unchecked. A successful offline script run says nothing about its use during an answer. |
+| Component or script | `inspect_component` reads the selected inventory, files or a comparison with an original. `probe_script` exercises a bundled Python or Node.js script offline. | Reading an original alone leaves the delivered component unchecked. A successful offline script run says nothing about its use during an answer. |
 | Retained source | `inspect_citation` reads original material and recorded citations. The inventory contains the selected citation list. `check_evidence` verifies private research material. | Inspect the delivered citation when the user requires attribution. A privately located source alone establishes only what that source says. |
 | Research during customization | `inspect_research` retrieves actual author activity. Pass `catalog: true` for successful plugin reads. | A download proves retrieval and a read proves access. Whether the author followed the material requires separate evidence. |
 | Answer execution & recomputation | `inspect_records` retrieves inputs, answers, observed actions, checks, and references (with optional `conditionIds`). `recompute_records` and `read_calculation` run and revisit offline Python recomputations. | A generic command name can leave the exact invocation uncertain. Only actual execution output establishes program recomputation. |

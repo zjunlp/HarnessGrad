@@ -150,7 +150,7 @@ test('completed lookup jobs resume in their original workspace without repeating
 })
 
 test(
-  'resuming a completed analysis never exposes raw stderr or promotes an incomplete result',
+  'resuming analysis retains authorized warnings and failure details without promoting incomplete results',
   {
     skip: !process.env.HG_BWRAP_BIN && !process.env.HG_CODEX_BIN && 'set HG_BWRAP_BIN or HG_CODEX_BIN',
   },
@@ -170,16 +170,17 @@ test(
       jobs.push(job)
     }
     await session.close()
-    assert.doesNotMatch(JSON.stringify(cache), /private|RuntimeError|stderr/)
+    assert.doesNotMatch(JSON.stringify(cache), /raise RuntimeError/)
     const resumed = researchSession({ ...input, cache: structuredClone(cache) })
     t.after(() => resumed.close())
     const read = resumed.tools.find((tool) => tool.name === 'wait_research_job')!
     assert.partialDeepStrictEqual(await read.execute({ id: jobs[0].id }), {
-      result: { ok: true, stdout: '12\n' },
+      result: { ok: true, exitCode: 0, stdout: '12\n', stderr: 'private-stderr\n' },
     })
     const failed = await read.execute({ id: jobs[1].id })
     assert.partialDeepStrictEqual(failed, { job: { status: 'error' } })
-    assert.doesNotMatch(JSON.stringify(failed), /stdout|stderr/)
+    assert.partialDeepStrictEqual(failed, { result: { ok: false, exitCode: 1, stdout: '12\n' } })
+    assert.match(JSON.stringify(failed), /RuntimeError: private-fault/)
   },
 )
 

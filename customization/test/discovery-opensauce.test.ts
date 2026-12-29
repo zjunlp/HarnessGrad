@@ -5,6 +5,7 @@ import { zipSync } from 'fflate'
 import { Discovery, type DiscoveryContext } from '../src/discovery.ts'
 import { importLicense } from '../src/component-license.ts'
 import { portableOrigin } from '../src/delivery.ts'
+import { originalIndex } from '../src/component-originals.ts'
 import { fetchOpenSauce, searchOpenSauce } from '../src/discovery-opensauce.ts'
 
 const host = 'https://robot-opensauce.com'
@@ -148,6 +149,8 @@ test('a public ZIP must match the selected version, archive digest and root Skil
   assert.equal(origin.source, host + skill.package.url)
   assert.equal(items[0].skill.name, 'sort-blocks')
   assert.equal(items[0].skill.files?.['references/palette.md'], 'Blue, green.')
+  const index = originalIndex(items[0].skill, { inventory: items[0].inventory!, subdir: '', archive: items[0].archive })
+  assert.deepEqual(index.read('/').bytes, archive)
 })
 
 test('restrictions on an inspected release survive an earlier ticket but stay with the verified archive', async () => {
@@ -174,6 +177,11 @@ test('restrictions on an inspected release survive an earlier ticket but stay wi
   const { items: [other] } = await registry.load(ctx, (await inspect()).inspectionId)
   assert.notEqual(original.sha256, other.sha256)
   assert.equal(importLicense(other, true).trialOnly, undefined)
+
+  current = fixture('Authorization: Bearer sample-credential-not-for-retention')
+  const { items: [filtered] } = await registry.load(ctx, (await inspect()).inspectionId)
+  assert.equal(filtered.inventory?.files.find(f => f.path === 'references/palette.md')?.action, 'exclude')
+  assert.equal(filtered.archive, undefined)
 })
 
 test('reject a changed release, withdrawn card or external download before requesting bytes', async () => {

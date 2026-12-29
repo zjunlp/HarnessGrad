@@ -15,6 +15,8 @@ import { exportSkill } from '../src/delivery.ts'
 import { verifyInventory } from '../src/registry-inventory.ts'
 import { importSkills } from '../src/registry-source.ts'
 import { authorComponent } from '../src/designer-components.ts'
+import { designTool } from '../src/designer.ts'
+import { RunCatalog } from '../src/run-catalog.ts'
 import type { RegistryEntry } from '../src/registry-contract.ts'
 import type { Workflow } from '../src/workflow.ts'
 import type { Skill } from '../contract.ts'
@@ -92,7 +94,7 @@ test('declared tool permissions stay intact in drafts and cannot be activated', 
   writeFileSync(join(fx.folder, 'SKILL.md'), markdown)
   const preview = (await fx.post('inspect', local)).json().components[0]
   assert.equal(preview.problem, undefined)
-  assert.match(preview.inventory.dependencies.notes.join(' '), /allowed-tools/)
+  assert.match(preview.inventory.dependencies.restrictions.join(' '), /allowed-tools/)
   const response = await fx.post('import', local)
   assert.equal(response.statusCode, 200, response.body)
   const [entry] = response.json().entries
@@ -206,10 +208,7 @@ test('package requirements allow selection for preparation without implying read
   const changed = { ...active, dependencies: { ...active.dependencies!, packages: ['example-tool'] } }
   assert.notEqual(componentDigest(changed), componentDigest(active))
   const edited = authorComponent(
-    { name: 'derived', markdown: sample.replace('sample', 'derived'), summary: 'edit' },
-    'Read scripts/helper.py',
-    'Sample',
-    { deriveFrom: active.origin!.id },
+    { name: 'derived', summary: 'edit', deriveFrom: active.origin!.id },
     new Map(),
     () => active,
   )
@@ -226,6 +225,39 @@ test('package requirements allow selection for preparation without implying read
   assert.deepEqual(restored.skill.dependencies, active.dependencies)
   assert.equal(restored.skill.files?.['lib/setup_report.py'], helper)
   assert.equal(restored.componentSha256, componentDigest(active))
+})
+
+test('the published component uses its shared manifest until a derivative removes or replaces it', async (t) => {
+  const fx = fixture(t)
+  rmSync(join(fx.folder, 'scripts/helper.py'))
+  writeFileSync(join(fx.folder, 'requirements.txt'), 'common == 2\n')
+  for (const name of ['reader', 'writer']) {
+    mkdirSync(join(fx.folder, 'lib', name), { recursive: true })
+    writeFileSync(join(fx.folder, 'lib', name, 'requirements.txt'), name + ' == 1\n')
+  }
+  const response = await fx.post('import', local)
+  assert.equal(response.statusCode, 200, response.body)
+  const [entry]: RegistryEntry[] = response.json().entries
+  assert.deepEqual(entry.component?.dependencies?.packages, ['common==2'])
+  assert.equal((await fx.post(entry.key + '/publish', published)).statusCode, 200)
+  const runCatalog = new RunCatalog(registryCatalog(), 'project', 'codex')
+  const model = { model: 'fixture', apiKey: 'offline-example', baseUrl: 'https://example.invalid' }
+  const { parse } = designTool({ model, runCatalog, previous: [], examples: [] })
+  const reason = 'Use only the reader.'
+  const [original] = (await parse({ reason, catalogIds: [entry.id] })).skills
+  assert.deepEqual(original.dependencies?.packages, ['common==2'])
+  const draft = { name: 'local-reader', summary: reason, deriveFrom: entry.id }
+  const [minimal] = (await parse({ reason, author: [{ ...draft, remove: ['requirements.txt'] }] })).skills
+  assert.deepEqual(minimal.dependencies?.packages ?? [], [])
+  assert.ok(minimal.dependencies?.notes.length)
+  assert.equal(componentDigest(minimal), componentDigest({ ...minimal, dependencies: undefined }))
+  validateComponent(minimal)
+  const reader = runCatalog.originals(entry.id).files.find(file => file.target === 'lib/reader/requirements.txt')
+  assert.ok(reader)
+  const copy = [{ catalogId: entry.id, path: reader.path, target: 'requirements.txt' }]
+  const [selected] = (await parse({ reason, author: [{ ...draft, copy }] })).skills
+  assert.deepEqual(selected.dependencies?.packages, ['reader==1'])
+  assert.deepEqual(readPublished(entry.id)?.dependencies?.packages, ['common==2'])
 })
 
 test('unparsed requirements stay visible during offline use, without relaxing integrity checks or permissions', async (t) => {
@@ -254,16 +286,16 @@ test('unparsed requirements stay visible during offline use, without relaxing in
   assert.match(entry.availability.reasons.join(' '), /uv/)
 })
 
-test('unavailable scripts can be retrieved privately without ever entering a release', async (t) => {
+test('archived scripts stay out of the installed content and do not block available components', async (t) => {
   const fx = fixture(t)
   const value = 'echo inert'
   writeFileSync(join(fx.folder, 'scripts/batch.sh'), value)
   const res = await fx.post('import', local)
   assert.equal(res.statusCode, 200, res.body)
   const [entry]: RegistryEntry[] = res.json().entries
-  assert.equal(entry.availability?.status, 'blocked')
+  assert.equal(entry.availability?.status, 'unverified')
   assert.match(entry.availability!.reasons.join(' '), /Shell/)
-  assert.equal((await fx.post(entry.key + '/publish', published)).statusCode, 409)
+  assert.equal((await fx.post(entry.key + '/publish', published)).statusCode, 200)
   const detail = await fx.get('/' + entry.key)
   assert.equal(detail.json().skill.files['scripts/batch.sh'], undefined)
   const contents = unzipSync((await fx.get('/' + entry.key + '/originals')).rawPayload)
@@ -271,7 +303,7 @@ test('unavailable scripts can be retrieved privately without ever entering a rel
     (r: { path: string }) => r.path === 'scripts/batch.sh',
   )
   assert.equal(strFromU8(contents[row.stored]), value)
-  assert.equal(registryCatalog().length, 0)
+  assert.equal(readPublished(entry.id)?.files?.['scripts/batch.sh'], undefined)
 })
 
 test('explicit runtime declarations remain reviewable and cannot widen the available environment', async (t) => {
@@ -296,14 +328,11 @@ test('explicit runtime declarations remain reviewable and cannot widen the avail
   assert.deepEqual(usable.runtime?.packages, ['example-tool==1.4'])
   assert.throws(() => validateComponent({ ...usable, kind: 'mcp' }), /MCP.*标准库/)
   const derived = authorComponent(
-    { name: 'derived', markdown: sample.replace('name: sample', 'name: derived'), summary: 'edit' },
-    'run scripts/helper.py',
-    'sample',
-    { deriveFrom: entry.id, runtime: { packages: ['unapproved'] } },
+    { name: 'derived', summary: 'edit', deriveFrom: entry.id, runtime: { packages: ['unapproved'] } },
     new Map(),
     () => usable,
   )
-  assert.deepEqual(derived.runtime?.packages, ['example-tool==1.4', 'unapproved'])
+  assert.deepEqual(derived.runtime?.packages, ['unapproved'])
   assert.throws(() => validateComponent(derived), /unapproved/)
   const added = { ...usable, runtime: { packages: ['example-tool @ https://example.org/'] } }
   assert.throws(() => validateStoredComponent(added), /依赖声明/)

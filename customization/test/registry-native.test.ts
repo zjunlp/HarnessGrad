@@ -412,11 +412,11 @@ test('GitHub requests a lightweight commit ID, accepts compressed trees and reje
     '/repos/team/reports/git/blobs/' + 'b'.repeat(40),
   ])
   corrupt = true
-  await assert.rejects(importSkills(input, ''))
+  await assert.rejects(importSkills(input, ''), /GitHub 目录.*HTTP 200.*未保留/)
   assert.equal(calls.length, 5)
 })
 
-test('unsupported helpers remain private and block publication, while test scripts do not block use', async (t) => {
+test('unsupported helpers remain private and are reported separately from tests', async (t) => {
   const { app, post } = fixture(t)
   const input = {
     kind: 'zip',
@@ -433,16 +433,16 @@ test('unsupported helpers remain private and block publication, while test scrip
   assert.equal(result.statusCode, 200, result.body)
   const { entries } = result.json<RegistryList>()
   const shell = entries.find((row) => row.name === 'shell')!
-  assert.equal(shell.availability?.status, 'blocked')
+  assert.equal(shell.availability?.status, 'unverified')
   assert.match(shell.availability!.reasons.join(' '), /Shell/)
   const docs = entries.find((row) => row.name === 'docs')!
   assert.equal(docs.availability?.status, 'ready')
-  assert.equal((await post(shell.key + '/publish', { reviewed: true })).statusCode, 409)
+  assert.equal((await post(shell.key + '/publish', { reviewed: true })).statusCode, 200)
   assert.equal((await post(docs.key + '/publish', { reviewed: true })).statusCode, 200)
-  assert.equal(readPublished(shell.id), undefined)
+  assert.equal(readPublished(shell.id)?.files?.['scripts/prepare.sh'], undefined)
   assert.deepEqual(
-    registryCatalog().map((item) => item.name),
-    ['docs'],
+    registryCatalog().map((item) => item.name).sort(),
+    ['docs', 'shell'],
   )
   for (const row of [shell, docs]) {
     assert.equal(row.hasOriginals, true)

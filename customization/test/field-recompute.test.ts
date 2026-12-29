@@ -283,7 +283,7 @@ for cite, record in records.items():
 ` }
   const check = tool()
   for (let i = 0; i < 2; i++) assert.deepEqual(await check.execute(args), {
-    diagnosticOnly: true, ok: true, cites: args.cites, stdout: 'E1O original -3\nE1C candidate 0\n', stderr: '',
+    diagnosticOnly: true, ok: true, exitCode: 0, cites: args.cites, stdout: 'E1O original -3\nE1C candidate 0\n', stderr: '',
     fileReads: args.cites.map(cite => ({ cite, inputs: ['id.txt', 'units.bin'], artifacts: ['id.csv', 'total.bin'] })),
   })
   assert.deepEqual(run, before)

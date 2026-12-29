@@ -1,3 +1,4 @@
+import { skillFileBytes } from './skill-files.ts'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Skill } from '../contract.ts'
@@ -15,7 +16,7 @@ export async function stageComponents(root: string, skills: Skill[], instruction
       const path = join(dir, name)
       await mkdir(dirname(path), { recursive: true })
       const executable = isExecutableScript(name, content)
-      await writeFile(path, content, { flag: 'wx', mode: executable ? 0o500 : 0o400 })
+      await writeFile(path, skillFileBytes(skill, name), { flag: 'wx', mode: executable ? 0o500 : 0o400 })
     }
   }
 }

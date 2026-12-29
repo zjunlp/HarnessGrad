@@ -2,12 +2,28 @@ import type { Run, SelectionReview } from '../contract.ts'
 import type { ProjectedOpinion } from './material-groups.ts'
 import type { Runtime } from './config.ts'
 import { digest } from './execution.ts'
+import { deliveryLimitations, hasEntryFailure } from './delivery-status.ts'
+import { canRecallSession } from './knowledge-filter.ts'
+import { canUseAsBaseline } from './controls.ts'
 import { diagnosticObservations, releasedAssessments } from './diagnostic-observations.ts'
 import { isTextCredentialSafe, projectRunOpinions, relatedOpinions } from './opinions.ts'
 import { isUngradedTrial } from './assessment-score.ts'
 import { currentDisputes, statusWithDisputes } from './field/disputes.ts'
 import type { Records } from './records.ts'
 import type { selectionTarget } from './selection-target.ts'
+
+// Follow the comparison pinned on submission, never today's project default.
+// Derive this view on read so that a repaired successor cannot erase a gap.
+export function baselineLimitations(
+  baseline: Run | undefined, records: Records, runtime?: Runtime, recipient?: Run,
+) {
+  if (!baseline?.delivery) return
+  if (!canUseAsBaseline(baseline, records, { explicit: true }).allowed ||
+      (recipient && !canRecallSession(baseline, recipient, records)))
+    return ['当前权限无法核对起始版的交付限制。']
+  const notes = deliveryLimitations(baseline.delivery).filter(note => isTextCredentialSafe(note, runtime))
+  if (notes.length) return notes
+}
 
 // A citation records what was consulted, never which version the author recommends.
 function selectionAdvice(opinions: ProjectedOpinion[], candidate: number) {
@@ -84,10 +100,15 @@ export function selectionReview(
       target: report.target,
       checks: { build: report.build.status, install: report.install.status, remove: report.remove.status,
         terminal: report.terminal.status, permissions: report.permissions.status },
-      entries: report.entries.filter(entry => entry.required).map(item => ({
-        component: item.component, entry: item.entry, kind: item.kind,
-        invocation: item.invocation?.status, permissions: item.permissions.status, tool: item.tool.status,
-      })),
+      ...(report.usageUnknown?.length && { usageUnknown: report.usageUnknown }),
+      entries: report.entries
+        .filter(entry => entry.required || hasEntryFailure(entry) || report.usageUnknown?.includes(entry.component))
+        .map(item => ({
+          component: item.component, entry: item.entry, kind: item.kind, required: !!item.required,
+          invocation: item.invocation?.status, permissions: item.permissions.status, tool: item.tool.status,
+          ...(item.replay?.failed && { replay: item.replay }),
+          ...(item.probeSha256 && { probeSha256: item.probeSha256 }),
+        })),
     } }),
     targetId: selected.id, previous, bare, harness: selected.harness ?? 'codex',
     harnessVersion: selected.harnessVersion, candidate: selected.selectedAttempt ?? 0,

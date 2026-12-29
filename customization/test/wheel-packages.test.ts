@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import type { Run, Skill } from '../contract.ts'
 import { researchSession } from '../src/research.ts'
+import type { ProjectOperation } from '../src/deploy-project.ts'
 import { prepareCandidatePackages } from '../src/candidate-packages.ts'
 import { applyFiles } from '../src/deploy-files.ts'
 import { projectPackages, pythonLauncher } from '../src/deploy-python.ts'
@@ -370,4 +371,21 @@ test('a private plugin lookup can use one explicit declaration until the reply i
   assert.equal(received.length, count + 1)
   assert.ok((await prepare(skill))[0].dependencyPin)
   assert.equal(received.length, count + 1)
+})
+
+
+test('draft preflight records the actual installed files and any failed path before cleanup', async t => {
+  const { records, run } = candidate(t)
+  const operations: ProjectOperation[] = []
+  const options = { preflight: true, onOperation: (operation: ProjectOperation) => operations.push(operation) }
+  await prepareCandidatePackages([skill], run, records, t.signal, options)
+  assert.deepEqual(operations.map(o => o.action), ['install', 'check-installed'])
+  assert.ok(operations[0].files.some(path => path.endsWith('totals/scripts/main.py')))
+  operations.length = 0
+  const path = 'references/' + 'a'.repeat(256) + '.txt'
+  const invalid = { ...skill, files: { ...skill.files, [path]: 'note' } }
+  await assert.rejects(prepareCandidatePackages([invalid], run, records, t.signal, options), /ENAMETOOLONG/)
+  assert.ok(operations[0].failedPath?.endsWith(path))
+  assert.ok(operations[0].rolledBack?.length)
+  assert.doesNotMatch(JSON.stringify(operations), /hg-candidate-|hg-wheel-test-/)
 })

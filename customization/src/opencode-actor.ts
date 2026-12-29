@@ -148,7 +148,7 @@ export function openCodeDecoder(skills: Skill[], recorder: ExecutionRecorder) {
       if (!kind) return
       if (!tool) return recorder.gap()
       if (tool.metadata?.providerCall?.executed || tool.metadata?.providerResult?.executed) return
-      if (tool.status === 'running') return recorder.start(id, kind)
+      if (tool.status === 'running') return recorder.start(id, kind, undefined, tool.input)
       if (tool.status === 'pending') return
       if (tool.status !== 'completed' && tool.status !== 'error') return recorder.gap()
       seen.add(id)
@@ -157,7 +157,7 @@ export function openCodeDecoder(skills: Skill[], recorder: ExecutionRecorder) {
       if (kind === 'mcp') {
         // OpenCode maps a native isError result to the error state.
         recorder.service(id, part.tool, failed ? 'failed'
-          : typeof tool.output === 'string' ? 'succeeded' : 'unknown', undefined, details)
+          : typeof tool.output === 'string' ? 'succeeded' : 'unknown', undefined, details, tool.input)
         return
       }
       if (kind !== 'shell') return recorder.local(id, kind, failed ? 'failed' : 'succeeded', details)
@@ -171,7 +171,7 @@ export function openCodeDecoder(skills: Skill[], recorder: ExecutionRecorder) {
         : resolve('/work', dir ?? '.') === '/work' ? '/work' : 'other'
       // Relative operands can name a different script after a chdir.
       const command = label.relative && cwd !== '/work' ? label.command.split(' ')[0] : label.command
-      recorder.shell(id, { command, exitCode, failed, cwd }, details)
+      recorder.shell(id, { command, request: tool.input, exitCode, failed, cwd }, details)
     },
     result: () => !malformed && complete ? output : undefined,
   }

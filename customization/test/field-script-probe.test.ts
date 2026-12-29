@@ -168,7 +168,11 @@ print(json.dumps([
     first.ok = false
     const again = await call(tool, { read: 1 })
     assert.equal(again.variants[0].result.ok, true)
-    assert.equal(again.variants[2].result.stdout, undefined)
+    const timed = again.variants[2].result
+    assert.equal(timed.timing.timedOut, true)
+    if (timed.stdout) assert.equal(timed.stdout, 'partial\n')
+    assert.equal(timed.command.program, 'python3')
+    assert.deepEqual(timed.command.argv, ['slow'])
     assert.partialDeepStrictEqual(await call('submit_assessment', proposal), { saved: true })
   })
   assert.deepEqual(run.comparisons, [])
@@ -570,4 +574,30 @@ test('failure phases stay local to concurrent tools and classify bounded generat
     assert.equal(run.acceptance!.field!.calculations, undefined)
     assert.partialDeepStrictEqual(await call('submit_assessment', proposal), { saved: true })
   })
+})
+
+test('review can read a Node invocation and stderr without publishing private diagnostics', native, async t => {
+  const path = 'scripts/check.cjs'
+  const node: Skill = {
+    name: 'check', summary: 'test',
+    markdown: '---\nname: check\ndescription: check\n---\nRun scripts/check.cjs',
+    files: { [path]: "console.error('private-unit-warning'); console.log(process.argv[2])" },
+  }
+  const { review, logs, run } = fixture(t, [node])
+  await review(async (call, exposed) => {
+    assert.equal(exposed, true)
+    const input = { component: 'check', path }
+    assert.deepEqual((await call('acceptance_state')).scriptProbes.entries, [input])
+    const execution = await call(tool, { ...input, argv: ['private-value'] })
+    assert.equal(execution.variants[0].ok, true)
+    assert.doesNotMatch(JSON.stringify(execution), /private-/)
+    const result = (await call(tool, execution.actions.read)).variants[0].result
+    assert.partialDeepStrictEqual(result, {
+      command: { cwd: '/work', program: 'node', entry: '.agents/skills/check/' + path, argv: ['private-value'] },
+      exitCode: 0, stdout: 'private-value\n', stderr: 'private-unit-warning\n',
+    })
+    assert.partialDeepStrictEqual(await call('submit_assessment', proposal), { saved: true })
+  })
+  assert.doesNotMatch(JSON.stringify(logs), /private-value|private-unit-warning/)
+  assert.deepEqual(publicProbes(run, 1), [])
 })

@@ -148,11 +148,11 @@ export function piDecoder(skills: Skill[], recorder: ExecutionRecorder) {
         const { toolName, toolCallId } = event
         if (toolName === 'bash') {
           const label = typeof event.args?.command === 'string' ? commandLabel(event.args.command, skills) : undefined
-          recorder.start(toolCallId, 'shell', label)
+          recorder.start(toolCallId, 'shell', label, event.args)
           if (label) labels.set(toolCallId, label)
           else recorder.gap()
         } else if (localTool(toolName)) recorder.start(toolCallId, toolName)
-        else if (piMcpTool(toolName, skills)) recorder.start(toolCallId, 'mcp')
+        else if (piMcpTool(toolName, skills)) recorder.start(toolCallId, 'mcp', undefined, event.args)
       } else if (event.type === 'tool_execution_end') {
         const { toolName, toolCallId, result, isError } = event
         const text = result?.content?.filter(part => part.type === 'text').map(part => part.text).join('\n')

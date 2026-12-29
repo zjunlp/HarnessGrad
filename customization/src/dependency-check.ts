@@ -3,7 +3,7 @@ import type { Skill } from '../contract.ts'
 import type { Availability } from './registry-contract.ts'
 import { hasWheelSet, matchesVersion, pythonVersion, skillPackages, supportedVersionRange } from './dependency-runtime.ts'
 import { skillRuntimeFields } from './bundle-files.ts'
-import { blocksInstallation, detectDependencies, validateDependencies } from './import-dependencies.ts'
+import { detectDependencies, validateDependencies } from './import-dependencies.ts'
 import { answerCommands } from './answer-commands.ts'
 
 type Declaration = Pick<Skill, 'kind' | 'runtime' | 'dependencies' | 'wheels'>
@@ -52,8 +52,8 @@ export function dependencyStatus(
     if (dependencies.services.length)
       errors.push('隔离环境未接入服务 ' + dependencies.services.join('、') + '。')
     if (dependencies.network) errors.push('组件需要联网，试用环境禁止外网访问。')
-    errors.push(...dependencies.notes.filter(blocksInstallation))
-    notes.push(...dependencies.notes.filter(note => !blocksInstallation(note)))
+    errors.push(...(dependencies.restrictions ?? []))
+    notes.push(...dependencies.notes)
   }
   if (errors.length) return { status: 'blocked', reasons: [...errors, ...notes] }
   // Review notes describe what has not been established. They are not
@@ -78,14 +78,13 @@ export function previewAvailability(component: Declaration): Availability {
 // from the effective manifest. Preparing packages may defer availability only.
 export function missingRequirements(skill: Declaration, detected: NonNullable<Skill['dependencies']>) {
   const declared = skill.dependencies
-  return !isDeepStrictEqual(declared?.fromScripts?.python, detected.fromScripts?.python) ||
-    !isDeepStrictEqual(declared?.fromScripts?.packages, detected.fromScripts?.packages) ||
+  return !isDeepStrictEqual(declared?.fromFiles?.python, detected.fromFiles?.python) ||
+    !isDeepStrictEqual(declared?.fromFiles?.packages, detected.fromFiles?.packages) ||
     (detected.network && !declared?.network) ||
-    (['commands', 'packages', 'services', 'python', 'notes'] as const).some((key) =>
+    (['commands', 'packages', 'services', 'python'] as const).some((key) =>
       detected[key].some(
         (item) =>
           !declared?.[key].includes(item) &&
-          !(key === 'notes' && !blocksInstallation(item)) &&
           !(key === 'commands' && item === 'node') &&
           !(key === 'packages' && skill.runtime?.packages?.includes(item)) &&
           !(key === 'python' && skill.runtime?.python === item),

@@ -45,7 +45,35 @@ export interface DeliverySummary {
   passed: number
 }
 
+// Host records for authorized diagnosis. They never belong to an exportable
+// DeliveryReport or change the identity of the installed package.
+export interface ProbeResult {
+  component: string
+  entry: string
+  probeSha256?: string
+  source?: DeliveryEntry['source']
+  caseId?: string
+  command?: string
+  trace?: import('./diagnosis-contract.ts').ExecutionTrace
+  artifacts?: Record<string, string>
+  artifactEncodings?: Record<string, 'base64'>
+  artifactOmissions?: import('../contract.ts').Answer['artifactOmissions']
+  request?: string
+  stdout?: string
+  stderr?: string
+  exitCode?: number | null
+  signal?: string
+  errorCode?: string
+  unavailable?: string
+}
+
+export interface DeliveryDiagnostics {
+  operations?: (import('./deploy-project.ts').ProjectOperation & { unavailable?: string })[]
+  probes?: ProbeResult[]
+}
+
 export interface DeliveryAttempt {
+  diagnostics?: DeliveryDiagnostics
   candidate?: number
   configuration?: string
   status?: 'running' | 'ready' | 'unverified' | 'failed' | 'interrupted'
@@ -136,11 +164,13 @@ export function deliveryAttempt(delivery: Delivery | undefined, attempt: number)
 
 export type DeliveryFormat = 'lightweight' | 'environment' | 'standalone'
 export type DeliveryCheck = { status: Verdict['status'] | 'not-applicable'; detail: string }
+// Per ordinary Skill. A missing key leaves usage unknown, an empty list declares no required scripts.
+export type RequiredEntries = Record<string, string[]>
 export type DeliveryEntry = {
   component: string
   kind: 'python' | 'node' | 'mcp'
   entry: string
-  // A tool or MCP endpoint exported by the component.
+  // A component export or an entry required for this candidate's intended usage.
   required?: boolean
   // An installed call or output check has been scheduled.
   registered?: true
@@ -175,6 +205,7 @@ export interface DeliveryReport {
   task: DeliveryCheck
   remove: DeliveryCheck
   entries: DeliveryEntry[]
+  usageUnknown?: string[]
   attachments?: Pick<DeliveryEntry, 'component' | 'kind' | 'entry'>[]
   unresolvedBindings?: number
 }

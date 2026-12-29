@@ -169,6 +169,7 @@ export function researchEvidence(input: Options, ownerRunId?: string) {
         r.packages?.sha256 === entry.packages?.sha256 &&
         JSON.stringify(r.materials) === JSON.stringify(entry.materials) &&
         JSON.stringify(r.fileIds) === JSON.stringify(entry.fileIds) &&
+        JSON.stringify(r.pluginFiles) === JSON.stringify(entry.pluginFiles) &&
         JSON.stringify(r.sourceIds) === JSON.stringify(entry.sourceIds),
     )
     if (!item) {

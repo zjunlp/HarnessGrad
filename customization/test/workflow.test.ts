@@ -2356,6 +2356,9 @@ test('a public file probe can change the request and independently opt into a dr
 
 test('a discovered component survives a session restart, trial, restore and export without entering the shared catalog', async (t) => {
   const remote = fixtureOrigin()
+  const binary = 'assets/index.bin'
+  const data = '\0case\0A'
+  remote.files.set('skills/sample-table/' + binary, data)
   let catalogId = ''
   let network = 0
   let tries = 0
@@ -2382,7 +2385,12 @@ test('a discovered component survives a session restart, trial, restore and expo
         throw new Error('模拟服务中断')
       }
       assert.equal(local[0].id, catalogId)
-      assert.match((await call('inspect_skill', { id: catalogId })).markdown, /supplied table/)
+      const view = await call('inspect_skill', { id: catalogId })
+      assert.match(view.markdown, /supplied table/)
+      const metadata = view.binaryFiles[binary]
+      assert.equal(metadata.bytes, Buffer.byteLength(data))
+      const index = await call('read_skill_file', { id: catalogId, path: binary })
+      assert.deepEqual(index, { name: binary, ...metadata })
       const file = await call('read_skill_file', { id: catalogId, path: 'references/table.csv' })
       assert.match(JSON.stringify(file), /case,A/)
       await call('prepare_trial', { baseline: true })
@@ -2392,6 +2400,9 @@ test('a discovered component survives a session restart, trial, restore and expo
         hypothesis: prediction,
       })
       assert.equal(proposal.candidate, 1, JSON.stringify(proposal))
+      const payload = await call('read_candidate', { candidate: 1, name: 'sample-table', path: binary })
+      assert.deepEqual(payload, { name: 'sample-table', path: binary, ...metadata })
+      assert.ok(!JSON.stringify([view, index, proposal, payload]).includes(Buffer.from(data).toString('base64')))
       await call('finish', { candidate: 1, reason: 'Use tested version.' })
     },
     verify: async ({ project, name }) => {
@@ -2419,6 +2430,7 @@ test('a discovered component survives a session restart, trial, restore and expo
   assert.equal(remote.calls.length, network)
   const files = unzipSync(records.archive(run.id)!)
   assert.ok(files['skills/sample-table/LICENSE'])
+  assert.deepEqual(Buffer.from(files['skills/sample-table/' + binary]), Buffer.from(data))
   const origin = JSON.parse(strFromU8(files['manifest.json'])).components[0].origin
   assert.equal(origin.source, 'https://github.com/team/rules/tree/' + 'a'.repeat(40) + '/skills/sample-table')
   assert.equal(origin.license, 'MIT')

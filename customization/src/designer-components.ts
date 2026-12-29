@@ -1,18 +1,22 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { CatalogEntry, Harness, Skill } from '../contract.ts'
 import { skillPackages } from './dependency-runtime.ts'
-import { detectDependencies, hasDependencies } from './import-dependencies.ts'
-import { isNodeHelper } from './bundle-files.ts'
+import { detectDependencies, hasDependencies, normalizePackage } from './import-dependencies.ts'
+import { skillField, skillHeader, validText } from './bundle-files.ts'
+import { bindReuse } from './component-license.ts'
+import { reviseFiles, revisionSchema, type OriginalReader, type Revision } from './component-edit.ts'
+import { skillMarkdown } from './planner-skill.ts'
 import { componentKinds, type ComponentFields, type ComponentRequirement } from './component-contract.ts'
 import { assembleProposal, componentDigest, DependencySelectionError, sourceComponentDigest } from './components.ts'
 import { componentHarness, supportsHarness } from './component-selection.ts'
 import { HARNESSES, harnessName, isHarness } from './harness.ts'
 import { mcpServerId } from './mcp-id.ts'
-import { isEditableScript, readAttachments, readScripts } from './designer-scripts.ts'
+import { isPythonEntry, scriptGuidance } from './designer-scripts.ts'
 import { mcpScript } from './designer-mcp.ts'
 import { packageIdentity } from './plugins.ts'
 
 export const componentSchema = {
+  ...revisionSchema,
   kind: {
     type: 'string',
     enum: componentKinds,
@@ -49,7 +53,7 @@ export const componentSchema = {
   runtime: {
     type: 'object',
     additionalProperties: false,
-    description: 'Python 3 默认提供标准库。skill 和 tool 可声明所需的发行包与版本约束。宿主优先复用已核实的缓存，按部署和授权从本地 wheel 目录或 PyPI 准备整组依赖。脚本不能自行安装。派生版本保留上游要求。',
+    description: 'Python 3 默认提供标准库。skill 和 tool 可声明所需的发行包与版本约束。宿主优先复用已核实的缓存，按部署和授权从本地 wheel 目录或 PyPI 准备整组依赖。脚本不能自行安装。省略沿用组件的运行声明，显式传入时完整替换，空对象表示无需额外声明。清单和脚本中的要求仍按实际文件解析。',
     properties: {
       harness: { type: 'string', enum: HARNESSES, description: '仅在组件依赖特定底座时填写。通用组件省略。' },
       python: { type: 'string', description: '如 3 或 >=3.9。' },
@@ -59,7 +63,7 @@ export const componentSchema = {
   deriveFrom: {
     type: 'string',
     description:
-      '基于已有包改写时，填完整目录 ID 或上次有来源的组件名。选新名称，写完整新版正文和改动摘要。系统保留出处、历史、许可及适用附件。传 files 可整体替换该类型的附件。',
+      '派生时填完整目录 ID 或已有组件名，为派生版本选用新名称。修改当前本地组件直接沿用 name。系统保留出处、历史、许可和未改附件。',
   },
 }
 
@@ -199,8 +203,11 @@ export function assembleSelection(
   return skills
 }
 
-type Draft = Pick<ComponentFields, 'kind' | 'entry' | 'runtime' | 'requires'> & {
-  files?: unknown
+export type Draft = Pick<ComponentFields, 'entry' | 'runtime' | 'requires'> & Revision & {
+  name: string
+  summary: string
+  description?: string
+  body?: string
   deriveFrom?: string
   handler?: string
 }
@@ -212,10 +219,7 @@ function dataEntry(
   base: Skill | undefined,
   directory: 'references/' | 'assets/',
 ) {
-  const previous = Object.fromEntries(
-    Object.entries(base?.files ?? {}).filter(([path]) => path.startsWith(directory)),
-  )
-  const files = readAttachments(draft.files === undefined ? previous : draft.files, directory)
+  const files = Object.fromEntries(Object.entries(skill.files ?? {}).filter(([path]) => path.startsWith(directory)))
   const paths = Object.keys(files)
   const mentioned = paths.filter((path) => body.includes(path))
   let entry = draft.entry
@@ -235,7 +239,7 @@ function dataEntry(
     : reference
       ? 'Consult the following read-only reference.'
       : 'Read this template and write the completed output separately.'
-  return { files, entry, note: body.includes(path) ? '' : '\n' + guidance + ' `' + path + '`\n' }
+  return { entry, note: body.includes(path) ? '' : '\n' + guidance + ' `' + path + '`\n' }
 }
 
 function service(skill: Skill, body: string, description: string, draft: Draft, base?: Skill) {
@@ -246,12 +250,13 @@ function service(skill: Skill, body: string, description: string, draft: Draft, 
     draft.entry === undefined
       ? ((base?.kind === 'mcp' ? base.entry : undefined) ?? 'scripts/server.py')
       : draft.entry
-  const supplied = generated ? { [file]: mcpScript(skill.name, description, draft.handler!) } : draft.files
-  // Inherited services can include read-only helpers outside scripts/. Only
-  // Python under scripts/ can be authored or selected as the service entry.
-  const files =
-    supplied === undefined && base?.kind === 'mcp' ? { ...base.files } : readAttachments(supplied, 'scripts/')
-  const paths = Object.keys(files).filter(isEditableScript)
+  const files = skill.files ??= {}
+  if (generated) {
+    if (draft.copy?.some(row => row.target === file) || draft.changes?.some(row => row.path === file))
+      throw new Error('生成的 MCP 入口不能与其他附件改动重复。')
+    files[file] = mcpScript(skill.name, description, draft.handler!)
+  }
+  const paths = Object.keys(files).filter(isPythonEntry)
   const entry =
     draft.entry === undefined
       ? paths.length === 1
@@ -276,112 +281,98 @@ function service(skill: Skill, body: string, description: string, draft: Draft, 
     ? '调用本地 MCP 服务 ' + names + '。' + (generated ? '使用工具 `run`，参数 `input` 为字符串。' : '')
     : 'Call the local MCP service ' + names + '.' +
       (generated ? ' Use its `run` tool with a string `input` argument.' : '')
-  return { files, entry, note: body.includes(note) ? '' : '\n' + note + '\n' }
+  return { entry, note: body.includes(note) ? '' : '\n' + note + '\n' }
+}
+
+function nonempty(text: unknown): text is string {
+  return typeof text === 'string' && validText(text) && !!text.trim()
 }
 
 export function authorComponent(
-  skill: Skill,
-  body: string,
-  description: string,
   draft: Draft,
   previous: Map<string, Skill>,
   load: (id: string) => Skill,
+  original?: OriginalReader,
+  checkReading?: (skill: Skill) => void,
 ): Skill {
-  const prior = previous.get(skill.name)
-  let base = prior
-  if (draft.deriveFrom !== undefined) {
-    const id = draft.deriveFrom
-    if (typeof id !== 'string' || !id.trim()) throw new Error('需要明确派生来源。')
-    const source = previous.get(id) ?? load(id)
-    const origin = source.origin ?? source.derivedFrom
-    if (!origin || source.name === skill.name) throw new Error('请选用带来源的组件，并为派生版本另取名称。')
-    if (prior && prior.derivedFrom?.id !== origin.id)
-      throw new Error('同名组件已有其他来源，请换用新名称，保留原有历史。')
-    base = prior ?? source
-  }
-  const origin = base?.origin ?? base?.derivedFrom
+  const { name, summary, deriveFrom } = draft
+  if (!nonempty(name) || name.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || !nonempty(summary))
+    throw new Error('请提供有效的组件名称 name 和修改说明 summary。')
+  const prior = previous.get(name)
+  if (deriveFrom !== undefined && !nonempty(deriveFrom)) throw new Error('需要明确派生来源。')
+  const base = deriveFrom === undefined ? prior : previous.get(deriveFrom) ?? load(deriveFrom)
+  if (prior?.origin || (deriveFrom && (prior || base?.name === name)))
+    throw new Error('不能覆盖目录或已有组件，请为派生版本另取新名称。修订本地组件请沿用 name，省略 deriveFrom。')
+  if (base) checkReading?.(base)
+  const header = base && skillHeader(base.markdown)
+  const description = draft.description ?? (base && skillField(base.markdown, 'description'))
+  const body = draft.body ?? (header && base?.markdown.slice(header.length))
+  if (!nonempty(body) || !nonempty(description) || draft.description === null || draft.body === null)
+    throw new Error('新建组件需要 description 和 body，派生时可从原件保留。')
+  const revision = reviseFiles(base, draft, body, original)
+  if (draft.body !== undefined && draft.changes?.some(item => item.path === 'SKILL.md'))
+    throw new Error('请在 body 或 changes 中选择一种方式修改正文。')
+  const { files, fileEncodings, originals } = revision
+  const text = base && base.name !== name
+    ? revision.body.replaceAll('.agents/skills/' + base.name + '/', '.agents/skills/' + name + '/')
+    : revision.body
+  const rewrite = !header || draft.body !== undefined || draft.description !== undefined
+  const markdown = rewrite
+    ? skillMarkdown(name, description, text)
+    : (base?.name === name ? header : header.replace(/^name:.*$/m, 'name: ' + name)) + text
   const kind = draft.kind === undefined ? base?.kind : draft.kind
-  if (draft.handler !== undefined && kind !== 'mcp') throw new Error('仅 mcp 组件使用 handler。')
   const requires = draft.requires === undefined ? base?.requires : draft.requires
-  let runtime = draft.runtime === undefined && kind === base?.kind ? base?.runtime : draft.runtime
-  const approved = base?.runtime?.packages ?? []
+  let runtime = draft.runtime === undefined ? base?.runtime : draft.runtime
   if (Array.isArray(runtime?.packages)) {
-    const added = runtime.packages.filter((item) => !approved.includes(item))
-    if (added.length && ((kind ?? 'skill') !== 'skill' && kind !== 'tool' ||
-        added.some((p) => typeof p !== 'string')))
+    if (runtime.packages.length && (kind ?? 'skill') !== 'skill' && kind !== 'tool')
       throw new Error('仅 skill 或 tool 可声明第三方 Python 包。')
+    runtime = { ...runtime, packages: [...new Set(runtime.packages.map(normalizePackage))] }
   }
-  if (origin && base?.runtime) {
-    runtime = { ...base.runtime, ...runtime }
-    if (approved.length) runtime.packages = [...new Set([...approved, ...(runtime.packages ?? [])])]
+  const result: Skill = {
+    name, summary: summary.trim(), markdown,
+    ...(kind !== undefined && { kind }),
+    ...(requires !== undefined && { requires: structuredClone(requires) }),
+    ...(runtime !== undefined && { runtime: structuredClone(runtime) }),
+    ...(draft.runtime === undefined && base?.dependencies && { dependencies: base.dependencies }),
+    ...(Object.keys(files).length && { files }),
+    ...(Object.keys(fileEncodings).length && { fileEncodings }),
   }
-  // Preserve upstream notices without making licenses editable by the model.
-  const attachments = Object.entries(base?.files ?? {})
-  if (attachments.some(([path]) => isNodeHelper(path)) && (kind ?? 'skill') !== (base?.kind ?? 'skill'))
-    throw new Error('请保留含只读 Node.js 脚本的原组件类型。')
-  const files = Object.fromEntries(attachments.filter(([path]) => !path.includes('/')))
+  if (draft.handler !== undefined && kind !== 'mcp') throw new Error('仅 mcp 组件使用 handler。')
   let entry = draft.entry
   let note = ''
   if (kind === 'instruction') {
-    if (entry !== undefined || draft.files !== undefined)
+    if (entry !== undefined || draft.files !== undefined || draft.copy?.length)
       throw new Error('instruction 只需要在 body 提供项目指令，请省略 entry 和 files。')
   } else if (kind === 'reference' || kind === 'template' || kind === 'mcp') {
-    const authored =
-      kind === 'mcp'
-        ? service(skill, body, description, draft, base)
-        : dataEntry(skill, body, draft, base, kind === 'reference' ? 'references/' : 'assets/')
-    Object.assign(files, authored.files)
-    note = authored.note
+    const authored = kind === 'mcp'
+      ? service(result, text, description, draft, base)
+      : dataEntry(result, text, draft, base, kind === 'reference' ? 'references/' : 'assets/')
     entry = authored.entry
+    note = authored.note
   } else {
-    const supplied =
-      draft.files === undefined && draft.deriveFrom !== undefined
-        ? Object.fromEntries(attachments.filter(([path]) => isEditableScript(path)))
-        : draft.files
-    if (kind === 'tool' && entry === undefined && base?.kind === 'tool') entry = base.entry
-    const scripts = readScripts(supplied, body, skill.name, base, entry)
-    const paths = Object.keys(scripts.files)
-    if (entry === undefined && kind === 'tool' && paths.length === 1) entry = paths[0]
-    Object.assign(
-      files,
-      Object.fromEntries(attachments.filter(([path]) => !isEditableScript(path))),
-      scripts.files,
-    )
-    note = scripts.note
+    const paths = Object.keys(files).filter(isPythonEntry)
+    if (kind === 'tool' && entry === undefined)
+      entry = paths.length === 1 ? paths[0] : base?.kind === 'tool' ? base.entry : undefined
+    note = scriptGuidance(paths, text, name, entry)
   }
-  const result: Skill = {
-    ...skill,
-    markdown: skill.markdown + note,
-    ...(kind !== undefined && { kind }),
-    ...(entry !== undefined && { entry }),
-    ...(requires !== undefined && { requires }),
-    ...(runtime !== undefined && { runtime }),
-    ...(base?.dependencies && { dependencies: base.dependencies }),
-    ...(Object.keys(files).length && { files }),
-  }
+  if (entry !== undefined) result.entry = entry
+  if (rewrite || draft.entry !== undefined || draft.handler !== undefined) result.markdown += note
   updateRequirements(result, base)
+  const origin = base?.origin ?? base?.derivedFrom
   if (base && origin) {
     result.derivedFrom = { ...origin }
     result.history = [
       ...(base.history ?? []),
-      {
-        name: base.name,
-        sha256: sourceComponentDigest(base),
-        summary: skill.summary,
-      },
+      { name: base.name, sha256: sourceComponentDigest(base), summary: result.summary },
     ]
   }
-  return result
+  return bindReuse(result, base, originals)
 }
 
-// Both full replacements and edits may change the requirements embedded in
-// an entry point. Keep the tested environment only for the same declaration.
-export function updateRequirements(skill: Skill, base?: Skill) {
+function updateRequirements(skill: Skill, base?: Skill) {
   const requirements = detectDependencies(skill)
   if (hasDependencies(requirements)) skill.dependencies = requirements
   else delete skill.dependencies
-  delete skill.dependencyPin
-  delete skill.wheels
   if (base?.dependencyPin && isDeepStrictEqual(skillPackages(base).sort(), skillPackages(skill).sort())) {
     skill.dependencyPin = base.dependencyPin
     if (base.wheels) skill.wheels = base.wheels

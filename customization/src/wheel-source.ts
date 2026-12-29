@@ -14,9 +14,23 @@ import { unzipSync } from 'fflate'
 import type { WheelSet } from './project-contract.ts'
 import { sha256 } from './dependency-files.ts'
 import { publicAddress } from './research-client.ts'
-import { safeOutbound } from './research-privacy.ts'
+import { researchSecret, safeOutbound } from './research-privacy.ts'
+
+export type PackageDiagnostic = {
+  component?: string
+  source: 'wheelhouse' | 'pypi' | 'analysis-profile'
+  argv: string[]
+  exitCode: number | null
+  signal?: string
+  errorCode?: string
+  stdout?: string
+  stderr?: string
+  unavailable?: string[]
+}
 
 export type PackageAccess = {
+  component?: string
+  diagnostics?: PackageDiagnostic[]
   signal?: AbortSignal
   authorize?: (url: URL) => void
   // Standalone install/verify uses its own explicit choice, independent of the service.
@@ -28,6 +42,61 @@ const wheelHost = 'https://files.pythonhosted.org'
 const wheelName = /^[A-Za-z0-9][A-Za-z0-9.!+_-]*\.whl$/
 const downloadFailure = '无法取得或核实 PyPI 的二进制包，请核对来源、网络和版本。'
 const run = promisify(execFile)
+
+// Keep the resolver's actual output, including successful warnings. Scratch
+// paths, the operator's wheelhouse and the one-use proxy URL are host-only.
+export async function runResolver(
+  argv: string[], root: string, access: PackageAccess, source: PackageDiagnostic['source'],
+) {
+  const { component, signal, diagnostics } = access
+  const record = (exitCode: number | null, result: {
+    stdout?: string; stderr?: string; signal?: string; code?: unknown
+  }) => {
+    if (!diagnostics) return
+    const replacements = new Map([[root, '<scratch>']])
+    for (const [key, label] of [['--find-links', '<wheelhouse>'], ['--python', '<python>'], ['--default-index', '<index>']]) {
+      const i = argv.indexOf(key)
+      if (i < 0) continue
+      const value = argv[i + 1]
+      replacements.set(value, label)
+      if (key === '--default-index') replacements.set(new URL(value).pathname.split('/')[1], '<session>')
+    }
+    const project = (value: string) => {
+      for (const [actual, label] of replacements) {
+        value = value.replaceAll(actual, label).replaceAll(encodeURI(actual), label)
+      }
+      return value
+    }
+    const item: PackageDiagnostic = {
+      ...(component && { component }), source, argv: ['uv', ...argv.map(project)], exitCode,
+      ...(result.signal && { signal: result.signal }),
+      ...(typeof result.code === 'string' && { errorCode: result.code }),
+    }
+    for (const key of ['stdout', 'stderr'] as const) {
+      const text = result[key]
+      if (typeof text !== 'string') (item.unavailable ??= []).push(key + ' 未取得。')
+      else if (researchSecret(text)) (item.unavailable ??= []).push(key + ' 含受保护内容。')
+      else item[key] = project(text)
+    }
+    if (result.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
+      (item.unavailable ??= []).push('解析器输出超过接收上限，结果已截断。')
+    diagnostics.push(item)
+  }
+  try {
+    const result = await run('uv', argv, {
+      cwd: root, signal,
+      env: {
+        PATH: process.env.PATH, HOME: root, TMPDIR: root,
+        HTTP_PROXY: 'http://127.0.0.1:0', HTTPS_PROXY: 'http://127.0.0.1:0', NO_PROXY: '127.0.0.1',
+      },
+    })
+    record(0, result)
+  } catch (error) {
+    const failure = error as { code?: unknown; stdout?: string; stderr?: string }
+    record(typeof failure.code === 'number' ? failure.code : null, failure)
+    throw error
+  }
+}
 
 function wheelSources(access: PackageAccess = {}) {
   const local = process.env.HG_CUSTOMIZATION_WHEELHOUSE?.trim()
@@ -169,17 +238,10 @@ export async function installWheels(
     signal?.throwIfAborted()
     try {
       // Keep the staged RECORD independent of the resolver's cache and local wheel paths.
-      await run('uv', ['pip', 'install', '--no-config', '--no-python-downloads', '--no-cache', '--no-sources',
+      await runResolver(['pip', 'install', '--no-config', '--no-python-downloads', '--no-cache', '--no-sources',
         '--no-installer-metadata', '--only-binary', ':all:', '--link-mode', 'copy', '--python', python,
         '--target', destination, ...options, ...(lock ? ['--constraints', constraints] : []), '--', ...requests],
-      {
-        cwd: root, signal,
-        env: {
-          PATH: process.env.PATH, HOME: root, TMPDIR: root,
-          // Any connection outside the private index must fail closed.
-          HTTP_PROXY: 'http://127.0.0.1:0', HTTPS_PROXY: 'http://127.0.0.1:0', NO_PROXY: '127.0.0.1',
-        },
-      })
+        root, { ...access, signal }, local ? 'wheelhouse' : 'pypi')
     } catch (error) {
       signal?.throwIfAborted()
       if ((error as NodeJS.ErrnoException).code === 'ENOENT')

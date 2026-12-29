@@ -1,3 +1,4 @@
+import { skillFileView } from './skill-files.ts'
 import { probeExample } from './dependency-probe.ts'
 import { digest } from './execution.ts'
 import { publicDailyRequest } from './decision-material.ts'
@@ -91,6 +92,11 @@ export function publicProbeFiles(run: Run, candidate: number, ref: string, evide
     probe,
     inputs,
     requestedFiles: outputs,
+    command: result.command,
+    launcherExitCode: result.launcherExitCode,
+    signal: result.signal,
+    unavailable: result.unavailable,
+    detailsWithheld: result.detailsWithheld,
     stdout: result.stdout,
     stderr: result.stderr,
     error: result.error,
@@ -301,9 +307,13 @@ export function publicReviewData(run: Run, candidate: number, execution?: string
       name: skill.name, kind: skill.kind, provenance: selectedSource(skill), internalOnly: true,
       notice: '该组件仅限内部试验。只有用户选择内部试验时才能阅读原文。',
     }
-    if (!starting) return skill
-    const { name, markdown, kind, entry, files, runtime, requires, dependencies } = skill
-    return { name, markdown, kind, entry, files, runtime, requires, dependencies }
+    const view = skillFileView(skill)
+    if (!starting) return view
+    const { name, markdown, kind, entry, files, runtime, requires, dependencies } = view
+    return {
+      name, markdown, kind, entry, files, runtime, requires, dependencies,
+      ...('binaryFiles' in view && { binaryFiles: view.binaryFiles }),
+    }
   }
   const matches = [...tickets.values()].every(t =>
     t.side !== 'original' || (t.status !== 'completed' && t.status !== 'reused') || t.components === fingerprint)

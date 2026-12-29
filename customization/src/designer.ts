@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
+import { checkedEntries } from './delivery-report.ts'
+import type { RequiredEntries } from './delivery-contract.ts'
 import type { CatalogEntry, Check, Harness, Skill } from '../contract.ts'
-import { editSchema, editComponent } from './component-edit.ts'
 import { projectPlugin, projectPluginFields } from './plugins.ts'
 import { targetChoices } from './plugin-inventory.ts'
 import { checkSelection, searchSkills } from './catalog.ts'
@@ -8,7 +9,7 @@ import { RunCatalog } from './run-catalog.ts'
 import type { Model } from './config.ts'
 import { privateContent } from './planner-data.ts'
 import { effectiveFileTask } from './file-contract.ts'
-import { assembleSelection, authorComponent, authorSchema } from './designer-components.ts'
+import { assembleSelection, authorComponent, authorSchema, type Draft } from './designer-components.ts'
 import { supportsHarness } from './component-selection.ts'
 import { isHarness } from './harness.ts'
 import { checkScripts, scriptChanges, filesSchema } from './designer-scripts.ts'
@@ -16,6 +17,7 @@ import type { DecisionInput } from './planner.ts'
 import { createSubmissionTool } from './planner-skill.ts'
 
 export interface Design {
+  requiredEntries?: RequiredEntries
   action: 'keep' | 'clarify' | 'candidate'
   reason: string
   question?: string
@@ -75,6 +77,7 @@ type ToolInput = {
   examples: Check[]
   catalog?: CatalogEntry[]
   runCatalog?: RunCatalog
+  checkReading?: (skill: Skill) => void
   selected?: string[]
   rules?: string[]
   signal?: AbortSignal
@@ -90,7 +93,11 @@ function choices(input: ToolInput, entries: CatalogEntry[], harness: Harness) {
     if (typeof id !== 'string' || !ids.has(id)) throw new Error('技能不在可用目录中。')
     return catalog.read(id)
   }
-  return { ids, incompatible, packages, entries, load }
+  const original: RunCatalog['original'] = ref => {
+    input.checkReading?.(catalog.readSource(ref.catalogId))
+    return catalog.original(ref)
+  }
+  return { ids, incompatible, packages, entries, load, source: catalog.readSource, original }
 }
 
 function proposal(input: ToolInput, baseline?: Skill[]) {
@@ -115,6 +122,10 @@ function proposal(input: ToolInput, baseline?: Skill[]) {
       minLength: 1,
       description: '结合实际答复，具体说明做出此决定的依据和拟解决的问题。',
     },
+    requiredEntries: {
+      type: 'object', additionalProperties: { type: 'array', items: { type: 'string' }, uniqueItems: true },
+      description: '按普通 Skill 名列出本版必需的脚本。如 {"convert":["scripts/main.py"],"guide":[]}，空数组表示该组件无需执行脚本。未列出的保留组件沿用原声明，其他用途未知。工具和 MCP 固定入口无需填写。',
+    },
     retain: {
       type: 'array',
       items: { type: 'string' },
@@ -131,7 +142,7 @@ function proposal(input: ToolInput, baseline?: Skill[]) {
     authoredPlugin: {
       type: 'object',
       description:
-        '将本次 author 或 edit 中的相关组件编为一个项目插件。只填写项目插件名与发行版本，不得冒充第三方来源。',
+        '将本次 author 中的相关组件编为一个项目插件。只填写项目插件名与发行版本，不得冒充第三方来源。',
       additionalProperties: false,
       required: ['name', 'version'],
       properties: projectPluginFields,
@@ -142,12 +153,11 @@ function proposal(input: ToolInput, baseline?: Skill[]) {
       // Avoid sending the entire history with every request. load enforces the snapshot.
       !fixed?.entries.some((entry) => entry.historical && !fixed.incompatible.has(entry.id)),
     ),
-    edit: editSchema,
     author: {
       type: 'array',
-      items: { ...author, properties: authorFields },
+      items: { ...author, required: ['name', 'summary'], properties: authorFields },
       description:
-        '新增或同名修订自定义组件。每项填写 name、description、body、summary，按需选 kind 和 files，使用方写 requires。改写目录包用 deriveFrom 并另取名称，禁止覆盖来源或许可。',
+        '新增组件填写 name、description、body 和 summary。派生或修改已有组件时只填 name、summary 和要改的部分。可用 changes 编辑片段、files 逐项新增或替换、copy 复制原件、remove 移除文件。requires 与 runtime 分别完整替换，省略则沿用。',
     },
   }
 
@@ -161,7 +171,7 @@ function proposal(input: ToolInput, baseline?: Skill[]) {
     )
       throw new Error('候选方案包含无效字段或内容。')
     const reason = text(result.reason)
-    const { entries, packages, incompatible, load } =
+    const { entries, packages, incompatible, load, source, original } =
       fixed ?? choices(input, runCatalog!.entries(), harness)
     const available = new Map(
       input.previous.filter((skill) => supportsHarness(skill, harness)).map((skill) => [skill.name, skill]),
@@ -169,12 +179,11 @@ function proposal(input: ToolInput, baseline?: Skill[]) {
     const retain = list(result.retain)
     const selected = list(result.catalogIds)
     const drafts = list(result.author)
-    const edits = list(result.edit)
     let group
     if (result.authoredPlugin !== undefined) {
       const plugin = result.authoredPlugin as { name: string; version: string }
       if (
-        (!drafts.length && !edits.length) ||
+        !drafts.length ||
         !plugin ||
         Object.keys(plugin).some((key) => key !== 'name' && key !== 'version')
       )
@@ -196,12 +205,6 @@ function proposal(input: ToolInput, baseline?: Skill[]) {
       }
     }
     for (const id of selected) selectedSkills.push(load(text(id)))
-    for (const edit of edits) {
-      const skill = editComponent(edit, available, load)
-      if (group) skill.plugin = group
-      if (privateContent(skill, model.apiKey)) throw new Error('编辑内容可能包含敏感信息。')
-      selectedSkills.push(skill)
-    }
     for (const item of drafts) {
       if (
         !item ||
@@ -210,24 +213,11 @@ function proposal(input: ToolInput, baseline?: Skill[]) {
         Object.keys(item).some((k) => !Object.hasOwn(authorFields, k))
       )
         throw new Error('自定义组件字段无效，请检查工具参数，来源和历史由系统维护。')
-      const draft = item as Record<string, string>
-      if (
-        available.get(draft.name)?.origin ||
-        selectedSkills.some((skill) => skill.name === draft.name && skill.origin)
-      )
+      const draft = item as Draft
+      if (selectedSkills.some(skill => skill.name === draft.name && skill.origin))
         throw new Error('不能覆盖目录技能，请为补充规则使用独立名称。')
-      const submission = createSubmissionTool(false, model.apiKey)
-      await submission.tool.execute('author', draft)
-      const { name, markdown, summary } = submission.plan!
-      const skill = authorComponent(
-        { name, markdown, summary },
-        draft.body,
-        draft.description,
-        item,
-        available,
-        load,
-      )
-      const plugin = group ?? available.get(name)?.plugin
+      const skill = authorComponent(draft, available, source, original, input.checkReading)
+      const plugin = group ?? available.get(skill.name)?.plugin
       if (plugin) skill.plugin = plugin
       selectedSkills.push(skill)
     }
@@ -243,7 +233,7 @@ function proposal(input: ToolInput, baseline?: Skill[]) {
     )
     input.signal?.throwIfAborted()
 
-    const skills = checkSelection(assembled, runCatalog?.projectId ?? input.projectId, runCatalog?.read)
+    const skills = checkSelection(assembled, runCatalog?.projectId ?? input.projectId, runCatalog?.readSource)
     // Derive the visible changes from the resolved bundle.
     const before = baseline ? new Map(baseline.map((skill) => [skill.name, skill])) : available
     const changes = skills.map((skill) => {
@@ -258,7 +248,9 @@ function proposal(input: ToolInput, baseline?: Skill[]) {
         isDeepStrictEqual(prior.runtime, runtime) &&
         isDeepStrictEqual(prior.dependencies, skill.dependencies) &&
         isDeepStrictEqual(prior.requires, requires) &&
-        isDeepStrictEqual(prior.files, files)
+        isDeepStrictEqual(prior.files, files) &&
+        isDeepStrictEqual(prior.fileEncodings, skill.fileEncodings) &&
+        isDeepStrictEqual(prior.reuse, skill.reuse)
       const switched = prior?.origin && origin && prior.origin.id.split('@')[0] !== origin.id.split('@')[0]
       const operation = same
         ? '保留'
@@ -294,7 +286,8 @@ function proposal(input: ToolInput, baseline?: Skill[]) {
     for (const name of before.keys())
       if (!skills.some((skill) => skill.name === name))
         changes.push('移除 ' + name + scriptChanges(before.get(name)))
-    return { action: 'candidate', reason, skills, changes }
+    const requiredEntries = checkedEntries(skills, result.requiredEntries)
+    return { action: 'candidate', reason, skills, changes, ...(requiredEntries && { requiredEntries }) }
   }
 
   return { properties, parse }
@@ -307,7 +300,7 @@ export function designTool(input: ToolInput): DecisionInput['tool'] & {
   return {
     name: 'propose_candidate',
     description:
-      '提交完整组合。retain 按名称保留，catalogIds 选单项，pluginIds 选目标插件整组，authoredPlugin 可为多项自编组件命名和版本化。edit 精确替换片段，author 新增、同名修订或用 deriveFrom 改名派生。跨来源且未锁定的目录依赖需用 catalogIds 明选。同包必需依赖可自动补齐。',
+      '提交完整组合。retain 按名称保留，catalogIds 选单项，pluginIds 选目标插件整组，authoredPlugin 可为多项自编组件命名和版本化。author 新增、同名修订或用 deriveFrom 改名派生，copy 可从不同原件补入文件。跨来源且未锁定的目录依赖需用 catalogIds 明选。同包必需依赖可自动补齐。',
     parameters: { type: 'object', properties, required: ['reason'], additionalProperties: false },
     parse,
   }

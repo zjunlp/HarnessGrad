@@ -46,7 +46,7 @@ export async function verifyDeployment(archive: string, probesFile?: string, for
   const { skills, harness, harnessVersion, sha256, dependencyLock, profiles } = bundle
   if (!harness || !harnessVersion) throw new Error('独立复验需要锁定底座和版本的完整交付包。')
   validateStoredComponents(skills, harness)
-  const report = deliveryReport(harness, harnessVersion, skills, Array.isArray(vectors) ? vectors : [])
+  const report = deliveryReport(harness, harnessVersion, skills, Array.isArray(vectors) ? vectors : [], bundle.requiredEntries)
   report.build = expansion ? check('uncertain', '等待核对完整环境。') : check('pass', '已核对原始 ZIP 文件与清单。')
   report.archiveSha256 = expansion?.sha256 ?? sha256
   report.format = format

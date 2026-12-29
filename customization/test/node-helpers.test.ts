@@ -3,8 +3,9 @@ import { test } from 'node:test'
 import { strToU8, zipSync } from 'fflate'
 import { validateComponents } from '../src/components.ts'
 import { dependencyStatus } from '../src/dependency-check.ts'
+import { designTool } from '../src/designer.ts'
 import { authorComponent } from '../src/designer-components.ts'
-import { checkScripts, readAttachments } from '../src/designer-scripts.ts'
+import { checkScripts } from '../src/designer-scripts.ts'
 import { exportSkill } from '../src/delivery.ts'
 import { importSkills } from '../src/registry-source.ts'
 
@@ -34,15 +35,42 @@ test('Node helpers compile without evaluation and keep their literal imports thr
   const origin = { id: 'team/report@1.0.0', source: 'fixture', version: '1.0.0' }
   const source = { ...skill, origin }
   const edited = authorComponent(
-    { name: 'derived', summary: 'Copy', markdown: markdown.replace('report', 'derived') },
-    'Run node scripts/sum.mjs.', 'Copy',
-    { deriveFrom: origin.id, files: { 'scripts/new.py': 'pass' } }, new Map(), () => source,
+    { name: 'derived', summary: 'Copy', deriveFrom: origin.id, files: { 'scripts/new.py': 'pass' } },
+    new Map(), () => source,
   )
   assert.deepEqual(edited.files, { ...files, 'scripts/new.py': 'pass' })
-  for (const path of Object.keys(files))
-    assert.throws(() => readAttachments({ [path]: 'throw Error()' }, 'scripts/'), /Python/)
+  const instructions = authorComponent(
+    { name: 'manual', summary: 'Use documentation only', deriveFrom: origin.id,
+      body: 'Use the documented formula.', remove: Object.keys(files) }, new Map(), () => source,
+  )
+  assert.deepEqual(instructions.dependencies?.commands ?? [], [])
   assert.throws(() => validateComponents([{ ...skill, kind: 'instruction' }]), /只读组件/)
   assert.throws(() => validateComponents([{ ...skill, kind: 'tool', entry: 'scripts/sum.mjs' }]), /Python/)
+})
+
+test('the candidate writer can relocate Node helpers and rechecks the complete module graph after edits', async () => {
+  const source = await load({
+    'scripts/sum.mjs': "import sum from '../lib/sum.cjs'\nconsole.log(sum(2))",
+    'lib/sum.cjs': 'module.exports = x => x + 1',
+  })
+  const writer = designTool({ previous: [source], catalog: [], examples: [],
+    model: { model: 'fixture', baseUrl: 'http://localhost', apiKey: 'test-fixture' } })
+  const publish = (replacement: string) => writer.parse({
+    reason: 'Select a local helper.',
+    author: [{
+      name: source.name, summary: 'Relocate the implementation.',
+      changes: [{ path: 'scripts/sum.mjs', before: '../lib/sum.cjs', after: replacement }],
+      files: { 'helpers/sum.cjs': 'module.exports = x => x + 2' },
+      remove: ['lib/sum.cjs'],
+    }],
+  })
+  const [revised] = (await publish('../helpers/sum.cjs')).skills
+  assert.deepEqual(revised.dependencies?.commands, ['node'])
+  assert.match(revised.files!['scripts/sum.mjs'], /helpers/)
+  assert.equal(revised.files!['lib/sum.cjs'], undefined)
+  await assert.rejects(publish('../helpers/missing.cjs'), /Node.js/)
+  await assert.rejects(publish('external-npm-module'), /Node.js/)
+  assert.ok(source.files!['lib/sum.cjs'])
 })
 
 test('Node imports and optional calls do not imply required network access', async () => {

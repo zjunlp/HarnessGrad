@@ -12,7 +12,9 @@ import { modelJSON, privateContent, protectedContent } from './planner-data.ts'
 import type { Observation } from './planner-journal.ts'
 import { boundExample } from './public-evidence.ts'
 import type { Records } from './records.ts'
+import { componentLicenseIssue } from './component-license.ts'
 import { researchSecret } from './research-privacy.ts'
+import { RunCatalog } from './run-catalog.ts'
 import type { SessionInput } from './session-tools.ts'
 import { observationAssessmentsFor } from './public-research.ts'
 import { publicTrialAnswer } from './task-environment-context.ts'
@@ -75,7 +77,7 @@ const jobs = new Set(['inspect_trial_job', 'wait_trial_job', 'cancel_trial_job']
 const credentialNotice = '部分明细含疑似凭据，已隐藏。'
 const publicTools = new Set([
   ...trials, ...jobs, 'inspect_trial_execution', 'diagnose_trial', 'probe_script',
-  'recompute_records', 'analyze_python', 'read_candidate', 'list_candidates',
+  'recompute_records', 'analyze_python', 'read_candidate', 'list_candidates', 'bind_delivery_probe',
   'repeat_probe', 'attach_criterion',
 ])
 
@@ -179,6 +181,10 @@ export function authorEvidence(run: Run, records: Records, input: SessionInput) 
           const analysis = value?.analysisInputs ?? value?.result?.analysisInputs
           if (tool === 'analyze_python' && (developmentFilesRevoked(live, analysis?.developmentFiles, records) ||
               (analysis?.materials?.length && isMaterialGroupRevokedLive(live, 'development-inputs', records)))) return false
+          if (tool === 'analyze_python' && analysis?.pluginFiles?.length) {
+            const catalog = RunCatalog.forRun(live, records)
+            for (const ref of analysis.pluginFiles) if (catalog.original(ref).sha256 !== ref.sha256) return false
+          }
           const issue = protectedContent(value, input.model.apiKey)
           const restricted = !!issue || researchSecret(value)
           // A reduced receipt can keep this fixed notice on replay. Never
@@ -210,6 +216,14 @@ export function authorEvidence(run: Run, records: Records, input: SessionInput) 
               const link = verifiedPublicObservation(run, records, id)?.diagnostic?.repeatOf
               return link?.execution === execution && link?.ordinal === i + 1
             }) && matchesReceipt(value, { execution, repeats, diagnosticOnly: true })
+          }
+          if (tool === 'bind_delivery_probe' && value?.diagnostics) {
+            const attempt = run.attempts?.[value.candidate - 1]
+            if (!attempt || componentLicenseIssue(attempt.skills, records, 'trial', live)) return false
+            if (value.source === 'public') {
+              const row = slots.get(value.example)
+              if (!row || !allowed(row) || comparisonCaseId(row) !== value.caseId) return false
+            }
           }
           if (tool === 'inspect_trial_execution') {
             const inspect = (args: Record<string, unknown>) =>
@@ -254,7 +268,7 @@ export function authorEvidence(run: Run, records: Records, input: SessionInput) 
             const { ok, timing, exitCode, truncated, componentSha256 } = value
             const receipt = modelJSON({ ok, timing, exitCode, truncated, componentSha256, ...partial })
             if (body === receipt) return true
-            const prose = [value.stdout, value.stderr, value.error, ...files].filter(Boolean)
+            const prose = [value.stdout, value.stderr, value.error, ...(value.command?.argv ?? []), ...files].filter(Boolean)
             if (!restricted && !privateContent(inputs, input.model.apiKey) && !researchSecret(inputs) &&
                 !(allowSummary && stored) &&
                 prose.every(publicText) && (!prose.length || publicText(prose.join(' ')))) return true
@@ -327,6 +341,8 @@ export function authorEvidence(run: Run, records: Records, input: SessionInput) 
             .flatMap(items => Array.isArray(items) ? items : [])]
           const candidate = Number.isSafeInteger(result?.candidate) && result.candidate > 0 && !result.check
           const attempt = candidate && run.attempts?.[result.candidate - 1]
+          if ((result?.packageDiagnostics || result?.preflightOperations) && (!attempt || componentLicenseIssue(attempt.skills, records, 'trial', live)))
+            return false
           const matchesAnswer = (index: number, answer: unknown) => {
             const row = attempt && roster[index] && publicResult(attempt, roster[index])
             return row && modelJSON(publicTrialAnswer(row, 'candidate')) === modelJSON(answer)

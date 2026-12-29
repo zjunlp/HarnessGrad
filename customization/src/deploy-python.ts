@@ -5,7 +5,7 @@ import { closeSync, constants, openSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Skill } from '../contract.ts'
 import { isPythonHelper, pythonFlags, pythonScriptMain } from './bundle-files.ts'
-import { hashFile, validatePackagePath } from './dependency-files.ts'
+import { hashPackageFile, validatePackagePath, type PackageFile } from './dependency-files.ts'
 import { compatibleLock, skillPackages, stageProjectDependencies } from './dependency-runtime.ts'
 import type { DependencyLock } from './project-contract.ts'
 
@@ -31,13 +31,19 @@ export type ProjectPackages = {
   lock: DependencyLock
 }
 
+// Standard-library scripts also need the tested interpreter and import policy.
+// MCP runs through its own isolated interpreter, never this selector.
+export function projectPython(skill: Skill) {
+  return skill.kind !== 'mcp' && (skillPackages(skill).length > 0 || Object.keys(skill.files ?? {}).some(isPythonHelper))
+}
+
 export function projectPackages(skills: Skill[], sha256: string, lock: unknown): ProjectPackages | undefined {
-  if (!skills.some(skill => skillPackages(skill).length)) return
+  if (!skills.some(projectPython)) return
   const checked = lock as ProjectPackages['lock']
-  if (!/^[a-f0-9]{64}$/.test(sha256) || !checked || checked.components?.length !== skills.length ||
+  if (!/^[a-f0-9]{64}$/.test(sha256) || !checked?.python || checked.components?.length !== skills.length ||
     skills.some((skill, i) => checked.components[i].name !== skill.name ||
       Boolean(skillPackages(skill).length) !== Boolean(checked.components[i].packages?.length)))
-    throw new Error('第三方 Python 包需要完整的交付依赖锁。')
+    throw new Error('Python 脚本需要完整的交付依赖锁。')
   return { digest: sha256, lock: checked }
 }
 
@@ -83,7 +89,8 @@ if entry not in paths:
 if options:
     os.execv(sys.executable, [sys.executable, '-IBS', *options, __file__, *args])
 sys.argv = args
-sys.path.append(os.path.join(root, 'packages', paths[entry]))
+if paths[entry]:
+    sys.path.append(os.path.join(root, 'packages', paths[entry]))
 ${pythonScriptMain}
 `
 }
@@ -92,9 +99,10 @@ export function pythonLaunchers(skills: Skill[], packages: ProjectPackages) {
   const root = pythonRoot(packages)
   const entries: Record<string, string> = {}
   for (const skill of skills) {
-    if (!skillPackages(skill).length) continue
+    if (!projectPython(skill)) continue
+    const directory = skillPackages(skill).length ? skill.name : ''
     for (const file of Object.keys(skill.files ?? {}).filter(isPythonHelper).sort())
-      entries['.agents/skills/' + skill.name + '/' + file] = skill.name
+      entries['.agents/skills/' + skill.name + '/' + file] = directory
   }
   const run = `#!/bin/sh
 set -eu
@@ -105,17 +113,23 @@ exec "$@"
   return new Map([[root + '/bin/python3', selector(entries)], [pythonLauncher(packages), run]])
 }
 
-export type DeploymentFile = string | ((fd: number) => void)
+export type DeploymentFile = string | Buffer | ((fd: number) => void)
 
-// The inventory records file names only. Verify the full component payload
+// The inventory records names and execution bits. Verify the full payload
 // on install, check and removal, even after the wheel source has gone away.
 export function projectPythonFiles(
   files: Map<string, DeploymentFile>, scripts: Set<string>, skills: Skill[],
   packages: ProjectPackages, source: { staging: string } | { read: (path: string) => string },
 ) {
   const root = pythonRoot(packages)
+  for (const [path, content] of pythonLaunchers(skills, packages)) {
+    files.set(path, content)
+    scripts.add(path)
+  }
+  const selected = packages.lock.components.filter(item => item.packages.length)
+  if (!selected.length) return
   const inventory = root + '/files.json'
-  const groups: string[][] = []
+  const groups: PackageFile[][] = []
   const staging = 'staging' in source ? source.staging : undefined
   const mismatch = new Error('项目 Python 依赖与交付锁不符。')
   if ('read' in source) {
@@ -127,7 +141,6 @@ export function projectPythonFiles(
     if (!compatibleLock(packages.lock, lock)) throw mismatch
   }
   files.set(inventory, JSON.stringify(groups))
-  const selected = packages.lock.components.filter(item => item.packages.length)
   if (groups.length !== selected.length) throw mismatch
   const buffer = Buffer.allocUnsafe(128 * 1024)
   for (const [group, { name, wheels }] of selected.entries()) {
@@ -135,25 +148,23 @@ export function projectPythonFiles(
     const paths = groups[group]
     if (!Array.isArray(paths) || !paths.length) throw mismatch
     const hash = createHash('sha256')
-    for (const [index, path] of paths.entries()) {
-      if (typeof path !== 'string') throw mismatch
+    for (const [index, file] of paths.entries()) {
+      if (!Array.isArray(file) || file.length !== 2 || typeof file[0] !== 'string' || typeof file[1] !== 'boolean')
+        throw mismatch
+      const [path, executable] = file
       validatePackagePath(path)
       const key = join(root, 'packages', name, path)
       if (files.has(key)) throw mismatch
+      if (executable) scripts.add(key)
       files.set(key, (fd) => {
         const input = staging ? openSync(join(staging, name, path), constants.O_RDONLY | constants.O_NOFOLLOW) : fd
         try {
-          const digest = hashFile(input, buffer, staging ? fd : undefined)
-          hash.update(JSON.stringify([path, digest]))
+          hashPackageFile(hash, file, input, buffer, staging ? fd : undefined)
           if (index === paths.length - 1 && hash.digest('hex') !== wheels.payloadSha256) throw mismatch
         } finally {
           if (staging) closeSync(input)
         }
       })
     }
-  }
-  for (const [path, content] of pythonLaunchers(skills, packages)) {
-    files.set(path, content)
-    scripts.add(path)
   }
 }

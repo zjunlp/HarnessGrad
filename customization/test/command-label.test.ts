@@ -58,6 +58,21 @@ test('Node flags, other interpreters, reads and compound shell commands cannot e
   assert.equal(scriptExecution('node ' + component + '/scripts/check.py', 0, false), undefined)
 })
 
+test('only directly executable installed files can provide a shebang invocation', () => {
+  for (const [extension, tool] of [['py', 'python3'], ['mjs', 'node'], ['cjs', 'node']]) {
+    const file = 'scripts/probe.' + extension
+    const installed = '.agents/skills/' + component + '/' + file
+    const skills = [{ name: component, files: { [file]: '#!/usr/bin/env ' + tool + '\n' } }]
+    const label = tool + ' ' + component + '/' + file
+    const relative = './' + installed + ' private-input'
+    assert.deepEqual(commandEvidence(relative, skills), { command: label, relative: commandId(relative) })
+    assert.deepEqual(commandEvidence('"/work/' + installed + '" private-input', skills), { command: label })
+    assert.equal(commandLabel(relative, [{ name: component, files: { [file]: '' } }]), 'shell')
+    for (const raw of [relative + ' && true', 'echo ' + relative, '/tmp/' + installed])
+      assert.equal(commandLabel(raw, skills), 'shell')
+  }
+})
+
 test('portable Python paths require a direct invocation of an installed source file', () => {
   const list = 'scripts/requirements.txt'
   const prefix = 'python3 .agents/skills/' + component + '/'

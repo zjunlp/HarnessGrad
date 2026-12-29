@@ -66,13 +66,13 @@ function context(previous: Skill[] = []) {
   }
 }
 
-test('authored files are optional, confined to script paths and checked for private content', async () => {
+test('authored files use safe attachment paths and are checked for private content', async () => {
   const tool = designTool(context())
   const fields = tool.parameters.properties as Record<
     string,
     { items: { required: string[]; properties: Record<string, unknown> } }
   >
-  assert.deepEqual(fields.author.items.required, Object.keys(draft))
+  assert.deepEqual(fields.author.items.required, ['name', 'summary'])
   assert.ok(fields.author.items.properties.files)
   const submit = (files: unknown, body = draft.body) =>
     tool.parse({ reason, author: [{ ...draft, files, body }] })
@@ -92,17 +92,12 @@ test('authored files are optional, confined to script paths and checked for priv
       'scripts\\add.py',
       'scripts/.env.py',
       'scripts/add.py.sh',
-      'references/add.md',
       'SKILL.md',
       'LICENSE',
       'scripts/nul.py',
     ].map((key) => ({ [path]: source, [key]: source })),
   ])
     await assert.rejects(submit(invalid), /附件|源码|路径|同名|重复/)
-  await assert.rejects(
-    submit({ [path]: source, 'scripts/alt.py': source }, '没有入口脚本信息。'),
-    /入口脚本.*scripts\/add.py.*scripts\/alt.py/,
-  )
   // enforce real credential hygiene without word-overlap censorship.
   for (const secret of [model.apiKey, 'sk-live-secret1234567890']) {
     await assert.rejects(submit({ [path]: '# ' + secret }), /无效字段或内容/)
@@ -237,12 +232,16 @@ test(
     assert.match(updated.changes[0], /更新脚本 scripts\/add\.py/)
     assert.equal(updated.skills[0].files?.[path], revised)
     state.previous = updated.skills
-    await assert.rejects(tool.parse({ reason, author: [draft] }), /已移除/)
-    for (const files of [undefined, {}]) {
-      const text = await tool.parse({ reason, author: [{ ...draft, body: '逐项相加。', files }] })
-      assert.match(text.changes[0], /移除脚本 scripts\/add\.py/)
-      assert.equal(text.skills[0].files, undefined)
-    }
+    const preserved = await tool.parse({ reason, author: [draft] })
+    assert.equal(preserved.skills[0].files?.[path], revised)
+    const revisedText = await tool.parse({ reason, author: [
+      { ...draft, body: 'No longer uses ' + path, remove: [path] },
+    ] })
+    assert.equal(revisedText.skills[0].files, undefined)
+    assert.match(revisedText.changes[0], /正文仍提到/)
+    const text = await tool.parse({ reason, author: [{ ...draft, body: '逐项相加。', remove: [path] }] })
+    assert.match(text.changes[0], /移除脚本 scripts\/add\.py/)
+    assert.equal(text.skills[0].files, undefined)
     const dropped = await tool.parse({
       reason,
       author: [{ ...draft, name: 'add-values', body: '逐项相加。' }],

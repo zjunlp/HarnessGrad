@@ -39,7 +39,8 @@ export function encodeFileValues(value: unknown, store: (body: string) => string
       if (owner && source && source.store === owner.store && source.id === owner.id) {
         v = Object.fromEntries(Object.keys(v).map(name => [name, deferredReference(v, name) ?? v[name]]))
       }
-      if (key === 'inputs' || key === 'outputs' || key === 'artifacts') maps.add(v)
+      if (key === 'inputs' || key === 'outputs' || key === 'artifacts' ||
+          (key === 'files' && typeof this.markdown === 'string')) maps.add(v)
     }
     if (typeof v !== 'string') return v
     const file = maps.has(this) || (key === 'content' && typeof this.name === 'string' && this.id)

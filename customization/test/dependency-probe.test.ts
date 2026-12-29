@@ -116,7 +116,7 @@ test('a completed failed probe can be recomputed without replaying a prior call'
   assert.equal(JSON.parse((await send('three', 'correct')).output).ok, true)
 })
 
-test('script deadlines respect operator limits, discard partial output and never persist', native, async t => {
+test('script deadlines retain partial diagnostics, discard unfinished files and respect operator limits', native, async t => {
   fixture(t)
   const component = skill(`import sys, time
 from pathlib import Path
@@ -144,12 +144,12 @@ else:
     assert.match(result.error!, /超时/)
     assert.ok(result.timing!.durationMs > 0)
     assert.equal(typeof result.timing!.sandboxReady, 'boolean')
-    assert.equal(result.exitCode, undefined)
-    assert.equal(result.stdout, undefined)
-    assert.equal(result.stderr, undefined)
+    assert.equal(result.exitCode, result.timing!.sandboxReady ? null : undefined)
+    assert.equal(result.signal, 'SIGKILL')
+    if (result.timing!.sandboxReady) assert.equal(result.stderr, '')
     assert.equal(result.artifacts, undefined)
-    assert.doesNotMatch(JSON.stringify(result), /partial/)
   }
+  assert.equal(local.stdout, 'partial\n')
   delete process.env.HG_CUSTOMIZATION_ANALYSIS_TIMEOUT_MS
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 100)
@@ -341,4 +341,112 @@ test('script trial follows the live license of the components actually mounted',
   assert.equal(refused.timing, undefined)
   delete selected.origin
   assert.equal((await trial()).stdout, '7\n')
+})
+
+test('Node probes use the project workspace, relative imports, real data files and direct stdin', native, async t => {
+  fixture(t)
+  process.env.HG_CUSTOMIZATION_ANALYSIS_PYTHON = '/missing/developer/python'
+  const entry = 'scripts/main.mjs'
+  const bytes = Buffer.from([0, 255, 3, 41])
+  const sample: Skill = {
+    name: 'tools', summary: 'test',
+    markdown: '---\nname: tools\ndescription: sample\n---\nRun scripts/main.mjs',
+    files: {
+      [entry]: `#!/usr/bin/env node
+import fs from 'node:fs'
+import increment from '../lib/increment.cjs'
+import assert from 'node:assert/strict'
+assert.equal(process.cwd(), '/work')
+assert.equal(process.argv[1], '/work/.agents/skills/tools/scripts/main.mjs')
+fs.accessSync(import.meta.filename, fs.constants.X_OK)
+assert.deepEqual(process.argv.slice(2), ['--test', 'a b', '脚本'])
+assert.equal(process.permission.has('child'), false)
+assert.equal(process.permission.has('net'), false)
+assert.throws(() => fs.writeFileSync('input.txt', 'changed'))
+assert.throws(() => fs.writeFileSync(import.meta.filename, 'changed'))
+const data = fs.readFileSync(new URL('../assets/series.bin', import.meta.url))
+assert.deepEqual([...data], [0, 255, 3, 41])
+fs.writeFileSync('output.txt', fs.readFileSync(0, 'utf8') + fs.readFileSync('input.txt', 'utf8'))
+console.error('units warning')
+console.log(increment(data.at(-1)))`,
+      'lib/increment.cjs': 'module.exports = x => x + 1',
+      'scripts/lone.cjs': `console.log(process.argv[2]); console.error('failed'); process.exitCode = 8`,
+      'assets/series.bin': bytes.toString('base64'),
+    },
+    fileEncodings: { 'assets/series.bin': 'base64' },
+  }
+  const args = { component: 'tools', path: entry, argv: ['--test', 'a b', '脚本'], stdin: 'from stdin ',
+    inputs: { 'input.txt': 'and file' }, outputs: ['output.txt'] }
+  const result = await probeScript([sample], args, t.signal)
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.partialDeepStrictEqual(result, {
+    stdout: '42\n', stderr: 'units warning\n', exitCode: 0, artifacts: { 'output.txt': 'from stdin and file' },
+    command: { program: 'node', argv: args.argv, cwd: '/work', entry: '.agents/skills/tools/' + entry },
+    dependencies: { node: { version: process.versions.node } },
+  })
+  assert.equal(result.command!.launcher, undefined)
+  const simple = await probeScript([sample], { component: 'tools', path: 'scripts/lone.cjs', argv: ['一'] }, t.signal)
+  assert.partialDeepStrictEqual(simple, { ok: false, stdout: '一\n', stderr: 'failed\n', exitCode: 8 })
+})
+
+test('probe stages the same Python selector, declared dependency files and executable modes as installation', native, async t => {
+  const root = packages(t)
+  const code = `#!/usr/bin/env python3
+import os, sys, shutil, sample_data
+from pathlib import Path
+assert os.access(__file__, os.X_OK)
+assert Path(shutil.which("python3")).parent.name == 'bin'
+assert Path(sample_data.__file__).parent.name == 'sample'
+assert Path(sample_data.__file__).parent.parent.name == 'packages'
+assert Path('.agents/skills/data/references/item.txt').read_text() == 'quantity'
+print(sample_data.release, sys.argv[1])
+print("warning", file=sys.stderr)`
+  const data: Skill = { name: 'data', summary: 'unit', kind: 'reference', entry: 'references/item.txt',
+    markdown: '---\nname: data\ndescription: data\n---\nSee references/item.txt',
+    files: { 'references/item.txt': 'quantity' } }
+  const skills = await prepareSkillDependencies([{ ...skill(code, 'sample', 'sample-data==1'), requires: [{ name: 'data' }] }, data])
+  const lock = resolveDependencies(skills)
+  const result = await probeScript(skills, { ...request, argv: ['quoted value'] }, t.signal)
+  assert.equal(result.ok, true, JSON.stringify(result))
+  const project = join(root, 'project')
+  mkdirSync(project)
+  const spec = projectPackages(skills, lock.sha256, lock)!
+  applyFiles(project, { skills, sha256: lock.sha256, native: {} }, 'install', spec)
+  assert.equal(result.dependencies?.sha256, lock.sha256)
+  assert.equal(result.command?.launcher, pythonLauncher(spec))
+  const { launcher, entry, program, argv } = result.command!
+  const installed = execFileSync(join(project, launcher!), [program, entry, ...argv],
+    { encoding: 'utf8', cwd: project, env: { PATH: '/usr/bin:/bin' }, stdio: ['ignore', 'pipe', 'pipe'] })
+  assert.equal(result.stdout, '1 quoted value\n')
+  assert.equal(result.stdout, installed)
+  assert.equal(result.stderr, 'warning\n')
+})
+
+test('file collection errors keep separate program diagnostics and never return partial binary frames', native, async t => {
+  fixture(t)
+  const unsafe = await probeScript([skill(`import os, sys
+print("stdout message")
+print("diagnostic", file=sys.stderr)
+os.symlink("absent", "unsafe")`)], { ...request, outputs: ['unsafe'] }, t.signal)
+  assert.partialDeepStrictEqual(unsafe, { ok: false, stdout: 'stdout message\n', stderr: 'diagnostic\n', exitCode: 0 })
+  assert.equal(unsafe.artifacts, undefined)
+  const invalid = await probeScript([skill(`import os
+from pathlib import Path
+os.write(1, bytes([255]))
+os.write(2, b"saved a file")
+Path("checked.txt").write_text("done")`)], { ...request, outputs: ['checked.txt'] }, t.signal)
+  assert.partialDeepStrictEqual(invalid, {
+    ok: false, exitCode: 0, detailsWithheld: true, stderr: 'saved a file', artifacts: { 'checked.txt': 'done' },
+  })
+  assert.equal(invalid.stdout, undefined)
+  assert.match(invalid.unavailable!.stdout!, /UTF-8/)
+  process.env.HG_CUSTOMIZATION_ANALYSIS_OUTPUT_BYTES = '180'
+  const large = await probeScript([skill(`import sys
+from pathlib import Path
+print('a line')
+print('units warning', file=sys.stderr)
+Path('result.bin').write_bytes(bytes([255]) * 5000)`)], { ...request, outputs: ['result.bin'] }, t.signal, { 'result.bin': 'base64' })
+  assert.partialDeepStrictEqual(large, { ok: false, truncated: true, stdout: 'a line\n', stderr: 'units warning\n' })
+  assert.equal(large.binaryArtifacts, undefined)
+  assert.doesNotMatch(JSON.stringify(large), /\/{12}/)
 })

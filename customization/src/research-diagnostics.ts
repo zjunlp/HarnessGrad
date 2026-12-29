@@ -48,6 +48,14 @@ function reasonFor(status: number) {
 export class RequestFailure extends Error {
   issue: RequestIssue
 
+  // Keep the operation visible even when a partial inspection can only
+  // return a file-level reason. Never attach provider text or request URLs.
+  during(operation: string, held = false) {
+    this.message = (held ? '本次未发送请求。上次' : '') + operation + '失败。' + this.message +
+      (this.issue.httpStatus ? '响应正文可能包含敏感信息，未保留。' : '')
+    return this
+  }
+
   constructor(reason: RequestIssue['reason'], httpStatus?: number, retryAt?: number) {
     const [message, action] = issues[reason]
     const next = retryAt === undefined ? action : '服务建议在 ' + new Date(retryAt).toISOString() + ' 之后再试。'

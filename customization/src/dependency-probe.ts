@@ -1,17 +1,20 @@
 import { componentLicenseIssue, type DiscoveryScope, type LicenseReader } from './component-license.ts'
 import { confirmed, outcome, refused } from './tool-operations.ts'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { hash, randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import type { Skill, Comparison } from '../contract.ts'
 import { modelJSON } from './planner-data.ts'
 import { digest } from './execution.ts'
 import { analyzeScript } from './analysis-tool.ts'
 import type { ScriptObservation, ScriptRequest } from './script-probe-contract.ts'
-import { isPythonHelper, pythonScriptMain, validText } from './bundle-files.ts'
+import { isNodeHelper, isPythonHelper, validText } from './bundle-files.ts'
 import { componentDigest, validateComponent, validateStoredComponents } from './components.ts'
-import { probeDependencies } from './dependency-runtime.ts'
+import { DependencyEnvironmentError, DependencyError, resolveDependencies } from './dependency-runtime.ts'
+import { stageComponents } from './stage-components.ts'
+import { stageTrialPython } from './skill-package-mounts.ts'
+import { probeReport } from './script-probe-runtime.ts'
 import { artifactReport, publicFiles, stageInputFiles, validateFileTask, type ActorFiles } from './file-task.ts'
 import { exampleIndex } from './public-cases.ts'
 import { researchSecret } from './research-privacy.ts'
@@ -24,41 +27,14 @@ export function scriptInputDigest(request: Partial<ScriptRequest>, encodings?: A
   })
 }
 
-const runner = `
-import json, os, sys, tempfile
-job = json.loads(reference)
-entry = job["entry"]
-if os.path.isdir("/opt/skill-packages"):
-    sys.path.append("/opt/skill-packages")
-sys.argv = [entry, *job["argv"]]
-with tempfile.TemporaryFile(dir="/tmp") as stream:
-    stream.write(job["stdin"].encode("utf-8"))
-    stream.seek(0)
-    os.dup2(stream.fileno(), 0)
-    sys.stdin = sys.__stdin__ = open(0, encoding="utf-8", closefd=False)
-${pythonScriptMain}
-`
-
-// Minimal component probe. Stage only the selected component and its explicit
-// references, plus the selected component's own Python packages. Preserve the
-// /work layout without exposing a model, model socket or host workspace.
-async function stage(root: string, skills: Skill[], selected: Skill) {
+// Preserve the candidate's order and all explicit transitive dependencies.
+// The independent probe has no access to unrelated components or the model.
+function selectedComponents(skills: Skill[], selected: Skill) {
   const installed = new Map(skills.map((s) => [s.name, s]))
   const needed = new Set([selected.name])
-  const directory = join(root, 'agents')
-  const staged: Skill[] = []
-  for (const name of needed) {
-    const skill = installed.get(name)
-    if (!skill) continue
-    staged.push(skill)
-    for (const dependency of skill.requires ?? []) needed.add(dependency.name)
-    for (const [path, body] of Object.entries({ 'SKILL.md': skill.markdown, ...skill.files })) {
-      const target = join(directory, 'skills', name, path)
-      await mkdir(dirname(target), { recursive: true, mode: 0o700 })
-      await writeFile(target, body, { flag: 'wx', mode: 0o400 })
-    }
-  }
-  return { mounts: ['--ro-bind', directory, '/work/.agents'], skills: staged }
+  for (const name of needed)
+    for (const dependency of installed.get(name)?.requires ?? []) needed.add(dependency.name)
+  return skills.filter(skill => needed.has(skill.name))
 }
 
 type Invocation = Pick<ScriptRequest, 'component' | 'path'> & {
@@ -73,13 +49,13 @@ type ProbeResult = ScriptObservation & {
   reason?: string
   availableEntries?: { component: string; path: string }[]
   binaryArtifacts?: Record<string, { bytes: number; sha256: string }>
-  dependencies?: ReturnType<typeof probeDependencies>['lock']
+  dependencies?: ReturnType<typeof resolveDependencies>
 }
 
 export function scriptEntries(skills: Skill[]) {
   return skills.flatMap((entry) =>
     ['tool', 'skill'].includes(entry.kind ?? 'skill')
-      ? Object.keys(entry.files ?? {}).filter((file) => isPythonHelper(file) &&
+      ? Object.keys(entry.files ?? {}).filter((file) => (isPythonHelper(file) || isNodeHelper(file)) &&
           (entry.kind !== 'tool' || entry.entry === file) && !researchSecret([entry.name, file]))
         .map((path) => ({ component: entry.name, path }))
       : [],
@@ -96,7 +72,7 @@ export function scriptInputProblem(request: ScriptRequest, encodings?: ActorFile
       !validText(stdin) || !inputs || typeof inputs !== 'object' || Array.isArray(inputs) ||
       !Array.isArray(outputs) || researchSecret(request) ||
       Object.keys(request).some((k) => !['component', 'path', 'argv', 'stdin', 'inputs', 'outputs', 'timeout'].includes(k)))
-    return { kind: 'invalid_arguments', message: '请指定已有 skill 的 Python 脚本或 tool 入口及公开文本参数。' } as const
+    return { kind: 'invalid_arguments', message: '请指定已有 skill 的 Python 或 Node.js 脚本或 tool 入口及公开文本参数。' } as const
   try {
     if (outputs.length || Object.keys(inputs).length) validateFileTask({ inputs, deliverables: outputs, encodings, outputs: {} })
     for (const name of Object.keys(encodings ?? {})) {
@@ -123,7 +99,7 @@ export async function probeScript(
   if (!skill || !availableEntries.some((entry) => entry.component === component && entry.path === path))
     return refused({
       ok: false, reason: 'entry', availableEntries,
-      error: availableEntries.length ? '请从 availableEntries 中选择公开的脚本入口。' : '此候选没有可独立试跑的 Python 入口。',
+      error: availableEntries.length ? '请从 availableEntries 中选择公开的脚本入口。' : '此候选没有可独立试跑的 Python 或 Node.js 入口。',
     }, 'script', ['entry'])
   const issue = scriptInputIssue(request, encodings)
   if (issue) return refused({ ok: false, error: issue }, 'script', ['input'])
@@ -131,43 +107,53 @@ export async function probeScript(
   // Unlisted working files are never part of that diagnostic response.
   const files: ActorFiles | undefined = outputs.length || Object.keys(inputs).length
     ? { inputs, outputs, encodings, outputMode: 'fixed' } : undefined
+  let staged: Skill[]
   try {
     validateStoredComponents(skills)
-    validateComponent(skill)
+    staged = selectedComponents(skills, skill)
+    for (const item of staged) validateComponent(item)
   } catch (error) {
     return refused({ ok: false, error: error instanceof Error ? error.message : '请核对组件依赖、输入及交付路径。' }, 'script', ['dependencies'])
   }
 
-  const root = await mkdtemp(join(tmpdir(), 'hg-probe-'))
-  // Keep only trusted metadata if decoding or checking an artifact fails.
-  let receipt: Pick<ProbeResult, 'componentSha256' | 'dependencies' | 'timing'> = {}
+  let root: string | undefined
+  const receipt: Partial<ProbeResult> = { componentSha256: componentDigest(skill) }
   try {
-    const { lock, mounts } = probeDependencies(root, skill)
-    const componentSha256 = componentDigest(skill)
-    const entry = '.agents/skills/' + component + '/' + path
-    const staged = await stage(root, skills, skill)
-    mounts.push(...staged.mounts, ...await stageInputFiles(root, files))
-    const restriction = componentLicenseIssue(staged.skills, records, 'trial', run)
+    root = await mkdtemp(join(tmpdir(), 'hg-probe-'))
+    const lock = resolveDependencies(staged)
+    receipt.dependencies = lock
+    await stageComponents(root, staged)
+    const launcher = await stageTrialPython(root, staged, lock.sha256)
+    const command: NonNullable<ScriptObservation['command']> = {
+      program: isNodeHelper(path) ? 'node' : 'python3', cwd: '/work', launcher,
+      entry: '.agents/skills/' + component + '/' + path, argv: [...argv],
+    }
+    const job = join(root, 'probe.json')
+    await writeFile(job, JSON.stringify(command), { flag: 'wx', mode: 0o400 })
+    const mounts = ['--ro-bind', join(root, '.agents'), '/work/.agents', '--ro-bind', job, '/run/probe.json',
+      ...await stageInputFiles(root, files)]
+    const restriction = componentLicenseIssue(staged, records, 'trial', run)
     if (restriction) return refused({ ok: false, error: restriction }, 'script', ['license'])
-    const result: ProbeResult = await analyzeScript(
-      { mounts, files, timeoutMs: timeout === undefined ? undefined : Math.ceil(timeout * 1000) },
-      runner, JSON.stringify({ entry, argv, stdin }), signal,
-    )
-    receipt = { componentSha256, dependencies: lock, ...(result.timing && { timing: result.timing }) }
+    const collector = probeReport()
+    const result: ProbeResult = { ...receipt, command, ...await analyzeScript(
+      { command, mounts, files, collect: collector.collect, timeoutMs: timeout === undefined ? undefined : Math.ceil(timeout * 1000) },
+      stdin, signal,
+    ) }
     if (result.timing?.timedOut)
-      return { ...receipt, ok: false, error: '本次隔离试跑超时，未取得完整结果。请查看 timing，核对耗时与输入规模。' }
-    if (result.truncated && encodings)
-      return { ...receipt, ...result, stdout: undefined }
-    if (!files || result.truncated || typeof result.stdout !== 'string')
-      return { ...receipt, ...result }
-    // The trusted file runner appends the last line after child termination.
-    // A JSON line printed by the component itself cannot substitute for it.
-    const start = result.stdout.lastIndexOf('\n{')
-    const event = start >= 0 && JSON.parse(result.stdout.slice(start))
+      return { ...result, ok: false, error: '本次隔离试跑超时。标准流仅含停止前取得的部分，未收集完整产物。' }
+    if (!files || !result.timing?.sandboxReady || result.truncated) return result
+    const collected = collector.read()
+    if (collected?.truncated)
+      return { ...result, ok: false, truncated: true, error: '产物记录超过输出上限，未保留文件。' }
+    const event = collected?.event
+    if (event?.exitCode === null || typeof event?.exitCode === 'number') result.exitCode = event.exitCode
+    if (typeof event?.signal === 'string') result.signal = event.signal
     const report = event?.type === 'file.artifacts' && artifactReport(files, event)
-    if (!report) return { ...receipt, ok: false, error: '未收到安全、完整的文件记录。' }
-    if (researchSecret(report)) return { ...receipt, ok: false, detailsWithheld: true, error: '文件内容不适合展示。' }
-    const stdout = result.stdout.slice(0, start)
+    if (!report) return { ...result, ok: false, error: (result.error ?? '') + '未收到安全、完整的文件记录。' }
+    if (researchSecret(report)) return { ...result, ok: false, detailsWithheld: true, error: '文件内容不适合展示。' }
+    // The collector is independent of the standard streams. A non-UTF-8
+    // stream need not erase a permitted file that was collected in full.
+    if (result.detailsWithheld && !Object.keys(report.artifacts).length) return result
     const missing = outputs.filter((name) => !Object.hasOwn(report.artifacts, name))
     // Binary results are diagnostic fingerprints, never model text or inputs
     // to a subsequent trial. The host alone reads the encoded artifact frame.
@@ -175,21 +161,25 @@ export async function probeScript(
     for (const name of Object.keys(report.artifactEncodings ?? {})) {
       const bytes = Buffer.from(report.artifacts[name], 'base64')
       if (researchSecret(bytes.toString('utf8').replaceAll('\0', '')))
-        return { ...receipt, ok: false, detailsWithheld: true, error: '文件内容不适合展示。' }
+        return { ...result, ok: false, detailsWithheld: true, error: '文件内容不适合展示。' }
       binaryArtifacts[name] = { bytes: bytes.length, sha256: hash('sha256', bytes) }
       delete report.artifacts[name]
     }
     return {
-      ...receipt, ...result, stdout, artifacts: report.artifacts,
+      ...result, artifacts: report.artifacts,
       ...(report.extraArtifactCount && { extraArtifactCount: report.extraArtifactCount }),
       ...(report.artifactEncodings && { binaryArtifacts }),
       ...(missing.length && result.ok ? { ok: false, error: '未生成文件 ' + missing.join('、') + '。' } : {}),
     }
-  } catch {
+  } catch (error) {
     signal.throwIfAborted()
-    return { ...receipt, ok: false, error: '未能核对包文件或完成隔离执行，请检查已声明的依赖、脚本入口和运行环境。' }
+    const code = (error as NodeJS.ErrnoException)?.code
+    const system = typeof code === 'string' && /^E[A-Z0-9_]+$/.test(code) ? '（' + code + '）' : ''
+    const message = error instanceof DependencyEnvironmentError || error instanceof DependencyError
+      ? error.message : '未能准备组件文件或完成隔离执行' + system + '，请检查脚本入口和运行环境。'
+    return { ...receipt, ok: false, error: message }
   } finally {
-    await rm(root, { recursive: true, force: true })
+    if (root) await rm(root, { recursive: true, force: true })
   }
 }
 
@@ -279,8 +269,8 @@ function developmentTrial(options: Development, { candidate, example, ...args }:
         ...result.invocation,
         origin, digest: hash('sha256', JSON.stringify(result)),
         probeRef: randomUUID(),
-        // Share only staged public files. Never archive stdin, argv,
-        // process output or environment variables as input material.
+        // The file attachment contains only staged public files, without stdin,
+        // process output or environment variables.
         files: modelJSON({ inputs: request.inputs ?? {}, outputs: request.outputs ?? [], encodings }),
       }
     },
@@ -296,8 +286,8 @@ export function probeScriptTool(options: Workspace & (Development | ReviewScript
     name: 'probe_script',
     ...(review ? {} : { operationKey: (args: Args) => args, retrySafe: () => true }),
     description:
-      '在全新离线副本中用系统 Python 和组件声明的依赖试跑脚本。传 component、path 和可选的 argv、stdin、inputs、outputs、timeout。' +
-      '不要传入凭据或参考答案。timing.durationMs 包含启动，sandboxReady 仅表示解释器就绪。试跑不产生判分，不能证明底座实际调用。' +
+      '在全新离线副本的 /work 内按路径用项目 python3 或 node 试跑脚本。传 component、path 和可选的 argv、stdin、inputs、outputs、timeout。' +
+      '不要传入凭据或参考答案。脚本不能联网或启动子进程。仅加载所选组件及显式依赖。timing.durationMs 包含启动，sandboxReady 仅表示解释器就绪。试跑不产生判分，不能证明底座实际调用。' +
       (review
         ? '按 acceptance_state.scriptProbes.entries 选择锁定版入口。若列有 originalEntries，可用 side=original 试起始版。' +
           '也可选 publicInput、code 或 replay。用 actions.read 回查私有记录，actions.replayOther 在另一版同名入口重放，先核对接口。' +
@@ -308,8 +298,8 @@ export function probeScriptTool(options: Workspace & (Development | ReviewScript
       required: review ? [] : ['candidate', 'component', 'path'],
       properties: {
         component: { ...text, description: '组件名。' },
-        path: { ...text, description: '相对于该组件的 Python 脚本路径。tool 须用声明的 entry。' },
-        argv: { type: 'array', items: text, description: '脚本参数，不含 python3 和脚本路径。' },
+        path: { ...text, description: '相对于该组件的 Python 或 Node.js 脚本路径。tool 须用声明的 entry。' },
+        argv: { type: 'array', items: text, description: '脚本参数，不含解释器和脚本路径。' },
         stdin: text,
         timeout: { type: 'number', exclusiveMinimum: 0, maximum: (2 ** 31 - 1) / 1000,
           description: '单次试跑时限（秒，可为小数），与操作员上限取较短者。' },

@@ -47,9 +47,11 @@ export function discoveryTransport(signal: AbortSignal, checkOutbound?: Outbound
       (!hosts.has(url.hostname) && (!mirror || publicUrl(mirror.href).origin !== url.origin))
     )
       throw new Error('插件服务地址不可用。')
+    const operation = lookup ? '读取插件目录' : '下载插件发布包'
     const wait = retry.get(url.hostname)
     if (wait && wait.until > Date.now())
       throw new RequestFailure(wait.status === 429 ? 'rate_limit' : 'upstream', wait.status, wait.until)
+        .during('请求', true)
     const res = await new Promise<IncomingMessage>((resolve, reject) => {
       const client = manual ? http : https
       client
@@ -64,7 +66,7 @@ export function discoveryTransport(signal: AbortSignal, checkOutbound?: Outbound
           },
           resolve,
         )
-        .on('error', (error) => reject(RequestFailure.transport(error)))
+        .on('error', (error) => reject(RequestFailure.transport(error).during(operation)))
     })
     if (res.statusCode !== 200) {
       res.destroy()
@@ -72,7 +74,7 @@ export function discoveryTransport(signal: AbortSignal, checkOutbound?: Outbound
       const until = failure.issue.retryAt
       if (until && (res.statusCode === 429 || res.statusCode === 503))
         retry.set(url.hostname, { status: res.statusCode, until })
-      throw failure
+      throw failure.during(operation)
     }
     const chunks: Buffer[] = []
     let size = 0
@@ -89,7 +91,7 @@ export function discoveryTransport(signal: AbortSignal, checkOutbound?: Outbound
       try {
         return JSON.parse(data.toString('utf8'))
       } catch {
-        throw new RequestFailure('invalid_response', 200)
+        throw new RequestFailure('invalid_response', 200).during('解析插件目录')
       }
     },
     bytes: (url) => request(url),

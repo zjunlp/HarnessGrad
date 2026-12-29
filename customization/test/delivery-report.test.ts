@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { strFromU8, unzipSync } from 'fflate'
 import type { Skill } from '../contract.ts'
+import { componentDigest } from '../src/components.ts'
 import type { ActorInput } from '../src/actor.ts'
 import { answerAdapters } from '../src/answer-adapters.ts'
 import { answerRuntimes } from '../src/answer-runtimes.ts'
@@ -16,6 +17,8 @@ import { runChatActor } from '../src/chat-actor.ts'
 import { ActorUnavailable, startupFailure } from '../src/trial-failure.ts'
 import type { ExecutionTrace } from '../src/diagnosis-contract.ts'
 import { expandedArchive, readExpansion } from '../src/delivery-export.ts'
+import { collectDeliveryDetails } from '../src/delivery-component.ts'
+import type { DeliveryDiagnostics } from '../src/delivery-contract.ts'
 import { parseProbes, probeEntries } from '../src/delivery-probe.ts'
 import { check, deliveryReport, needsTerminal, deliveryVerified, packageRestriction, requireBindings, summarizeEntries } from '../src/delivery-report.ts'
 import { canSelectForProject } from '../src/controls.ts'
@@ -161,7 +164,18 @@ test('each declared entry needs its own installed call, separately from output a
   assert.equal(report.entries[0].invocation?.status, 'uncertain')
   assert.equal(report.entries[1].invocation?.status, 'pass')
   assert.equal(packageRestriction(delivery), undefined)
+  assert.equal(deliveryVerified(report), false)
+  assert.equal(canSelectForProject(run).allowed, true)
+  assert.ok(packageRestriction(delivery, 'share'))
+  report.entries[0].invocation = check('fail', 'Failed after installation')
   assert.equal(canSelectForProject(run).allowed, false)
+  report.entries[0].invocation = check('uncertain', 'Missing call')
+  report.entries[0].replay = { succeeded: 0, failed: 1, unknown: 0, unrecovered: 1 }
+  assert.equal(canSelectForProject(run).allowed, false)
+  delete report.entries[0].replay
+  report.entries[0].tool = check('fail', 'Wrong output')
+  assert.equal(canSelectForProject(run).allowed, false)
+  report.entries[0].tool = check('uncertain', 'Unmeasured')
   report.task = check('fail', 'task failed despite working tools')
   summarizeEntries(report, [service, script])
   assert.equal(report.tools.status, 'uncertain')
@@ -177,6 +191,43 @@ test('each declared entry needs its own installed call, separately from output a
   assert.equal(canSelectForProject({ ...run, deliveryProbes: [{ ...binding, candidate: 2 }] }).allowed, true)
   report.entries.pop()
   assert.equal(canSelectForProject(run).allowed, false)
+})
+
+test('the portable package distinguishes required scripts, explicit static usage and missing declarations', async t => {
+  const skills = ['reader', 'notes', 'other'].map(name => ({
+    name, summary: name, markdown: `---\nname: ${name}\ndescription: Local helper\n---\nRead the data.`,
+    files: { 'lib/format.mjs': 'console.log("ready")' },
+  }))
+  const requiredEntries = { reader: ['lib/format.mjs'], notes: [] }
+  const archive = await deliverBundle(skills, 'fixture', t.signal, verify, { requiredEntries })
+  const restored = inspectZip(archive)
+  const report = deliveryReport('codex', 'fixture', restored.skills, [], restored.requiredEntries)
+  assert.deepEqual(report.usageUnknown, ['other'])
+  assert.deepEqual(report.entries.filter(row => row.required).map(row => row.component), ['reader'])
+  assert.deepEqual(restored.skills.map(componentDigest), skills.map(componentDigest))
+  await assert.rejects(deliverBundle(skills, 'fixture', t.signal, verify,
+    { requiredEntries: { reader: ['scripts/missing.py'] } }), /requiredEntries/)
+})
+
+test('selection checks the actual candidate declarations even when a report omits a required Skill entry', () => {
+  const requiredEntries = { [companion.name]: [entry] }
+  const report = passedPackage([companion])
+  const archiveSha256 = 'd'.repeat(64)
+  report.archiveSha256 = archiveSha256
+  const delivery = { status: 'unverified' as const, archiveSha256, report, install: 'pass' as const, remove: 'pass' as const }
+  const run = { stage: 'ready' as const, skills: [companion], selectedAttempt: 1, delivery }
+  assert.deepEqual(report.usageUnknown, [companion.name])
+  assert.equal(canSelectForProject(run).allowed, true)
+  assert.ok(packageRestriction(delivery, 'share'))
+  const prepared = { ...run, attempts: [{ skills: [companion], changes: [], reason: 'Use the command', requiredEntries }] }
+  assert.equal(canSelectForProject(prepared).allowed, false)
+  report.entries[0].required = true
+  delete report.usageUnknown
+  assert.equal(canSelectForProject(prepared).allowed, true)
+  assert.equal(canSelectForProject({ ...prepared, skills: [{ ...companion, files: {} }] }).allowed, false)
+  assert.equal(deliveryVerified(report), false)
+  report.entries[0].invocation = check('fail', 'Command failed')
+  assert.equal(canSelectForProject(prepared).allowed, false)
 })
 
 test('an optional script failure remains visible without invalidating a successful check of a different entry', () => {
@@ -338,10 +389,10 @@ test('a spawned MCP trial exiting before the first request remains diagnosable w
   assert.ok(startupFailure('Codex', [], true) instanceof ActorUnavailable)
   assert.ok(!(startupFailure('Codex', [mcp], true) instanceof ActorUnavailable))
   for (const id of ['pi', 'opencode', 'deepseek-harness'] as const) {
-    for (const captureOutputExcerpt of [true, false]) {
+    for (const captureDiagnostics of [true, false]) {
       const traces: ExecutionTrace[] = []
       await assert.rejects(runChatActor({
-        prompt: 'Convert', skills: [mcp], signal: t.signal, launcher, captureOutputExcerpt,
+        prompt: 'Convert', skills: [mcp], signal: t.signal, launcher, captureDiagnostics,
         model: { model: 'fixture', apiKey: 'fixture-key', baseUrl: 'http://127.0.0.1:1/v1' },
         onActivity() {}, onTrace: trace => traces.push(trace),
       }, {
@@ -355,18 +406,20 @@ test('a spawned MCP trial exiting before the first request remains diagnosable w
       }), (error: unknown) => error instanceof Error && !(error instanceof ActorUnavailable) && /原因未确认/.test(error.message))
       assert.equal(traces.length, 1)
       assert.deepEqual(readdirSync(scratch), [])
-      assert.equal(traces[0].stderrExcerpt, captureOutputExcerpt ? 'startup interrupted' : undefined)
+      assert.equal(traces[0].stderr, captureDiagnostics ? 'startup interrupted\n' : undefined)
     }
   }
 })
 
 test('the terminal probe, actual script command and declared output are checked independently', async t => {
-  let status: 'succeeded' | 'failed' = 'succeeded'
-  t.mock.method(answerAdapters.codex, 'answer', async ({ model, files }: ActorInput) => {
+  let status: 'succeeded' | 'failed' | 'unknown' = 'succeeded'
+  t.mock.method(answerAdapters.codex, 'answer', async ({ model, files, onTrace }: ActorInput) => {
     for (let i = 0; i < 2; i++)
       await (await fetch(model.baseUrl, { headers: { authorization: 'Bearer ' + model.apiKey } })).text()
     if (files?.inputs['probe.txt'])
       return { artifacts: { 'proof.txt': files.inputs['probe.txt'], 'bounds.txt': 'input,host,network' } }
+    onTrace?.({ source: 'codex', capture: 'complete', gaps: [], reads: [],
+      calls: [{ id: 1, component: helper.name, entry, kind: 'python', status, output: 'private-probe-warning' }] })
     return { output: '', skillRead: null, executions: [{ component: helper.name, entry, kind: 'python', status }],
       artifacts: script.outputs }
   })
@@ -374,15 +427,27 @@ test('the terminal probe, actual script command and declared output are checked 
   for (const [probe, called, output] of [
     [undefined, 'uncertain', 'uncertain'], [script, 'pass', 'pass'],
     [{ ...script, outputs: { 'out.txt': 'wrong' } }, 'pass', 'fail'], [script, 'fail', 'fail'],
+    [script, 'uncertain', 'uncertain'], [{ ...script, outputs: {} }, 'uncertain', 'not-applicable'],
   ] as const) {
     const report = deliveryReport('codex', 'fixture', [helper])
-    status = called === 'fail' ? 'failed' : 'succeeded'
-    await probeEntries(input, report, probe ? [probe] : [])
+    status = called === 'fail' ? 'failed' : called === 'uncertain' ? 'unknown' : 'succeeded'
+    const details: DeliveryDiagnostics = {}
+    await probeEntries(input, report, probe ? [probe] : [], undefined, collectDeliveryDetails(details).onProbe)
+    if (probe) assert.equal(details.probes?.[0].trace?.calls[0].output, 'private-probe-warning')
+    assert.doesNotMatch(JSON.stringify(report), /private-probe-warning/)
     const row = report.entries[0]
     assert.equal(row.permissions.status, 'pass')
     assert.equal(row.invocation?.status, called)
     assert.equal(row.tool.status, output)
     assert.equal(report.task.status, 'not-applicable')
+    if (probe && called === 'uncertain') {
+      report.build = report.install = report.remove = check('pass', 'fixture')
+      row.registered = true
+      const archiveSha256 = report.archiveSha256 = 'a'.repeat(64)
+      const delivery = { status: 'unverified' as const, archiveSha256, report, install: 'pass' as const, remove: 'pass' as const }
+      assert.equal(packageRestriction(delivery, 'select') === undefined, output === 'not-applicable')
+      assert.equal(deliveryVerified(report), false)
+    }
   }
 })
 

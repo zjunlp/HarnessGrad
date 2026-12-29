@@ -539,7 +539,7 @@ test('an incomplete UTF-8 suffix in recompute_records is rejected as an error', 
   assert.match(result.error ?? '', /UTF-8/)
 })
 
-test('compares only successfully inspected originals from this run and never accepts an observation as a pass', async (t) => {
+test('compares originals independently of author reads and never accepts an observation as a pass', async (t) => {
   const { run, space, open } = fixture(t)
   const skill = run.attempts![1].skills[0]
   const original: Skill = {
@@ -559,7 +559,10 @@ test('compares only successfully inspected originals from this run and never acc
   }
   run.steps = [{ ...visit, outcome: 'error' }]
   const call = open(space, () => original)
-  assert.ok((await call('inspect_component', args)).error)
+  const independent = await call('inspect_component', args)
+  assert.equal(independent.text, original.markdown)
+  assert.equal(independent.proof.authorActivity, undefined)
+  assert.ok((await call('inspect_component', { ...args, catalogId: 'different' })).error)
   run.steps.push(visit)
   assert.ok((await open(space)('inspect_component', args)).error)
   assert.ok((await call('inspect_component', { ...args, path: '__proto__' })).error)
@@ -568,6 +571,7 @@ test('compares only successfully inspected originals from this run and never acc
   assert.equal(report.text, 'Old guide')
   assert.deepEqual(report.delivery, {
     component: 'chart',
+    file: { bytes: Buffer.byteLength(skill.markdown), sha256: createHash('sha256').update(skill.markdown).digest('hex') },
     text: skill.markdown,
     changed: ['SKILL.md'],
     removed: ['old-file'],

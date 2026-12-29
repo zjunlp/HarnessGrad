@@ -1,9 +1,11 @@
+import { addSkillFile } from './skill-files.ts'
 import { realpathSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { join, resolve } from 'node:path'
 import type { CatalogEntry, Skill } from '../contract.ts'
 import { validateSkillPath } from './bundle-files.ts'
 import { componentDigest, validateStoredComponent } from './components.ts'
+import { producers } from './component-reuse.ts'
 import { bindRemoteGroup } from './plugins.ts'
 import { declaration } from './registry-manifest.ts'
 import { checkMit, readRegular as read } from './catalog-files.ts'
@@ -149,11 +151,8 @@ function readCatalogSkill(row: ReturnType<typeof index>[number]): Skill {
     const noticeDir = root === examples && !licenseFile ? repo : dir
     const license = decode(read(join(noticeDir, notice)))
     if (noticeDir !== repo) checkMit(license)
-    const files = {
-      [notice]: license,
-      ...Object.fromEntries(row.files.map((path) => [path, decode(read(join(dir, path)))])),
-    }
-    const skill = { name, markdown, files, summary: description, origin, ...component }
+    const skill: Skill = { name, markdown, files: { [notice]: license }, summary: description, origin, ...component }
+    for (const path of row.files) addSkillFile(skill, path, read(join(dir, path)))
     validateStoredComponent(skill)
     return skill
   } catch {
@@ -166,21 +165,21 @@ function readCatalogSkill(row: ReturnType<typeof index>[number]): Skill {
 export function checkSelection(skills: Skill[], projectId?: string, load: typeof readPublished = readPublished): Skill[] {
   const checked = new Map<string, Skill>()
   return skills.map(skill => {
-    // A republished derivative has its own review and grant. Only a local
-    // derivative without its own publication still uses the original grant.
-    const source = skill.origin ?? skill.derivedFrom
-    if (!source || !registryId(source.id)) return bindRemoteGroup(skill)
-    const approved = checked.get(source.id) ?? load(source.id, projectId)
-    if (!approved || !isDeepStrictEqual(source, approved.origin))
-      throw new Error(skill.name + ' 的目录版本已撤回或来源已变化，请重新选择可用版本。')
-    checked.set(source.id, approved)
-    if (!skill.origin) return skill
+    for (const { origin, digest } of producers(skill)) {
+      if (!registryId(origin.id)) continue
+      const original = checked.get(origin.id) ?? load(origin.id, projectId)
+      if (!original || !isDeepStrictEqual(origin, original.origin) || (digest && componentDigest(original) !== digest))
+        throw new Error(skill.name + ' 的目录版本已撤回或来源已变化，请重新选择可用版本。')
+      checked.set(origin.id, original)
+    }
+    const approved = skill.origin && checked.get(skill.origin.id)
+    if (!approved) return bindRemoteGroup(skill)
     // Assembly fills in hashes on previously unlocked edges. Compare all
     // other bytes and keep the publisher's explicit pins authoritative.
     const requires = approved.requires?.map(edge => edge.sha256 ? edge : {
       ...edge, sha256: skill.requires?.find(item => item.name === edge.name)?.sha256,
     })
-    if (!isDeepStrictEqual(skill.plugin, approved.plugin) ||
+    if (!isDeepStrictEqual(skill.plugin, approved.plugin) || !isDeepStrictEqual(skill.reuse, approved.reuse) ||
         (skill.pluginGroup !== undefined && skill.pluginGroup !== approved.pluginGroup) ||
         componentDigest(skill) !== componentDigest({ ...approved, requires }))
       throw new Error(skill.name + ' 与已发布组件内容不一致，请重新查阅目录。')

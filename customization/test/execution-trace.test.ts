@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Comparison, Run } from '../contract.ts'
 import type { ExecutionTrace } from '../src/diagnosis-contract.ts'
+import { consoleExecutions } from '../src/console-executions.ts'
 import { inspectTrialExecution } from '../src/diagnosis.ts'
 import { digest, taskInput } from '../src/execution.ts'
 import { executionRecorder } from '../src/execution-trace.ts'
@@ -21,11 +22,11 @@ const skill = {
   name: 'zone-check', summary: 'time zone', markdown: 'read me',
   files: { 'scripts/zone.py': 'print("ok")' },
 }
-function capture(source: ExecutionTrace['source'], signal = new AbortController().signal, captureOutputExcerpt = false) {
+function capture(source: ExecutionTrace['source'], signal = new AbortController().signal, captureDiagnostics = false) {
   const traces: ExecutionTrace[] = []
   const recorder = executionRecorder(source, {
     prompt: 'private-prompt', model: { model: 'test', baseUrl: 'offline', apiKey: 'private-key' },
-    signal, captureOutputExcerpt, onActivity() {}, onTrace(trace) { traces.push(trace) },
+    signal, captureDiagnostics, onActivity() {}, onTrace(trace) { traces.push(trace) },
   }, [skill])
   return {
     recorder,
@@ -180,8 +181,9 @@ test('conflicting DeepSeek event links cannot credit the first script with a suc
 })
 
 test('trial queries use the run journal only, keep failed attempts and verify public artifacts by digest', async t => {
-  const { recorder, finish } = capture('codex')
-  recorder.shell('id', { command: 'shell', cwd: 'unknown', exitCode: 127 })
+  const { recorder, finish } = capture('codex', t.signal, true)
+  recorder.stderr('process-detail')
+  recorder.shell('id', { command: 'shell', request: { cmd: 'command-detail' }, cwd: 'unknown', exitCode: 127 }, 'tool-detail')
   const ticket: Execution = {
     id: 'first', at: 1, scope: 'development', revision: 1, input: 'i', environment: 'e', components: 'c',
     task: 'public', version: 'v', side: 'original', status: 'failed', trace: finish(true, false),
@@ -214,6 +216,12 @@ test('trial queries use the run journal only, keep failed attempts and verify pu
   const call = await inspect({ execution: 'first', call: 1 })
   assert.match(JSON.stringify(detail), /partial/)
   assert.match(JSON.stringify(call), /127/)
+  assert.match(JSON.stringify(call), /command-detail/)
+  assert.match(JSON.stringify(call), /tool-detail/)
+  assert.match(JSON.stringify(detail), /process-detail/)
+  const exported = consoleExecutions(restored, true, new Set())
+  assert.match(JSON.stringify(exported), /127/)
+  assert.doesNotMatch(JSON.stringify(exported), /command-detail|tool-detail|process-detail/)
   assert.doesNotMatch(JSON.stringify([list, detail, call]), /private-/)
   await assert.rejects(inspect({ execution: 'private-case' }), /有效的执行编号/)
   await assert.rejects(inspect({ execution: 'first', artifact: 'out.txt' }), /已提交/)
@@ -250,8 +258,8 @@ test('an authorized public failure can be diagnosed until its material is revoke
   const execution = run.comparisons?.[0]?.executionIds?.original
   assert.ok(execution, run.error)
   const view = await inspector.execute({ execution }) as ExecutionTrace
-  assert.equal(view.calls[0].outputExcerpt, 'ValueError: missing units')
-  assert.equal(view.calls[1].outputExcerpt, undefined)
+  assert.equal(view.calls[0].output, 'ValueError: missing units')
+  assert.equal(view.calls[1].output, undefined)
   const args = { execution, call: view.calls[0].id }
   assert.match(JSON.stringify(await inspector.execute(args)), /missing units/)
   flow.updateRunControls(id, { action: 'revoke_material', groupId: 'development-inputs' })
@@ -273,17 +281,24 @@ test('withholding the trace preserves the host request count without inventing t
   assert.doesNotMatch(JSON.stringify(observed), /synthetic-credential/)
 })
 
-test('failure excerpts require opt-in and omit sensitive output without dropping other calls', t => {
+test('diagnostics preserve both successful warnings and errors only on authorized executions', t => {
   for (const enabled of [false, true]) {
     const { recorder, finish } = capture('codex', t.signal, enabled)
-    recorder.stderr('column mismatch')
+    const processWarning = 'column mismatch\n'.repeat(10_000)
+    recorder.stderr(processWarning)
+    const request = { command: 'python3 check.py --input input.csv' }
+    const warning = 'row conflict\n'.repeat(300)
+    recorder.start('succeeded', 'shell', 'python3', request)
+    recorder.shell('succeeded', { command: 'python3', exitCode: 0, cwd: '/work' }, warning)
     for (const [id, output] of [['public', 'ValueError: bad date'], ['restricted', 'private-key ' + 'x'.repeat(4096)]]) {
       recorder.start(id, 'shell', 'python3')
       recorder.shell(id, { command: 'python3', exitCode: 1, failed: true, cwd: '/work' }, output)
     }
     const trace = finish()
-    assert.equal(trace.stderrExcerpt, enabled ? 'column mismatch' : undefined)
-    assert.deepEqual(trace.calls.map(c => c.outputExcerpt), [enabled ? 'ValueError: bad date' : undefined, undefined])
-    assert.equal(trace.calls[0].issue, 'ValueError')
+    assert.equal(trace.stderr, enabled ? processWarning : undefined)
+    assert.deepEqual(trace.calls[0].request, enabled ? request : undefined)
+    assert.deepEqual(trace.calls.map(c => c.output), [enabled ? warning : undefined,
+      enabled ? 'ValueError: bad date' : undefined, undefined])
+    assert.equal(trace.calls[1].issue, 'ValueError')
   }
 })

@@ -1,7 +1,7 @@
 import { ifFilesAvailable } from './run-files.ts'
 import { hash } from 'node:crypto'
-import { declaredEntryKind, needsTerminal, packageRestriction, type PackageUse } from './delivery-report.ts'
-import { componentLicenseIssue, currentOrigin, needsLicenseReview } from './component-license.ts'
+import { declaredEntryKind, deliveryTargets, needsTerminal, packageRestriction, selectedEntries, type PackageUse } from './delivery-report.ts'
+import { componentLicenseIssue, scopeOrigin, needsLicenseReview, reuseSources } from './component-license.ts'
 import { componentDigest, deployedComponentDigest } from './components.ts'
 import { rootInputs, searchInventory, sameInput, selectedText } from './search-inputs.ts'
 import { researchSecret } from './research-privacy.ts'
@@ -36,6 +36,7 @@ type AuthorityRun = Partial<
     | 'researchGoalRunId'
     | 'skill'
     | 'stage'
+    | 'attempts'
     | 'selectedAttempt'
     | 'deliveryProbes'
     | 'goal'
@@ -495,9 +496,9 @@ function directAuthority(
   const exportIssue = componentLicenseIssue(selected, records, scope, run)
   if (exportIssue) addDist({ sourceRunId: runId, kind: 'distribution_restricted', reason: exportIssue })
   if (scope !== 'self') for (const skill of selected) {
-    for (const source of [skill.origin, skill.derivedFrom]) {
-      if (!source || needsLicenseReview(currentOrigin(source, run))) continue
-      const reason = sourceSharingIssue(source, skill.name, scope)
+    for (const source of reuseSources(skill)) {
+      if (needsLicenseReview(scopeOrigin(source, run))) continue
+      const reason = sourceSharingIssue(source.origin, skill.name, scope)
       if (reason) addDist({ sourceRunId: runId, kind: 'distribution_restricted', reason })
     }
   }
@@ -912,16 +913,21 @@ function packageUseRestriction(run: AuthorityRun, use: PackageUse): string | und
   const report = delivery?.report
   const skills = run.skills ?? (run.skill ? [run.skill] : [])
   if (needsTerminal(skills) && report?.terminal.status !== 'pass') return '缺少随包脚本所需的终端检查。'
-  for (const skill of skills) {
-    const kind = declaredEntryKind(skill)
-    if (!kind) continue
-    const row = report?.entries.find(e => e.required && e.component === skill.name && e.entry === skill.entry && e.kind === kind)
+  const declared = selectedEntries(run)
+  const { entries, usageUnknown } = deliveryTargets(skills, [], declared)
+  const required = entries.filter(row => row.required)
+  if (required.length !== skills.filter(declaredEntryKind).length + Object.values(declared ?? {}).flat().length)
+    return '无法核实本版必需入口与随包文件的对应关系。'
+  if (use !== 'self' && usageUnknown?.some(name => !report?.usageUnknown?.includes(name)))
+    return '缺少随包脚本用途未核实的记录。'
+  for (const { component, entry, kind } of required) {
+    const row = report?.entries.find(e => e.required && e.component === component && e.entry === entry && e.kind === kind)
     if (!row)
-      return '缺少必需入口的验装记录（' + skill.name + '/' + skill.entry + '）。'
+      return '缺少必需入口的验装记录（' + component + '/' + entry + '）。'
     if (use === 'self') continue
-    const binding = run.deliveryProbes?.find(b => b.candidate === run.selectedAttempt && b.component === skill.name && b.entry === skill.entry)
+    const binding = run.deliveryProbes?.find(b => b.candidate === run.selectedAttempt && b.component === component && b.entry === entry)
     if (binding && (!row.registered || row.probeSha256 !== binding.sha256))
-      return '缺少已登记的入口检查记录（' + skill.name + '/' + skill.entry + '）。'
+      return '缺少已登记的入口检查记录（' + component + '/' + entry + '）。'
   }
 }
 

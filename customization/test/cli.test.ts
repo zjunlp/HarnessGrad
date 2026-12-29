@@ -87,6 +87,7 @@ async function localService(t: TestContext) {
       const passed = { status: 'pass', detail: 'ok' }
       const empty = { passed: 0, failed: 0, unverified: 0, unmeasured: 0, notApplicable: 0 }
       return reply({ ...fixture, id: 'results', stage: 'ready', question: undefined,
+        baselineId: 'prior', baselineLimitations: ['Previously missing call'],
         nextAction: { action: 'finish', owner: 'user', reason: 'Review the results.' },
         interpretation: {
           version: 2, at: 20, revision: 1, reason: 'Updated the count.',
@@ -123,6 +124,14 @@ async function localService(t: TestContext) {
       },
       diagnostics: 'private-diagnostics',
     }, 409)
+    if (path.endsWith('/missing-call')) return reply({ ...fixture, stage: 'ready', selectionReview: {
+      targetId: 'missing-call', previous: null, harness: 'pi', harnessVersion: '1', candidate: 1, bare: false,
+      fingerprint: 'a'.repeat(64), archiveSha256: 'b'.repeat(64), limitations: [], advice: [],
+      technical: { target: {}, checks: {}, entries: [
+        { component: 'draw', entry: 'main.py', required: true, invocation: 'uncertain', permissions: 'pass', tool: 'uncertain' },
+        { component: 'publish', entry: 'send.py', required: false, invocation: 'pass', permissions: 'pass', tool: 'fail' },
+      ] },
+    } })
     if (path.endsWith('/limited') || path.endsWith('/changing')) return reply({ ...fixture, stage: 'ready', selectionReview: {
       targetId: 'limited', previous: null, harness: 'pi', harnessVersion: '1', candidate: 2, bare: false,
       fingerprint: 'c'.repeat(64), archiveSha256: 'b'.repeat(64), limitations: ['Unmeasured orders'],
@@ -212,10 +221,11 @@ test('component license review keeps the inspected version and distinguishes rec
   assert.equal(target, 'a'.repeat(64))
   const selector = [command, 'first', '--name', 'table']
   const write = ['--target', target, '--basis', 'section 3', '--uses']
-  const result = await cli([...selector, ...write, 'trial,self,project'])
+  const result = await cli([...selector, ...write, 'trial,self,project', '--adaptation-uses', 'self', '--conditions', 'retain notice'])
   assert.equal(result.code, 0, result.stderr)
-  assert.match(result.stdout, /登记用途  隔离试用、本人选用或下载、项目共享\n当前组件许可范围  隔离试用、本人选用或下载\n/)
-  assert.deepEqual(requests[1].body, { target, basis: 'section 3', uses: ['trial', 'self', 'project'] })
+  assert.match(result.stdout, /登记用途  隔离试用、本人选用或下载、项目共享[^]*当前来源许可范围  隔离试用、本人选用或下载\n/)
+  assert.deepEqual(requests[1].body, { target, basis: 'section 3', uses: ['trial', 'self', 'project'],
+    adaptationUses: ['self'], conditions: 'retain notice' })
   assert.equal(requests[1].path, '/api/customization/component-license?runId=first&name=table')
   assert.equal(requests[2].path, requests[1].path)
   assert.equal(requests[2].method, 'GET')
@@ -328,6 +338,7 @@ test('show separates agreed checks, experiments, later judgments, advice and ins
   assert.match(stdout, /引用的实测  未通过 original\/before、通过 candidate\/grade-2/)
   assert.doesNotMatch(stdout, /反例.*before/)
   assert.match(stdout, /终端隔离=pass  装后调用=未核实  独立输出检查=uncertain[^]*装后业务  未测/)
+  assert.match(stdout, /起始版交付限制  Previously missing call/)
   const json = JSON.parse((await cli(['show', 'results', '--json'])).stdout)
   assert.equal(json.diagnosticObservations[0].postHoc[0].status, 'fail')
   assert.equal(json.assessment.observations.selected.first.failed, 0)
@@ -335,6 +346,12 @@ test('show separates agreed checks, experiments, later judgments, advice and ins
 
 test('select shows limitations before accepting their fingerprint', async t => {
   const { cli, requests } = await localService(t)
+  const missing = await cli(['select', 'missing-call'])
+  assert.notEqual(missing.code, 0)
+  assert.match(missing.stderr, /必需入口  draw\/main.py.*调用=uncertain/)
+  assert.match(missing.stderr, /其他入口  publish\/send.py.*输出=fail/)
+  assert.match(missing.stderr, /默认对照版本/)
+  assert.equal(requests.at(-1)?.method, 'GET')
   const first = await cli(['select', 'limited'])
   assert.notEqual(first.code, 0)
   assert.match(first.stderr, /keep.*Lead original[^]*replace.*Review original/)

@@ -372,6 +372,7 @@ test(
     const consumer = {
       ...draft,
       body: 'Run python3 .agents/skills/sum/' + script + '.',
+      remove: [script],
       requires: [required],
     }
     const provider = {

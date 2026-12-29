@@ -62,6 +62,16 @@ test('discovery steps link the actual listing, inspection and pinned import', as
   assert.equal(imported.details.items?.[0].id, run.discoveries![0].catalogId)
   assert.equal(imported.details.items?.[0].version, remote.rev)
   assert.match(imported.details.items![0].url!, /^https:\/\/github.com\/team\/rules\/tree\//)
+  const { catalogId, version, source } = run.discoveries![0]
+  const ref = { catalogId, path: 'shared/private.csv' }
+  const opened = stepItems('read_plugin_source', ref, {
+    origin: { id: catalogId, version, source }, ref, text: 'private table',
+  })
+  const fetched = stepItems('fetch_plugin_source', {}, { catalogId, version, source, files: [ref] })
+  for (const event of [opened, fetched]) {
+    assert.equal(event.items?.[0]?.id, catalogId)
+    assert.doesNotMatch(JSON.stringify(event), /private/)
+  }
   assert.doesNotMatch(JSON.stringify(inspection.details), /inspectionId|inventory|table\.csv|hidden-3751/)
 })
 

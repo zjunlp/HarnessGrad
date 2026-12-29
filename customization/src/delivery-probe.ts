@@ -8,7 +8,7 @@ import { dirname, isAbsolute, join } from 'node:path'
 import type { Harness, Skill } from '../contract.ts'
 import type { Install } from './delivery.ts'
 import type { BoundScript } from './delivery-bindings.ts'
-import type { ComponentFixture, DeliveryEntry, DeliveryReport } from './delivery-contract.ts'
+import type { ComponentFixture, DeliveryEntry, DeliveryReport, ProbeResult } from './delivery-contract.ts'
 import { gradeFiles, validateFileTask } from './file-task.ts'
 import { privateContent } from './planner-data.ts'
 import { researchSecret } from './research-privacy.ts'
@@ -104,7 +104,7 @@ function isolationFailure(error: ExecFileException, launcherOutput?: string) {
   return new IsolationFailure('隔离命令异常退出。')
 }
 
-function isolated(input: Install, args: string[], target: { canary: string } | { request: string }) {
+function isolated(input: Install, args: string[], target: { canary: string } | { request: string; result: ProbeResult }) {
   const { signal, launcher } = input
   if (!launcher || !isAbsolute(launcher)) throw new IsolationFailure('缺少已校验的 Bubblewrap。')
   signal.throwIfAborted()
@@ -120,6 +120,20 @@ function isolated(input: Install, args: string[], target: { canary: string } | {
     }, (error, output, stderr) => {
       // A failed launcher can close stdin before reporting the cause. Keep
       // that diagnosis, and never accept a response to a failed write.
+      if (!boundary) {
+        const result = target.result
+        result.exitCode = error ? typeof error.code === 'number' ? error.code : null : 0
+        if (error?.signal) result.signal = error.signal
+        if (typeof error?.code === 'string') result.errorCode = error.code
+        if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') result.unavailable = '隔离命令输出达到接收上限，已截断。'
+        if (!protectedVector(output)) result.stdout = output
+        else result.unavailable = '标准输出含受保护内容。'
+        // stderr can include launcher diagnostics that reference the host.
+        if (stderr && (protectedVector(stderr) || stderr.includes(input.project) || stderr.includes(launcher) ||
+          /^(?:bwrap|prlimit):/m.test(stderr)))
+          result.unavailable = (result.unavailable ?? '') + '标准错误含受保护内容或宿主启动信息。'
+        else result.stderr = stderr
+      }
       if (error) reject(isolationFailure(error, boundary ? stderr : undefined))
       else if (writeFailed) reject(new IsolationFailure('无法写入隔离进程。'))
       else resolve(output)
@@ -164,7 +178,7 @@ async function probeMcpBoundary(input: Install, skill: Skill, args: string[]) {
   }
 }
 
-async function probeMcp(input: Install, args: string[], probe: Mcp, entry: DeliveryEntry) {
+async function probeMcp(input: Install, args: string[], probe: Mcp, entry: DeliveryEntry, diagnostic: ProbeResult) {
   const calls = [
     { id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {},
       clientInfo: { name: 'delivery', version: '1' } } },
@@ -173,7 +187,8 @@ async function probeMcp(input: Install, args: string[], probe: Mcp, entry: Deliv
   ]
   const data = calls.map(call => JSON.stringify({ jsonrpc: '2.0', ...call })).join('\n') + '\n'
   entry.invocation = check('uncertain', '已发起便携 MCP 检查，未能从响应中核实指定调用。')
-  const output = await isolated(input, args, { request: data })
+  diagnostic.request = data
+  const output = await isolated(input, args, { request: data, result: diagnostic })
   const rows = output.trim().split('\n').map(line => JSON.parse(line)).filter(row => row.id !== undefined)
   const reply = (id: number) => rows.find(row => row.id === id)?.result
   const result = reply(3)
@@ -187,7 +202,9 @@ async function probeMcp(input: Install, args: string[], probe: Mcp, entry: Deliv
     result.content[0].text === probe.expectedText
 }
 
-export async function probeEntries(input: Install, report: DeliveryReport, probes: InstallProbe[] = [], authorize?: () => void) {
+export async function probeEntries(input: Install, report: DeliveryReport, probes: InstallProbe[] = [], authorize?: () => void,
+  onProbe?: (result: ProbeResult) => void,
+) {
   input.signal.throwIfAborted()
   authorize?.()
   if (needsTerminal(input.skills ?? []) || report.terminal.status !== 'not-applicable')
@@ -201,6 +218,10 @@ export async function probeEntries(input: Install, report: DeliveryReport, probe
       row.source = probe.source ?? 'operator'
     }
     const skill = input.skills!.find(s => s.name === row.component)!
+    const diagnostic: ProbeResult = {
+      component: row.component, entry: row.entry, probeSha256: row.probeSha256, source: row.source,
+      ...(probe && 'caseId' in probe && { caseId: probe.caseId }),
+    }
     if (row.kind === 'mcp') {
       const args = portableArgs(input, skill, report.target.harness)
       row.permissions = await checkedMcp(() => probeMcpBoundary(input, skill, args),
@@ -209,9 +230,10 @@ export async function probeEntries(input: Install, report: DeliveryReport, probe
       input.signal.throwIfAborted()
       if (row.permissions.status !== 'pass' || !probe || !('tool' in probe)) continue
       authorize?.()
-      row.tool = await checkedMcp(() => probeMcp(input, args, probe, row),
+      row.tool = await checkedMcp(() => probeMcp(input, args, probe, row, diagnostic),
         '已通过便携 stdio 命令调用 MCP 工具 ' + probe.tool + ' 并核对返回文本。',
         'MCP 独立检查未通过。')
+      onProbe?.(diagnostic)
       if (row.tool.status === 'pass' && probe.expectedText === undefined)
         row.tool = check('not-applicable', '本次仅核实 MCP 工具调用，未核对响应内容。')
     } else {
@@ -230,7 +252,16 @@ export async function probeEntries(input: Install, report: DeliveryReport, probe
       const command = [row.kind === 'node' ? 'node' : 'python3',
         '.agents/skills/' + row.component + '/' + row.entry, ...argv.map(arg => arg.includes(' ') ? "'" + arg + "'" : arg)].join(' ')
       const submitted = files.outputs.length || Object.keys(files.inputs).length ? files : undefined
-      const answer = await terminalCommand(input, submitted, () => command, report.target).catch(() => undefined)
+      diagnostic.command = command
+      const answer = await terminalCommand(input, submitted, () => command, report.target,
+        onProbe && (trace => { diagnostic.trace = trace })).catch(() => undefined)
+      if (onProbe) {
+        if (answer) {
+          const { artifacts, artifactEncodings, artifactOmissions } = answer
+          Object.assign(diagnostic, { artifacts, artifactEncodings, artifactOmissions })
+        } else diagnostic.unavailable = '终端检查未完成，未取得完整返回。'
+        if (!('authorized' in probe) || probe.authorized()) onProbe(diagnostic)
+      }
       input.signal.throwIfAborted()
       const calls = answer?.executions?.filter(call => call.kind === row.kind &&
         call.component === row.component && call.entry === row.entry)
@@ -264,7 +295,9 @@ export async function probeEntries(input: Install, report: DeliveryReport, probe
           uncertain: '底座已调用脚本，未能确认全部文件的核对结果。',
         }[status])
       }
-      if (row.invocation.status !== 'pass')
+      if (row.invocation.status === 'uncertain' && !files.outputs.length)
+        row.tool = check('not-applicable', '本次仅安排调用，未要求核对输出。')
+      else if (row.invocation.status !== 'pass')
         row.tool = check(row.invocation.status, row.invocation.detail + '未能核对独立样例的输出。')
     }
     input.signal.throwIfAborted()

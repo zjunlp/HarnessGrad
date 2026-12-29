@@ -268,9 +268,9 @@ async function invoke<E>(root: string, input: ChatInput, state: State, bin: stri
   signal.throwIfAborted()
   const child = spawn(bwrap, args, {
     cwd: root, env: {}, signal, killSignal: 'SIGKILL',
-    stdio: ['pipe', 'pipe', input.captureOutputExcerpt ? 'pipe' : 'ignore', files || workbench ? 'pipe' : 'ignore'],
+    stdio: ['pipe', 'pipe', input.captureDiagnostics ? 'pipe' : 'ignore', files || workbench ? 'pipe' : 'ignore'],
   })
-  child.stderr?.on('data', chunk => state.recorder.stderr(chunk))
+  child.stderr?.on('data', chunk => state.recorder.stderr(chunk, root))
   const snapshot = workbench && collectWorkbench(child, workbench.staging, input.model.apiKey, workbench.limits)
   serveCollector(child, files, !!state.instructions)
   const closed = new Promise<number | null>((resolve) => child.once('close', resolve))

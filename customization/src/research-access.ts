@@ -93,6 +93,8 @@ export function researchGuidance(
     '文献 search_web / fetch_source ' + route(names.has('search_web')) + '。',
     '按公开地址下载原件 download_source ' + route(names.has('download_source')) + '。',
     '插件发现 search_plugins ' + route(names.has('search_plugins')) + '。',
+    names.has('read_plugin_source') ? '用 read_plugin_source 查本机保存的同版本原件及缺口。' : '',
+    names.has('fetch_plugin_source') ? '可用 fetch_plugin_source 补取同一版本的归档和共享文件。' : '',
     isolated ? '独立检索 run_public_research 的可用渠道和线索见工具说明。' : '',
     names.has('read_source') ? '用 list_sources 和 read_source 查阅已保存资料。' : '',
     '查询可含获准的原文、技术符号及表达式。禁止整文件上传。摘要只支持其实际覆盖内容。',

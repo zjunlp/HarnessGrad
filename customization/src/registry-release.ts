@@ -8,6 +8,7 @@ import { checkReceiptLicense, componentLicenseIssue, fileLicense, needsLicenseRe
 import { sourceSharingIssue } from './controls.ts'
 import { exportSkill } from './delivery.ts'
 import { sensitiveAttachment } from './import-files.ts'
+import { skillFileBytes } from './skill-files.ts'
 import { privateContent as sensitive } from './planner-data.ts'
 import { publicAddress, publicUrl } from './research-client.ts'
 import { isLicenseConflict } from './registry-contract.ts'
@@ -140,15 +141,14 @@ function checked(item: ReleasedSkill): ReleasedSkill {
 // A derivative can refer to an internal registry version. Preserve its
 // attribution and content history without exposing a private catalog ID.
 const internal = (id?: string) => id && /^hg-(?:private|project)(?:-|\/)/.test(id)
-function publicParent(skill: Skill) {
-  const parent = skill.derivedFrom
+function publicParent(skill: Skill, parent = skill.derivedFrom) {
   if (!parent) return
   if (sensitive(parent)) throw new Error('请核对派生组件的公开来源。')
-  const { version, author, license } = parent
+  const { version } = parent
   const source = parent.source?.startsWith('library/') ? undefined : parent.source
   const upstreamId = internal(parent.upstreamId) ? undefined : parent.upstreamId
-  const id = internal(parent.id) ? 'public/' + skill.history![0].name + '@' + version : parent.id
-  return { id, version, author, license, source, ...(upstreamId && upstreamId !== id && { upstreamId }) }
+  const id = internal(parent.id) ? 'public/' + (skill.history?.[0]?.name ?? skill.name) + '@' + version : parent.id
+  return { ...parent, id, source, upstreamId: upstreamId !== id ? upstreamId : undefined }
 }
 
 export function release(input: ReleaseInput, get: (key: string) => RegistryDetail, records?: LicenseReader) {
@@ -172,7 +172,7 @@ export function release(input: ReleaseInput, get: (key: string) => RegistryDetai
     // as an independent decision once the original terms have been reviewed.
     const declaration = entry.licensePending && entry.license === license
       ? undefined : { license, trialOnly: entry.trialOnly ?? skill.origin?.trialOnly }
-    for (const grant of [entry.upstream, skill.derivedFrom, declaration]) {
+    for (const grant of [entry.upstream, skill.derivedFrom, ...(skill.reuse ?? []).map(s => s.origin), declaration]) {
       if (!grant || needsLicenseReview(grant)) continue
       const issue = sourceSharingIssue(grant, entry.name, 'public')
       if (issue) throw new Error(issue)
@@ -182,9 +182,9 @@ export function release(input: ReleaseInput, get: (key: string) => RegistryDetai
     const { name, version, description } = entry
     const file = name + '-' + version + '.zip'
     if (
-      sensitive([skill.markdown, skill.runtime, skill.dependencies]) ||
-      Object.entries(skill.files ?? {}).some(
-        ([path, text]) => sensitive(path) || sensitiveAttachment(path, text),
+      sensitive([skill.markdown, skill.runtime, skill.dependencies, skill.reuse]) ||
+      Object.keys(skill.files ?? {}).some(
+        path => sensitive(path) || sensitiveAttachment(path, skillFileBytes(skill, path).toString().replaceAll('\0', '')),
       )
     )
       throw new Error('请先移除疑似敏感内容。')
@@ -197,7 +197,8 @@ export function release(input: ReleaseInput, get: (key: string) => RegistryDetai
       license,
       ...(ancestor && !internal(ancestor) && { upstreamId: ancestor }),
     }
-    const blob = exportSkill({ ...skill, origin, derivedFrom: publicParent(skill) })
+    const reuse = skill.reuse?.map(source => ({ ...source, origin: publicParent(skill, source.origin)! }))
+    const blob = exportSkill({ ...skill, origin, derivedFrom: publicParent(skill), reuse })
     archive[file] = blob
     entries.push(
       checked({
@@ -265,6 +266,7 @@ export async function fromIndex(
     {
       skill: item.skill,
       inventory: item.inventory,
+      subdir: item.subdir,
       archive: item.archive,
       upstream: item.upstream,
       componentSha256: item.componentSha256,

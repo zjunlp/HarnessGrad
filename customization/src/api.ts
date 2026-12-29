@@ -35,6 +35,7 @@ import { verifiedTrialSnapshot } from './public-execution-evidence.ts'
 import { canSelfDownload, effectiveOutboundPolicy, isMaterialGroupRevokedLive, isSnapshotArchived } from './controls.ts'
 import { installedEvaluation } from './deployment-comparison.ts'
 import { computeOperationPermissions, isTextCredentialSafe } from './opinions.ts'
+import { baselineLimitations } from './selection-review.ts'
 import type { UserOpinionInput, OutboundPolicy } from './material-groups.ts'
 import { formats } from './store-schema.ts'
 
@@ -112,6 +113,8 @@ export function api(flow: Workflow, settings?: Settings) {
   const snapshot = (run: Run) => {
     const selected = records.projectSelection(run.projectId ?? run.id)
     const visible = visibleRunFiles({ ...consoleSnapshot(run, flow.runtime, records), ...(selected && { projectSelection: selected }) })
+    if (run.baselineId)
+      visible.baselineLimitations = baselineLimitations(records.get(run.baselineId, run.projectId ?? run.id), records, flow.runtime)
     if (flow.runtime.planner) visible.researchScope = researchScope(run, records, flow.runtime.planner)
     if (run.outboundPolicy) visible.outboundPolicy = effectiveOutboundPolicy(run, records)
     if (run.stage !== 'ready' && run.stage !== 'unchanged') return visible

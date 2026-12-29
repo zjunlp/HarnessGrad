@@ -1,6 +1,10 @@
 import { publicRef } from './public-trial-fixture.ts'
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { inspectZip, verifyDeployment } from '../src/deploy.ts'
 
 import { strFromU8, unzipSync } from 'fflate'
 import type { Comparison, Run, Skill } from '../contract.ts'
@@ -465,7 +469,7 @@ test('synthetic component tests run outside the business environment and bind on
     assert.deepEqual(deliveryInstallProbes(run, report, context(t)), [])
   })
 
-test('a linked active run can retain an unverified parent, verify an installed call and publish its own report',
+test('a Skill usage declaration survives selection, retention, delivery and independent verification',
   { ...nativeFixture('codex'), timeout: 90_000 }, async t => {
     const native = { ...runtime, ...answerRuntimes() }
     const [version] = native.binaries.codex.keys()
@@ -485,8 +489,10 @@ test('a linked active run can retain an unverified parent, verify an installed c
         }
         if (++sessions === 1) {
           const { candidate, deliveryChecks } = await call('propose_candidate', {
-            reason: 'Provide a stdout command', test: false, author: [{
-              name: skill.name, kind: 'tool', summary: 'Status', description: 'Print a status code', entry: path,
+            reason: 'Provide a stdout command', test: false,
+            requiredEntries: { [skill.name]: [path] },
+            author: [{
+              name: skill.name, summary: 'Status', description: 'Print a status code',
               body: 'Run python3 .agents/skills/convert/scripts/uppercase.py.', files: { [path]: 'print("OK")' },
             }],
           })
@@ -527,7 +533,8 @@ test('a linked active run can retain an unverified parent, verify an installed c
     const prior = await start({ goal: 'Provide a status command', harness: 'codex', harnessVersion: version })
     assert.equal(prior.delivery.status, 'unverified')
     assert.equal(prior.operationPermissions.selfDownload.allowed, true)
-    assert.equal(prior.operationPermissions.selectForProject.allowed, false)
+    assert.equal(prior.operationPermissions.selectForProject.allowed, true)
+    assert.equal(prior.selectionReview.technical.entries[0].invocation, 'uncertain')
     const download = (id: string) => app.inject(route + '/' + id + '/download')
     assert.deepEqual((await download(prior.id)).rawPayload, records.archive(prior.id))
     const child = await start({
@@ -538,6 +545,16 @@ test('a linked active run can retain an unverified parent, verify an installed c
     assert.equal(child.delivery.status, 'ready')
     assert.equal(child.delivery.report.entries[0].invocation.status, 'pass')
     assert.equal(child.delivery.report.entries[0].tool.status, 'not-applicable')
+    const zip = records.archive(child.id)!
+    assert.deepEqual(inspectZip(zip).requiredEntries, { [skill.name]: [path] })
+    const root = mkdtempSync(join(tmpdir(), 'verify-usage-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const archive = join(root, 'project.zip')
+    writeFileSync(archive, zip)
+    const local = await verifyDeployment(archive)
+    assert.equal(local.report.entries[0].required, true)
+    assert.equal(local.report.entries[0].invocation?.status, 'uncertain')
+    assert.equal(local.ok, false)
     assert.equal(child.operationPermissions.selectForProject.allowed, true)
     assert.ok(packageRestriction(child.delivery, 'share'))
     const activate = await app.inject({ method: 'POST', url: route + '/' + child.id + '/activate', payload: {
@@ -546,7 +563,8 @@ test('a linked active run can retain an unverified parent, verify an installed c
     assert.equal(activate.statusCode, 200, activate.body)
     const unchanged = await read(prior.id)
     assert.deepEqual(unchanged.delivery, prior.delivery)
-    assert.equal(unchanged.operationPermissions.selectForProject.allowed, false)
+    assert.equal(unchanged.operationPermissions.selectForProject.allowed, true)
+    assert.equal(unchanged.selectionReview.technical.entries[0].invocation, 'uncertain')
   })
 
 test('a failed required tool can be edited and reinstalled without treating the failed bundle as a baseline',
@@ -590,7 +608,7 @@ test('a failed required tool can be edited and reinstalled without treating the 
           ],
         } : {
           reason: 'Fix the installed command', retain: ['guide'],
-          edit: [{ from: skill.name, summary: 'Uppercase the file', changes: [{ path, before: '.lower()', after: '.upper()' }] }],
+          author: [{ name: skill.name, summary: 'Uppercase the file', changes: [{ path, before: '.lower()', after: '.upper()' }] }],
         })
         assert.equal((await call('bind_delivery_probe', { ...args, candidate })).bound, true)
         await call('finish', { candidate, reason: 'Check the installed converter.' })

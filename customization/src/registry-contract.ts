@@ -10,6 +10,7 @@ export type ImportInput = {
   ref?: string
   subdir?: string
   subdirs?: string[]
+  originalPaths?: string[]
   expectedCommit?: string
   batch?: boolean
   zipSource?: string
@@ -20,6 +21,9 @@ export type ImportInput = {
 export type Availability = { status: 'ready' | 'blocked' | 'unverified'; reasons: string[] }
 
 export type RegistryInspection = {
+  incomplete?: true
+  problem?: string
+  sourceFiles?: string[]
   source: string
   commit?: string
   ref?: string
@@ -62,7 +66,13 @@ export function isLicenseConflict(license?: string) {
   return license?.trim().toLowerCase() === 'conflict'
 }
 
-export type LicenseReview = { uses: ComponentUse[]; basis: string; at: number }
+export type LicenseReview = {
+  uses: ComponentUse[]
+  adaptationUses?: ComponentUse[]
+  basis: string
+  conditions?: string
+  at: number
+}
 export interface ComponentLicense {
   target: string
   sha256: string
@@ -73,6 +83,11 @@ export interface ComponentLicense {
   review?: LicenseReview
   allowedUses: ComponentUse[]
   restrictedUses: ComponentUse[]
+  files?: import('./component-contract.ts').ReusedSource['files']
+  adapted?: boolean
+  adaptationRestricted?: boolean
+  additionalSources?: ComponentLicense[]
+  componentUses?: ComponentUse[]
   canReview: boolean
 }
 

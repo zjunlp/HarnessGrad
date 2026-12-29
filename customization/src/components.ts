@@ -1,8 +1,10 @@
+import { skillFileInfo } from './skill-files.ts'
 import { componentHarness, removedComponents } from './component-selection.ts'
 import { harnessName, isHarness } from './harness.ts'
 import { createHash } from 'node:crypto'
+import { privateContent } from './planner-data.ts'
 import { requireDependencies } from './dependency-check.ts'
-import { hasDependencies, validateDependencies } from './import-dependencies.ts'
+import { validateDependencies } from './import-dependencies.ts'
 import type { Harness, Skill } from '../contract.ts'
 import { componentKinds, type ComponentRequirement, type ComponentRuntime } from './component-contract.ts'
 import { bindRemoteGroup, pluginPlan, validatePlugin } from './plugins.ts'
@@ -23,12 +25,16 @@ const fields = (value: unknown, keys: string[]) =>
 // Catalog republication and ZIP export may change attribution and summaries.
 export function componentDigest(skill: Skill): string {
   const { runtime, dependencies } = skill
+  const required = dependencies && (dependencies.network || dependencies.python.length ||
+    dependencies.packages.length || dependencies.commands.length || dependencies.services.length)
   const payload = {
     name: skill.name,
     markdown: skill.markdown,
+    reuse: skill.reuse?.map(({ sha256, componentSha256, files }) => [sha256, componentSha256,
+      files.map(({ path, target, sha256, adapted }) => [path, target, sha256, !!adapted])]),
     files: Object.keys(skill.files ?? {})
       .sort()
-      .map((path) => [path, skill.files![path]]),
+      .map(path => [path, skill.fileEncodings?.[path] ? skillFileInfo(skill, path) : skill.files![path]]),
     kind: skill.kind ?? 'skill',
     entry: skill.entry,
     requires: (skill.requires ?? [])
@@ -37,14 +43,12 @@ export function componentDigest(skill: Skill): string {
     harness: componentHarness(skill),
     python: runtime?.python,
     packages: [...(runtime?.packages ?? [])].sort(),
-    dependencies: dependencies && hasDependencies(dependencies) ? {
+    dependencies: required ? {
       python: [...dependencies.python].sort(),
       packages: [...dependencies.packages].sort(),
       commands: [...dependencies.commands].sort(),
       services: [...dependencies.services].sort(),
       network: dependencies.network,
-      notes: [...dependencies.notes].sort(),
-      fromScripts: dependencies.fromScripts,
     } : undefined,
   }
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex')
@@ -158,13 +162,28 @@ function checkFields(skill: Skill, harness?: Harness) {
     )
   )
     throw new Error(skill.name + ' 的修改历史无效。')
+  if (skill.reuse !== undefined) {
+    const path = (p: string) => typeof p === 'string' && p && !p.includes('\\') &&
+      p.split('/').every(part => part && part !== '.' && part !== '..')
+    const texts = (map?: Record<string, string>) => map === undefined ||
+      (map && typeof map === 'object' && !Array.isArray(map) && Object.entries(map).every(([p, v]) => path(p) && typeof v === 'string'))
+    if (!Array.isArray(skill.reuse) || !skill.reuse.length || privateContent(skill.reuse) ||
+      skill.reuse.some(source => !fields(source, ['origin', 'sha256', 'componentSha256', 'files', 'notices', 'declarations']) ||
+        !source.origin?.version || !source.origin.id || !sha(source.sha256) ||
+        (source.componentSha256 !== undefined && !sha(source.componentSha256)) || !texts(source.notices) || !texts(source.declarations) ||
+        !Array.isArray(source.files) || !source.files.length ||
+        source.files.some(file => !fields(file, ['path', 'target', 'sha256', 'adapted']) ||
+          !path(file.path) || !sha(file.sha256) || (file.adapted !== undefined && file.adapted !== true) ||
+          !(file.target === 'SKILL.md' || Object.hasOwn(skill.files ?? {}, file.target)))))
+      throw new Error(skill.name + ' 的复用来源、文件或条款无效。')
+  }
   if (
     derivedFrom !== undefined &&
-    (!fields(derivedFrom, ['id', 'version', 'source', 'author', 'license', 'upstreamId', 'upstreamVersion', 'trialOnly', 'licensePending']) ||
+    (!fields(derivedFrom, ['id', 'version', 'source', 'author', 'license', 'upstreamId', 'upstreamVersion', 'trialOnly', 'licensePending', 'noAdaptation']) ||
       !derivedFrom.id ||
       !derivedFrom.version ||
       !Object.entries(derivedFrom).every(([key, value]) =>
-        value === undefined || (key === 'trialOnly' || key === 'licensePending' ? value === true : typeof value === 'string')) ||
+        value === undefined || (key === 'trialOnly' || key === 'licensePending' || key === 'noAdaptation' ? value === true : typeof value === 'string')) ||
       !history.length)
   )
     throw new Error(skill.name + ' 缺少派生来源或原始组件摘要。')

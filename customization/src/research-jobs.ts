@@ -53,17 +53,16 @@ function invalidWait(value: unknown) {
   )
 }
 
-// Save only tool results, never request arguments, stderr or incomplete output.
+// Keep the analysis receipt together with the input scope used on every read.
 // The private cache is written before onJob persists the terminal job status.
 function retain(job: ResearchJob, value: unknown) {
   if (!value || typeof value !== 'object' || researchSecret(value)) return
   if (job.status === 'error' && !('error' in value)) return { error: '上次计算未完成，未保存部分输出。' }
+  if (job.tool === 'analyze_python') return structuredClone(value)
   const fields =
     job.status === 'error'
       ? ['error', 'access', 'routes', 'provider', 'reason', 'httpStatus', 'retryAfterSeconds', 'retryAt', 'next', 'detailsWithheld']
-      : job.tool === 'analyze_python'
-        ? ['ok', 'stdout', 'evidenceId', 'file', 'files', 'packages', 'analysisInputs']
-        : job.tool === 'search_web' || job.tool === 'search_public_web'
+      : job.tool === 'search_web' || job.tool === 'search_public_web'
           ? ['provider', 'results', 'nextOffset', 'related', 'omitted', 'notice']
           : [
               'id',

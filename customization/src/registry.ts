@@ -1,10 +1,10 @@
-import { skillField } from './bundle-files.ts'
 import { createHash } from 'node:crypto'
 import { registerDiscovery } from './discovery-api.ts'
 import type { discoveryTransport } from './discovery-http.ts'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import { componentUses, componentLicenseIssue, currentOrigin, declaredUseIssue, licenseKey, needsLicenseReview, type LicenseReview } from './component-license.ts'
-import { componentDigest, sourceComponentDigest } from './components.ts'
+import { adaptationDenied, componentUses, componentLicenseIssue, scopeOrigin, declaredUseIssue, licenseKey,
+  needsLicenseReview, reuseIssue, reuseSources, type LicenseReview } from './component-license.ts'
+import { componentDigest } from './components.ts'
 import { researchSecret } from './research-privacy.ts'
 import { catalog, readSkill } from './catalog.ts'
 import { isHarness } from './harness.ts'
@@ -81,58 +81,64 @@ export function registerRegistry(
         return flow.records.savedComponent(run.id, catalogId)
     }
     const skill = resolve()
-    const original = skill?.origin ?? skill?.derivedFrom
-    if (!skill || !original) throw new RequestError(404, '找不到对应的组件来源。')
-    const origin = currentOrigin(original, run)
-    const sha256 = sourceComponentDigest(skill)
-    const target = licenseKey(origin, sha256)
-    const notices = Object.fromEntries(Object.entries(skill.files ?? {}).filter(([path]) =>
-      /^(?:licen[sc]e|notice|copying|copyright)(?:\.(?:md|txt))?$/i.test(path),
-    ))
-    const declarations: Record<string, string> = { ...skill.plugin?.licenses }
-    const manifest = skillField(skill.markdown, 'license')
-    if (manifest) declarations['SKILL.md'] = manifest
-    discovery ??= run?.discoveries?.find(d => d.catalogId === origin.id &&
-      d.version === origin.version && d.source === origin.source)?.candidate
-    discovery?.listings.forEach(({ provider, id, license }, i) => {
-      if (license) declarations[(i + 1) + ' · ' + provider + ' · ' + id] = license
+    const sources = skill && reuseSources(skill)
+    if (!skill || !sources?.length) throw new RequestError(404, '找不到对应的组件来源。')
+    const targets = sources.map(source => {
+      const { sha256, files, notices = {} } = source
+      const origin = scopeOrigin(source, run)
+      const target = licenseKey(origin, sha256)
+      const declarations: Record<string, string> = { ...source.declarations }
+      const listing = (source.origin === skill.origin && discovery) || run?.discoveries?.find(d =>
+        d.catalogId === origin.id && d.version === origin.version && d.source === origin.source)?.candidate
+      listing?.listings.forEach(({ provider, id, license }, i) => {
+        if (license) declarations[(i + 1) + ' · ' + provider + ' · ' + id] = license
+      })
+      if (origin.license && origin.license !== 'CONFLICT') declarations.source = origin.license
+      if (source.origin.license && source.origin.license !== origin.license) declarations.upstream = source.origin.license
+      const allowedUses = componentUses.filter(use => !reuseIssue(source, flow.records, use, run))
+      const restrictedUses = componentUses.filter(use => declaredUseIssue(origin, use) || declaredUseIssue(source.origin, use))
+      const review = flow.records.componentLicense(target)
+      const canReview = !!(needsLicenseReview(origin) || review) && !restrictedUses.includes('self')
+      const attachedTerms = Object.keys(notices).filter(path => {
+        const text = notices[path].trim()
+        return /(?:^|\/)(licen[sc]e|copying)\b/i.test(path) && /\s/u.test(text) &&
+          !Object.values(declarations).some(label => text === label.trim()) &&
+          !/^(?:\S+ license|Apache(?: License)?[ -]2\.0|SPDX-License-Identifier:\s*.+)$/i.test(text)
+      })
+      return { target, sha256, origin, notices, declarations, attachedTerms, canReview, allowedUses, restrictedUses, review,
+        files, adapted: files.some(file => file.adapted), adaptationRestricted: adaptationDenied(origin) || adaptationDenied(source.origin) }
     })
-    if (origin.license && origin.license !== 'CONFLICT') declarations.source = origin.license
-    if (skill.derivedFrom?.license) declarations.upstream = skill.derivedFrom.license
-    const origins = [origin, skill.origin, skill.derivedFrom].filter(item => item !== undefined)
-    const allowedUses = componentUses.filter(use => !componentLicenseIssue([skill], flow.records, use, run))
-    const restrictedUses = componentUses.filter(use => origins.some(item => declaredUseIssue(item, use)))
-    const review = flow.records.componentLicense(target)
-    const canReview = !!(needsLicenseReview(origin) || review) && !restrictedUses.includes('self')
-    const attachedTerms = Object.keys(notices).filter(path => {
-      const text = notices[path].trim()
-      return /^(licen[sc]e|copying)\b/i.test(path) && /\s/u.test(text) &&
-        !Object.values(declarations).some(label => text === label.trim()) &&
-        !/^(?:\S+ license|Apache(?: License)?[ -]2\.0|SPDX-License-Identifier:\s*.+)$/i.test(text)
-    })
-    return { target, sha256, origin, notices, declarations, attachedTerms, canReview, allowedUses, restrictedUses, review }
+    return targets
   }
   const licensePath = '/api/customization/component-license'
   app.get(licensePath, async (req, reply) => {
     reply.header('Cache-Control', 'no-store')
-    return licenseTarget(req)
+    const [first, ...additionalSources] = licenseTarget(req)
+    if (!additionalSources.length) return first
+    const allowed = first.allowedUses.filter(use => additionalSources.every(source => source.allowedUses.includes(use)))
+    return { ...first, additionalSources, componentUses: allowed }
   })
-  app.post<{ Body: Pick<LicenseReview, 'uses'> & { target: string; basis?: string } }>(licensePath, {
+  app.post<{ Body: Pick<LicenseReview, 'uses' | 'conditions' | 'adaptationUses'> & { target: string; basis?: string } }>(licensePath, {
     schema: { body: {
       type: 'object', additionalProperties: false, required: ['target', 'uses'],
       properties: {
         target: { type: 'string', pattern: '^[0-9a-f]{64}$' },
         basis: { type: 'string', minLength: 1 },
+        conditions: { type: 'string', minLength: 1 },
+        adaptationUses: { type: 'array', uniqueItems: true, items: { type: 'string', enum: ['self', 'project', 'public'] } },
         uses: { type: 'array', uniqueItems: true, items: { type: 'string', enum: componentUses } },
       },
     } },
   }, async (req, reply) => {
-    const { target, notices, attachedTerms, restrictedUses, canReview, review: previous } = licenseTarget(req)
-    if (target !== req.body.target) throw new RequestError(409, '组件或来源已变化，请重新核对。')
-    if (!canReview || req.body.uses.some(use => restrictedUses.includes(use)))
+    const selected = licenseTarget(req).find(item => item.target === req.body.target)
+    if (!selected) throw new RequestError(409, '组件或来源已变化，请重新核对。')
+    const { target, notices, attachedTerms, restrictedUses, canReview, review: previous } = selected
+    const { uses, adaptationUses = [] } = req.body
+    if (!canReview || uses.some(use => restrictedUses.includes(use)) ||
+        adaptationUses.some(use => !uses.includes(use) || selected.adaptationRestricted))
       throw new RequestError(409, '只能为许可待核实的组件补充依据，不能覆盖已知限制。')
-    const { uses } = req.body
-    const covered = previous && uses.every(use => previous.uses.includes(use))
+    const covered = previous && uses.every(use => previous.uses.includes(use)) &&
+      adaptationUses.every(use => previous.adaptationUses?.includes(use))
     // A reference to the frozen original is sufficient when actual terms
     // accompany the release. A listing label alone cannot supply evidence.
     const note = req.body.basis?.trim()
@@ -141,8 +147,13 @@ export function registerRegistry(
       [...references, note].filter(Boolean).join('\n')
     if ((req.body.basis !== undefined && !note) || !basis || researchSecret(basis) || (uses.length && !uses.includes('trial')))
       throw new RequestError(400, '请提供不含凭据的有效条款依据和允许的用途。禁止试用时用途应为空数组。')
-    const same = covered && previous.basis === basis && previous.uses.length === uses.length
-    const review = same ? previous : { basis, uses, at: Date.now() }
+    const conditions = req.body.conditions?.trim() ?? (uses.length ? previous?.conditions : undefined)
+    if (req.body.conditions !== undefined && (!conditions || researchSecret(conditions)))
+      throw new RequestError(400, '请提供不含凭据的许可附带条件。')
+    const same = covered && previous.basis === basis && previous.uses.length === uses.length &&
+      (previous.adaptationUses?.length ?? 0) === adaptationUses.length && previous.conditions === conditions
+    const review = same ? previous : { basis, uses, at: Date.now(),
+      ...(adaptationUses.length && { adaptationUses }), ...(conditions && { conditions }) }
     if (!same) flow.records.recordComponentLicense(target, review)
     reply.header('Cache-Control', 'no-store')
     return { target, review }
@@ -258,7 +269,7 @@ export function registerRegistry(
     try {
       const skill = registryId(id) ? readPublished(id, projectId, flow.records) : readSkill(id, projectId)
       if (!skill) throw new Error()
-      return { markdown: skill.markdown, files: skill.files }
+      return { markdown: skill.markdown, files: skill.files, fileEncodings: skill.fileEncodings }
     } catch {
       throw new RequestError(404, '组件不可用，请刷新目录后再试。')
     }
@@ -324,6 +335,7 @@ export function registerRegistry(
         ref: { type: 'string' },
         subdir: { type: 'string' },
         subdirs: { type: 'array', items: { type: 'string' }, minItems: 1, uniqueItems: true },
+        originalPaths: { type: 'array', items: { type: 'string' }, uniqueItems: true },
         expectedCommit: { type: 'string', pattern: '^[a-f0-9]{40}$' },
         batch: { type: 'boolean' },
       },

@@ -174,8 +174,8 @@ test('withdrawal invalidates the selected group, inherited dependencies and new 
   assert.throws(() => makeVariant(skills, { remove: ['intro'] }, 'codex', 'beta'), /来源/)
   const inherited = { reason, retain: [report.name] }
   assert.equal((await writer.parse(inherited)).skills[1].origin?.id, latest.id)
-  const edit = { reason, edit: [{
-    from: latest.name, name: 'sort-prices', summary: 'Order prices',
+  const edit = { reason, author: [{
+    deriveFrom: latest.name, name: 'sort-prices', summary: 'Order prices',
     changes: [{ path: 'SKILL.md', before: 'Sort descending.', after: 'Sort prices descending.' }],
   }] }
   const [derived] = (await writer.parse(edit)).skills

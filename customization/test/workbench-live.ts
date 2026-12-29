@@ -26,16 +26,23 @@ const skills: Skill[] = [{
 }, {
   name: 'binary-receipt', summary: '报告',
   markdown: '---\nname: binary-receipt\ndescription: 制作本地报告。\n---\n\n使用 scripts/report.py 生成报告，scripts/picks.py 读取订单。\n',
+  fileEncodings: { 'assets/order flags.bin': 'base64' },
   files: {
+    'assets/order flags.bin': Buffer.from([0, 255]).toString('base64'),
+    'templates/picks.j2': '{{orders}}',
     'scripts/picks.py': `#!/usr/bin/python3
 import json
 from pathlib import Path
 assert Path.cwd() == Path('/work')
 assert Path(__file__).stat().st_mode & 0o111 == 0o100
 assert not (Path(__file__).parents[1] / 'SKILL.md').stat().st_mode & 0o111
+component = Path(__file__).parents[1]
+flags = component / 'assets/order flags.bin'
+assert not flags.stat().st_mode & 0o111 and flags.read_bytes() == bytes([0, 255])
 orders = json.loads(Path('orders.json').read_text())
 picks = [row['order'] for row in orders if row['ready']]
-Path('picks.json').write_text(json.dumps(picks))
+template = (component / 'templates/picks.j2').read_text()
+Path('picks.json').write_text(template.replace('{{orders}}', json.dumps(picks)))
 `,
     'scripts/report.py': `import os, socket
 from pathlib import Path

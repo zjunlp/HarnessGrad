@@ -129,7 +129,7 @@ test('one proposal can create and update native instructions, data and templates
       textEdit.skills.map(({ kind, entry, files }) => ({ kind, entry, files })),
       [reference, template].map(({ kind, entry, files }) => ({ kind, entry, files })),
     )
-    const revision = { ...data, files: { 'references/updated.csv': 'priority,code\nlow,L\n' } }
+    const revision = { ...data, remove: ['references/rules.csv'], files: { 'references/updated.csv': 'priority,code\nlow,L\n' } }
     await assert.rejects(
       writer.parse({ reason, retain: [policy.name, layout.name], author: [revision] }),
       /冲突/,

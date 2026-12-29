@@ -10,6 +10,7 @@ import {
   deepseekEntry, deepseekPaths, deepseekPayload, fixedFileDigest, fixedNativeDigest, nativeFiles,
 } from './fixed-runtime.ts'
 import { usesNode, usesPython } from './dependency-runtime.ts'
+import { isExecutableScript } from './skill-files.ts'
 import { detectDependencies } from './import-dependencies.ts'
 import { isHarness } from './harness.ts'
 import {
@@ -60,8 +61,8 @@ function plan(skills: Skill[], target: Target, format: Expanded, profiles: Profi
     const deps = detectDependencies(skill)
     if (usesPython({ ...skill, dependencies: deps }))
       return '未封存可分发的 Python 解释器、标准库与所需依赖。'
-    if (deps.services.length || deps.network || deps.commands.some(cmd => cmd !== 'node') || deps.notes.length)
-      return '存在未封存的外部命令、服务、网络或待复核依赖。'
+    if (deps.services.length || deps.network || deps.commands.some(cmd => cmd !== 'node') || deps.restrictions?.length)
+      return '存在未封存的外部命令、服务、网络或不支持的运行要求。'
     if (deps.commands.includes('node')) {
       result.node = license('node', target.nodeSha256)
       if (!result.node) return '缺少固定 Node.js 的分发授权或许可说明。'
@@ -146,10 +147,15 @@ function assemble(
     files[path] = [bytes, { os: 3, attrs: (mode ?? (executable ? 0o100755 : 0o100644)) << 16 }]
   }
   add('lightweight.zip', original)
-  for (const [path, bytes] of Object.entries(bundle.files)) {
-    if (path.startsWith('skills/')) add('project/.agents/' + path, bytes)
-    if (path === 'AGENTS.md') add('project/AGENTS.md', bytes)
+  for (const skill of bundle.skills) {
+    const dir = 'skills/' + skill.name + '/'
+    for (const [name, source] of Object.entries({ 'SKILL.md': skill.markdown, ...skill.files })) {
+      const path = dir + name
+      const mode = isExecutableScript(name, source) ? 0o100500 : undefined
+      add('project/.agents/' + path, bundle.files[path], false, mode)
+    }
   }
+  if (bundle.files['AGENTS.md']) add('project/AGENTS.md', bundle.files['AGENTS.md'])
   const refs = runtimeReferences(profiles)
   const tools = refs.map(ref => {
     const { lock } = ref

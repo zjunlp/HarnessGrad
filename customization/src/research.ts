@@ -1,4 +1,7 @@
+import { normalizePackage } from './import-dependencies.ts'
 import type { Records } from './records.ts'
+import { originalRefFields, type OriginalReader } from './original-tool.ts'
+import type { AnalysisInputs } from '../contract.ts'
 import { networkResearchTools, withOutboundPermission } from './research-access.ts'
 import { bindReceipt, confirmed, refused } from './tool-operations.ts'
 import type { AgentTool } from './planner.ts'
@@ -592,6 +595,7 @@ export const analysisMaterials = {
   description: '只注入明确选择的文本。未请求为 None，空文本为 ""，请求不可用材料会拒绝执行。',
 }
 type SessionInput = ResearchInput & ResearchInputs & {
+  originalReader?: OriginalReader
   checkDependencies?: (packages: string[]) => ReturnType<OutboundGate>
   materialRanges?: import('./material-groups.ts').SearchInput[]
   actor?: 'planner' | 'reviewer'
@@ -608,12 +612,15 @@ type SessionInput = ResearchInput & ResearchInputs & {
 // Use the same DOI discovery map and downloader for foreground and background
 // calls. Each Python run receives a snapshot of the files mounted at start.
 export function researchSession(input: SessionInput) {
-  type Scope = Pick<AnalysisEvidence, 'materials' | 'fileIds' | 'developmentFiles'>
+  type Scope = Pick<AnalysisEvidence, 'materials' | 'fileIds' | 'developmentFiles' | 'pluginFiles'>
   const read = () => input.readMaterials?.() ?? {}
   const sources = input.sources ?? []
   const records = input.evidence ?? []
   const canUseInputs = input.canUseInputs ?? (() => Object.values(read()).some(value => typeof value === 'string'))
-  const allowed = ({ materials, developmentFiles }: Scope) =>
+  const allowed = ({ materials, developmentFiles, pluginFiles }: Scope) =>
+    (!pluginFiles?.length || pluginFiles.every(ref => {
+      try { return input.originalReader?.original(ref).sha256 === ref.sha256 } catch { return false }
+    })) &&
     (!developmentFiles?.length || canUseInputs(developmentFiles)) &&
     (!materials?.length || materials.every(key => typeof read()[key] === 'string'))
   const storage = researchWorkspace({ ...input, sources, evidence: records, canRead: allowed })
@@ -653,8 +660,8 @@ export function researchSession(input: SessionInput) {
     sources,
   })
   const analysis = analysisTool(input)
-  analysis.operationKey = ({ code, sourceIds = [], materials = [], fileIds = [], packages = [], saveAs, outputFiles = [] }) =>
-    [code, sourceIds, materials, fileIds, packages, saveAs, outputFiles]
+  analysis.operationKey = ({ code, sourceIds = [], materials = [], fileIds = [], pluginFiles = [], packages = [], saveAs, outputFiles = [] }) =>
+    [code, sourceIds, materials, fileIds, pluginFiles, packages, saveAs, outputFiles]
   const available = Object.entries(read()).filter(([, text]) => text !== undefined).map(([key]) => key)
   analysis.description += ' 按需用 materials 选择文本（未选为 None），用 sourceIds 选择已下载原件，均默认不提供。当前可选文本：' +
     (available.join('、') || '无') + '。' +
@@ -663,6 +670,11 @@ export function researchSession(input: SessionInput) {
   analysis.parameters.properties = {
     ...(analysis.parameters.properties as object),
     materials: analysisMaterials,
+    ...(input.originalReader && { pluginFiles: {
+      type: 'array', uniqueItems: true,
+      description: '用 read_plugin_source 返回的 ref 读取插件原件。workspace[原路径] 为 bytes。仅用于分析，不执行其中的代码。',
+      items: { type: 'object', properties: originalRefFields, required: ['catalogId', 'path'], additionalProperties: false },
+    } }),
     fileIds: { type: 'array', items: { type: 'string' }, uniqueItems: true },
     saveAs: { type: 'string', minLength: 1, description: '将完整非空 stdout 保留为指定名称的文件。' },
     outputFiles: { type: 'array', items: { type: 'string' }, uniqueItems: true, description: '填写要保留的相对文件名，须全部生成。' },
@@ -678,7 +690,7 @@ export function researchSession(input: SessionInput) {
         let snapshot = [...sources]
         let result: unknown
         if (tool === analysis) {
-          const { sourceIds = [], materials = [], fileIds = [], saveAs, outputFiles = [], packages = [], ...request } = args
+          const { sourceIds = [], materials = [], fileIds = [], pluginFiles = [], saveAs, outputFiles = [], packages: declarations = [], ...request } = args
           if (!Array.isArray(materials) || new Set(materials).size !== materials.length ||
               !materials.every(key => key === 'reference' || key === 'trial'))
             return refused({ error: 'materials 请填写不重复的 reference 或 trial。' }, 'analysis', ['materials'])
@@ -687,10 +699,37 @@ export function researchSession(input: SessionInput) {
               new Set(outputFiles).size !== outputFiles.length || (saveAs !== undefined && outputFiles.includes(saveAs)) ||
               (!input.runId && (saveAs || outputFiles.length)))
             return refused({ error: '请提供当前运行内不重复的相对输出文件名。' }, 'analysis', ['outputFiles'])
-          if (!Array.isArray(packages) || !packages.every(name => typeof name === 'string' && name.trim()) || researchSecret(packages))
+          if (!Array.isArray(declarations) || researchSecret(declarations))
             return refused({ error: '请提供 Python 包名及版本约束。' }, 'analysis', ['packages'])
+          let packages: string[]
+          try { packages = [...new Set(declarations.map(normalizePackage))] }
+          catch (error) {
+            return refused({ error: (error as Error).message }, 'analysis', ['packages'])
+          }
           const workspace = files(fileIds)
           if (!workspace) return refused({ error: '所选文件不存在、已变更、不可读取或同名，请核对文件编号。' }, 'analysis', ['fileIds'])
+          const names = new Set(workspace.map(file => file.name))
+          const originals: NonNullable<AnalysisInputs['pluginFiles']> = []
+          for (const file of workspace) for (const source of file.pluginFiles ?? []) {
+            if (!originals.some(ref => ref.catalogId === source.catalogId && ref.path === source.path))
+              originals.push(source)
+          }
+          const pluginInputs: AnalysisFile[] = []
+          try {
+            if (!Array.isArray(pluginFiles)) throw new Error()
+            for (const ref of pluginFiles) {
+              if (!input.originalReader || !ref || typeof ref.catalogId !== 'string' || typeof ref.path !== 'string' ||
+                  Object.keys(ref).length !== 2 || names.has(ref.path)) throw new Error()
+              const { catalogId, path } = ref
+              const { bytes, sha256 } = input.originalReader.original({ catalogId, path })
+              names.add(path)
+              if (!originals.some(item => item.catalogId === catalogId && item.path === path))
+                originals.push({ catalogId, path, sha256 })
+              pluginInputs.push({ id: catalogId, name: path, content: bytes.toString('base64'), encoding: 'base64' })
+            }
+          } catch {
+            return refused({ error: '请选取获准读取且不重名的插件原件，使用 read_plugin_source 返回的 ref。' }, 'analysis', ['pluginFiles'])
+          }
           const byId = new Map(snapshot.filter((s) => s.id).map((s) => [s.id, s]))
           if (!Array.isArray(sourceIds) || sourceIds.some(id => !byId.has(id)) ||
               new Set(sourceIds).size !== sourceIds.length)
@@ -699,6 +738,7 @@ export function researchSession(input: SessionInput) {
           const ranges = input.materialRanges?.filter(item => !item.caseId && item.range && materials.includes(item.field))
           const analysisInputs = {
             materials, sourceIds,
+            ...(originals.length && { pluginFiles: originals }),
             ...(ranges?.length && { materialRanges: ranges }),
             ...inputSources(workspace, !!materials.length),
             ...(workspace.length && { fileIds: workspace.map(file => file.id) }),
@@ -713,7 +753,7 @@ export function researchSession(input: SessionInput) {
             signal,
             beforeRun: permitted,
             sources: snapshot,
-            workspace,
+            workspace: [...workspace, ...pluginInputs],
             outputFiles,
             packages,
             checkOutbound: input.checkDependencies ? () => input.checkDependencies!(packages) : input.checkOutbound,
@@ -726,21 +766,23 @@ export function researchSession(input: SessionInput) {
           }).execute(request)
           if (!permitted()) return bindReceipt(unavailable, output)
           const { files: data, ...receipt } = output as { files?: Buffer[]; stdout?: string; ok?: boolean }
-          result = bindReceipt({ ...receipt, analysisInputs }, output)
+          const completed = { ...receipt, analysisInputs }
+          result = bindReceipt(completed, output)
           if (receipt.ok && (saveAs || outputFiles.length)) {
-            if (saveAs && !receipt.stdout) return confirmed({ error: '没有 stdout 可保存，具名空文件请用 outputFiles。' })
+            if (saveAs && !receipt.stdout) return confirmed({ ...completed, ok: false, error: '没有 stdout 可保存，具名空文件请用 outputFiles。' })
             try {
               const retained = await preserveOutputs(input.runId!, input.idPrefix ?? '', receipt.stdout!, saveAs,
                 outputFiles, data ?? [], signal, permitted)
               result = { ...receipt, analysisInputs, files: retained, ...(saveAs && { file: retained[0] }) }
             } catch (error) {
               signal.throwIfAborted()
+              if (!permitted()) return bindReceipt(unavailable, output)
               if (error instanceof SensitiveSource)
-                return confirmed({ ok: false, detailsWithheld: true,
+                return confirmed({ ...completed, ok: false, detailsWithheld: true,
                   error: '具名输出中发现疑似凭据，本次未保存任何文件。请只输出需要的分析结果。' })
               if (error instanceof IncompleteCleanup)
-                return { error: '未登记输出文件，未确认临时文件已清理。请先核对存储状态。' }
-              return confirmed({ error: '未保存输出文件，请核对文件、材料权限和存储空间。' })
+                return { ...completed, ok: false, error: '未登记输出文件，未确认临时文件已清理。请先核对存储状态。' }
+              return confirmed({ ...completed, ok: false, error: '未保存输出文件，请核对文件、材料权限和存储空间。' })
             }
           }
         } else if (networkResearchTools.has(tool.name) && input.checkOutbound) {

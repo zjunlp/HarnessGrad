@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { DependencyEnvironmentError, DependencyError, prepareAnalysisPackages } from './dependency-runtime.ts'
 import { withOutboundPermission } from './research-access.ts'
 import { OutboundBlockedError, type OutboundGate } from './research-client.ts'
+import type { PackageDiagnostic } from './wheel-source.ts'
 import type { Records } from './records.ts'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -20,10 +21,12 @@ import type { AgentTool } from './planner.ts'
 import type { DevelopmentFileSource, Source } from '../contract.ts'
 import { pythonIsolation } from './python-isolation.ts'
 import { sourceMounts } from './research-files.ts'
-import { fileCommand, serveCollector, type ActorFiles } from './file-task.ts'
+import { fileCommand, serveCollector } from './file-task.ts'
+import { probeCommand, type ScriptProbe } from './script-probe-runtime.ts'
 
 export type AnalysisFile = {
   id: string; name: string; content: string; encoding?: 'base64'
+  pluginFiles?: import('../contract.ts').AnalysisInputs['pluginFiles']
   developmentFiles?: DevelopmentFileSource[]; evidenceId?: string; sha256?: string
 }
 
@@ -157,7 +160,6 @@ function runtime(systemPython = false, prepared?: string) {
 
 // Only the fixed script probe can supply host-built mounts and a file runner.
 // Trial diagnostics see a single read-only snapshot, never a live workspace.
-type ScriptProbe = { mounts: string[]; files?: ActorFiles; timeoutMs?: number }
 export type { ScriptTiming } from './script-probe-contract.ts'
 type TrialSnapshot = { directory: string; runtime: 'python' | 'node' }
 type Target = { script: ScriptProbe; snapshot?: never } | { snapshot: TrialSnapshot; script?: never }
@@ -172,7 +174,7 @@ function sandbox(scratch: number, memory: number, mounts: string[], target?: Tar
   const libraries = '/usr/lib/' + (process.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-linux-gnu'
   const probe = target?.script
   const snapshot = target?.snapshot
-  const command = snapshot?.runtime === 'node' ? [
+  const command = probe ? probeCommand(probe, memory) : snapshot?.runtime === 'node' ? [
     '/usr/bin/prlimit', '--core=0', '--as=' + memory,
     '/usr/bin/node', '--permission', '--allow-fs-read=/work', '--no-addons', '--no-warnings',
     '--import=' + nodeStart, '--input-type=commonjs', '-',
@@ -214,7 +216,12 @@ function sandbox(scratch: number, memory: number, mounts: string[], target?: Tar
     ...(snapshot ? ['--ro-bind', snapshot.directory, '/work', '--chdir', '/work'] : []),
     ...(probe ? [
       '--size', String(scratch), '--tmpfs', '/work', '--chdir', '/work',
-      ...(probe.files ? ['--proc', '/proc', '--ro-bind', process.execPath, '/usr/bin/node'] : []),
+      '--setenv', 'PATH', '/usr/bin:/bin', '--setenv', 'LANG', 'C.UTF-8',
+      ...(probe.command.launcher ? ['--ro-bind', '/bin/sh', '/usr/bin/sh'] : []),
+      ...(probe.command.program === 'node'
+        ? ['--symlink', 'usr/bin', '/bin', '--setenv', 'HOME', '/tmp']
+        : probe.files ? ['--ro-bind', process.execPath, '/usr/bin/node'] : []),
+      ...(probe.files ? ['--proc', '/proc'] : []),
       ...probe.mounts,
     ] : []),
     '--remount-ro',
@@ -283,7 +290,7 @@ function receiveFiles(child: ChildProcess, names: string[], limit: number) {
 
 async function analyze(input: AnalysisInput, code: string, target?: Target) {
   const { signal, onActivity, reference = '', trial = '' } = input
-  const node = target?.snapshot?.runtime === 'node'
+  const node = target?.snapshot?.runtime === 'node' || target?.script?.command.program === 'node'
   const language = node ? 'Node.js' : 'Python'
   if ((reference !== null && typeof reference !== 'string') || (trial !== null && typeof trial !== 'string')) {
     return { ok: false, error: '请仅传入获准的参考文本和试用文本。' }
@@ -299,7 +306,7 @@ async function analyze(input: AnalysisInput, code: string, target?: Target) {
     input.onFailure?.('sandbox')
     return { ok: false, error: language + ' 隔离环境未配置。' }
   }
-  const limits = analysisLimits(target?.snapshot?.runtime)
+  const limits = analysisLimits(node ? 'node' : 'python')
   let interpreter
   try {
     interpreter = node ? [
@@ -330,7 +337,7 @@ async function analyze(input: AnalysisInput, code: string, target?: Target) {
   try {
     signal.throwIfAborted()
     if (input.beforeRun && !input.beforeRun()) return { ok: false, withheld: true, error: '所选计算材料已不可用。' }
-    payload = node ? code : JSON.stringify({
+    payload = node || target?.script ? code : JSON.stringify({
       code, reference, trial, sources: mounted.items, outputFiles, outputLimit: limits.scratch,
       workspace: input.workspace?.map(({ name, content, encoding }) => ({ name, content, encoding })),
     })
@@ -345,11 +352,15 @@ async function analyze(input: AnalysisInput, code: string, target?: Target) {
       // Each mode owns fd 3 exclusively. A computation reporting a frame
       // has neither mounted research sources nor a submission collector.
       stdio: ['pipe', 'pipe', 'pipe', ...(frame || target?.script?.files || outputFiles ? ['pipe' as const] : []),
+        ...(target?.script?.files ? ['pipe' as const] : []),
         ...mounted.handles.map(file => file.fd)],
     })
     if (outputFiles) readOutputs = receiveFiles(child, outputFiles, limits.scratch)
     else if (frame) observeFrame(child, frame)
-    else serveCollector(child, target?.script?.files)
+    else if (target?.script?.files) {
+      serveCollector(child, target.script.files)
+      target.script.collect(child, limits.output)
+    }
   } finally {
     // The child inherits its own descriptors synchronously during spawn.
     for (const file of mounted.handles) void file.close().catch(() => {})
@@ -399,58 +410,79 @@ async function analyze(input: AnalysisInput, code: string, target?: Target) {
   signal.throwIfAborted()
   // Measure the whole sandbox launch through pipe closure. Its bootstrap
   // markers precede user code and cannot prove that the entry point ran.
-  const observation = target?.script ? { timing: {
-    durationMs: Math.round(performance.now() - started),
-    requestedMs: requested ?? null, operatorMs: limits.timeout || null, limitMs: limit || null,
-    sandboxReady: ready.stdout && ready.stderr, timedOut: !!deadline?.aborted,
-  } satisfies ScriptTiming } : {}
+  const receipt = {
+    ...(ready.stdout && ready.stderr ? { exitCode: status } : { launcherExitCode: status }),
+    ...(child.signalCode && { signal: child.signalCode }),
+    ...(target?.script && { timing: {
+      durationMs: Math.round(performance.now() - started),
+      requestedMs: requested ?? null, operatorMs: limits.timeout || null, limitMs: limit || null,
+      sandboxReady: ready.stdout && ready.stderr, timedOut: !!deadline?.aborted,
+    } satisfies ScriptTiming }),
+    ...(truncated ? { truncated: true } : {}),
+  }
+  if ((!ready.stdout || !ready.stderr) && !deadline?.aborted) {
+    input.onFailure?.('sandbox')
+    onActivity(language + ' 隔离环境启动失败。')
+    return { ...receipt, ok: false, error: node
+      ? '无法启动隔离 Node.js，请检查 Bubblewrap、prlimit 和内存限制。'
+      : '无法启动隔离 Python，请检查 Bubblewrap、Python 3 和 libseccomp。' }
+  }
+  // Treat streams separately. A malformed result must not erase a useful
+  // diagnostic on the other stream. Never forward host launcher diagnostics.
+  const unavailable: Partial<Record<'stdout' | 'stderr', string>> = {}
+  let encoding = false
+  const decode = (stream: 'stdout' | 'stderr') => {
+    if (!ready[stream]) {
+      unavailable[stream] = '隔离进程未就绪，未取得脚本输出。'
+      return
+    }
+    const bytes = Buffer.concat(output[stream])
+    let text
+    try {
+      // A shared byte budget may end in the middle of a UTF-8 sequence.
+      text = !input.strictOutput || truncated || deadline?.aborted
+        ? new StringDecoder('utf8').write(bytes)
+        : new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+    } catch {
+      unavailable[stream] = '输出不是完整的 UTF-8 文本。'
+      encoding = true
+      return
+    }
+    if (!researchSecret(text)) return text
+    unavailable[stream] = '输出中发现疑似凭据或无效字符。'
+  }
+  const stdout = decode('stdout')
+  const stderr = decode('stderr')
+  const streams = { ...receipt, stdout, stderr,
+    ...(Object.keys(unavailable).length && { unavailable, detailsWithheld: true }) }
   if (deadline?.aborted) {
     input.onFailure?.('timeout')
     onActivity(language + ' 分析达到配置的单次时限，已停止。')
-    return { ...observation, ok: false, error: '分析超时，请缩小计算范围。' }
-  }
-  if (!ready.stdout || !ready.stderr) {
-    input.onFailure?.('sandbox')
-    onActivity(language + ' 隔离环境启动失败。')
-    if (node) return { ok: false, error: '无法启动隔离 Node.js，请检查 Bubblewrap、prlimit 和内存限制。' }
-    return { ...observation, ok: false, error: '无法启动隔离 Python，请检查 Bubblewrap、Python 3 和 libseccomp。' }
-  }
-  // A shared byte budget may end in the middle of a UTF-8 sequence.
-  const decode = (chunks: Buffer[]) =>
-    input.strictOutput && !truncated && status === 0
-      ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks))
-      : new StringDecoder('utf8').write(Buffer.concat(chunks))
-  let stdout, stderr
-  try {
-    stdout = decode(output.stdout)
-    stderr = decode(output.stderr)
-  } catch {
-    input.onFailure?.('encoding')
-    return { ...observation, ok: false, error: language + ' 输出不是完整的 UTF-8 文本。' }
-  }
-  if (researchSecret([stdout, stderr])) {
-    input.onFailure?.('unavailable')
-    return { ...observation, ok: false, detailsWithheld: true, error: '输出中发现疑似凭据或无效字符，未返回内容。请只打印分析结果。' }
+    return { ...streams, ok: false, timedOut: true, error: '分析超时，只取得停止前的部分输出。' }
   }
   if (truncated) {
     input.onFailure?.('output_limit')
     onActivity(language + ' 输出超过容量限制，已停止并标记截断。')
-    return { ...observation, ok: false, truncated, stdout, stderr, error: '输出已截断，结果不完整。请仅打印汇总值。' }
+    return { ...streams, ok: false, error: '输出已截断，结果不完整。请仅打印汇总值。' }
+  }
+  if (Object.keys(unavailable).length) {
+    input.onFailure?.(encoding ? 'encoding' : 'unavailable')
+    return { ...streams, ok: false, error: Object.values(unavailable).join(' ') }
   }
   const collected = readOutputs?.()
   if (readOutputs && status === 0 && !collected)
-    return { ok: false, stdout, stderr, reason: 'truncated', error: '具名输出未完整收齐，未保存任何文件。' }
-  if (collected && 'error' in collected) return { ok: false, stdout, stderr, ...collected }
+    return { ...streams, ok: false, reason: 'truncated', error: '具名输出未完整收齐，未保存任何文件。' }
+  if (collected && 'error' in collected) return { ...streams, ok: false, ...collected }
   onActivity(language + (status === 0 ? ' 分析已完成。' : ' 分析未完成。'))
   if (status !== 0) input.onFailure?.('execution')
-  const receipt = target ? { ...observation, exitCode: status } : {}
   return status === 0
-    ? { ok: true, stdout, stderr, ...receipt, ...collected }
-    : { ok: false, stdout, stderr, ...receipt, error: language + ' 执行失败，请检查代码及内存使用。' }
+    ? { ...streams, ok: true, ...collected }
+    : { ...streams, ok: false, error: language + ' 执行失败，请检查代码及内存使用。' }
+
 }
 
-export function analyzeScript(probe: ScriptProbe, code: string, reference: string, signal: AbortSignal) {
-  return analyze({ systemPython: true, strictOutput: true, signal, reference, onActivity() {} }, code, { script: probe })
+export function analyzeScript(probe: ScriptProbe, stdin: string, signal: AbortSignal) {
+  return analyze({ systemPython: true, strictOutput: true, signal, onActivity() {} }, stdin, { script: probe })
 }
 
 export function analyzeTrial(snapshot: TrialSnapshot, code: string, signal: AbortSignal) {
@@ -486,6 +518,7 @@ export function analysisTool(input: AnalysisInput): AgentTool {
       if (!packages?.length) return confirmed(await analyze(input, args.code))
       const root = await mkdtemp(join(tmpdir(), 'hg-analysis-'))
       let requested = false
+      const diagnostics: PackageDiagnostic[] = []
       try {
         const authorize = (url: URL) => {
           const grant = checkOutbound?.()
@@ -500,15 +533,15 @@ export function analysisTool(input: AnalysisInput): AgentTool {
           const python = realpathSync(interpreterPath())
           const check = () => requested && checkOutbound ? checkOutbound() : { allowed: true as const }
           prepared = await withOutboundPermission(input.records, check, signal, active =>
-            prepareAnalysisPackages(packages, python, root, { signal: active, authorize }))
+            prepareAnalysisPackages(packages, python, root, { signal: active, authorize, diagnostics }))
         } catch (error) {
           signal.throwIfAborted()
-          const failure = { ok: false, error: error instanceof DependencyError || error instanceof DependencyEnvironmentError || error instanceof OutboundBlockedError
+          const failure = { ok: false, packageDiagnostics: diagnostics, error: error instanceof DependencyError || error instanceof DependencyEnvironmentError || error instanceof OutboundBlockedError
             ? error.message : '分析依赖未能准备，请核对包名、版本、解释器、获准来源与外发权限。' }
           return requested ? failure : confirmed(failure)
         }
         const result = await analyze({ ...input, prepared: prepared.directory }, args.code)
-        return confirmed({ ...result, packages: prepared.lock })
+        return confirmed({ ...result, packages: prepared.lock, ...(diagnostics.length && { packageDiagnostics: diagnostics }) })
       } finally {
         await rm(root, { recursive: true, force: true })
       }

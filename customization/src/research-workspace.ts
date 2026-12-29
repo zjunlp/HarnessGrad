@@ -157,6 +157,7 @@ export function researchWorkspace(scope: Scope) {
   type Entry = Omit<AnalysisOutput, 'stdout'> & {
     origin: 'attachment' | 'download' | 'analysis'
     developmentFiles?: DevelopmentFileSource[]
+    pluginFiles?: ResearchEvidence['pluginFiles']
     evidenceId?: string
     inline?: string
   }
@@ -176,10 +177,11 @@ export function researchWorkspace(scope: Scope) {
     }
     for (const item of evidence) {
       if (item.kind !== 'analysis' || !item.outputs?.length || researchSecret(item)) continue
-      if (scope.canRead ? !scope.canRead(item) : item.developmentFiles?.length) continue
+      if (scope.canRead ? !scope.canRead(item) : item.developmentFiles?.length || item.pluginFiles?.length) continue
       for (const { stdout, ...out } of item.outputs) {
         if (!researchFilename(out.name)) continue
         yield { ...out, origin: 'analysis', evidenceId: item.id, developmentFiles: item.developmentFiles,
+          ...(item.pluginFiles?.length && { pluginFiles: item.pluginFiles }),
           ...(stdout && { inline: item.excerpt }) }
       }
     }

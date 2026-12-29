@@ -26,6 +26,17 @@ export interface ComponentRevision {
   summary?: string
 }
 
+// The original and its terms are shared by all files from one licensed scope.
+export interface ReusedSource {
+  origin: Origin
+  sha256: string
+  // Set only when this scope has its own terms within the pinned component.
+  componentSha256?: string
+  files: { path: string; target: string; sha256: string; adapted?: true }[]
+  notices?: Record<string, string>
+  declarations?: Record<string, string>
+}
+
 export interface ComponentFields {
   plugin?: PluginSource
   // Portable, host-assigned digest of the publisher namespace and release.
@@ -37,5 +48,6 @@ export interface ComponentFields {
   requires?: ComponentRequirement[]
   runtime?: ComponentRuntime
   derivedFrom?: Origin
+  reuse?: ReusedSource[]
   history?: ComponentRevision[]
 }

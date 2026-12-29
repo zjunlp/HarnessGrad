@@ -1,14 +1,49 @@
-import type { Answer, Harness, Skill } from '../contract.ts'
+import type { Answer, Harness, Run, Skill } from '../contract.ts'
 import { isNodeHelper, isPythonHelper, skillBody } from './bundle-files.ts'
 import { usesNode, usesPython } from './dependency-runtime.ts'
-import type { Delivery, DeliveryCheck, DeliveryEntry, DeliveryProbeBinding, DeliveryReport } from './delivery-contract.ts'
+import type { Delivery, DeliveryCheck, DeliveryEntry, DeliveryProbeBinding, DeliveryReport, RequiredEntries } from './delivery-contract.ts'
 
 export function check(status: DeliveryCheck['status'], detail: string): DeliveryCheck {
   return { status, detail }
 }
 
 type Target = Pick<DeliveryEntry, 'component' | 'entry' | 'kind'>
-type Requested = Pick<Target, 'component' | 'entry'>
+export function selectedEntries(run?: Pick<Run, 'attempts' | 'selectedAttempt'>) {
+  return run?.selectedAttempt ? run.attempts?.[run.selectedAttempt - 1]?.requiredEntries : undefined
+}
+
+function script(skill: Skill, entry: string) {
+  return (skill.kind ?? 'skill') === 'skill' && Object.hasOwn(skill.files ?? {}, entry) &&
+    (isPythonHelper(entry) || isNodeHelper(entry))
+}
+
+// Validate both candidate input and the portable manifest against actual component files.
+export function checkedEntries(skills: Skill[], value: unknown): RequiredEntries | undefined {
+  if (value === undefined) return
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new Error('requiredEntries 请按普通 Skill 名列出本版必需的脚本路径。')
+  const rows = Object.entries(value).map(([name, paths]) => {
+    const owner = skills.find(skill => skill.name === name)
+    if (!owner || (owner.kind ?? 'skill') !== 'skill' || !Array.isArray(paths) ||
+        new Set(paths).size !== paths.length || paths.some(p => typeof p !== 'string' || !script(owner, p)))
+      throw new Error('requiredEntries 中的组件或脚本不匹配。每个普通 Skill 的入口只能列一次，工具和 MCP 入口自动保留。')
+    return [name, [...paths].sort()] as const
+  })
+  return rows.length ? Object.fromEntries(rows) : undefined
+}
+
+// Keep usage with its own component. Adding a new Skill cannot silently
+// declare its scripts optional or erase another Skill's required entries.
+export function inheritedEntries(skills: Skill[], source: (skill: Skill) => RequiredEntries | undefined,
+  explicit?: RequiredEntries) {
+  const result: RequiredEntries = {}
+  for (const skill of skills) {
+    if ((skill.kind ?? 'skill') !== 'skill') continue
+    const declarations = explicit && Object.hasOwn(explicit, skill.name) ? explicit : source(skill)
+    if (declarations && Object.hasOwn(declarations, skill.name)) result[skill.name] = declarations[skill.name]
+  }
+  return Object.keys(result).length ? result : undefined
+}
 
 // References and templates also declare an entry file, but it isn't executable.
 export function declaredEntryKind(skill: Skill): Target['kind'] | undefined {
@@ -18,27 +53,31 @@ export function declaredEntryKind(skill: Skill): Target['kind'] | undefined {
 
 // A component exports its declared entry. Ordinary Skills can document one
 // or more local commands. The scripts/ directory alone is not an interface.
-export function deliveryTargets(skills: Skill[], requested: Requested[] = []) {
+export function deliveryTargets(skills: Skill[], requested: Pick<Target, 'component' | 'entry'>[] = [], requiredEntries?: RequiredEntries) {
   const entries: (Target & { required: boolean })[] = []
   const attachments: Target[] = []
+  const usageUnknown: string[] = []
   for (const skill of skills) {
     const kind = declaredEntryKind(skill)
+    const paths = requiredEntries && Object.hasOwn(requiredEntries, skill.name) ? requiredEntries[skill.name] : undefined
+    if (!paths && Object.keys(skill.files ?? {}).some(path => script(skill, path)))
+      usageUnknown.push(skill.name)
     const body = skillBody(skill.markdown).replace(/\.agents\/skills\/([a-z0-9-]+)\/[\p{L}\p{M}\p{N}_./-]+/gu,
       (path, owner) => owner === skill.name ? path : '')
     for (const entry of Object.keys(skill.files ?? {}).sort()) {
       if (!isPythonHelper(entry) && !isNodeHelper(entry)) continue
       const declared = kind !== undefined && entry === skill.entry
+      const required = declared || !!paths?.includes(entry)
       const target: Target = { component: skill.name, entry,
         kind: declared ? kind : isPythonHelper(entry) ? 'python' : 'node' }
-      // Keep explicit checks of an ordinary Skill's scripts/ files possible.
       // Only a manifest file can match. Never expose a tool's private imports.
-      const selected = !skill.entry && entry.startsWith('scripts/') &&
+      const selected = script(skill, entry) &&
         requested.some(item => item?.component === skill.name && item.entry === entry)
-      if (declared || selected || (!skill.entry && body.includes(entry))) entries.push({ ...target, required: declared })
+      if (required || selected || (script(skill, entry) && body.includes(entry))) entries.push({ ...target, required })
       else attachments.push(target)
     }
   }
-  return { entries, attachments }
+  return { entries, attachments, ...(usageUnknown.length && { usageUnknown }) }
 }
 
 function entryCheck(target: Target, required: boolean): DeliveryEntry {
@@ -57,14 +96,15 @@ export function needsTerminal(skills: Skill[], calls: Answer['executions'] = [])
       (skill.kind === 'tool' || usesPython(skill) || usesNode(skill) || !!skill.dependencies?.commands.length)))
 }
 
-export function deliveryReport(harness: Harness, version: string, skills: Skill[], requested: Requested[] = []): DeliveryReport {
+export function deliveryReport(harness: Harness, version: string, skills: Skill[], requested: Pick<Target, 'component' | 'entry'>[] = [], requiredEntries?: RequiredEntries): DeliveryReport {
   const pending = () => check('uncertain', '尚未执行。')
-  const { entries, attachments } = deliveryTargets(skills, requested)
+  const { entries, attachments, usageUnknown } = deliveryTargets(skills, requested, requiredEntries)
   const terminal = needsTerminal(skills)
   const service = entries.some(e => e.kind === 'mcp')
   return {
     format: 'lightweight', target: { harness, version, platform: process.platform, arch: process.arch },
     formats: [], entries: entries.map(row => entryCheck(row, row.required)),
+    ...(usageUnknown && { usageUnknown }),
     ...(attachments.length && { attachments }),
     build: pending(), install: pending(), terminal: terminal ? pending() : check('not-applicable', '该组合无需通过共享终端运行。'),
     permissions: terminal || service ? pending() : check('not-applicable', '仅加载静态内容，无脚本或服务权限需核对。'),
@@ -73,7 +113,7 @@ export function deliveryReport(harness: Harness, version: string, skills: Skill[
   }
 }
 
-// Registration schedules a check. Only the component declares a required entry.
+// Registration schedules a check. It does not change the candidate's declared use.
 export function requireBindings(report: DeliveryReport, registered: DeliveryProbeBinding[],
   resolved: { sha256?: string }[]) {
   const ready = new Set(resolved.map(probe => probe.sha256))
@@ -98,17 +138,23 @@ function runtimeChecked(report: DeliveryReport) {
 
 export type PackageUse = 'self' | 'select' | 'share'
 
-// Unmeasured entries are visible on personal copies. Selection requires an
-// installed call. Sharing additionally requires an independent output check.
-function entryRestriction(report: DeliveryReport, use: PackageUse) {
+// Selecting a project default does not certify an unmeasured call. Keep
+// verification and distribution stricter than the owner's selection.
+function entryRestriction(report: DeliveryReport, use: PackageUse | 'verify') {
+  if (use === 'share' && report.usageUnknown?.length)
+    return '扩大共享前请先核实随包脚本的用途和相应入口。'
   for (const row of report.entries) {
     if (!row.required) continue
     const label = row.component + '/' + row.entry
     if (row.tool.status === 'fail' || row.permissions.status !== 'pass')
       return '组件入口或权限检查未通过（' + label + '）。'
     if (use === 'self') continue
-    if (row.invocation?.status !== 'pass')
-      return '尚未核实必需入口的装后调用（' + label + '）。请从原委托继续定制，补齐检查后重新交付。'
+    const invocation = row.invocation?.status
+    if (invocation === 'fail' || (invocation !== 'pass' && row.replay?.unrecovered))
+      return '必需入口的装后调用失败（' + label + '）。'
+    const unmeasured = invocation === undefined || invocation === 'uncertain'
+    if (invocation !== 'pass' && !(use === 'select' && unmeasured))
+      return '尚未核实必需入口的装后调用（' + label + '）。'
     if (row.registered && (!row.probeSha256 || !['pass', 'not-applicable'].includes(row.tool.status)))
       return '登记的入口检查尚未完成（' + label + '）。请从原委托继续定制并重新交付。'
     if (use === 'share' && row.tool.status !== 'pass')
@@ -133,7 +179,7 @@ export function packageRestriction(delivery: Delivery | undefined, use: PackageU
 // answer different questions. Optional entry failures stay in the report.
 export function deliveryVerified(report: DeliveryReport) {
   return [report.build, report.install, report.remove].every(step => step?.status === 'pass') &&
-    runtimeChecked(report) && !entryRestriction(report, 'select')
+    runtimeChecked(report) && !entryRestriction(report, 'verify')
 }
 
 export function recordCheck(report: DeliveryReport, step: 'install' | 'smoke' | 'remove', status: DeliveryCheck['status']) {

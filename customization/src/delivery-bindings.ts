@@ -3,7 +3,7 @@ import { resolveComparisonSource, type AuthorityRecords } from './controls.ts'
 import { refused } from './tool-operations.ts'
 import type { Answer, Comparison, Run, Skill, Verdict } from '../contract.ts'
 import { deployedComponentDigest } from './components.ts'
-import type { DeliveryProbeBinding, DeliveryReport } from './delivery-contract.ts'
+import type { DeliveryDiagnostics, DeliveryProbeBinding, DeliveryReport } from './delivery-contract.ts'
 import { deliveryReport, deliveryTargets } from './delivery-report.ts'
 import { version } from './evaluation/bindings.ts'
 import { evaluateAnswers, type GradingContext } from './evaluation/engine.ts'
@@ -23,6 +23,7 @@ type Context = Pick<GradingContext, 'model' | 'signal'> & {
 }
 export type BoundScript = DeliveryProbeBinding & {
   source: 'public'
+  caseId?: string
   files: ActorFiles
   authorized: () => boolean
   verifyArtifacts: (answer: Omit<Answer, 'durationMs'>) => Promise<Verdict['status']>
@@ -95,7 +96,7 @@ function script(run: Run, request: Request, skills: Skill[], report: DeliveryRep
     test.files.encodings?.[name] === 'base64' ? [Buffer.from(value, 'base64').toString('utf8').replaceAll('\0', '')] : [])
   const exposed = [argv, test.files, decoded]
   if (protectedVector(exposed, ctx.model.apiKey, ctx.actorKey ?? ctx.runtime?.actor.apiKey)) return
-  return { ...test, authorized }
+  return { ...test, authorized, caseId: comparisonCaseId(row) }
 }
 
 function index(value: unknown): value is number {
@@ -117,10 +118,17 @@ const fixtureSchema = {
 
 // Advertise only callable paths, with the same argument names as the tool.
 // No case contents or stored test vectors are returned to the planner.
-export function deliveryOptions(run: Run, candidate: number, skills: Skill[]) {
+export function deliveryOptions(run: Run, candidate: number, skills: Skill[], records?: AuthorityRecords) {
   const bindings = run.deliveryProbes?.filter(b => b.candidate === candidate) ?? []
-  const { entries } = deliveryTargets(skills, bindings)
-  if (!entries.length) return {}
+  const attempt = run.attempts?.[candidate - 1]
+  const trials = [...(attempt?.comparisons ?? []), ...(run.publicObservations ?? []).filter(r => r.candidateNo === candidate)]
+  const observed = trials.flatMap(row => {
+    const calls = row.candidate?.executions
+    if (row.kind !== 'development' || !calls?.length || !resolveComparisonSource(run, row, records).usable) return []
+    return calls.map(call => ({ ...call, executionId: row.executionIds?.candidate }))
+  })
+  const { entries, usageUnknown } = deliveryTargets(skills, [...bindings, ...observed], attempt?.requiredEntries)
+  if (!entries.length && !usageUnknown && !observed.length && !attempt?.requiredEntries) return {}
   const checks = entries.map(({ component, entry: path, kind, required }) => {
     const binding = bindings.find(b => b.component === component && b.entry === path)
     const fixture = binding?.fixture
@@ -128,7 +136,8 @@ export function deliveryOptions(run: Run, candidate: number, skills: Skill[]) {
     return { candidate, component, path, kind, required, registered: !!binding,
       ...(required && { missingPlan: binding ? output ? [] : ['output'] : ['invocation', 'output'] }) }
   })
-  return { deliveryChecks: { tool: 'bind_delivery_probe', entries: checks } }
+  return { deliveryChecks: { tool: 'bind_delivery_probe', entries: checks, requiredEntries: attempt?.requiredEntries,
+    ...(usageUnknown && { usageUnknown }), ...(observed.length && { observed }) } }
 }
 
 export function bindDeliveryProbeTool(run: Run, cases: readonly Comparison[], ctx: Context): AgentTool {
@@ -137,7 +146,7 @@ export function bindDeliveryProbeTool(run: Run, cases: readonly Comparison[], ct
   return {
     name: 'bind_delivery_probe',
     description: '独立试验脚本或 MCP，并可登记重装复验。候选结果 deliveryChecks 中提供 candidate、component 和 path。私有样本、凭据、历史答案禁止作为输入。' +
-      '项目选用前须核实 required 入口在安装后成功调用。仅验证调用时脚本 outputs 填 {}，MCP 省略 expectedText。登记不改变必需性。' +
+      '按交付用法核实 required 入口。仅验证调用时脚本 outputs 填 {}，MCP 省略 expectedText。登记不改变必需性。' +
       'example 仅复用公开案例的内置文件判据。涉及 Python、模型评分或联合判据时，用独立合成 fixture 检查入口。装后业务表现仅以获准的完整业务实测为据。新登记取代同版本同入口的安排。',
     parameters: {
       type: 'object', additionalProperties: false, required: ['candidate', 'component', 'path'],
@@ -165,7 +174,7 @@ export function bindDeliveryProbeTool(run: Run, cases: readonly Comparison[], ct
       const blocked = licenseIssue()
       if (blocked) return refused({ ok: false, error: blocked }, 'delivery', ['candidate'])
       const request: Request = { candidate, component, entry: path, argv: [...argv] }
-      const report = deliveryReport(run.harness ?? 'codex', run.harnessVersion, skills, [request])
+      const report = deliveryReport(run.harness ?? 'codex', run.harnessVersion, skills, [request], attempt.requiredEntries)
       const hashes = skills.map(deployedComponentDigest)
       let probe: InstallProbe
       if (fixture !== undefined) {
@@ -189,12 +198,15 @@ export function bindDeliveryProbeTool(run: Run, cases: readonly Comparison[], ct
       mode ??= immediate ? 'test_and_bind' : 'bind'
       if (mode !== 'test' && mode !== 'test_and_bind' && (mode !== 'bind' || immediate))
         return refused({ ok: false, error: '请选择 test 或 test_and_bind。仅纯文件公开参考可跳过试验直接 bind。' }, 'delivery', ['mode'])
+      const diagnostics: DeliveryDiagnostics = {}
       const check = mode === 'bind' ? undefined : await testComponent(skills, probe, report, ctx.runtime, ctx.signal, () => {
         ctx.signal.throwIfAborted()
         const denied = licenseIssue()
         if (denied) throw new Error(denied)
-      })
+      }, attempt.requiredEntries, diagnostics)
       ctx.signal.throwIfAborted()
+      if (licenseIssue() || ('authorized' in probe && !probe.authorized()))
+        return { ok: false, detailsWithheld: true, error: '组件或样例权限已变化，未返回检查结果。' }
       const ok = !check || check.status === 'pass'
       const bound = ok && mode !== 'test'
       if (bound) {
@@ -202,7 +214,8 @@ export function bindDeliveryProbeTool(run: Run, cases: readonly Comparison[], ct
         run.deliveryProbes = [...(others ?? []), { ...request, sha256: probe.sha256! }]
       }
       return { ok, bound, candidate, component, path, example, source: probe.source,
-        ...deliveryOptions(run, candidate, skills),
+        ...('caseId' in probe && { caseId: probe.caseId }),
+        ...deliveryOptions(run, candidate, skills, ctx.records), ...(check && { diagnostics }),
         check, sha256: probe.sha256, ...(check && !ok && { error: check.detail }) }
     },
   }

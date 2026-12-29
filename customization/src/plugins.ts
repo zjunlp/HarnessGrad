@@ -56,16 +56,19 @@ export function validatePlugin(value: unknown): asserts value is PluginSource {
 }
 
 type Selection = Pick<Component,
-  'name' | 'kind' | 'entry' | 'origin' | 'plugin' | 'pluginGroup' | 'requires' | 'derivedFrom' | 'runtime'>
+  'name' | 'kind' | 'entry' | 'origin' | 'plugin' | 'pluginGroup' | 'requires' | 'derivedFrom' | 'runtime' | 'reuse'>
 
 // Report the locked selection. The live catalog may change or be withdrawn
 // before a reviewer examines it. Never forward local source paths.
-export function selectedSource({ origin, derivedFrom, plugin }: Selection) {
+export function selectedSource({ origin, derivedFrom, plugin, reuse }: Selection) {
   function reference({ id, version, upstreamId }: NonNullable<Selection['origin']>) {
     return { id, version, ...(upstreamId && { upstreamId }) }
   }
   return {
-    selection: origin ? 'catalog' : derivedFrom ? 'derived' : 'project',
+    selection: origin ? 'catalog' : derivedFrom || reuse?.length ? 'derived' : 'project',
+    ...(reuse?.length && { reuse: reuse.map(({ origin, sha256, files }) => ({
+      ...reference(origin), sha256, files: files.length, adapted: files.some(file => file.adapted),
+    })) }),
     ...(origin && { catalog: reference(origin) }),
     ...(derivedFrom && { derivedFrom: reference(derivedFrom) }),
     ...(plugin && { plugin: { id: plugin.id, version: plugin.version, revision: plugin.revision } }),

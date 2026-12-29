@@ -15,6 +15,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { skillFileBytes } from './skill-files.ts'
 import { tmpdir } from 'node:os'
 import { constants as buffer } from 'node:buffer'
 import { projectPythonFiles, type DeploymentFile, type ProjectPackages } from './deploy-python.ts'
@@ -72,16 +73,26 @@ function read(path: string, size: number, consume?: (fd: number) => void) {
 // archive or installation receipt can provide arbitrary paths to delete.
 type Action = 'install' | 'remove' | 'verify'
 
-export function applyFiles(project: string, bundle: Bundle, action: Action, packages?: ProjectPackages, installedPaths?: string[]) {
-  const staging = packages && action === 'install' ? mkdtempSync(join(tmpdir(), 'hg-python-')) : undefined
+// Only project-relative paths. Never publish host paths or an unexecuted
+// installation plan as a receipt for completed file operations.
+export type FileOperation = { files: string[]; rolledBack?: string[]; failedPath?: string; error?: string }
+
+export function applyFiles(
+  project: string, bundle: Bundle, action: Action, packages?: ProjectPackages,
+  installedPaths?: string[], operation?: FileOperation,
+) {
+  const staging = packages?.lock.components.some(c => c.packages.length) && action === 'install' ? mkdtempSync(join(tmpdir(), 'hg-python-')) : undefined
   try {
-    return apply(project, bundle, action, packages, staging, installedPaths)
+    return apply(project, bundle, action, packages, staging, installedPaths, operation)
   } finally {
     if (staging) rmSync(staging, { force: true, recursive: true })
   }
 }
 
-function apply(project: string, bundle: Bundle, action: Action, packages?: ProjectPackages, staging?: string, installedPaths?: string[]) {
+function apply(
+  project: string, bundle: Bundle, action: Action, packages?: ProjectPackages, staging?: string,
+  installedPaths?: string[], operation?: FileOperation,
+) {
   const root = resolve(project)
   validateBundle(bundle.skills)
   if (process.platform !== 'linux' || realpathSync.native(root) !== root)
@@ -100,7 +111,7 @@ function apply(project: string, bundle: Bundle, action: Action, packages?: Proje
     if (skill.kind !== 'mcp' && helpers.length > 1)
       for (const file of helpers) caches.add(dir + dirname(file) + '/__pycache__')
     for (const [path, body] of Object.entries(skill.files ?? {})) {
-      files.set(dir + path, body)
+      files.set(dir + path, skill.fileEncodings?.[path] ? skillFileBytes(skill, path) : body)
       if (isExecutableScript(path, body)) scripts.add(dir + path)
     }
   }
@@ -123,11 +134,13 @@ function apply(project: string, bundle: Bundle, action: Action, packages?: Proje
   const created: string[] = []
   const written: string[] = []
   function write(path: string, text: DeploymentFile) {
+    if (operation) operation.failedPath = path
     at(root, path, (target) => {
       const fd = openSync(target, 'wx', typeof text === 'string' ? 0o600 : 0o400)
       written.push(path)
+      operation?.files.push(path)
       try {
-        if (typeof text === 'string') writeFileSync(fd, text)
+        if (typeof text !== 'function') writeFileSync(fd, text)
         else text(fd)
         // Grant execute permission only after a complete exclusive write.
         // Never chmod an existing file or follow a replacement by name.
@@ -145,19 +158,24 @@ function apply(project: string, bundle: Bundle, action: Action, packages?: Proje
   if (action === 'install') {
     try {
       for (const dir of ordered) {
+        if (operation) operation.failedPath = dir + '/'
         at(root, dir, (path) => {
           if (parents.includes(dir) && lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) return
           mkdirSync(path, { mode: caches.has(dir) ? 0o500 : 0o700 })
           created.push(dir)
+          operation?.files.push(dir + '/')
         })
       }
       for (const [path, text] of files) write(path, text)
       write(receipt, marker(created))
-    } catch {
+      if (operation) delete operation.failedPath
+    } catch (error) {
+      if (operation) operation.error = (error as NodeJS.ErrnoException)?.code
       // Only attempt to undo this invocation's exclusive creations.
       for (const path of written.reverse()) {
         try {
           at(root, path, unlinkSync)
+          if (operation) (operation.rolledBack ??= []).push(path)
         } catch {
           /* The user may have changed the project. */
         }
@@ -165,6 +183,7 @@ function apply(project: string, bundle: Bundle, action: Action, packages?: Proje
       for (const dir of created.reverse()) {
         try {
           at(root, dir, rmdirSync)
+          if (operation) (operation.rolledBack ??= []).push(dir + '/')
         } catch {
           /* Never delete a nonempty directory. */
         }
@@ -175,12 +194,14 @@ function apply(project: string, bundle: Bundle, action: Action, packages?: Proje
   }
   const permissions: { path: string; missing: boolean }[] = []
   try {
+    if (operation) operation.failedPath = receipt
     const stored = at(root, receipt, (path) => read(path, Buffer.byteLength(marker(ordered)))).bytes.toString()
     const listed = JSON.parse(stored).created
     if (!Array.isArray(listed)) throw new Error(changed)
     for (const dir of ordered) {
       if (!parents.includes(dir) || listed.includes(dir)) created.push(dir)
       if (parents.includes(dir)) continue
+      if (operation) operation.failedPath = dir + '/'
       at(root, dir, (path) => {
         const stat = lstatSync(path)
         if (!stat.isDirectory() || (caches.has(dir) &&
@@ -191,28 +212,38 @@ function apply(project: string, bundle: Bundle, action: Action, packages?: Proje
         }
       })
     }
+    if (operation) operation.failedPath = receipt
     if (stored !== marker(created)) throw new Error(changed)
     for (const [path, body] of files) {
-      const { bytes, mode } = at(root, path, (file) => typeof body === 'string'
+      if (operation) operation.failedPath = path
+      const { bytes, mode } = at(root, path, (file) => typeof body !== 'function'
         ? read(file, Buffer.byteLength(body)) : read(file, Number.MAX_SAFE_INTEGER, body))
-      if (typeof body === 'string' && !bytes.equals(Buffer.from(body))) throw new Error(changed)
+      if (typeof body !== 'function' && !bytes.equals(Buffer.from(body))) throw new Error(changed)
       const expected = scripts.has(path) ? 0o100 : 0
       if ((mode & 0o111) !== expected)
         permissions.push({ path, missing: !!expected && !(mode & 0o100) })
     }
-  } catch {
+    if (operation) delete operation.failedPath
+  } catch (error) {
+    if (operation) operation.error = (error as NodeJS.ErrnoException)?.code
     throw new Error(changed)
   }
   if (action === 'verify') return permissions
   // Remove native activation files before the components they reference.
-  for (const path of [...files.keys()].reverse()) at(root, path, unlinkSync)
-  at(root, receipt, unlinkSync)
+  for (const path of [...files.keys()].reverse().concat(receipt)) {
+    if (operation) operation.failedPath = path
+    at(root, path, unlinkSync)
+    operation?.files.push(path)
+  }
   for (const dir of created.reverse()) {
+    if (operation) operation.failedPath = dir + '/'
     try {
       at(root, dir, rmdirSync)
+      operation?.files.push(dir + '/')
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOTEMPTY') throw error
     }
   }
+  if (operation) delete operation.failedPath
   return []
 }

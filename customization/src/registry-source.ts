@@ -10,7 +10,9 @@ import { unzipSync } from 'fflate'
 import { isDeepStrictEqual } from 'node:util'
 import type { ImportInventory } from './import-contract.ts'
 import { detectDependencies, hasDependencies } from './import-dependencies.ts'
-import { asText, checkPlan, collectFiles, planFiles } from './import-files.ts'
+import { asText, checkPlan, classifyImport, collectFiles, planFiles, sourceFileProblem } from './import-files.ts'
+import { checkOriginalPaths, collectRelated, pluginManifest, relatedFiles } from './import-related.ts'
+import { RequestFailure } from './research-diagnostics.ts'
 import { componentDigest, validateStoredDeclaration } from './components.ts'
 import { previewAvailability } from './dependency-check.ts'
 import { declaration, parseMetadata, receiptManifest, restoreReceipt } from './registry-manifest.ts'
@@ -46,7 +48,7 @@ export type Imported = {
   sha256?: string
   license?: string
 }
-type FileMap = Map<string, () => Promise<Uint8Array>>
+type FileMap = Map<string, (used?: number) => Promise<Uint8Array>>
 type GitFile = { path: string; mode: string; sha: string; type: string; size?: number }
 type GitResult = {
   type?: string
@@ -75,11 +77,14 @@ const host = 'api.github.com'
 // Marketplace and direct imports share GitHub's anonymous REST quota. Honor
 // the server's reset time without blocking other providers or waiting in a run.
 let githubRetryAt = 0
-function githubLimit() {
+function githubLimit(status?: number) {
   const retry = githubRetryAt > Date.now()
     ? '在 ' + new Date(githubRetryAt).toISOString().slice(0, 19).replace('T', ' ') + ' UTC 后'
     : '稍后'
-  return new Error('已达到 GitHub 匿名请求限额，请' + retry + '重试，或使用已有的 ZIP 文件导入。')
+  const error = new RequestFailure('rate_limit', status, githubRetryAt > Date.now() ? githubRetryAt : undefined)
+  error.message = (status ? '请求返回 HTTP ' + status + '，未保留响应正文。' : '本次未发送请求。') +
+    '已达到 GitHub 匿名请求限额，请' + retry + '重试，或使用已有的 ZIP 文件导入。'
+  return error
 }
 // Public GitHub REST only. Pin the validated DNS address to this connection,
 // use no proxy, credentials or redirects, and never expose upstream errors.
@@ -89,6 +94,8 @@ export const github = (path: string, signal?: AbortSignal): ReturnType<GitReader
     // Resolving a ref needs only its object ID. The default response may
     // include a large patch for files unrelated to the selected components.
     const commit = /^\/repos\/[^/]+\/[^/]+\/commits\//.test(path)
+    const operation = commit ? '核对 GitHub 提交' : path.includes('/git/trees/') ? '读取 GitHub 目录' : '读取 GitHub 文件'
+    const invalid = () => fail(new RequestFailure('invalid_response', 200).during(operation))
     https
       .get(
         {
@@ -119,24 +126,24 @@ export const github = (path: string, signal?: AbortSignal): ReturnType<GitReader
           }
           if (limited) {
             response.destroy()
-            return fail(githubLimit())
+            return fail(githubLimit(statusCode))
           }
           const encoding = headers['content-encoding'] ?? 'identity'
           if (response.statusCode !== 200 || !['gzip', 'identity'].includes(encoding)) {
             response.destroy()
-            return fail(new Error())
+            return statusCode === 200 ? invalid() : fail(RequestFailure.http(statusCode, headers['retry-after']).during(operation))
           }
           const body =
             encoding === 'gzip'
               ? pipeline(response, createGunzip(), (error) => {
-                  if (error) fail(error)
+                  if (error) invalid()
                 })
               : response
-          if (commit) text(body).then((sha) => done({ sha: sha.trim() }), fail)
-          else json(body).then((result) => done(result as GitResult), fail)
+          if (commit) text(body).then(sha => /^[a-f0-9]{40}$/.test(sha.trim()) ? done({ sha: sha.trim() }) : invalid(), invalid)
+          else json(body).then(result => done(result as GitResult), invalid)
         },
       )
-      .on('error', fail)
+      .on('error', error => fail(signal?.aborted ? signal.reason : RequestFailure.transport(error).during(operation)))
   })
 
 function safePath(path: string) {
@@ -158,18 +165,26 @@ export async function resolveGitHub(input: ImportInput, read: GitReader) {
   return { base, sha, ref, repo, owner: match[1] }
 }
 
-export async function fromGitHub(input: ImportInput, read: GitReader) {
+export async function fromGitHub(input: ImportInput, read: GitReader, preview = false) {
   const { base, sha, ref, repo, owner } = await resolveGitHub(input, read)
-  const tree = await read(base + '/git/trees/' + sha + '?recursive=1')
-  if (!tree.tree || tree.truncated) throw new Error('仓库文件树不完整，请下载所需组件后通过 ZIP 导入。')
+  let tree: GitResult
+  let problem: string | undefined
+  try {
+    tree = await read(base + '/git/trees/' + sha + '?recursive=1')
+    if (!tree.tree || tree.truncated) throw new Error('仓库文件树不完整，请下载所需组件后通过 ZIP 导入。')
+  } catch (error) {
+    if (!preview) throw error
+    problem = sourceFileProblem(error)
+    tree ??= {}
+  }
   const files: FileMap = new Map()
   const cache = new Map<string, Uint8Array>()
-  for (const item of tree.tree) {
+  for (const item of tree.tree ?? []) {
     if (item.type === 'tree') continue
-    files.set(item.path, async () => {
+    files.set(item.path, async (used = 0) => {
       if (!/^100(?:644|755)$/.test(item.mode) || item.type !== 'blob' || !/^[a-f\d]{40}$/.test(item.sha))
         throw new Error('组件含链接或不支持的文件类型。')
-      if (item.size !== undefined) checkBytes(item.size)
+      if (item.size !== undefined) checkBytes(used + item.size)
       const cached = cache.get(item.sha)
       if (cached) return cached
       const blob = await read(base + '/git/blobs/' + item.sha)
@@ -179,7 +194,7 @@ export async function fromGitHub(input: ImportInput, read: GitReader) {
       return value
     })
   }
-  return { files, source: 'https://github.com/' + owner + '/' + repo, commit: sha, ref, author: owner }
+  return { files, source: 'https://github.com/' + owner + '/' + repo, commit: sha, ref, author: owner, ...(problem && { problem }) }
 }
 
 function localFiles(source: string, root: string) {
@@ -257,17 +272,28 @@ function checkRelease(
     throw new Error('公开组件包文件与清单不一致。')
 }
 
-async function assemble(files: FileMap, subdir: string, read: (path: string) => Promise<Uint8Array>) {
+function planComponent(files: FileMap, subdir: string, pluginRoot?: string) {
+  const plan = planFiles(files, subdir)
+  if (pluginRoot === subdir) {
+    for (const file of plan) if (pluginManifest.test(file.path)) {
+      file.action = 'archive'
+      file.reason = '插件声明仅用于核对元数据，不启用其中的配置。'
+    }
+  }
+  return plan
+}
+
+async function assemble(files: FileMap, subdir: string, read: (path: string) => Promise<Uint8Array>, pluginRoot?: string) {
   const prefix = subdir ? subdir + '/' : ''
   const markdown = asText(await read(prefix + 'SKILL.md'))
   const name = skillField(markdown, 'name') ?? ''
   const summary = skillField(markdown, 'description') ?? ''
   const header = markdown.replace(/^\uFEFF/, '').split(/^---[ \t]*\r?$/m)[1] ?? ''
   const upstreamVersion = header.match(/^[ \t]*version:[ \t]*['"]?([\w.+-]+)/m)?.[1]
-  const plan = planFiles(files, subdir)
+  const plan = planComponent(files, subdir, pluginRoot)
   checkPlan(plan, markdown)
-  const { attachments, inventory, archive } = await collectFiles(plan, read)
-  const skill: Skill = { name, markdown, summary, files: attachments }
+  const { attachments, fileEncodings, inventory, archive } = await collectFiles(plan, read)
+  const skill: Skill = { name, markdown, summary, files: attachments, ...(fileEncodings && { fileEncodings }) }
   return {
     skill,
     inventory,
@@ -278,7 +304,7 @@ async function assemble(files: FileMap, subdir: string, read: (path: string) => 
   }
 }
 
-async function openSource(input: ImportInput, root: string, archive: Uint8Array | undefined, get: GitReader) {
+async function openSource(input: ImportInput, root: string, archive: Uint8Array | undefined, get: GitReader, preview = false) {
   if (input.expectedCommit !== undefined && input.kind !== 'github')
     throw new Error('仅 GitHub 预览可以指定提交号。')
   if (input.kind === 'index') throw new Error('请使用公开索引导入。')
@@ -293,7 +319,7 @@ async function openSource(input: ImportInput, root: string, archive: Uint8Array 
     throw new Error('ZIP 来源名只支持字母、数字、点、横线和下划线。')
   const { files, ...origin } =
     input.kind === 'github'
-      ? await fromGitHub(input, get)
+      ? await fromGitHub(input, get, preview)
       : input.kind === 'local'
         ? localFiles(input.source, root)
         : {
@@ -312,20 +338,39 @@ async function openSource(input: ImportInput, root: string, archive: Uint8Array 
   const read = async (path: string) => {
     const cached = cache.get(path)
     if (cached) return cached
-    const bytes = await files.get(path)!()
+    let bytes
+    try {
+      bytes = await files.get(path)!(size)
+      checkBytes(size + bytes.byteLength)
+    } catch (error) {
+      if (input.kind !== 'github' || privateContent(path)) throw error
+      const reason = '未能读取 ' + path + '。' + sourceFileProblem(error)
+      if (error instanceof RequestFailure) {
+        error.message = reason
+        throw error
+      }
+      throw new Error(reason)
+    }
     size += bytes.byteLength
-    checkBytes(size)
     cache.set(path, bytes)
     return bytes
   }
   const decode = async (path: string) => asText(await read(path))
   const hasManifest =
     files.has('manifest.json') && (bytes || roots.some((path) => path.startsWith('skills/')))
-  const manifest = receiptManifest(hasManifest ? await decode('manifest.json') : undefined)
+  let problem = 'problem' in origin ? origin.problem as string : undefined
+  let manifest = receiptManifest(undefined)
+  if (hasManifest && !problem) {
+    try { manifest = receiptManifest(await decode('manifest.json')) }
+    catch (error) {
+      if (!preview || input.kind !== 'github') throw error
+      problem = sourceFileProblem(error)
+    }
+  }
   const source: Pick<Imported, 'source' | 'commit' | 'ref' | 'author'> = origin
   const packages = (selected?: string[]) =>
     nativePackages([...files.keys()].filter(safePath), decode, source, input.kind, dir, selected)
-  return { files, origin: source, roots, ...manifest, dir, read, decode, bytes, packages }
+  return { files, origin: source, roots, ...manifest, dir, read, decode, bytes, packages, problem }
 }
 
 // Discovery is read-only. It opens manifests and Skill headers but never
@@ -338,17 +383,36 @@ export async function inspectSource(
   skillName?: string,
 ): Promise<RegistryInspection> {
   if (!['github', 'local', 'zip'].includes(input.kind)) throw new Error('仅支持预览本地目录、GitHub 或 ZIP。')
-  const { files, origin, roots, components, decode, packages } = await openSource(input, root, archive, get)
+  const { files, origin, roots, components, decode, packages, problem, dir } = await openSource(input, root, archive, get, true)
+  function listing(reason: string, incomplete = false): RegistryInspection {
+    const sourceFiles = [...files.keys()].filter(p => safePath(p) && (!dir || p.startsWith(dir + '/')) &&
+      !privateContent(p) && classifyImport(p).action !== 'exclude')
+    return { source: origin.source, commit: origin.commit, ref: origin.ref, plugins: [], components: [],
+      problem: reason, sourceFiles, ...(incomplete && { incomplete: true }) }
+  }
+  if (problem) return listing(problem, true)
   // Catalogs such as skills.sh often give only a repository and Skill name.
   // Prefer exact directory matches to avoid opening every sibling in a monorepo.
   const matched = skillName ? roots.filter((path) => basename(path) === skillName) : []
   const paths = matched.length ? matched : roots
-  const groups = await packages(skillName ? paths : undefined)
+  let groups
+  try { groups = await packages(skillName ? paths : undefined) }
+  catch (error) {
+    if (input.kind !== 'github') throw error
+    return listing(sourceFileProblem(error))
+  }
   const plugins = new Map(groups.map((p) => [p.plugin.id, p.plugin]))
   const choices: RegistryInspection['components'] = []
   for (const subdir of paths) {
     const prefix = subdir ? subdir + '/' : ''
-    const text = await decode(prefix + 'SKILL.md')
+    let text
+    try { text = await decode(prefix + 'SKILL.md') }
+    catch (error) {
+      const problem = sourceFileProblem(error)
+      choices.push({ subdir, name: basename(subdir) || 'SKILL.md', description: '', problem,
+        availability: { status: 'blocked', reasons: [problem] } })
+      continue
+    }
     const parent = ownerOf(groups, subdir)
     const receipt = components.get(subdir)
     const plugin = receipt?.plugin ?? parent?.plugin
@@ -360,18 +424,20 @@ export async function inspectSource(
     let inventory: ImportInventory | undefined
     let availability: Availability
     try {
-      const plan = planFiles(files, subdir)
+      const plan = planComponent(files, subdir, parent?.root)
       // Preview deliberately does not read scripts. Preserve the signed
       // declarations until the attachment contents can be checked at import.
       const sidecar = prefix + 'component.json'
       if (receipt) validateStoredDeclaration(receipt)
       const declared = receipt ?? (files.has(sidecar) ? declaration(parseMetadata(await decode(sidecar)), name) : undefined)
-      const dependencies = declared?.dependencies && { ...declared.dependencies, fromScripts: undefined }
+      const dependencies = declared?.dependencies && { ...declared.dependencies, fromFiles: undefined }
       const skill = { name, markdown: text, summary: description, dependencies }
       const native = nativeRequirements(parent, subdir)
+      const { related } = relatedFiles(files, subdir, plan, parent?.root)
       inventory = {
         phase: 'preview',
         files: plan.map(({ source, ...row }) => row),
+        ...(related.length && { related }),
         dependencies: detectDependencies(skill, native?.services, plan, native?.dependencyNotes),
       }
       checkPlan(plan, text)
@@ -380,7 +446,7 @@ export async function inspectSource(
         kind: declared?.kind, runtime: declared?.runtime, dependencies: inventory.dependencies,
       })
     } catch (error) {
-      problem = error instanceof Error ? error.message : '组件格式不受支持。'
+      problem = sourceFileProblem(error)
       availability = { status: 'blocked', reasons: [problem] }
     }
     choices.push({
@@ -392,6 +458,10 @@ export async function inspectSource(
       ...(inventory && { inventory }),
       ...(problem && { problem }),
     })
+  }
+  if (!choices.length) return { ...listing('此版本没有找到匹配的 SKILL.md，无法导入。'), plugins: [...plugins.values()] }
+  if (choices.every(c => c.problem)) return {
+    ...listing('本版组件均未通过预览检查，请核对各目录的具体原因。'), plugins: [...plugins.values()], components: choices,
   }
   return {
     source: origin.source,
@@ -437,7 +507,8 @@ export async function importSkills(
     if (!files.has(prefix + 'SKILL.md')) throw new Error('交付清单引用了缺失的组件。')
     const receipt = components.get(path)
     if (!selectedPaths.has(path) && receipt?.kind !== 'instruction' && receipt?.kind !== 'mcp') continue
-    const item = await assemble(files, path, read)
+    const parent = ownerOf(groups, path)
+    const item = await assemble(files, path, read, parent?.root)
     const sidecar = prefix + 'component.json'
     const upstream = restoreReceipt(
       item.skill,
@@ -445,7 +516,6 @@ export async function importSkills(
       files.has(sidecar) ? await decode(sidecar) : undefined,
     )
     if (harness) requireHarness(item.skill, harness, item.skill.name)
-    const parent = ownerOf(groups, path)
     if (parent && receipt && !isDeepStrictEqual(receipt.plugin, parent.plugin))
       throw new Error('原生插件与交付清单中的来源不一致。')
     if (parent) item.skill.plugin = parent.plugin
@@ -485,6 +555,40 @@ export async function importSkills(
     if (supplied !== nativeFiles[path]) throw new Error('交付包中的 ' + path + ' 与组件清单不一致。')
   }
   if (release) checkRelease(files, release, components, nativeFiles)
+  checkOriginalPaths(input.originalPaths)
+  const selectedSources = items.map(item => {
+    const subdir = item.subdir ?? ''
+    return { item, ...relatedFiles(files, subdir, item.inventory!.files, ownerOf(groups, subdir)?.root) }
+  })
+  if (input.originalPaths?.some(path => !selectedSources.some(s => s.related.some(f => f.path === path))))
+    throw new Error('所选原件不在本版组件的共享文件清单中。')
+  for (const { item, root, related } of selectedSources) {
+    if (!related.length) continue
+    const archive = item.archive ?? {}
+    await collectRelated(related, root, read, archive, !!origin.commit, input.originalPaths)
+    if (Object.keys(archive).length) item.archive = archive
+    item.inventory!.related = related
+  }
+  // Only a pinned download whose entire contents qualified for this
+  // selection may be retained. A partial import must never recover excluded
+  // files or a sibling Skill through its enclosing ZIP.
+  if (archive && input.kind === 'zip' && input.sha256 && items.length === 1) {
+    const [item] = items
+    const inventory = item.inventory!
+    const members = [...inventory.files, ...inventory.related ?? []]
+    const total = members.reduce((n, f) => n + (f.bytes ?? 0), archive.byteLength)
+    if (files.size === members.length && members.every(f => f.sha256 && !f.missing && f.action !== 'exclude') &&
+        total <= importByteLimit() && createHash('sha256').update(archive).digest('hex') === input.sha256 &&
+        !privateContent(Buffer.from(archive).toString().replaceAll('\0', ''))) {
+      // '/' addresses the source itself and cannot collide with a member.
+      const path = '/'
+      const related = inventory.related ??= []
+      related.push({ path, action: 'archive', bytes: archive.byteLength, sha256: input.sha256,
+        reason: '下载的完整发布包，仅供核对，不随组件安装。' })
+      const originals = item.archive ??= {}
+      originals['/' + path] = Buffer.from(archive).toString('base64')
+    }
+  }
   // Different subdirectories can supply alternatives with the same install name.
   return items
 }

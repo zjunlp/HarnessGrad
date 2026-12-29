@@ -33,8 +33,8 @@ function remote(name: string, source = 'one') {
   }
 }
 
-function session(runCatalog: RunCatalog) {
-  const input = { model, runCatalog, previous: [] as Skill[], examples: [] }
+function session(runCatalog: RunCatalog, checkReading?: (skill: Skill) => void) {
+  const input = { model, runCatalog, previous: [] as Skill[], examples: [], checkReading }
   return { input, ...designTool(input) }
 }
 
@@ -320,7 +320,7 @@ test('a transitive dependency from a different archive cannot silently join a se
   assert.deepEqual(kept.skills[0], external)
 })
 
-test('incompatible temporary components stay unavailable through every proposal path', async () => {
+test('harness restrictions prevent direct installation but allow an explicitly adapted derivative', async () => {
   const run = new RunCatalog([], 'project', 'pi')
   const writer = session(run)
   const restricted = { ...remote('restricted'), runtime: { harness: 'codex' as const } }
@@ -334,23 +334,69 @@ test('incompatible temporary components stay unavailable through every proposal 
   assert.throws(() => run.read(id), /Codex/)
   await assert.rejects(writer.parse({ reason, pluginIds: [key] }), /不兼容/)
   await assert.rejects(writer.parse({ reason, catalogIds: [id] }), /Codex/)
-  await assert.rejects(writer.parse({ reason, author: [{ ...draft, deriveFrom: id }] }), /Codex/)
+  await assert.rejects(writer.parse({ reason, author: [{ ...draft, deriveFrom: id }] }), /codex/i)
+  const [adapted] = (await writer.parse({ reason, author: [{ ...draft, deriveFrom: id, runtime: { harness: 'pi' } }] })).skills
+  assert.equal(adapted.runtime?.harness, 'pi')
+  assert.deepEqual(adapted.derivedFrom, restricted.origin)
   await assert.rejects(
     writer.parse({ reason, author: [{ ...draft, requires: [{ name: restricted.name }] }] }),
     /restricted.*Codex/,
   )
 })
 
-test('authors cannot supply imported helper paths or scripts dependency manifests', async () => {
-  const writer = session(new RunCatalog([], 'project', 'pi'))
-  for (const path of [
-    'lib/example.py',
-    'src/example.py',
-    'helpers/nested/example.py',
-    'scripts/requirements.txt',
-  ])
-    await assert.rejects(writer.parse({ reason, author: [{ ...draft, files: { [path]: 'pass' } }] }), /附件/)
-})
+test('a proposal can combine original files, revise the manifest and drop a feature with its requirements',
+  { skip: !(process.env.HG_CODEX_BIN || process.env.HG_BWRAP_BIN) && 'Requires Bubblewrap' },
+  async () => {
+    const run = new RunCatalog([], 'project', 'pi')
+    const read = new Set<string>()
+    const writer = session(run, skill => { if (skill.origin) read.add(skill.origin.id) })
+    const main = { ...remote('reader'), files: {
+      'scripts/main.py': 'print(42)',
+      'scripts/export.py': '# /// script\n# dependencies = ["push"]\n# ///\npass',
+      'requirements.txt': 'format == 1\nsettings>=3',
+      'requirements-dev.txt': 'format == 9',
+    } }
+    const data = { ...remote('tables', 'two'), runtime: { harness: 'codex' as const }, files: { 'data/lookup.csv': 'code,rank\nA,1\n' } }
+    const source = { ...main, dependencies: detectDependencies(main) }
+    run.add([source, data])
+    const [direct] = (await writer.parse({ reason, catalogIds: [source.origin.id] })).skills
+    assert.deepEqual(direct.dependencies?.packages, ['format==1', 'push', 'settings>=3'])
+    const proposal = {
+      name: 'offline-reader', summary: 'Retain the local formatter and add the rank table.',
+      deriveFrom: source.origin.id,
+      remove: ['scripts/export.py'],
+      files: { 'lib/lookup.py': 'def match(): return True' },
+      copy: [{ catalogId: data.origin.id, path: 'data/lookup.csv', target: 'scripts/assets/lookup.csv' }],
+      changes: [
+        { path: 'requirements.txt', before: 'settings>=3', after: 'table == 1' },
+        { path: 'scripts/assets/lookup.csv', before: 'A,1', after: 'A,2' },
+      ],
+      runtime: { packages: ['local == 2'] },
+    }
+    const [edited] = (await writer.parse({ reason, author: [proposal] })).skills
+    assert.deepEqual(read, new Set([source.origin.id, data.origin.id]))
+    assert.deepEqual(edited.dependencies?.packages, ['format==1', 'table==1'])
+    assert.deepEqual(edited.runtime?.packages, ['local==2'])
+    assert.equal(edited.files?.['scripts/assets/lookup.csv'], 'code,rank\nA,2\n')
+    assert.equal(edited.files?.['lib/lookup.py'], proposal.files['lib/lookup.py'])
+    assert.equal(edited.files?.['scripts/export.py'], undefined)
+    assert.equal(run.readSource(data.origin.id).files?.['data/lookup.csv'], 'code,rank\nA,1\n')
+    const copied = edited.reuse?.find(row => row.origin.id === data.origin.id)?.files[0]
+    assert.equal(copied?.path, 'data/lookup.csv')
+    assert.equal(copied?.target, 'scripts/assets/lookup.csv')
+    assert.equal(copied?.adapted, true)
+    writer.input.previous = [edited]
+    const [revised] = (await writer.parse({ reason, author: [{
+      name: edited.name, summary: 'Use only standard library.', runtime: {}, remove: ['requirements.txt'],
+    }] })).skills
+    assert.deepEqual(revised.dependencies?.packages ?? [], [])
+    assert.equal(revised.runtime?.packages, undefined)
+    assert.deepEqual(edited.dependencies?.packages, ['format==1', 'table==1'])
+    await assert.rejects(writer.parse({ reason, author: [{
+      name: edited.name, summary: 'Missing source', copy: [{ ...proposal.copy[0], path: 'not-available.csv' }],
+    }] }), /原件/)
+  },
+)
 
 test('OpenCode selections allow portable MCP and OpenCode components while rejecting Pi members', async () => {
   const run = new RunCatalog([], 'project', 'opencode')

@@ -417,6 +417,7 @@ test('Codex executes installed Node modules and rejects relative lookalikes outs
   const path = '.agents/skills/' + skill.name + '/' + entry
   const commands: Command[] = [
     'node ' + path + ' private-argument',
+    './' + path + ' private-argument',
     `python3 - <<'PY'
 from pathlib import Path
 path = Path('nested/${path}')
@@ -429,11 +430,12 @@ PY`,
     const index = JSON.parse(payload).input.filter((item: { type: string }) => item.type === 'function_call_output').length
     reply(res, '完成', commands[index], false, index + 1)
   })
-  const files = { [entry]: 'import { answer } from "./data.mjs"; console.log("private-result", answer)', 'scripts/data.mjs': 'export const answer = 42' }
+  const files = { [entry]: '#!/usr/bin/env node\nimport { answer } from "./data.mjs"; console.log("private-result", answer)', 'scripts/data.mjs': 'export const answer = 42' }
   const result = await runActor({ ...input, skills: [{ ...skill, summary: '颜色', files }] })
   assert.match(requests[1].payload, /private-result 42/)
-  assert.match(requests[3].payload, /private-decoy/)
-  assert.deepEqual(result.executions, [{ kind: 'node', component: skill.name, entry, status: 'succeeded' }])
+  assert.match(requests[4].payload, /private-decoy/)
+  const invocation = { kind: 'node', component: skill.name, entry, status: 'succeeded' }
+  assert.deepEqual(result.executions, [invocation, invocation])
   assert.deepEqual(result.commands?.at(-1), { command: 'node', exitCode: 0 })
   assert.doesNotMatch(JSON.stringify([activities, result]), /private-|local-model-fixture-key/)
 })

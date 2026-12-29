@@ -68,7 +68,7 @@ values = [int(row['数值']) for row in csv.DictReader(io.StringIO(reference))]
 print(trial, statistics.mean(values))
 `
   for (let turn = 0; turn < 2; turn++) {
-    assert.deepEqual(await tool.execute({ code }), { ok: true, stdout: '前缀 10\n', stderr: '' })
+    assert.deepEqual(await tool.execute({ code }), { ok: true, stdout: '前缀 10\n', stderr: '', exitCode: 0 })
   }
   assert.deepEqual(await readdir(host), [])
   assert.ok(activities.length)
@@ -86,7 +86,7 @@ for action in (lambda: socket.socket(socket.AF_INET), lambda: socket.socket(sock
         continue
     raise RuntimeError('unexpected access')
 print('isolated')`
-  assert.deepEqual(await tool.execute({ code }), { ok: true, stdout: 'isolated\n', stderr: '' })
+  assert.deepEqual(await tool.execute({ code }), { ok: true, stdout: 'isolated\n', stderr: '', exitCode: 0 })
 })
 
 test('explicit memory and scratch limits cannot be raised by analysis code', native, async t => {
@@ -175,7 +175,7 @@ for action in (lambda: Path(tide.__file__).write_text('modified'), lambda: socke
     except OSError: pass
     else: raise AssertionError('isolation')
 print(tide.height(9))`
-    assert.deepEqual(await tool.execute({ code }), { ok: true, stdout: '18\n', stderr: '' })
+    assert.deepEqual(await tool.execute({ code }), { ok: true, stdout: '18\n', stderr: '', exitCode: 0 })
     const portable = analysisTool({ signal: t.signal, onActivity: () => {}, systemPython: true })
     setEnv(t, 'HG_CUSTOMIZATION_ANALYSIS_PYTHON', '/unavailable/custom')
     assert.deepEqual(
@@ -186,7 +186,7 @@ assert not Path('/opt/packages').exists()
 assert importlib.util.find_spec('tide') is None
 print('portable')`,
       }),
-      { ok: true, stdout: 'portable\n', stderr: '' },
+      { ok: true, stdout: 'portable\n', stderr: '', exitCode: 0 },
     )
     const invalid = (await tool.execute({ code: 'print(1)' })) as { ok: boolean }
     assert.equal(invalid.ok, false)
@@ -200,3 +200,16 @@ print('portable')`,
     }
   },
 )
+
+test('a failed or protected stream leaves the other analysis stream available for correction', native, async t => {
+  const tool = analysisTool({ signal: t.signal, onActivity() {}, strictOutput: true })
+  const malformed = await tool.execute({ code: `import sys
+sys.stdout.buffer.write(bytes([255]))
+print('check encoding', file=sys.stderr)` })
+  assert.partialDeepStrictEqual(malformed, { ok: false, exitCode: 0, stderr: 'check encoding\n', detailsWithheld: true })
+  const protectedOutput = await tool.execute({ code: `import sys
+print('verified rows: 17')
+print('Author'+'ization: Bearer '+'synthetic-payload', file=sys.stderr)` })
+  assert.partialDeepStrictEqual(protectedOutput, { ok: false, exitCode: 0, stdout: 'verified rows: 17\n', detailsWithheld: true })
+  assert.doesNotMatch(JSON.stringify(protectedOutput), /synthetic-payload/)
+})

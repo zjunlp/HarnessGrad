@@ -6,6 +6,7 @@ import { test, type TestContext } from 'node:test'
 import { unzipSync } from 'fflate'
 import { analysisTool } from '../src/analysis-tool.ts'
 import { prepareAnalysisPackages } from '../src/dependency-runtime.ts'
+import type { PackageDiagnostic } from '../src/wheel-source.ts'
 import { offlineWheels, wheel } from './wheel-fixture.ts'
 
 function profile(t: TestContext) {
@@ -58,5 +59,18 @@ with (Path.home() / '.meter-cache').open('x') as cache:
     cache.write('local')
 print(meter.value, importlib.util.find_spec('units') is not None)` })
   assert.partialDeepStrictEqual(await analyze('meter==2'), { ok: true, stdout: '3 True\n' })
-  assert.partialDeepStrictEqual(await analyze('meter==4'), { ok: true, stdout: '4 False\n' })
+  const prepared = await analyze('meter==4') as { packageDiagnostics: PackageDiagnostic[] }
+  assert.partialDeepStrictEqual(prepared, { ok: true, stdout: '4 False\n' })
+  const installed = prepared.packageDiagnostics.at(-1)!
+  assert.equal(installed.source, 'wheelhouse')
+  assert.equal(installed.exitCode, 0)
+  assert.match(installed.stderr!, /meter/)
+  assert.doesNotMatch(JSON.stringify(prepared), /hg-analysis-profile-/)
+  const failure = await analyze('meter==5') as { packageDiagnostics: PackageDiagnostic[] }
+  assert.partialDeepStrictEqual(failure, { ok: false })
+  const unavailable = failure.packageDiagnostics.at(-1)!
+  assert.notEqual(unavailable.exitCode, 0)
+  assert.ok(unavailable.argv.includes('meter==5'))
+  assert.match(unavailable.stderr!, /meter/)
+  assert.doesNotMatch(JSON.stringify(failure), /hg-analysis-profile-/)
 })

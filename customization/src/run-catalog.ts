@@ -2,7 +2,9 @@ import { isDeepStrictEqual } from 'node:util'
 import type { CatalogEntry, Harness, Run, Skill } from '../contract.ts'
 import { readSkill, searchSkills } from './catalog.ts'
 import { requireHarness, supportsHarness } from './component-selection.ts'
-import { currentOrigin, type DiscoveryScope } from './component-license.ts'
+import { currentOrigin, type DiscoveryScope, withholdComponentText } from './component-license.ts'
+import { originalIndex } from './component-originals.ts'
+import type { ComponentOriginals, OriginalRef } from './import-contract.ts'
 import { componentDigest, validateStoredComponent } from './components.ts'
 import type { DiscoveryCandidate } from './discovery-contract.ts'
 import type { AuthorityRecords } from './controls.ts'
@@ -10,11 +12,13 @@ import { portableOrigin } from './delivery.ts'
 import { deliveryGroup } from './plugins.ts'
 import type { Records } from './records.ts'
 import { componentInfo } from './registry-manifest.ts'
-import { registryCatalog, registryId } from './registry-store.ts'
+import { publishedOriginals, registryCatalog, registryId } from './registry-store.ts'
 
 type Snapshots = {
   get(id: string): Skill | undefined
-  save(skill: Skill): void
+  save(skill: Skill, source?: ComponentOriginals): void
+  originals?(id: string): ComponentOriginals | undefined
+  scope?(): Pick<Run, 'trialOnly' | 'discoveries'>
 }
 
 // Keep the initial registry ID allowlist. A fetch may add a verified
@@ -27,7 +31,10 @@ export class RunCatalog {
     const snapshot = searchSkills('', projectId, { includeHistory: true, records })
     const catalog = new RunCatalog(snapshot, projectId, run.harness ?? 'codex', {
       get: id => records.savedComponent(run.id, id),
-      save: skill => records.storeComponents(run.id, [skill]),
+      save: (skill, source) => records.storeComponents(run.id, [skill],
+        source && new Map([[skill.origin!.id, source]])),
+      originals: id => records.savedOriginals(run.id, id),
+      scope: () => run,
     }, records)
     if (run.discoveries?.length) {
       catalog.add(records.loadedComponents(run))
@@ -43,6 +50,7 @@ export class RunCatalog {
   readonly #projectId?: string
   readonly #entries = new Map<string, CatalogEntry>()
   readonly #staged = new Map<string, Skill>()
+  readonly #originals = new Map<string, ComponentOriginals>()
   readonly #snapshots: Snapshots
   readonly #records?: AuthorityRecords
 
@@ -144,6 +152,26 @@ export class RunCatalog {
     return this.#staged.has(id)
   }
 
+  rememberOriginals(id: string, source: ComponentOriginals) {
+    if (!this.#snapshots.originals) this.#originals.set(id, structuredClone(source))
+  }
+
+  private originalIndex(id: string) {
+    const skill = this.readSource(id)
+    if (withholdComponentText(skill, this.#snapshots.scope?.() ?? {}))
+      throw new Error('该组件仅限内部试验，当前委托不能读取原件。')
+    return originalIndex(skill, this.#snapshots.originals?.(id) ?? this.#originals.get(id) ??
+      (registryId(id) ? publishedOriginals(id, this.#projectId, this.#records) : undefined))
+  }
+
+  originals(catalogId: string) {
+    return this.originalIndex(catalogId).view
+  }
+
+  original({ catalogId, path }: OriginalRef) {
+    return this.originalIndex(catalogId).read(path)
+  }
+
   // Only update the local view of the grant. add() still compares every
   // other field before accepting a repeated import of this catalog ID.
   refreshRestrictions(scope: DiscoveryScope) {
@@ -155,6 +183,7 @@ export class RunCatalog {
       delete entry.license
       delete entry.trialOnly
       delete entry.licensePending
+      delete entry.noAdaptation
       Object.assign(entry, skill.origin)
     }
   }
@@ -164,6 +193,13 @@ export class RunCatalog {
     const entry = this.#entries.get(id)
     if (!entry) throw new Error('技能不在本次运行的可用目录中。')
     requireHarness(entry.component, this.harness, '所选组件')
+    return this.readSource(id)
+  }
+
+  // A different runtime can prevent installation without preventing review.
+  readonly readSource = (id: string): Skill => {
+    const entry = this.#entries.get(id)
+    if (!entry) throw new Error('技能不在本次运行的可用目录中。')
     const staged = this.#staged.get(id)
     if (staged) return structuredClone(staged)
     // Recheck publication and runtime even for pinned reads. A private copy
@@ -180,6 +216,7 @@ export class RunCatalog {
       skill.origin.source !== entry.source ||
       skill.origin.license !== entry.license ||
       skill.origin.licensePending !== entry.licensePending ||
+      skill.origin.noAdaptation !== entry.noAdaptation ||
       skill.origin.trialOnly !== entry.trialOnly ||
       skill.origin.upstreamId !== entry.upstreamId ||
       skill.origin.upstreamVersion !== entry.upstreamVersion ||
@@ -188,12 +225,15 @@ export class RunCatalog {
       !isDeepStrictEqual(componentInfo(skill), componentInfo(entry.component ?? {})) ||
       !isDeepStrictEqual(skill.plugin, entry.plugin ?? entry.component?.plugin) ||
       (registryId(id) && skill.pluginGroup !== deliveryGroup(entry)) ||
-      !supportsHarness(skill, this.harness) ||
       (entry.componentSha256 && componentDigest(skill) !== entry.componentSha256) ||
       (prior && !isDeepStrictEqual(prior, snapshot))
     )
       throw new Error('组件版本或来源已变更，请重新查阅目录。')
-    if (!prior) this.#snapshots.save(snapshot)
+    if (!prior) {
+      const source = registryId(id) ? publishedOriginals(id, this.#projectId, this.#records) : undefined
+      this.#snapshots.save(snapshot, source)
+      if (source) this.rememberOriginals(id, source)
+    }
     // Preserve group tokens for legacy package rows without a published
     // digest. A standalone text-catalog entry learns its digest on first use.
     if (!entry.plugin && !entry.component?.plugin) entry.componentSha256 ??= componentDigest(skill)

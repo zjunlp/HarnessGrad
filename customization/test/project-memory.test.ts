@@ -3,7 +3,7 @@ import { bindTrial, publicRef } from './public-trial-fixture.ts'
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import type { Answer, Comparison, Run, Skill } from '../contract.ts'
-import { digest, taskInput } from '../src/execution.ts'
+import { digest, installationBinding, taskInput } from '../src/execution.ts'
 import { cleanText, publicText } from '../src/knowledge-filter.ts'
 import { authorDigest } from '../src/decision-material.ts'
 import { memoryTool } from '../src/project-memory.ts'
@@ -575,4 +575,34 @@ test('knowledge summaries enforce credential and secret hygiene without word-ove
   assert.equal(publicText(prompt), prompt)
   assert.equal(publicText('inspect report.json'), 'inspect report.json')
   assert.equal(publicText('api_key=sk-synthetic-value-9876'), undefined)
+})
+
+test('delivery diagnostics require a specific attempt and authorization to its source example', async t => {
+  const { db, query } = fixture(t)
+  const entry = { component: 'reader', entry: 'scripts/read.py' }
+  const row = comparison('development', 'public example')
+  const priorRun = run('prior', { delivery: {
+    archiveSha256: 'a'.repeat(64), environmentSha256: 'b'.repeat(64), trials: [row],
+    history: [{ diagnostics: { probes: [{ ...entry, source: 'agent', stdout: 'prior-only' }] } }],
+    diagnostics: { probes: [
+      { ...entry, source: 'agent', stdout: 'latest-only' },
+      { ...entry, source: 'public', caseId: 'missing', stdout: 'PRIVATE example' },
+    ] },
+  } })
+  const binding = installationBinding(priorRun, 2, 1, row)!
+  priorRun.executionHistory = [binding, 'other-scope'].map((id, index) => ({
+    id, installation: { binding: id }, scope: 'installation', side: 'candidate', revision: 1, at: 1,
+    task: 'public', status: 'failed', version: 'v', input: 'input', components: 'c', environment: 'e',
+    trace: { source: 'codex', capture: 'complete', calls: [], reads: [], gaps: [],
+      stderr: index ? 'PRIVATE wrong attempt' : 'installation-failure' },
+  }))
+  db.put(priorRun)
+  assert.doesNotMatch(JSON.stringify(await query({ runId: 'prior' })), /prior-only|latest-only|installation-failure/)
+  const prior = await query({ runId: 'prior', deliveryAttempt: 1 })
+  assert.match(JSON.stringify(prior), /prior-only/)
+  assert.doesNotMatch(JSON.stringify(prior), /latest-only/)
+  const latest = await query({ runId: 'prior', deliveryAttempt: 2 })
+  assert.match(JSON.stringify(latest), /latest-only/)
+  assert.match(JSON.stringify(latest), /installation-failure/)
+  assert.doesNotMatch(JSON.stringify(latest), /prior-only/)
 })

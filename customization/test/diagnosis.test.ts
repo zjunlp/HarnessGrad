@@ -233,9 +233,9 @@ test(
         'propose_candidate',
         {
           reason: '修正条件顺序。',
-          edit: [
+          author: [
             {
-              from: name,
+              name,
               summary: '复核优先。',
               changes: [
                 { path: 'SKILL.md', before: author.body, after: '先判断复核，标注 H。否则取货写 Q。' },

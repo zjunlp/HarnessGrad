@@ -5,7 +5,9 @@ import type { Records } from './records.ts'
 import type { Imported } from './registry-source.ts'
 import { checkMit } from './catalog-files.ts'
 import { skillField } from './bundle-files.ts'
-import { sourceComponentDigest } from './components.ts'
+import { reuseSources } from './component-reuse.ts'
+import type { ReusedSource } from './component-contract.ts'
+export { bindReuse, reuseSources } from './component-reuse.ts'
 import { canonicalLabel } from './discovery-listings.ts'
 
 export type { ComponentUse, LicenseReview } from './registry-contract.ts'
@@ -16,8 +18,13 @@ export function needsLicenseReview(source: Pick<Origin, 'license' | 'licensePend
 
 // Only structured declarations impose a restriction here. Preserve unfamiliar
 // terms for review instead of trying to interpret free-form license text.
-export function declaredUseIssue(origin: Pick<Origin, 'license' | 'trialOnly'>, use: ComponentUse) {
+export function adaptationDenied(origin: Pick<Origin, 'license' | 'noAdaptation'>) {
+  return origin.noAdaptation || /^(no[-_ ]derivatives|no[-_ ]adaptation)$/i.test(origin.license?.trim() ?? '')
+}
+
+export function declaredUseIssue(origin: Pick<Origin, 'license' | 'trialOnly' | 'noAdaptation'>, use: ComponentUse, adapted = false) {
   const tag = origin.license?.trim().toLowerCase().replaceAll('_', '-').replaceAll(' ', '-')
+  if (adapted && adaptationDenied(origin)) return '来源明确禁止改编。'
   if (tag === 'no-trial') return '来源明确禁止试用。'
   if (use !== 'trial' && (origin.trialOnly || tag === 'trial-only')) return '该来源仅限隔离试用。'
   if ((use === 'public' || use === 'project') && tag === 'no-redistribution')
@@ -25,7 +32,7 @@ export function declaredUseIssue(origin: Pick<Origin, 'license' | 'trialOnly'>, 
 }
 
 export function withholdComponentText(skill: Skill, run: Pick<Run, 'trialOnly' | 'discoveries'>) {
-  return !run.trialOnly && [skill.origin, skill.derivedFrom].some(origin =>
+  return !run.trialOnly && [skill.origin, skill.derivedFrom, ...(skill.reuse ?? []).map(s => s.origin)].some(origin =>
     origin && (origin.trialOnly || currentOrigin(origin, run).trialOnly))
 }
 
@@ -76,7 +83,7 @@ export function checkReceiptLicense(files: string | undefined, published: string
 // external releases. A catalog wrapper cannot relax an upstream limit.
 export function importLicense(
   item: Pick<Imported, 'skill' | 'license' | 'discovery' | 'upstream'>, external: boolean,
-): Pick<Origin, 'license' | 'licensePending' | 'trialOnly'> {
+): Pick<Origin, 'license' | 'licensePending' | 'trialOnly' | 'noAdaptation'> {
   const sources = [item.upstream, item.skill.origin, item.skill.derivedFrom]
   const declared = skillField(item.skill.markdown, 'license')
   // CONFLICT summarizes the search result. It must never stand in for an
@@ -88,13 +95,16 @@ export function importLicense(
     .filter((s): s is string => typeof s === 'string' && !!s.trim())
   const denied = labels.find(license => declaredUseIssue({ license }, 'trial'))
   if (denied) return { license: denied, licensePending: true }
+  const noAdaptation = labels.find(license => adaptationDenied({ license }))
+  const extra = noAdaptation || sources.some(s => s?.noAdaptation) ? { noAdaptation: true as const } : {}
   const restricted = labels.find(license => declaredUseIssue({ license }, 'self'))
   const trialOnly = sources.some(s => s?.trialOnly) || !!restricted
-  if (trialOnly) return { trialOnly: true, ...(restricted && { license: restricted }) }
+  if (trialOnly) return { trialOnly: true, ...(restricted && { license: restricted }), ...extra }
   const limited = labels.find(license => declaredUseIssue({ license }, 'public'))
   // No-Redistribution still permits review of personal use. A presentation
   // summary of different labels cannot widen that restriction to all uses.
-  if (limited) return { licensePending: true, license: limited }
+  if (limited) return { licensePending: true, license: limited, ...extra }
+  if (noAdaptation) return { licensePending: true, license: noAdaptation }
   if (labels.some(isLicenseConflict) || new Set(labels.map(canonicalLabel)).size > 1)
     return { licensePending: true, license: 'CONFLICT' }
   if (sources.some(s => s?.licensePending)) return { licensePending: true, license: labels[0] }
@@ -116,12 +126,16 @@ export function licenseKey(origin: Origin, sha256: string) {
 }
 
 export function licenseIssue(
-  origin: Origin, sha256: string, records: LicenseReader | undefined, use: ComponentUse,
+  origin: Origin, sha256: string, records: LicenseReader | undefined, use: ComponentUse, adapted = false,
 ) {
-  const denied = declaredUseIssue(origin, use)
+  const denied = declaredUseIssue(origin, use, adapted)
   if (denied) return denied
   const review = records?.componentLicense?.(licenseKey(origin, sha256))
-  if (review ? review.uses.includes(use) : !needsLicenseReview(origin) || use === 'trial') return
+  if (review ? review.uses.includes(use) : !needsLicenseReview(origin) || use === 'trial') {
+    if (adapted && use !== 'trial' && review && !review.adaptationUses?.includes(use))
+      return '当前用途仅核实过原版，尚无允许改编的依据。'
+    return
+  }
   const target = { trial: '隔离试用', self: '本人选用或下载', project: '项目共享', public: '公开发布' }[use]
   return '该版本尚无允许' + target + '的许可依据。'
 }
@@ -140,32 +154,38 @@ export function currentOrigin(origin: Origin, run?: DiscoveryScope): Origin {
     ...(entry.license && { license: entry.license }),
     ...(entry.licensePending && { licensePending: true }),
     ...(entry.trialOnly && { trialOnly: true }),
+    ...(entry.noAdaptation && { noAdaptation: true }),
   }
+}
+
+export function scopeOrigin(source: ReusedSource, run?: DiscoveryScope) {
+  const origin = currentOrigin(source.origin, run)
+  return source.componentSha256 ? { ...origin, licensePending: true as const } : origin
+}
+
+export function reuseIssue(source: ReusedSource, records: LicenseReader | undefined, use: ComponentUse, run?: DiscoveryScope) {
+  const { origin, sha256, files } = source
+  const adapted = files.some(file => file.adapted)
+  return declaredUseIssue(origin, use, adapted) ?? licenseIssue(scopeOrigin(source, run), sha256, records, use, adapted)
 }
 
 export function componentLicenseIssue(skills: Skill[], records: LicenseReader | undefined, use: ComponentUse, run?: DiscoveryScope) {
   for (const skill of skills) {
-    for (const origin of [skill.origin, skill.derivedFrom]) {
-      if (!origin) continue
-      const sha = sourceComponentDigest(skill)
-      const current = currentOrigin(origin, run)
-      // Recheck both sets of explicit limits against one decision on the files.
-      const reason = (current !== origin ? declaredUseIssue(origin, use) : undefined) ?? licenseIssue(current, sha, records, use)
-      if (reason) return '组件「' + skill.name + '」' + reason
-      // Editing cannot erase an explicit prohibition on the original. A grant
-      // for its old bytes, conversely, is not a grant for the edited version.
-      if (origin === skill.derivedFrom) {
-        for (const revision of skill.history ?? []) {
-          const blocked = licenseIssue(current, revision.sha256, records, 'trial')
-          if (blocked) return '原组件「' + revision.name + '」' + blocked
-        }
+    for (const source of reuseSources(skill)) {
+      const reason = reuseIssue(source, records, use, run)
+      if (reason) {
+        const file = source.files.find(file => file.adapted) ?? source.files[0]
+        const location = skill.reuse?.length || source.componentSha256 ? '（' + source.origin.id + ' · ' + file.path + '）' : ''
+        return '组件「' + skill.name + '」' + location + reason
       }
     }
   }
 }
 
 export function reviewedUses(skill: Skill, records: LicenseReader) {
-  if (![skill.origin, skill.derivedFrom].some(source => source &&
-    (needsLicenseReview(source) || records.componentLicense?.(licenseKey(source, sourceComponentDigest(skill)))))) return
-  return componentUses.filter(use => !componentLicenseIssue([skill], records, use))
+  const sources = reuseSources(skill)
+  if (!sources.some(source =>
+    needsLicenseReview(scopeOrigin(source)) || adaptationDenied(source.origin) ||
+    records.componentLicense?.(licenseKey(source.origin, source.sha256)))) return
+  return componentUses.filter(use => !sources.some(source => reuseIssue(source, records, use)))
 }

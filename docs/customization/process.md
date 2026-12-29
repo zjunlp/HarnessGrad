@@ -133,7 +133,9 @@ Open **Delivery** for the archive, installation, loading, test and removal recor
 
 Ordinary refinements in the editor default to the project's selected delivery when the harness, version, and permissions match (snapshot archives are excluded from automatic default baseline inheritance). You can select another compatible delivery or the starting version without components (`--baseline bare` / `baselineId: null`). Clarifications keep the previous comparison. The run header identifies the measured baseline and warns if the project selection now differs. A switch recommendation applies only to that measured comparison.
 
-**Use this version** selects the tested package as the project default. **Use baseline** selects the verified starting package. **Use bare harness** explicitly selects the tested configuration with its components removed. Each choice leaves the installed files unchanged. Review the target, the previous selection and the current limits beside the control.
+**Use this version** selects the delivered package as the project default. **Use baseline** selects the starting package. **Use bare harness** explicitly selects the tested configuration with its components removed. Each choice leaves the installed files unchanged. Review the target, previous selection and [delivery checks](delivery.md) beside the control.
+
+If the package meets the installation, removal and permission requirements, you can confirm a selection with a missing call record or unclear script usage. An optional script failure remains visible. A failed required entry check blocks selection. Confirmation preserves the measured facts and carries known limitations into subsequent comparisons.
 
 Console sends the displayed `selectionReview.fingerprint` as `expectedReview`, alongside `expectedSelection` and the package’s `expectedArchiveSha256` where applicable. A change to the target, prior selection, relevant advice, objections or limitations can require a fresh look. An unrelated note leaves the confirmation intact. Check **Project selection history** for successful choices.
 

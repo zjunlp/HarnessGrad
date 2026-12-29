@@ -52,8 +52,8 @@ export type ActorInput = {
   onActivity: import('./activity.ts').Progress
   onTrace?: (trace: import('./diagnosis-contract.ts').ExecutionTrace) => void
   // Only set true for authorized public development or installation trials.
-  // Private validation executions must never persist raw stdout/stderr excerpts in ExecutionTrace.
-  captureOutputExcerpt?: boolean
+  // Private validation executions must never persist raw stdout/stderr in ExecutionTrace.
+  captureDiagnostics?: boolean
 }
 
 type ActorResult = Omit<Answer, 'durationMs'>
@@ -466,7 +466,7 @@ async function invoke(
     killSignal: 'SIGKILL',
     stdio: ['pipe', 'pipe', 'pipe', files ? 'pipe' : 'ignore'],
   })
-  child.stderr?.on('data', (chunk) => state.recorder.stderr(chunk))
+  child.stderr?.on('data', (chunk) => state.recorder.stderr(chunk, root))
   serveCollector(child, files, state.skills.some(skill => skill.kind === 'instruction'))
   const closed = new Promise<number | null>((resolve) => {
     child.once('error', () => child.kill('SIGKILL'))
@@ -491,9 +491,9 @@ async function invoke(
       if (type === 'item.started') {
         if (item.type === 'command_execution') {
           const label = commandEvidence(item.command ?? '', state.skills)
-          recorder.start(item.id, 'shell', label.relative ? label.command.split(' ')[0] : label.command)
+          recorder.start(item.id, 'shell', label.relative ? label.command.split(' ')[0] : label.command, item.command)
         }
-        if (item.type === 'mcp_tool_call') recorder.start(item.id, 'mcp')
+        if (item.type === 'mcp_tool_call') recorder.start(item.id, 'mcp', undefined, item.arguments)
         if (item.type === 'file_change') recorder.start(item.id, 'patch')
       }
       if (type === 'item.completed' && item.type === 'file_change')
@@ -506,13 +506,13 @@ async function invoke(
           : item.status === 'completed' && item.result
             ? 'succeeded'
             : 'unknown'
-        recorder.service(item.id, 'mcp__' + item.server + '/' + item.tool, status, undefined, item.error?.message)
+        recorder.service(item.id, 'mcp__' + item.server + '/' + item.tool, status, undefined, item.error?.message ?? item.result, item.arguments)
       }
       if (type === 'item.completed' && item.type === 'command_execution') {
         const { command, relative } = commandEvidence(item.command, state.skills)
         const exitCode = Number.isSafeInteger(item.exit_code) ? item.exit_code : null
         recorder.shell(item.id, {
-          command, relative, exitCode, failed: item.status === 'failed', cwd: 'unknown',
+          command, relative, request: item.command, exitCode, failed: item.status === 'failed', cwd: 'unknown',
         }, item.aggregated_output)
       }
       if (type === 'item.completed' && item.type === 'agent_message' && item.phase !== 'commentary') {

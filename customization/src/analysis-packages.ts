@@ -1,8 +1,7 @@
-import { execFile } from 'node:child_process'
+import { runResolver, type PackageAccess } from './wheel-source.ts'
 import { realpathSync, statSync } from 'node:fs'
 import { copyFile, lstat, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
-import { promisify } from 'node:util'
 import { scanDistributions, sha256 } from './dependency-files.ts'
 import { fixedFileDigest } from './fixed-runtime.ts'
 import type { DependencyLock } from './project-contract.ts'
@@ -24,8 +23,9 @@ export function analysisDirectory() {
 }
 
 export async function analysisEnvironment(
-  requests: string[], python: string, scratch: string, signal: AbortSignal | undefined, version: string | undefined,
+  requests: string[], python: string, scratch: string, access: PackageAccess, version: string | undefined,
 ): Promise<{ directory: string; lock: DependencyLock } | undefined> {
+  const { signal } = access
   signal?.throwIfAborted()
   const directory = analysisDirectory()
   if (!directory || !requests.length || !version ||
@@ -47,11 +47,11 @@ export async function analysisEnvironment(
     }
     const installed = [...scanDistributions(probe).values()].sort((a, b) => a.name.localeCompare(b.name))
     if (!installed.length) return
-    await promisify(execFile)('uv', [
+    await runResolver([
       'pip', 'install', '--dry-run', '--offline', '--no-index', '--no-cache', '--no-config',
       '--no-python-downloads', '--no-sources', '--only-binary', ':all:',
       '--python', python, '--target', probe, '--', ...requests,
-    ], { cwd: probe, signal, env: { PATH: process.env.PATH, HOME: probe, TMPDIR: probe } })
+    ], probe, access, 'analysis-profile')
     // This describes the operator's installed profile. Unlike a plugin
     // delivery lock, the package digests identify METADATA, not every file.
     const packages = installed.map(({ name, version, metadataSha256 }) => ({ name, version, sha256: metadataSha256 }))

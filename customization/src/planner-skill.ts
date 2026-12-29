@@ -7,6 +7,21 @@ export interface SkillPlan {
   trial: string
 }
 
+export function skillMarkdown(name: string, description: string, body: string) {
+  // Agent Skills naming and description limits. Own the YAML boundary so a
+  // model cannot submit other metadata or choose a path outside its skill.
+  if (
+    name.length > 64 ||
+    !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) ||
+    description.length > 1024 ||
+    /[\r\n\u0085\u2028\u2029]/.test(description) ||
+    /^---\s*(?:\r?\n|$)/.test(body.trim())
+  ) {
+    throw new Error('技能格式无效。')
+  }
+  return `---\nname: ${JSON.stringify(name)}\ndescription: ${JSON.stringify(description.trim())}\n---\n\n${body.trim()}\n`
+}
+
 export function createSubmissionTool(generateTrial: boolean, apiKey: string) {
   const fields = {
     name: { type: 'string', description: '以单个短横线分隔小写英文字母或数字，最多 64 个字符。' },
@@ -36,19 +51,7 @@ export function createSubmissionTool(generateTrial: boolean, apiKey: string) {
         }
       }
       const { name, description, body, summary } = args
-      // Agent Skills naming and description limits. Own the YAML boundary so a
-      // model cannot submit other metadata or choose a path outside its skill.
-      if (
-        name.length > 64 ||
-        !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) ||
-        description.length > 1024 ||
-        /[\r\n\u0085\u2028\u2029]/.test(description) ||
-        /^---\s*(?:\r?\n|$)/.test(body.trim())
-      ) {
-        throw new Error('技能格式无效。')
-      }
-      const markdown = `---\nname: ${JSON.stringify(name)}\ndescription: ${JSON.stringify(description.trim())}\n---\n\n${body.trim()}\n`
-      plan = { name, markdown, summary: summary.trim(), trial: generateTrial ? args.trial : '' }
+      plan = { name, markdown: skillMarkdown(name, description, body), summary: summary.trim(), trial: generateTrial ? args.trial : '' }
       return { content: [{ type: 'text', text: '已提交。' }], details: {} }
     },
   }

@@ -39,7 +39,7 @@ const help = `用法  node customization/src/cli.ts 命令 [选项]
   show 编号                    查看运行详情（含材料用途回执与外发策略）
   component-license 编号 --catalog-id 标识 | --name 名称   查看运行导入或已选组件的原始条款与当前用途
   component-license [--project 项目编号] [--key 库内键]   列出库内版本或查看指定版本的许可
-    --input 已核对的许可记录.json [--basis 外部条款依据] --uses trial,self,project,public  登记完整允许范围，禁止试用时传 none
+    --input 已核对的许可记录.json [--basis 外部条款依据] --uses trial,self,project,public [--adaptation-uses self,project,public] [--conditions 附带条件]  登记完整允许范围，禁止试用时传 none
   events 编号                  持续跟踪进度，Ctrl+C 仅退出跟踪
   pause | resume | stop 编号   暂停、恢复或停止这次运行
   select 编号 [--bare] [--expected-selection 编号|none] [--expected-sha256 摘要] [--expected-review 选用摘要]  选用已完成版本，选用裸底座候选时须传 --bare
@@ -128,6 +128,8 @@ function argumentsOf(args: string[]) {
         group: string,
         reason: string,
         basis: string,
+        conditions: string,
+        'adaptation-uses': string,
         audience: string,
         author: string,
         supersedes: string,
@@ -213,12 +215,15 @@ function selectionDetails(review?: Run['selectionReview'], describedRunId?: stri
     review.archiveSha256 && '交付包 ' + review.archiveSha256,
     review.technical && '验装环境  ' + Object.entries(review.technical.target).map(([k, v]) => k + '=' + v).join(' '),
     review.technical && '验装检查  ' + Object.entries(review.technical.checks).map(([k, v]) => k + '=' + v).join(' '),
-    ...(review.technical?.entries ?? []).map(item => '必需入口  ' + item.component + '/' + item.entry +
-      ' 权限=' + item.permissions + ' 调用=' + (item.invocation ?? '未测') + ' 输出=' + item.tool),
+    ...(review.technical?.entries ?? []).map(item => (item.required ? '必需入口  ' : '其他入口  ') +
+      item.component + '/' + item.entry + ' 权限=' + item.permissions +
+      ' 调用=' + (item.invocation ?? '未测') + ' 输出=' + item.tool +
+      (item.replay?.failed ? ' 业务复测调用失败=' + item.replay.failed : '')),
+    ...(review.technical?.usageUnknown ?? []).map(name => '随包脚本用途未说明  ' + name),
     ...review.advice.filter(item => item.runId !== describedRunId).flatMap(item => item.opinions.map(op => item.runId + '  ' + describeOpinion(op))),
     ...review.limitations.map(note => '选用限制  ' + note),
     '选用摘要  --expected-review ' + review.fingerprint,
-    '项目选用不会安装或部署文件。',
+    '选用将改变后续适用委托的默认对照版本，不会安装文件或改变验证结果。',
   ].filter(Boolean).join('\n')
 }
 
@@ -284,6 +289,7 @@ function deliveryDetails(run: Run) {
   return [
     '安装=' + report.install.status + '  终端=' + report.terminal.status +
       '  权限=' + report.permissions.status + '  卸载=' + report.remove.status,
+    ...(report.usageUnknown ?? []).map(name => '随包脚本用途未说明  ' + name),
     ...report.entries.map(entry => [
       '入口  ' + entry.component + '/' + entry.entry, entry.required && '必查',
       (entry.kind === 'mcp' ? '权限=' : '终端隔离=') + entry.permissions.status,
@@ -326,6 +332,7 @@ function details(run: Run) {
     '项目 ' + (run.projectId ?? run.id),
     run.parentId && '上个版本 ' + run.parentId,
     (run.stoppedWithoutTarget ? '起始版 ' : '受测起始版 ') + (comparison.id ?? '无组件底座'),
+    ...(run.baselineLimitations ?? []).map(note => '起始版交付限制  ' + note),
     comparison.differs && '项目当前选用 ' + run.projectSelection!.id + '，换版建议仅针对受测起始版。',
     run.stoppedWithoutTarget && '未锁定目标，保留已有结果，未触发补测或选用。',
     run.recommendationRequest && '选版建议委托  ' + ({
@@ -343,7 +350,7 @@ function details(run: Run) {
     run.trialOnly && '仅限内部试验，交付包不可下载或分享。',
     ...(run.discoveries ?? []).map(item => '导入组件许可  ' + (item.name ?? item.candidate.name) +
       '  component-license ' + run.id + ' --catalog-id ' + item.catalogId),
-    ...(run.skills ?? (run.skill ? [run.skill] : [])).filter(item => item.origin || item.derivedFrom)
+    ...(run.skills ?? (run.skill ? [run.skill] : [])).filter(item => item.origin || item.derivedFrom || item.reuse?.length)
       .map(item => '已选组件许可  component-license ' + run.id + ' --name ' + item.name),
     run.deliveryReview && '独立意见委托  已明确要求交付版独立意见',
     run.delivery?.status && '技术安装检查  ' + run.delivery.status,
@@ -755,6 +762,8 @@ async function select(id: string, values: Options) {
     throw new CliError('选用核对内容已变化，请确认最新记录。\n' + selectionDetails(review))
   if (review && !values['expected-review'] &&
       (!review.fingerprint || review.limitations.length || review.advice.some(a => a.opinions.length) ||
+        review.technical?.usageUnknown?.length || review.technical?.entries.some(item =>
+          item.invocation !== 'pass' || item.tool === 'fail' || item.replay?.failed) ||
         (expected === undefined && review.previous && review.previous !== review.targetId)))
     throw new CliError(selectionDetails(review) + '\n请核对上述内容后使用 --expected-review 确认选用。')
   const expectedSelection = expected === undefined ? current.projectSelection?.id ?? null : expected === 'none' ? null : expected
@@ -803,7 +812,7 @@ async function main() {
     status: new Set(['json']),
     list: new Set(['json', 'project']),
     show: new Set(['json']),
-    'component-license': new Set(['json', 'project', 'key', 'name', 'catalog-id', 'target', 'input', 'basis', 'uses']),
+    'component-license': new Set(['json', 'project', 'key', 'name', 'catalog-id', 'target', 'input', 'basis', 'uses', 'adaptation-uses', 'conditions']),
     events: new Set(['json']),
     pause: new Set(['json']),
     resume: new Set(['json', 'follow']),
@@ -827,7 +836,7 @@ async function main() {
           : positionals.length === 2
   const allowedFlags = allowedByCommand[command]
   const invalidFlag = creating
-    ? ['bare', 'project', 'key', 'name', 'catalog-id', 'uses', 'format', 'expected-selection', 'expected-sha256', 'expected-review', 'group', 'reason', 'basis', 'audience', 'author', 'supersedes', 'rebuts', 'target', 'candidate', 'condition', 'original-refs', 'evidence-refs', 'allow-widen', 'remote-model', 'tool-network', 'hosted-search', 'allow-outbound-search', 'background'].some(
+    ? ['bare', 'project', 'key', 'name', 'catalog-id', 'uses', 'format', 'expected-selection', 'expected-sha256', 'expected-review', 'group', 'reason', 'basis', 'conditions', 'adaptation-uses', 'audience', 'author', 'supersedes', 'rebuts', 'target', 'candidate', 'condition', 'original-refs', 'evidence-refs', 'allow-widen', 'remote-model', 'tool-network', 'hosted-search', 'allow-outbound-search', 'background'].some(
         (key) => key in values,
       )
     : !allowedFlags || Object.keys(values).some((key) => !allowedFlags.has(key))

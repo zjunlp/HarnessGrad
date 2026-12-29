@@ -8,7 +8,8 @@ import type { CatalogEntry, Skill, Origin } from '../contract.ts'
 import type { Imported } from './registry-source.ts'
 import { componentDigest, validateStoredComponent } from './components.ts'
 import { canExportEntry, componentSources, sourceSharingIssue, type AuthorityRecords } from './controls.ts'
-import { importLicense, licenseIssue, needsLicenseReview } from './component-license.ts'
+import { producers, reuseSources } from './component-reuse.ts'
+import { importLicense, licenseIssue, needsLicenseReview, reuseIssue } from './component-license.ts'
 import { mergeListings } from './discovery-listings.ts'
 import { availability, originalZip, verifyInventory } from './registry-inventory.ts'
 import type { RegistryEntry, ImportInput, RegistryDetail } from './registry-contract.ts'
@@ -73,15 +74,19 @@ export function checkEntrySourcePermission(
     return { allowed: false, reason: '该组件或其派生来源仅限隔离试用，禁止下载、向项目成员共享或公开发布。' }
   }
   if (!entry.componentSha256) return { allowed: false, reason: '请核对组件摘要。' }
-  const reason = licenseIssue(portable(entry), entry.componentSha256, records,
-    scope === 'private' ? 'trial' : scope === 'download' ? 'self' : scope)
+  const purpose = scope === 'private' ? 'trial' : scope === 'download' ? 'self' : scope
+  const reason = licenseIssue(portable(entry), entry.componentSha256, records, purpose)
   if (reason) return { allowed: false, reason }
+  for (const source of entry.component?.reuse ?? []) {
+    const issue = reuseIssue(source, records, purpose)
+    if (issue) return { allowed: false, reason: source.origin.id + ' · ' + source.files[0].path + ' ' + issue }
+  }
   if (scope === 'public' || scope === 'project') {
     // Explicitly reviewed local work may supply its license on release.
     // Do not let a catalog wrapper replace restrictions from a third party.
     const source = entry.kind === 'github' || entry.kind === 'index' ? entry.source : undefined
     const own = { license: entry.license, licensePending: entry.licensePending, source }
-    for (const grant of [own, entry.upstream, entry.component?.derivedFrom]) {
+    for (const grant of [own, entry.upstream, entry.component?.derivedFrom, ...(entry.component?.reuse ?? []).map(s => s.origin)]) {
       if (!grant || needsLicenseReview(grant)) continue
       if (scope === 'project' && 'id' in grant && reviewedLocalSource(grant, entry.projectId)) continue
       const issue = sourceSharingIssue(grant, entry.name, scope)
@@ -145,7 +150,8 @@ function portable(entry: RegistryEntry): Origin {
         '/tree/' +
         entry.commit +
         (entry.subdir ? '/' + entry.subdir.split('/').map(encodeURIComponent).join('/') : '')
-      : (entry.upstreamSource ?? 'library/' + id)
+      : entry.kind === 'run' && !entry.upstream && entry.component?.reuse?.length
+        ? undefined : (entry.upstreamSource ?? 'library/' + id)
   const upstreamVersion = entry.commit ?? entry.upstream?.upstreamVersion ??
     entry.component?.derivedFrom?.upstreamVersion ?? entry.upstreamVersion
   const trialOnly = Boolean(
@@ -154,11 +160,12 @@ function portable(entry: RegistryEntry): Origin {
   return {
     id,
     version,
-    source,
+    ...(source && { source }),
     ...(author !== undefined && { author }),
     ...(license !== undefined && { license }),
     ...(entry.upstream && { upstreamId: entry.upstream.id }),
     ...(entry.licensePending && { licensePending: true }),
+    ...(entry.noAdaptation && { noAdaptation: true }),
     ...(upstreamVersion && { upstreamVersion }),
     ...(trialOnly && { trialOnly: true }),
   }
@@ -269,15 +276,15 @@ export function registryCatalog(projectId?: string, { includeHistory = false, re
 // The public origin deliberately omits internal run IDs. Bind a selected
 // registry version to its producing run before executing or packaging it.
 export function registryComponentSources(skills: Skill[], projectId: string, records: AuthorityRecords): ReturnType<typeof componentSources> {
-  return skills.flatMap(skill => {
-    const id = (skill.origin ?? skill.derivedFrom)?.id
+  return skills.flatMap(skill => producers(skill).flatMap(({ origin, digest: pinned }) => {
+    const id = origin.id
     if (!id || !registryId(id)) return []
     const [entry] = published(projectId, (db, scope, project) => {
       const row = db.prepare('SELECT metadata FROM entries WHERE id=? AND ' + live).get(id, scope, project)
       return row ? [metadata(row.metadata, db)] : []
     })
     const digest = entry?.componentSha256
-    if (!entry || !digest || !isDeepStrictEqual(portable(entry), skill.origin ?? skill.derivedFrom))
+    if (!entry || !digest || !isDeepStrictEqual(portable(entry), origin))
       throw new Error('无法核实所选组件的当前发布记录或组件摘要。')
     if (skill.origin) {
       // Assembly can fill empty dependency locks but cannot rename a
@@ -288,7 +295,7 @@ export function registryComponentSources(skills: Skill[], projectId: string, rec
       })
       if (digest !== componentDigest({ ...skill, requires }))
         throw new Error('所选组件与已发布的组件摘要不匹配。')
-    } else if (!skill.history?.some(revision => revision.sha256 === digest)) {
+    } else if (pinned ? pinned !== digest : !skill.history?.some(revision => revision.sha256 === digest)) {
       throw new Error('无法核实派生组件的原始版本。')
     }
     const permission = checkEntrySourcePermission(entry, records)
@@ -300,7 +307,7 @@ export function registryComponentSources(skills: Skill[], projectId: string, rec
     const refs = source && original && componentSources([original], source)
     if (!refs?.length) throw new Error('组件与已发布的来源版本不匹配。')
     return refs.map(ref => ({ ...ref, selectedSha256: componentDigest(skill) }))
-  })
+  }))
 }
 
 export function readPublished(id: string, projectId?: string, records?: AuthorityRecords): Skill | undefined {
@@ -326,6 +333,23 @@ export function publishedComponent(id: string, projectId?: string, records?: Aut
     if (skill.plugin) skill.pluginGroup = deliveryGroup(entry)
     return [{ skill, entry }]
   })[0]
+}
+
+// Only the importing user's private database can contribute uninstalled
+// files. A peer with access to the shared publication sees its approved files.
+export function publishedOriginals(id: string, projectId?: string, records?: AuthorityRecords) {
+  const { entry } = publishedComponent(id, projectId, records) ?? {}
+  if (!entry?.inventory) return
+  const [originals] = published(projectId, (db, scope) => {
+    if (scope !== 'private') return []
+    const row = db.prepare('SELECT inventory,archive FROM private_files WHERE key=? AND sourceId=?')
+      .get(entry.key, entry.sourceId)
+    return row ? [{
+      inventory: JSON.parse(String(row.inventory)) as NonNullable<RegistryEntry['inventory']>,
+      ...(row.archive && { archive: JSON.parse(String(row.archive)) as Record<string, string> }),
+    }] : []
+  })
+  return { subdir: entry.subdir ?? '', ...originals ?? { inventory: entry.inventory } }
 }
 
 // Private drafts belong to the owner and shared versions to a specific project.
@@ -524,7 +548,11 @@ export class Registry {
           (input.kind !== 'run' && [origin.upstream, skill.origin, derivedFrom].some(
             source => source && !reviewedLocalSource(source, projectId),
           ))
-        const grant = importLicense({ ...origin, skill }, external)
+        // This service already verified the selected run's exact archive.
+        // A local composition has no additional third-party publisher. Its
+        // upstream scopes are checked individually, including revocations.
+        const grant = input.kind === 'run' && !origin.upstream && skill.reuse?.length
+          ? { license: undefined } : importLicense({ ...origin, skill }, external)
         const base = {
           ...origin,
           ...grant,
@@ -546,6 +574,7 @@ export class Registry {
           prior.entry.license === base.license &&
           prior.entry.licensePending === grant.licensePending &&
           prior.entry.trialOnly === grant.trialOnly &&
+          prior.entry.noAdaptation === grant.noAdaptation &&
           prior.entry.catalogGroup === catalogGroup &&
           prior.entry.sha256 === origin.sha256 &&
           prior.entry.upstreamVersion === origin.upstreamVersion &&
@@ -568,11 +597,11 @@ export class Registry {
           version,
           // Other project members only see the files approved for installation.
           ...(inventory && {
-            inventory: { ...inventory, files: inventory.files.filter((f) => f.action === 'install') },
+            inventory: { ...inventory, related: undefined, files: inventory.files.filter((f) => f.action === 'install') },
           }),
           id: versionId(scope, series, name, version),
         }
-        if (inventory?.files.some((f) => f.action !== 'install'))
+        if (inventory && (inventory.related?.length || inventory.files.some((f) => f.action !== 'install')))
           this.db
             .prepare('INSERT INTO main.private_files VALUES(?,?,?,?)')
             .run(
@@ -581,6 +610,10 @@ export class Registry {
               JSON.stringify(inventory),
               archive && Object.keys(archive).length ? JSON.stringify(archive) : null,
             )
+        // Metadata-only catalog reads still enforce the exact same sub-scopes.
+        const reused = skill.reuse ?? reuseSources({ ...skill, origin: portable(entry) }).filter(source => source.componentSha256)
+        if (reused.length) entry.component!.reuse = reused.map(({ origin, sha256, componentSha256, files }) =>
+          ({ origin, sha256, componentSha256, files }))
         const payload = { ...skill, origin: portable(entry) }
         // All drafts, including proposed project releases, are private.
         this.db
@@ -615,6 +648,7 @@ export class Registry {
       if (entry.inventory)
         entry.inventory = {
           ...entry.inventory,
+          related: undefined,
           files: entry.inventory.files.filter((f) => f.action === 'install'),
         }
       const shared = entry.scope === 'project' && entry.state === 'published'

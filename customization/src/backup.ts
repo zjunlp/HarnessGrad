@@ -1,4 +1,4 @@
-import { readSnapshot, RunFileUnavailable } from './run-files.ts'
+import { readOriginalFiles, readSnapshot, RunFileUnavailable } from './run-files.ts'
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
@@ -315,6 +315,10 @@ function validateWholeRecordIntegrity(db: DatabaseSync) {
     }
   }
   const hasRunComponentsTable = hasTable(db, 'run_components')
+  if (hasRunComponentsTable) {
+    for (const row of db.prepare('SELECT run_id, originals FROM run_components WHERE originals IS NOT NULL').iterate())
+      readOriginalFiles(db, String(row.run_id), row.originals)
+  }
   const runComponentLookup = hasRunComponentsTable
     ? db.prepare('SELECT 1 FROM run_components WHERE run_id=? AND catalog_id=?')
     : undefined

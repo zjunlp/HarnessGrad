@@ -11,6 +11,7 @@ import {
   outboundAuthorizedContext,
 } from './controls.ts'
 import { agentSources, discoveryTools, recordSearch, saveDiscovery } from './discovery-tools.ts'
+import { originalTool, scopedOriginals } from './original-tool.ts'
 import type { discoveryTransport } from './discovery-http.ts'
 import { type AgentTool, type runSession, SessionSubmissionError } from './planner.ts'
 import { nativeActivity } from './native-events.ts'
@@ -279,8 +280,13 @@ export async function runCleanOutboundResearch(options: CleanResearchOptions): P
   const addedFindingIds: string[] = []
   let addedEvidenceCount = 0
 
+  const importedPlugins: NonNullable<Run['discoveries']> = []
+  const localSources = new Map<string, import('./import-contract.ts').ComponentOriginals>()
+  const originals = catalog && scopedOriginals(catalog, run, id =>
+    checkCleanOutbound().allowed ? localSources.get(id) : undefined)
   const research = researchSession({
     records,
+    originalReader: originals,
     delegatedBy: options.work === 'review' || options.work === 'acceptance' ? 'reviewer' : 'planner',
     runId,
     readAttachments,
@@ -345,10 +351,10 @@ export async function runCleanOutboundResearch(options: CleanResearchOptions): P
     },
   })
 
-  const importedPlugins: NonNullable<Run['discoveries']> = []
   const discovery = catalog ? discoveryTools({
     runId: run.id,
     knownImports: () => run.discoveries,
+    localSources,
     records,
     catalog,
     signal,
@@ -359,8 +365,8 @@ export async function runCleanOutboundResearch(options: CleanResearchOptions): P
       publish(target => {
         if (search) recordSearch(target, search)
         for (const entry of discoveries) {
-          if (saveDiscovery(target.discoveries ??= [], entry) && target === run)
-            saveDiscovery(importedPlugins, entry)
+          saveDiscovery(target.discoveries ??= [], entry)
+          if (target === run) saveDiscovery(importedPlugins, entry)
         }
       })
     },
@@ -422,7 +428,8 @@ export async function runCleanOutboundResearch(options: CleanResearchOptions): P
   let submissionRejected = false
   log('正在启动独立的无受限材料公开检索会话，仅依据获准联网的目标、公开材料与获准消息线索搜索资料和专业插件。')
   try {
-    const tools = [...research.tools, ...discovery, ...clues, finishTool]
+    const tools = [...research.tools, ...discovery,
+      ...(originals && discovery.length ? [originalTool(originals, request.model.apiKey)] : []), ...clues, finishTool]
     await withActivity({ work: activityWork }, () =>
       withOutboundPermission(records, checkCleanOutbound, signal, active => session({
         model: request.model,

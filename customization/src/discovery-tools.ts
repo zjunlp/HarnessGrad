@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Harness, Origin, Run } from '../contract.ts'
 import { declaredUseIssue, importLicense, reviewedUses } from './component-license.ts'
 import { validateStoredComponent } from './components.ts'
+import { supportsHarness } from './component-selection.ts'
 import { Discovery, defaults, publicError } from './discovery.ts'
 import { providers, type DiscoverySearch } from './discovery-contract.ts'
 import { mergeListings, remoteCatalogId } from './discovery-listings.ts'
@@ -15,7 +16,9 @@ import type { Records } from './records.ts'
 import { missingRequirements } from './dependency-check.ts'
 import { availability, verifyInventory } from './registry-inventory.ts'
 import { componentInfo } from './registry-manifest.ts'
-import type { Imported } from './registry-source.ts'
+import { checkBytes, fromGitHub, type Imported } from './registry-source.ts'
+import { checkOriginalPaths, collectRelated, sourcePath } from './import-related.ts'
+import type { ComponentOriginals } from './import-contract.ts'
 import type { RunCatalog } from './run-catalog.ts'
 import type { AgentTool } from './session-tools.ts'
 import { bindReceipt, confirmed, refused } from './tool-operations.ts'
@@ -66,7 +69,7 @@ function stage(item: Imported, harness: Harness) {
   const entry = { component: componentInfo(skill), inventory }
   // This catalog is for inspection, not execution. A proposed selection
   // checks the complete component's runtime before it can be tried.
-  validateStoredComponent(skill, harness)
+  validateStoredComponent(skill)
   // Identify a component independently of its discovery site or mutable ref.
   const id = remoteCatalogId(root, version, subdir, skill.name, item.sha256)
   const origin: Origin = {
@@ -74,7 +77,12 @@ function stage(item: Imported, harness: Harness) {
     author: item.commit && item.source.startsWith('https://github.com/' + author + '/') ? author.toLowerCase() : author,
     ...importLicense(item, true),
   }
-  return { skill: { ...skill, origin }, status: availability(entry) }
+  const status = availability(entry)
+  if (!supportsHarness(skill, harness)) {
+    status.status = 'blocked'
+    status.reasons.push('当前执行器与组件不兼容，可查阅原件。')
+  }
+  return { skill: { ...skill, origin }, status }
 }
 
 type Additions = { discoveries: Imports; search?: DiscoverySearch }
@@ -90,6 +98,7 @@ type Options = {
       runId: string
       checkOutbound: OutboundGate
       knownImports: () => Run['discoveries']
+      localSources?: Map<string, ComponentOriginals>
       publish: (items: Additions) => void
     }
 )
@@ -105,6 +114,9 @@ export function discoveryTools(options: Options): AgentTool[] {
   const runId = 'run' in options ? options.run.id : options.runId
   const knownImports = 'run' in options ? () => options.run.discoveries : options.knownImports
   const discovery = new Discovery(catalog.inspected)
+  // A delegated session cannot use a guessed ID to inspect another
+  // session's discoveries or send its file choices to the provider.
+  const localSources = 'run' in options ? undefined : options.localSources ?? new Map<string, ComponentOriginals>()
   function observe(catalogId: string, candidate: NonNullable<Imported['discovery']>, additions: Additions) {
     const prior = knownImports()?.find(d => d.catalogId === catalogId)
     if (!prior) return
@@ -281,15 +293,16 @@ export function discoveryTools(options: Options): AgentTool[] {
     tool(
       'import_plugin',
       ({ inspectionId }) => inspectionId,
-      '从检查结果选择 subdir 导入本次运行共享的隔离试用目录。只有一个组件可省略 subdirs。不会发布。缺包时可先导入并准备依赖，运行条件就绪后再试用。许可待核实时可直接隔离试用，已有明确限制时按 allowedUses 执行。选用和交付需相应依据。主 Agent 可用返回的 catalogId 调用 inspect_skill 阅读获准内容，或在 catalogIds 中选择组件试用或派生。',
+      '从检查结果选择 subdir 导入本次运行共享的隔离试用目录。只有一个组件可省略 subdirs。可用 originalPaths 指定 inventory.related 中需要取得的共享文件。不会发布。缺包时可先导入并准备依赖。按 allowedUses 试用。用 catalogId 调用 read_plugin_source 读原件或 inspect_skill 查安装内容，用 catalogIds 选择试用或派生。',
       {
         inspectionId: string,
         subdirs: { type: 'array', items: { type: 'string' }, uniqueItems: true, minItems: 1 },
+        originalPaths: { type: 'array', items: string, uniqueItems: true },
       },
       ['inspectionId'],
-      async ({ inspectionId, subdirs }, ctx) => {
+      async ({ inspectionId, subdirs, originalPaths }, ctx) => {
         const settings = ctx.settings()
-        const { items, candidate } = await discovery.load(ctx, String(inspectionId), subdirs)
+        const { items, candidate } = await discovery.load(ctx, String(inspectionId), subdirs, originalPaths)
         // A marketplace can list integrations that belong to the whole
         // plugin. Child skills never install those integrations. Explicit
         // access requests and requirements of the selected files still bind.
@@ -303,16 +316,27 @@ export function discoveryTools(options: Options): AgentTool[] {
         }
         const staged = items.map((item) => stage(item, catalog.harness))
         const skills = staged.map((entry) => entry.skill)
+        const originals = new Map<string, ComponentOriginals>()
+        items.forEach(({ subdir, inventory, archive }, i) => {
+          if (inventory) originals.set(skills[i].origin.id, { subdir: subdir ?? '', inventory, archive })
+        })
         if (privateContent(skills, apiKey)) throw new Error('插件内容包含疑似敏感信息。')
         ctx.signal.throwIfAborted()
         const finalGate = gateOutbound()
         if (!finalGate.allowed) throw new OutboundBlockedError(finalGate.reason)
         if (!isDeepStrictEqual(settings, ctx.settings())) throw new Error('来源设置已变更，请重新搜索。')
         ctx.effect.dispatched = true
+        let written = false
         catalog.add(skills, (pending) => {
           ctx.effect.uncertain = true
-          records.storeComponents(runId, pending)
+          records.storeComponents(runId, pending, originals)
+          written = true
         })
+        if (!written && originals.size) records.storeComponents(runId, [], originals)
+        for (const [id, source] of originals) {
+          catalog.rememberOriginals(id, source)
+          localSources?.set(id, source)
+        }
         const receipts = run ? (run.discoveries ??= []) : ctx.additions.discoveries
         const components = staged.map(({ skill: { origin, name }, status }, i) => {
           if (!receipts.some((x) => x.catalogId === origin.id))
@@ -323,6 +347,7 @@ export function discoveryTools(options: Options): AgentTool[] {
               ...(origin.license && { license: origin.license }),
               ...(origin.trialOnly && { trialOnly: true }),
               ...(origin.licensePending && { licensePending: true }),
+              ...(origin.noAdaptation && { noAdaptation: true }),
               catalogId: origin.id,
               version: origin.version,
               subdir: items[i].subdir ?? '',
@@ -334,6 +359,7 @@ export function discoveryTools(options: Options): AgentTool[] {
             source: origin.source,
             ...(origin.license && { license: origin.license }),
             availability: status,
+            inventory: items[i].inventory,
             ...(origin.license === 'CONFLICT' && { note: '来源许可声明不一致。请按 allowedUses 使用，其他用途需用户核对该版本条款。' }),
             ...(declaredUseIssue(origin, 'trial') && { note: '来源明确禁止试用。' }),
             ...(origin.trialOnly && { trialOnly: true, note: '仅限隔离试用，不能选用或交付。' }),
@@ -343,6 +369,64 @@ export function discoveryTools(options: Options): AgentTool[] {
         })
         ctx.effect.uncertain = false
         return { components }
+      },
+    ),
+    tool(
+      'fetch_plugin_source',
+      ({ catalogId, paths }) => [catalogId, paths],
+      '仅从已导入的 GitHub 固定版本补取归档和共享文件。paths 选 read_plugin_source 中标为 missing 的原路径，不改变候选或安装内容。',
+      { catalogId: string, paths: { type: 'array', minItems: 1, uniqueItems: true, items: string } },
+      ['catalogId', 'paths'],
+      async ({ catalogId, paths }, ctx) => {
+        checkOriginalPaths(paths)
+        if (typeof catalogId !== 'string' || (localSources && !localSources.has(catalogId)) || !paths?.length)
+          throw new Error('请使用本次会话中已导入的版本及原件路径。')
+        const receipt = knownImports()?.find(d => d.catalogId === catalogId)
+        const settings = ctx.settings()
+        if (!receipt || receipt.candidate.source.kind !== 'github' ||
+            !receipt.candidate.listings.some(l => settings.enabled.includes(l.provider)) ||
+            !/^[a-f0-9]{40}$/.test(receipt.version))
+          throw new Error('此版本无可用的固定 GitHub 来源，请核对来源与授权。')
+        const skill = catalog.readSource(catalogId)
+        const saved = localSources ? structuredClone(localSources.get(catalogId)) : records.savedOriginals(runId, catalogId)
+        const repo = receipt.candidate.source.repo
+        const address = 'https://github.com/' + repo.toLowerCase().replace(/\.git$/, '') + '/tree/' + receipt.version +
+          (receipt.subdir ? '/' + receipt.subdir.split('/').map(encodeURIComponent).join('/') : '')
+        if (!saved || !skill.origin || saved.subdir !== receipt.subdir || address !== receipt.source ||
+            receipt.source !== skill.origin.source || skill.origin.version !== receipt.version)
+          throw new Error('无法核对该版本的原件清单。')
+        const related = saved.inventory.related ?? []
+        const selected = related.filter(f => f.missing && paths.includes(f.path))
+        const archived = saved.inventory.files.filter(f => f.missing && paths.includes(sourcePath(saved.subdir, f)))
+        if (selected.length + archived.length !== paths.length)
+          throw new Error('请使用该固定版本清单中尚未取得的文件路径。')
+        const { files } = await fromGitHub({
+          kind: 'github', source: repo, ref: receipt.version, expectedCommit: receipt.version,
+        }, async path => {
+          const gate = gateOutbound()
+          if (!gate.allowed) throw new OutboundBlockedError(gate.reason)
+          return ctx.io.git(path)
+        })
+        let used = [...saved.inventory.files, ...related].reduce((total, file) => total + (file.bytes ?? 0), 0)
+        const read = async (path: string) => {
+          const value = await files.get(path)!(used)
+          checkBytes(used + value.byteLength)
+          used += value.byteLength
+          return value
+        }
+        const archive = saved.archive ??= {}
+        await collectRelated(archived, '', read, archive, false, paths, saved.subdir)
+        await collectRelated(selected, '', read, archive, false, paths)
+        ctx.signal.throwIfAborted()
+        const gate = gateOutbound()
+        if (!gate.allowed) throw new OutboundBlockedError(gate.reason)
+        if (!isDeepStrictEqual(settings, ctx.settings())) throw new Error('来源设置已变更，请重新核对。')
+        records.storeComponents(runId, [], new Map([[catalogId, saved]]))
+        catalog.rememberOriginals(catalogId, saved)
+        localSources?.set(catalogId, saved)
+        return { catalogId, source: receipt.source, version: receipt.version, files: [
+          ...archived.map(f => ({ ...f, path: sourcePath(saved.subdir, f) })), ...selected,
+        ] }
       },
     ),
   ]

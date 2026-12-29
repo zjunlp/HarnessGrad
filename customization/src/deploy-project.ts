@@ -1,3 +1,4 @@
+import { addSkillFile } from './skill-files.ts'
 import { unzipSync } from 'fflate'
 import { createHash } from 'node:crypto'
 import { accessSync, constants, lstatSync, realpathSync } from 'node:fs'
@@ -13,9 +14,11 @@ import { bindDependencyLock, DependencyEnvironmentError, prepareSkillDependencie
 import { fixedFileDigest } from './fixed-runtime.ts'
 import { checkRuntime } from './deploy-runtime.ts'
 import { HARNESSES, isHarness, mcpPaths } from './harness.ts'
-import { applyFiles, receiptPath, type InstalledProject } from './deploy-files.ts'
+import type { PackageDiagnostic } from './wheel-source.ts'
+import { applyFiles, receiptPath, type FileOperation, type InstalledProject } from './deploy-files.ts'
 import { parseMetadata, receipts, restoreReceipt } from './registry-manifest.ts'
 import { checkBytes } from './registry-source.ts'
+import { checkedEntries } from './delivery-report.ts'
 
 const invalid = '交付包缺少文件、含额外文件或与清单不一致，请重新下载完整 ZIP。'
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -41,10 +44,11 @@ export function inspectZip(bytes: Uint8Array) {
       return true
     },
   })
-  function read(path: string) {
+  function raw(path: string) {
     if (!names.delete(path)) throw new Error(invalid)
-    return decoder.decode(files[path])
+    return files[path]
   }
+  const read = (path: string) => decoder.decode(raw(path))
   const text = read('manifest.json')
   read('README.md')
   const metadata = parseMetadata(text)
@@ -62,11 +66,12 @@ export function inspectZip(bytes: Uint8Array) {
     throw new Error(invalid)
   const skills: Skill[] = []
   for (const row of receipts(text).values()) {
-    const bodies = Object.fromEntries(row.files.map((path) => [path, read(row.path + '/' + path)]))
-    const { 'SKILL.md': markdown, ...files } = bodies
+    const markdown = read(row.path + '/SKILL.md')
     if (skillRuntimeFields(markdown ?? '').length)
       throw new Error('组件的 SKILL.md 头部声明了不支持的工具或运行时能力。')
-    const skill: Skill = { name: row.name, summary: row.name, markdown, files }
+    const skill: Skill = { name: row.name, summary: row.name, markdown, files: {} }
+    for (const path of row.files)
+      if (path !== 'SKILL.md') addSkillFile(skill, path, raw(row.path + '/' + path))
     skill.origin = restoreReceipt(skill, row)
     if (row.pluginGroup) skill.pluginGroup = row.pluginGroup
     if (componentDigest(skill) !== row.sha256) throw new Error(skill.name + ' 的组件摘要不一致，请核对来源。')
@@ -79,7 +84,8 @@ export function inspectZip(bytes: Uint8Array) {
   const target = harness ?? projectHarness(skills)
   const native = verifiedProjectFiles(skills, target, read)
   if (names.size) throw new Error(invalid)
-  return { archive: bytes, skills, harness, harnessVersion, harnessSha256, target, native, dependencyLock, profiles, files,
+  const requiredEntries = checkedEntries(skills, metadata.requiredEntries)
+  return { archive: bytes, skills, harness, harnessVersion, harnessSha256, target, native, dependencyLock, profiles, files, requiredEntries,
     sha256: createHash('sha256').update(bytes).digest('hex') }
 }
 
@@ -153,12 +159,13 @@ function conflicts(project: string, { skills, native, sha256, target, dependency
 
 type Bundle = ReturnType<typeof inspectZip>
 type ProjectAction = 'install' | 'check-installed' | 'remove'
+export type ProjectOperation = FileOperation & { action: ProjectAction; diagnostics?: PackageDiagnostic[] }
 
 // CLI and managed sessions use the same project installer. The CLI discovers
 // commands on PATH. The service starts its pinned runtime in isolation instead.
 function applyProject(
   bundle: Bundle, project: string, action: 'check' | ProjectAction,
-  managed?: { paths: string[]; authorize?: () => void },
+  managed?: { paths: string[]; authorize?: () => void; operation?: ProjectOperation },
   offlineLock?: Awaited<ReturnType<typeof verifyOfflineDependencies>> | null,
 ) {
   const { skills, harness, harnessVersion, target, native } = bundle
@@ -170,7 +177,7 @@ function applyProject(
     ...(packages ? [pythonRoot(packages) + '/'] : []),
   ]
   if (action === 'remove') {
-    applyFiles(project, bundle, action, packages, managed?.paths)
+    applyFiles(project, bundle, action, packages, managed?.paths, managed?.operation)
     return { ok: true, action, harness, harnessVersion, paths, errors: [], warnings: [] }
   }
   const { errors, warnings } = checkRuntime(skills, target, harnessVersion,
@@ -180,7 +187,7 @@ function applyProject(
   try {
     const notice = pythonBuildNotice(bundle.dependencyLock)
     if (notice) warnings.push(notice)
-    if (packages && action === 'check-installed') {
+    if (packages && action === 'check-installed' && skills.some(s => s.wheels)) {
       const { lock } = packages
       if (!lock.python || (lock.node && lock.node.sha256 !== fixedFileDigest(process.execPath))) throw new Error()
     } else {
@@ -211,11 +218,12 @@ function applyProject(
   errors.push(...conflicts(project, bundle, action === 'check-installed'))
   if (action === 'check-installed') {
     try {
-      for (const { path, missing } of applyFiles(project, bundle, 'verify', packages, managed?.paths))
+      for (const { path, missing } of applyFiles(project, bundle, 'verify', packages, managed?.paths, managed?.operation))
         errors.push(path + (missing
           ? packages && path.startsWith(pythonRoot(packages) + '/')
-            ? ' 缺少所有者执行权限。请核对后恢复启动器权限。'
-            : ' 缺少所有者执行权限。可用 python3 调用，或在核对脚本来源后恢复所有者执行权限。'
+            ? ' 缺少所有者执行权限。请核对后恢复启动器或依赖文件权限。'
+            : ' 缺少所有者执行权限。可用 ' + (path.endsWith('.py') ? 'python3' : 'node') +
+              ' 调用，或在核对脚本来源后恢复所有者执行权限。'
           : ' 存在额外执行权限。请在使用前核对文件权限。'))
     } catch {
       errors.push('安装回执、组件内容或目录与原包不一致，或无法安全读取。现有文件已保留。请使用原始 ZIP 核对。')
@@ -223,7 +231,7 @@ function applyProject(
   }
   if (!errors.length && action === 'install') {
     managed?.authorize?.()
-    applyFiles(project, bundle, action, packages, managed?.paths)
+    applyFiles(project, bundle, action, packages, managed?.paths, managed?.operation)
   }
   return {
     ok: !errors.length,
@@ -245,19 +253,22 @@ export async function deploy(bundle: Bundle, project: string, action: 'check' | 
 
 export function managedProject(
   bundle: Bundle, project: string, action: ProjectAction, authorize?: () => void,
+  operation?: ProjectOperation,
 ): { paths: string[]; runtime: InstalledProject } {
   const paths: string[] = []
-  const result = applyProject(bundle, project, action, { paths, authorize })
+  const result = applyProject(bundle, project, action, { paths, authorize, operation })
   if (!result.ok) throw new Error(result.errors.join(' '))
   const launcher = 'launcher' in result && result.launcher ? '/work/' + result.launcher : undefined
   return { paths, runtime: { project, launcher } }
 }
 
-export async function restoreWheels(skills: Skill[], allowDownload: boolean, signal?: AbortSignal) {
+export async function restoreWheels(
+  skills: Skill[], allowDownload: boolean, signal?: AbortSignal, diagnostics?: PackageDiagnostic[],
+) {
   if (!skills.some(skill => skill.wheels)) return skills
   const prepared = await prepareSkillDependencies(skills.filter(skill => skill.wheels), {
     signal,
-    allowDownload,
+    allowDownload, diagnostics,
     // Source restrictions and content verification are enforced by the resolver.
     authorize: allowDownload ? () => signal?.throwIfAborted() : undefined,
   })

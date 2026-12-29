@@ -165,6 +165,7 @@ export type AnalysisOutput = {
 }
 export type DevelopmentFileSource = { groupId: string; caseId?: string }
 export type AnalysisInputs = {
+  pluginFiles?: (import('./src/import-contract.ts').OriginalRef & { sha256: string })[]
   developmentFiles?: DevelopmentFileSource[]
   materialRanges?: import('./src/material-groups.ts').SearchInput[]
   materials: ('reference' | 'trial')[]
@@ -172,6 +173,7 @@ export type AnalysisInputs = {
   fileIds?: string[]
 }
 export interface ResearchEvidence {
+  pluginFiles?: AnalysisInputs['pluginFiles']
   developmentFiles?: DevelopmentFileSource[]
   materialRanges?: AnalysisInputs['materialRanges']
   fileIds?: string[]
@@ -319,6 +321,7 @@ export interface Origin {
   // A catalog can give an upstream release its own local version.
   upstreamVersion?: string
   licensePending?: true
+  noAdaptation?: true
   trialOnly?: true
   upstreamId?: string
   id: string
@@ -350,6 +353,8 @@ export interface Component extends ComponentFields {
   markdown: string
   summary: string
   files?: Record<string, string>
+  // Only non-text attachments. Installation and checks use decoded bytes.
+  fileEncodings?: Record<string, 'base64'>
   origin?: Origin
 }
 // Installer-facing name for components materialized with a Skill entry point.
@@ -535,6 +540,7 @@ export interface Comparison {
   error?: string
 }
 export interface Attempt {
+  requiredEntries?: import('./src/delivery-contract.ts').RequiredEntries
   /** A proposal that has not reached a runnable combination yet. */
   preparationError?: string
   /** Target machine requirements and any clean project preflight for this combination. */
@@ -742,7 +748,13 @@ export interface SelectionReview {
   technical?: {
     target: import('./src/delivery-contract.ts').DeliveryReport['target']
     checks: Record<'build' | 'install' | 'remove' | 'terminal' | 'permissions', import('./src/delivery-contract.ts').DeliveryCheck['status']>
-    entries: { component: string; entry: string; kind: string; invocation?: string; permissions: string; tool: string }[]
+    usageUnknown?: string[]
+    entries: {
+      component: string; entry: string; kind: string; required: boolean
+      invocation?: string; permissions: string; tool: string
+      replay?: import('./src/delivery-contract.ts').DeliveryEntry['replay']
+      probeSha256?: string
+    }[]
   }
   advice: { runId: string; opinions: import('./src/material-groups.ts').ProjectedOpinion[] }[]
   limitations: string[]
@@ -803,6 +815,7 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   // Present when restored from a point-in-time snapshot requiring reconciliation.
   restoreContinuity?: import('./src/material-groups.ts').RestoreContinuity
   // Read-time selection. baselineId always describes the actual comparison.
+  baselineLimitations?: string[]
   selectionRestriction?: string
   selectionReview?: SelectionReview
   projectSelection?: Pick<RunSummary, 'id' | 'harness' | 'harnessVersion'> & { bare: boolean }
@@ -848,6 +861,7 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
     license?: string
     trialOnly?: boolean
     licensePending?: boolean
+    noAdaptation?: true
     catalogId: string
     version: string
     subdir: string

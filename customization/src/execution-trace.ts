@@ -1,14 +1,15 @@
+import { constants as bufferLimits } from 'node:buffer'
 import type { Answer, Skill } from '../contract.ts'
 import type { ActorInput } from './actor.ts'
 import { usageMeter } from './actor-stream.ts'
 import { commandStatus, scriptExecution } from './command-label.ts'
 import { traceGaps, type ExecutionTrace, type TraceGap, type TrialCall } from './diagnosis-contract.ts'
 import { mcpUsage } from './mcp-usage.ts'
-import { securityCleanText } from './knowledge-filter.ts'
+import { researchSecret } from './research-privacy.ts'
 import { privateContent } from './planner-data.ts'
 
 // The structured failure label only names a recognized exception. Public
-// executions may also supply a separately checked diagnostic excerpt.
+// executions may also supply a separately authorized diagnostic record.
 const exceptions = new Set([
   'ZoneInfoNotFoundError', 'ModuleNotFoundError', 'ImportError', 'FileNotFoundError',
   'PermissionError', 'UnicodeDecodeError', 'UnicodeEncodeError', 'JSONDecodeError',
@@ -18,22 +19,8 @@ const exceptions = new Set([
   'MODULE_NOT_FOUND', 'ENOENT', 'EACCES', 'EROFS', 'ENOSPC',
 ])
 
-const maxExcerptChars = 1500
-
-function sanitizeExcerpt(raw: string, apiKey?: string): string | undefined {
-  const trimmed = raw.trim()
-  if (!trimmed || privateContent(trimmed, apiKey) || !securityCleanText(trimmed, apiKey)) return
-  const clipped = trimmed.slice(-maxExcerptChars).replace(/^[\udc00-\udfff]/, '')
-  if (privateContent(clipped, apiKey) || !securityCleanText(clipped, apiKey)) return
-  return clipped
-}
-
-function failureEvidence(call: TrialCall, output: unknown, skills: Skill[], apiKey?: string, captureExcerpt = false) {
+function failureEvidence(call: TrialCall, output: unknown, skills: Skill[]) {
   if (typeof output !== 'string' || call.status !== 'failed') return
-  if (captureExcerpt) {
-    const excerpt = sanitizeExcerpt(output, apiKey)
-    if (excerpt) call.outputExcerpt = excerpt
-  }
   const source = call.entry && skills.find(s => s.name === call.component)?.files?.[call.entry]
   const lines = source ? source.split('\n').length : 0
   const installed = '/work/.agents/skills/' + call.component + '/' + call.entry
@@ -60,6 +47,7 @@ function failureEvidence(call: TrialCall, output: unknown, skills: Skill[], apiK
 type Execution = NonNullable<Answer['executions']>[number]
 type ShellEvent = {
   command: string
+  request?: unknown
   exitCode: number | null
   failed?: boolean
   cwd: TrialCall['cwd']
@@ -83,12 +71,33 @@ export function executionRecorder(source: ExecutionTrace['source'], input: Actor
   const finished = new Set<string>()
   const gaps = new Set<string>()
   const completed: (Execution | { call: TrialCall; relative?: string })[] = []
-  let stderrBuffer = ''
-  function stderr(chunk: string | Buffer) {
-    const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
-    if (!text) return
-    stderrBuffer += text
-    if (stderrBuffer.length > maxExcerptChars * 2) stderrBuffer = stderrBuffer.slice(-maxExcerptChars * 2)
+  const stderrChunks: Buffer[] = []
+  let stderrBytes = 0
+  let stderrUnavailable: string | undefined
+  let scratch: string | undefined
+  function stderr(chunk: string | Buffer, root?: string) {
+    if (!input.captureDiagnostics || stderrUnavailable) return
+    scratch = root
+    const bytes = Buffer.from(chunk)
+    // Stream watermarks govern backpressure only. Keep the full diagnostic
+    // while it fits in a single Node string, independently of analysis limits.
+    const remaining = bufferLimits.MAX_STRING_LENGTH - stderrBytes
+    if (bytes.length > remaining) stderrUnavailable = '底座标准错误超过 Node 字符串容量，已截断。'
+    stderrChunks.push(bytes.subarray(0, remaining))
+    stderrBytes += bytes.length
+  }
+  function protectedField(value: unknown) {
+    return privateContent(value, input.model.apiKey) || researchSecret(value)
+  }
+  function retain(call: TrialCall, request?: unknown, output?: unknown) {
+    if (!input.captureDiagnostics) return
+    if (request !== undefined) {
+      if (protectedField(request)) (call.unavailable ??= []).push('调用参数含受保护内容。')
+      else call.request = request
+    }
+    if (output === undefined) return
+    if (protectedField(output)) (call.unavailable ??= []).push('返回含受保护内容。')
+    else call.output = typeof output === 'string' ? output : JSON.stringify(output)
   }
   function gap(reason: TraceGap = 'unparsed_event', key?: string) {
     gaps.add(traceGaps[reason])
@@ -100,12 +109,13 @@ export function executionRecorder(source: ExecutionTrace['source'], input: Actor
     calls.push(call)
     return call
   }
-  function start(key: string, kind: TrialCall['kind'], label?: string) {
+  function start(key: string, kind: TrialCall['kind'], label?: string, request?: unknown) {
     if (!key || open.has(key)) return gap()
     finished.delete(key)
     const call = create(kind)
     call.startedAt = Date.now()
     if (label) call.command = label
+    if (kind === 'shell' || kind === 'mcp') retain(call, request)
     open.set(key, call)
   }
   function finish(key: string, kind: TrialCall['kind'], status: TrialCall['status']) {
@@ -126,7 +136,8 @@ export function executionRecorder(source: ExecutionTrace['source'], input: Actor
     const call = finish(key, 'shell', commandStatus(exitCode, failed))
     if (!call) return
     Object.assign(call, { command, exitCode, cwd }, scriptExecution(command, exitCode, failed))
-    failureEvidence(call, output, skills, input.model.apiKey, input.captureOutputExcerpt)
+    retain(call, event.request, output)
+    failureEvidence(call, output, skills)
     completed.push({ call, relative })
     if (!relative) report(command, exitCode)
   }
@@ -134,18 +145,22 @@ export function executionRecorder(source: ExecutionTrace['source'], input: Actor
     if (!input.signal.aborted && !privateContent(command, input.model.apiKey))
       input.onActivity('已执行 ' + command + (exitCode === null ? '' : '，退出码 ' + exitCode))
   }
-  function service(key: string, tool: string, status: TrialCall['status'], entry?: string, output?: unknown) {
+  function service(key: string, tool: string, status: TrialCall['status'], entry?: string, output?: unknown, request?: unknown) {
     const call = finish(key, 'mcp', 'unknown')
     if (!call) return
     const execution = mcp.complete(tool, status, entry)
     if (!execution) return gap()
     Object.assign(call, execution)
-    failureEvidence(call, output, skills, input.model.apiKey, input.captureOutputExcerpt)
+    retain(call, request, output)
+    failureEvidence(call, output, skills)
     completed.push(execution)
   }
   function local(key: string, tool: LocalTool, status: TrialCall['status'], output?: unknown) {
     const call = finish(key, tool, status)
-    if (call) failureEvidence(call, output, skills, input.model.apiKey, input.captureOutputExcerpt)
+    if (call && status === 'failed') {
+      retain(call, undefined, output)
+      failureEvidence(call, output, skills)
+    }
   }
   // Codex reports working directories later, in relay requests. Never credit
   // a relative operand until the complete history confirms the project root.
@@ -191,11 +206,17 @@ export function executionRecorder(source: ExecutionTrace['source'], input: Actor
     }
     const capture = !started ? 'unavailable' : gaps.size ? 'partial' : 'complete'
     const usage = meter.summary()
-    const stderrExcerpt = input.captureOutputExcerpt ? sanitizeExcerpt(stderrBuffer, input.model.apiKey) : undefined
+    let stderr = Buffer.concat(stderrChunks).toString('utf8')
+    for (const path of [scratch, input.harnessBin, input.launcher, process.env.HG_CUSTOMIZATION_DIR, process.env.HOME, process.cwd()])
+      if (path && path !== '/') stderr = stderr.replaceAll(path, '<host>')
+    if (protectedField(stderr)) {
+      stderr = ''
+      stderrUnavailable = '底座进程标准错误含受保护内容。'
+    }
     const trace: ExecutionTrace = {
       source, capture, gaps: [...gaps], calls, ...(usage && { usage }),
       ...(!usage && meter.requests && { requests: meter.requests }),
-      ...(stderrExcerpt && { stderrExcerpt }),
+      ...(stderr && { stderr }), ...(stderrUnavailable && { stderrUnavailable }),
       reads: skills.map(({ name: component }) => ({
         component,
         status: reads.has(component) ? 'confirmed' : capture === 'complete' ? 'notObserved' : 'unobservable',
@@ -203,20 +224,12 @@ export function executionRecorder(source: ExecutionTrace['source'], input: Actor
     }
     if (input.signal.aborted)
       trace.interruption = input.signal.reason?.name === 'TimeoutError' ? 'timeout' : 'cancelled'
-    if (privateContent(trace, input.model.apiKey)) {
-      // Strip only sensitive excerpts first before falling back to full redaction.
-      delete trace.stderrExcerpt
-      for (const call of trace.calls) {
-        if (call.outputExcerpt && privateContent(call.outputExcerpt, input.model.apiKey)) delete call.outputExcerpt
-      }
-      if (privateContent(trace, input.model.apiKey)) {
-        input.onTrace({
-          source, capture: 'unavailable', gaps: [traceGaps.withheld], reads: [], calls: [],
-          ...(usage ? { usage } : meter.requests ? { requests: meter.requests } : {}),
-        })
-        return
-      }
-      if (!trace.gaps.includes(traceGaps.withheld)) trace.gaps.push(traceGaps.withheld)
+    if (protectedField(trace)) {
+      input.onTrace({
+        source, capture: 'unavailable', gaps: [traceGaps.withheld], reads: [], calls: [],
+        ...(usage ? { usage } : meter.requests ? { requests: meter.requests } : {}),
+      })
+      return
     }
     input.onTrace(trace)
   }

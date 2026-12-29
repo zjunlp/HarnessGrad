@@ -12,7 +12,7 @@ import { fromIndex } from '../src/registry-release.ts'
 import type { Workflow } from '../src/workflow.ts'
 import type { Run } from '../contract.ts'
 import { withholdComponentText } from '../src/component-license.ts'
-import { editComponent } from '../src/component-edit.ts'
+import { authorComponent } from '../src/designer-components.ts'
 import { prepareCandidatePackages } from '../src/candidate-packages.ts'
 import { canSelfDownload, canShareOrRelease, canRunIsolatedUse, canSelectForProject } from '../src/controls.ts'
 import { Discovery, defaults, combine, validateSettings } from '../src/discovery.ts'
@@ -249,6 +249,7 @@ test('catalog throttling returns the retry window even while a second request is
     const limited = providers.find((row: { provider: string }) => row.provider === 'mcp')
     assert.equal(limited.httpStatus, 429)
     assert.equal(limited.reason, 'rate_limit')
+    assert.match(limited.error, retryAt === undefined ? /读取插件目录/ : /未发送请求/)
     assert.ok(limited.retryAfterSeconds > 0 && limited.retryAfterSeconds <= 120)
     retryAt ??= limited.retryAt
     assert.equal(limited.retryAt, retryAt)
@@ -305,8 +306,13 @@ test('isolated discovery preserves required capabilities and distinguishes unres
     const result = await call('import_plugin', { inspectionId })
     assert.equal(result.error, undefined, issue + JSON.stringify(result))
     const [entry] = result.components
-    assert.equal(entry.availability.status, 'blocked')
-    assert.throws(() => validateComponent(catalog.read(entry.catalogId)), /联网|工具|服务/)
+    if (issue === 'service' || issue === 'app') {
+      assert.equal(entry.availability.status, 'unverified')
+      validateComponent(catalog.read(entry.catalogId))
+    } else {
+      assert.equal(entry.availability.status, 'blocked')
+      assert.throws(() => validateComponent(catalog.read(entry.catalogId)), /联网|工具/)
+    }
   }
 
   // Selecting them blocks self-download; discarding them leaves compliant candidates downloadable.
@@ -350,8 +356,8 @@ test('isolated discovery preserves required capabilities and distinguishes unres
       assert.ok(canRunIsolatedUse({ ...run, skills: [skill] }, records).allowed)
       const selectedCheck = canSelfDownload({ ...run, skills: [skill] }, records)
       assert.equal(selectedCheck.allowed, false)
-      const edited = editComponent({
-        from: imported.catalogId, name: 'local-table', summary: 'Adapt the table',
+      const edited = authorComponent({
+        deriveFrom: imported.catalogId, name: 'local-table', summary: 'Adapt the table',
         changes: [{ path: 'SKILL.md', before: 'supplied table', after: 'supplied table in order' }],
       }, new Map(), id => catalog.read(id))
       for (const selected of [skill, edited]) {
@@ -1088,8 +1094,8 @@ test('reviewing a pinned component changes only authorized uses of that source, 
   assert.equal(released.statusCode, 200, released.statusCode === 200 ? '' : released.body)
   assert.equal((await review({ ...payload, basis: 'Revised grant forbids trial.', uses: [] })).statusCode, 200)
   assert.equal(canRunIsolatedUse(selected, records).allowed, false)
-  const edited = editComponent({
-    from: catalogId, name: 'derived-table', summary: 'Adapt the table',
+  const edited = authorComponent({
+    deriveFrom: catalogId, name: 'derived-table', summary: 'Adapt the table',
     changes: [{ path: 'SKILL.md', before: 'supplied table', after: 'supplied table in order' }],
   }, new Map(), id => catalog.read(id))
   assert.equal(canRunIsolatedUse({ ...selected, skills: [edited] }, records).allowed, false)

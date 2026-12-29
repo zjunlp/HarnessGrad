@@ -105,8 +105,9 @@ async function collectArtifacts() {
     ...(manifest.open && extraArtifactCount && { omissions }) }
 }
 
-const [command, ...args] = process.argv.slice(2)
-// Never forward the collector's private channel to the actor or its tools.
+const probe = process.argv[2] === '--probe'
+const [command, ...args] = process.argv.slice(probe ? 3 : 2)
+// Never forward the collector's private channels to the actor or its tools.
 const task = spawn(command, args, { stdio: ['inherit', 'inherit', 'inherit'] })
 const code = await new Promise<number | null>(resolve => {
   task.once('error', () => resolve(null))
@@ -115,10 +116,18 @@ const code = await new Promise<number | null>(resolve => {
 // Keep the exit status separate from file collection. The host decides
 // whether this report is a submission or evidence of an interrupted turn.
 if (code !== 0) process.exitCode = code ?? 1
+function report(event: Record<string, unknown>) {
+  if (probe) {
+    const output = new Socket({ fd: 4, readable: false, writable: true })
+    output.end(JSON.stringify({ ...event, exitCode: code, signal: task.signalCode }))
+  } else {
+    // A crashed command may have left a partial JSON line on stdout.
+    process.stdout.write('\n' + JSON.stringify(event) + '\n')
+  }
+}
 try {
-  // A crashed command may have left a partial JSON line on stdout.
-  process.stdout.write('\n' + JSON.stringify({ type: 'file.artifacts', ...await collectArtifacts() }) + '\n')
+  report({ type: 'file.artifacts', ...await collectArtifacts() })
 } catch {
-  process.stdout.write('\n{"type":"file.invalid"}\n')
+  report({ type: 'file.invalid' })
   process.exitCode ||= 1
 }

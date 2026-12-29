@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { strToU8, zipSync } from 'fflate'
+import { skillFileBytes } from '../src/skill-files.ts'
 import { assembleProposal, componentDigest, validateComponents } from '../src/components.ts'
 import { dependencyStatus } from '../src/dependency-check.ts'
-import { editComponent } from '../src/component-edit.ts'
 import { authorComponent } from '../src/designer-components.ts'
 import { exportSkill } from '../src/delivery.ts'
 import { detectDependencies, validateDependencies } from '../src/import-dependencies.ts'
@@ -113,15 +113,9 @@ test('local, ZIP and pinned GitHub imports preserve the same scoped files, hashe
   assert.deepEqual(remote.archive, local.archive)
   assert.deepEqual(remote.archive, archive.archive)
   assert.equal(remote.inventory?.phase, 'imported')
-  assert.deepEqual(remote.skill.dependencies, {
-    packages: ['data[excel]>=1.2,<3', 'labels>=1', 'numpy>=1.26,<3', 'raster>=1.2', 'table>=2'],
-    python: ['>=3.10'],
-    commands: [],
-    services: [],
-    fromScripts: { python: ['>=3.10'], packages: ['data[excel]>=1.2,<3', 'labels>=1', 'table>=2'] },
-    network: false,
-    notes: [],
-  })
+  assert.deepEqual(remote.skill.dependencies?.packages, ['data[excel]>=1.2,<3', 'labels>=1', 'numpy>=1.26,<3', 'table>=2'])
+  assert.deepEqual(remote.skill.dependencies?.python, ['>=3.10'])
+  assert.match(remote.skill.dependencies!.notes.join(' '), /其他依赖清单/)
   assert.equal(remote.inventory?.files.length, Object.keys(files).length - 2 + 1)
   assert.equal(remote.skill.files?.['chart.vl.json'], files['chart.vl.json'])
   assert.equal(remote.skill.files?.['lib/data/__init__.py'], '')
@@ -130,7 +124,9 @@ test('local, ZIP and pinned GitHub imports preserve the same scoped files, hashe
   assert.equal(remote.skill.files?.['scripts/palette.json'], files['scripts/palette.json'])
   assert.equal(remote.skill.files?.LICENSE, data.LICENSE)
   assert.equal(remote.skill.files?.['tests/test_draw.py'], undefined)
-  assert.deepEqual(Object.keys(remote.archive!).sort(), ['assets/binary.dat', 'tests/test_draw.py'])
+  assert.deepEqual(Object.keys(remote.archive!).sort(), ['/plugin.json', 'tests/test_draw.py'])
+  assert.equal(Buffer.from(remote.archive!['/plugin.json'], 'base64').toString(), data['plugin.json'])
+  assert.deepEqual(remote.skill.fileEncodings, { 'assets/binary.dat': 'base64' })
   assert.doesNotMatch(reads.join(' '), /nested|other|\.env|secrets|hooks|private|opencode|mcp/)
   assert.doesNotMatch(JSON.stringify(remote), /excluded-not-read|not-public/)
   for (const f of remote.inventory!.files) {
@@ -143,9 +139,7 @@ test('local, ZIP and pinned GitHub imports preserve the same scoped files, hashe
     const actual: string =
       f.action === 'archive'
         ? Buffer.from(remote.archive![f.path], 'base64').toString()
-        : f.path === 'SKILL.md'
-          ? remote.skill.markdown
-          : remote.skill.files![f.path]
+        : skillFileBytes(remote.skill, f.path).toString()
     assert.equal(actual, expected)
     assert.equal(f.bytes, Buffer.byteLength(expected))
     assert.equal(f.sha256, createHash('sha256').update(expected).digest('hex'))
@@ -176,7 +170,7 @@ test('Python helpers preserve component boundaries, script types and private exc
   })
   assert.deepEqual(item.skill.dependencies?.packages, [])
   assert.match(item.skill.dependencies!.notes.join(' '), /未能静态解析/)
-  assert.equal(dependencyStatus(item.skill).status, 'blocked')
+  assert.equal(dependencyStatus(item.skill).status, 'unverified')
   assert.deepEqual(Object.keys(item.archive!), ['lib/test_internal.py'])
   assert.doesNotMatch(JSON.stringify(item), /never-read|never-return/)
 
@@ -213,14 +207,9 @@ test('standalone Skill records file requirements without inferring dependencies 
     '',
   )
   assert.equal(item.skill.plugin, undefined)
-  assert.deepEqual(item.skill.dependencies, {
-    python: [],
-    packages: ['netCDF4>=1.7,<2', 'numpy>=1.26,<3'],
-    network: false,
-    services: [],
-    commands: [],
-    notes: [],
-  })
+  assert.deepEqual(item.skill.dependencies?.packages, ['netCDF4>=1.7,<2', 'numpy>=1.26,<3'])
+  assert.deepEqual(item.skill.dependencies?.services, [])
+  assert.equal(item.skill.dependencies?.network, false)
   assert.deepEqual(item.inventory?.dependencies, item.skill.dependencies)
   assert.deepEqual(Object.keys(item.skill.files!), ['requirements.txt', 'scripts/read.py'])
 })
@@ -288,8 +277,8 @@ test('import, edit, reuse and export preserve source code and recheck actual cre
   const code = 'token = "first"\napi_key = token.upper()\nprint(api_key)\n'
   const [item] = await importSkills(zip({ 'SKILL.md': doc('Read scripts/read.py.'), [path]: code }), '')
   assert.equal(item.skill.files?.[path], code)
-  const edited = editComponent({
-    from: 'sample', summary: 'normalize',
+  const edited = authorComponent({
+    name: 'sample', summary: 'normalize',
     changes: [{ path, before: 'token.upper()', after: 'token.strip()' }],
   }, new Map([['sample', item.skill]]), () => assert.fail())
   const [reused] = await importSkills({ kind: 'run', source: 'approved' }, '', exportSkill(edited))
@@ -320,7 +309,8 @@ test('unsafe originals stay excluded, unresolvable requirement syntax is represe
     }),
     '',
   )
-  assert.deepEqual(item.skill.dependencies?.services, ['mcp'])
+  assert.deepEqual(item.skill.dependencies?.services, [])
+  assert.match(item.skill.dependencies!.notes.join(' '), /mcp/)
   assert.deepEqual(item.skill.dependencies?.packages, ['portable>=1'])
   assert.ok(item.skill.dependencies?.notes.length)
   assert.doesNotMatch(JSON.stringify(item.skill.dependencies), /example|host|never/)
@@ -419,8 +409,7 @@ test('example paths and external links in prose do not require installing an att
 test('authoring and editing recompute script requirements and retain overlapping manifest declarations', async () => {
   const file = 'scripts/show.py'
   const source = '# /// script\n# dependencies = ["summary", "maps"]\n# ///\nprint(1)'
-  const skill = { name: 'sample', markdown: doc(), summary: 'Example' }
-  const created = authorComponent(skill, '', 'Example', { files: { [file]: source } }, new Map(), assert.fail)
+  const created = authorComponent({ name: 'sample', body: 'Run.', summary: 'Example', description: 'Sample', files: { [file]: source } }, new Map(), assert.fail)
   assert.deepEqual(created.dependencies?.packages, ['maps', 'summary'])
   const [base] = await importSkills(zip({
     'SKILL.md': doc(),
@@ -429,8 +418,8 @@ test('authoring and editing recompute script requirements and retain overlapping
     } }),
     [file]: source,
   }), '')
-  const derived = editComponent({
-    from: 'sample', summary: 'Select a new library', changes: [
+  const derived = authorComponent({
+    name: 'sample', summary: 'Select a new library', changes: [
       { path: file, before: '"summary", "maps"', after: '"shapes"' },
     ],
   }, new Map([['sample', { ...base.skill, dependencyPin: 'x'.repeat(64) }]]), assert.fail)
@@ -447,8 +436,7 @@ test('Python call names, quoted examples and empty permissions do not imply requ
   }), '')
   validateComponents([item.skill])
   assert.equal(item.skill.dependencies, undefined)
-  const local = authorComponent({ name: 'sample', markdown: doc(), summary: 'Run' }, '', 'Run',
-    { files: { 'scripts/main.py': 'requests = {}\nprint(requests.get("local"))' } }, new Map(), assert.fail)
+  const local = authorComponent({ name: 'sample', body: 'Run.', summary: 'Run', description: 'Sample', files: { 'scripts/main.py': 'requests = {}\nprint(requests.get("local"))' } }, new Map(), assert.fail)
   validateComponents([local])
 })
 

@@ -140,6 +140,12 @@ export function stepItems(tool: string, args: Row, result: unknown, apiKey?: str
         }
         return item
       })
+    case 'fetch_plugin_source':
+      return one(plugin({ catalogId: data.catalogId, source: data.source, version: data.version, name: '补取插件原件' }))
+    case 'read_plugin_source': {
+      const { id, version, source } = row(data.origin)
+      return one(plugin({ id, version, source, name: data.ref ? '插件原件' : '插件原件清单' }))
+    }
     case 'inspect_skill':
     case 'read_candidate': {
       const { id, version, source } = row(data.origin)

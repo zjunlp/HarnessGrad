@@ -25,15 +25,17 @@ export function validateDependencies(input: unknown): asserts input is ImportDep
     typeof data !== 'object' ||
     Array.isArray(data) ||
     typeof data.network !== 'boolean' ||
-    Object.keys(data).some((key) => key !== 'network' && key !== 'fromScripts' && !Object.hasOwn(patterns, key)) ||
+    Object.keys(data).some((key) => key !== 'network' && key !== 'restrictions' && key !== 'fromFiles' && !Object.hasOwn(patterns, key)) ||
     keys.some(
       (key) =>
         !Array.isArray(data[key]) ||
         data[key].some((item) => typeof item !== 'string' || !item.trim() || !patterns[key].test(item)),
     ) ||
-    (data.fromScripts !== undefined && (!data.fromScripts || typeof data.fromScripts !== 'object' ||
-      Array.isArray(data.fromScripts) || Object.entries(data.fromScripts).some(([key, values]) =>
-        !['packages', 'python', 'notes'].includes(key) || !Array.isArray(values) ||
+    (data.restrictions !== undefined && (!Array.isArray(data.restrictions) ||
+      data.restrictions.some(value => typeof value !== 'string' || !review.test(value)))) ||
+    (data.fromFiles !== undefined && (!data.fromFiles || typeof data.fromFiles !== 'object' ||
+      Array.isArray(data.fromFiles) || Object.entries(data.fromFiles).some(([key, values]) =>
+        !['packages', 'python', 'commands', 'notes'].includes(key) || !Array.isArray(values) ||
         values.some(value => !data[key as keyof typeof patterns].includes(value))))) ||
     privateContent(input)
   )
@@ -41,7 +43,7 @@ export function validateDependencies(input: unknown): asserts input is ImportDep
 }
 
 export function hasDependencies(deps: ImportDependencies) {
-  return deps.network || keys.some((key) => deps[key].length > 0)
+  return !!deps.restrictions?.length || deps.network || keys.some((key) => deps[key].length > 0)
 }
 
 const unsupported = '存在未能静态解析的依赖，请核对并补充实际需要的包。'
@@ -60,12 +62,7 @@ const unsupportedReasons = unsupportedScripts.map(
   ([, language]) => '无法安装 ' + language + ' 脚本，仅支持指定目录中的 Python、mjs 和 cjs 文件。',
 )
 
-const permissions = '未适配 SKILL.md 的 allowed-tools 工具权限声明，仅可保存草稿。'
-
-export function blocksInstallation(note: string) {
-  return note === permissions || unsupportedReasons.includes(note) ||
-    note === nodeSyntax || note === nodeReview || note === nodeUnavailable
-}
+const permissions = '未适配 SKILL.md 的 allowed-tools 工具权限声明，请在派生时重写说明。'
 
 export function unsupportedScript(path: string) {
   if (testSource.test(path)) return
@@ -166,10 +163,16 @@ export function nodeIssue(skill: Skill): string {
 
 // Parse inert names and version ranges only. Do not follow includes, evaluate
 // markers, interpolate variables or fetch URLs from a package declaration.
+export function normalizePackage(line: string) {
+  const item = typeof line === 'string' && !/[\r\n]|[\w.-]\s+[\w.-]/.test(line) ? line.replace(/\s+/g, '') : ''
+  if (!requirement.test(item))
+    throw new Error('请只提供 Python 包名、可选扩展和版本约束，例如 sample[table]>=1.0,<3。不接受网址、安装选项或多行声明。')
+  return item
+}
+
 function addPackage(deps: ImportDependencies, line: string) {
-  const item = /[\w.-]\s+[\w.-]/.test(line) ? '' : line.replace(/\s+/g, '')
-  if (requirement.test(item)) deps.packages.push(item)
-  else deps.notes.push(unsupported)
+  try { deps.packages.push(normalizePackage(line)) }
+  catch { deps.notes.push(unsupported) }
 }
 
 // Strict subset of PEP 723. Unrecognised TOML remains reviewable but cannot
@@ -220,14 +223,13 @@ function inlineScript(deps: ImportDependencies, text: string) {
   }
 }
 
-const scriptFields = ['python', 'packages', 'notes'] as const
+const fileFields = ['python', 'packages', 'commands', 'notes'] as const
 
-// A component carries its complete effective requirements. Only recompute the
-// subset contributed by scripts. Explicit manifest requirements and on-disk
-// requirements files survive editing or removing a script.
+// Remove contributions of the previous file set before recomputing them.
+// A matching independent declaration survives even if a script is removed.
 export function detectDependencies(
   skill: Skill,
-  services: string[] = [],
+  integrations: string[] = [],
   inventory: ImportFile[] = [],
   notes: string[] = [],
 ): ImportDependencies {
@@ -236,60 +238,64 @@ export function detectDependencies(
   const deps: ImportDependencies = {
     python: [...(declared?.python ?? [])],
     packages: [...(declared?.packages ?? [])],
-    services: [...(declared?.services ?? []), ...services],
+    services: [...(declared?.services ?? [])],
     commands: [...(declared?.commands ?? [])],
-    // Only declare a hard network requirement explicitly. Offline execution
-    // is enforced by the sandbox, including for optional network paths.
     network: declared?.network ?? false,
-    notes: [...(declared?.notes ?? []), ...notes],
+    notes: [...(declared?.notes ?? [])],
   }
-  for (const key of scriptFields)
-    deps[key] = deps[key].filter(value => !declared?.fromScripts?.[key]?.includes(value))
-  const text = skill.markdown
-  if (Object.keys(skill.files ?? {}).some(isNodeHelper)) {
-    deps.commands.push('node')
+  for (const key of fileFields)
+    deps[key] = deps[key].filter(value => !declared?.fromFiles?.[key]?.includes(value))
+  const files: ImportDependencies = { python: [], packages: [], commands: [], services: [], network: false, notes: [...notes] }
+  const paths = Object.keys(skill.files ?? {})
+  if (paths.some(isNodeHelper)) {
+    files.commands.push('node')
     const issue = nodeIssue(skill)
-    if (issue) deps.notes.push(issue)
+    if (issue) deps.restrictions = [issue]
   }
-  if (skillRuntimeFields(text).includes('allowed-tools')) deps.notes.push(permissions)
-  for (const { path, action } of inventory) {
-    if (/^\.?mcp\.json$/i.test(path)) deps.services.push('mcp')
-    if (path === '.app.json') deps.services.push('app')
-    if (
-      nodeManifest.test(path) ||
-      /^(?:Pipfile(?:\.lock)?|pyproject\.toml|uv\.lock|poetry\.lock|environment\.ya?ml)$/i.test(
-        path,
-      )
-    )
-      deps.notes.push('附加清单未自动解析，请核对脚本实际需要的依赖。')
-    if (testSource.test(path)) continue
-    if (action === 'archive' || (action === 'exclude' && /^(?:scripts|lib|src|helpers)\//i.test(path))) {
-      const reason = unsupportedScript(path)
-      if (reason) {
-        deps.notes.push(reason)
-        continue
-      }
-    }
-    if (action !== 'install' && (requirementsFile.test(path) || /^scripts\//i.test(path)))
-      deps.notes.push('部分依赖清单或脚本目录中的文件未安装，请核对文件列表。')
-  }
+  if (skillRuntimeFields(skill.markdown).includes('allowed-tools'))
+    (deps.restrictions ??= []).push(permissions)
 
-  const scripts: ImportDependencies = { python: [], packages: [], commands: [], services: [], notes: [], network: false }
+  // Native hosts may expose additional integrations. None is enabled just
+  // because its config is present. Required services live in the declaration.
+  const offered = new Set(integrations)
+  for (const { path, action } of inventory) {
+    if (/^\.?mcp\.json$/i.test(path)) offered.add('mcp')
+    if (path === '.app.json') offered.add('app')
+    if (nodeManifest.test(path) || /^(?:Pipfile(?:\.lock)?|pyproject\.toml|uv\.lock|poetry\.lock|environment\.ya?ml)$/i.test(path))
+      files.notes.push('附加清单未自动解析，请核对脚本实际需要的依赖。')
+    if (testSource.test(path) || action === 'install') continue
+    if (action === 'archive' || /^(?:scripts|lib|src|helpers)\//i.test(path)) {
+      const reason = unsupportedScript(path)
+      if (reason) files.notes.push(reason)
+    }
+    if (requirementsFile.test(path) || /^scripts\//i.test(path))
+      files.notes.push('部分依赖清单或脚本目录中的文件未安装，请核对文件列表。')
+  }
+  for (const id of offered)
+    files.notes.push('未启用上游集成 ' + id + '，请核对所选用法是否需要该服务。')
+
+  // The component's requirements.txt is the default. A standalone scripts/
+  // directory may carry its own when the component has no root manifest.
+  const primary = paths.find(path => /^requirements\.txt$/i.test(path)) ??
+    paths.find(path => /^scripts\/requirements\.txt$/i.test(path))
   for (const [path, content] of Object.entries(skill.files ?? {})) {
-    if (requirementsFile.test(path) && !/^(?:assets|references|docs)\//i.test(path)) {
-      for (const raw of content.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    if (path === primary) {
+      for (const [i, raw] of content.replace(/^\uFEFF/, '').split(/\r?\n/).entries()) {
         const line = raw.replace(/(?:^|\s)#.*$/, '').trim()
-        if (line) addPackage(deps, line)
+        if (!line) continue
+        try { files.packages.push(normalizePackage(line)) }
+        catch { files.notes.push('主依赖清单第 ' + (i + 1) + ' 行' + unsupported) }
       }
+    } else if (requirementsFile.test(path) && !/^(?:assets|references|docs)\//i.test(path)) {
+      files.notes.push('其他依赖清单未自动启用，请查阅附件并按需改写主清单或声明 runtime.packages。')
     } else if (isPythonHelper(path)) {
-      const source = content.replace(/^\uFEFF/, '')
-      inlineScript(scripts, source)
+      inlineScript(files, content.replace(/^\uFEFF/, ''))
     }
   }
-  for (const key of scriptFields) {
-    const added = [...new Set(scripts[key])].filter(value => !deps[key].includes(value)).sort()
+  for (const key of fileFields) {
+    const added = [...new Set(files[key])].filter(value => !deps[key].includes(value)).sort()
     if (added.length) {
-      (deps.fromScripts ??= {})[key] = added
+      (deps.fromFiles ??= {})[key] = added
       deps[key].push(...added)
     }
   }

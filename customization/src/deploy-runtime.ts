@@ -13,7 +13,8 @@ import {
 import { basename, delimiter, isAbsolute, join } from 'node:path'
 import type { Harness, Skill } from '../contract.ts'
 import { runtimeStatus } from './dependency-check.ts'
-import { skillPackages, usesPython } from './dependency-runtime.ts'
+import { usesPython } from './dependency-runtime.ts'
+import { projectPython } from './deploy-python.ts'
 import { HARNESSES } from './harness.ts'
 import { deepseekLaunchGuide } from './deepseek-mcp.ts'
 
@@ -88,8 +89,8 @@ export function checkRuntime(skills: Skill[], target?: Harness, version?: string
     if (python) systemPython = realpathSync('/usr/bin/python3')
   } catch {}
   for (const skill of skills) {
-    const packages = skillPackages(skill)
-    const external = !managed && skill.kind !== 'mcp' && !packages.length && python !== systemPython
+    const launched = projectPython(skill)
+    const external = !managed && skill.kind !== 'mcp' && !launched && python !== systemPython
     // The caller may verify an installed payload or rebuild a lock offline.
     // Neither case bypasses verification of the actual attached scripts.
     const { dependencies, status } = runtimeStatus(skill, external ? 'external' : 'system', deferPackages)
@@ -104,7 +105,7 @@ export function checkRuntime(skills: Skill[], target?: Harness, version?: string
           warnings.push(skill.name + ' 使用的 node 与预检解释器不同，请手动确认 Node.js 版本与脚本兼容。')
       }
     }
-    if (packages.length) {
+    if (launched) {
       warnings.push(skill.name + ' 需由项目启动器通过 python3 调用已安装的脚本。')
       continue
     }

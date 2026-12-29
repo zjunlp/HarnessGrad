@@ -23,7 +23,7 @@ Use `acceptance_state` to see the commission, current evidence, comparisons, cal
 | Review task | Tool and scope |
 | --- | --- |
 | Read a sealed submission | `inspect_records` with `cites` and optional `sections`, or `comparison` with optional `conditionIds`. Check inputs, outputs, actions, criteria and references. |
-| Investigate an explanation | `recompute_records` runs offline Python on selected records. Use `read_calculation` for saved work, `check_evaluation_controls` for the grader and `probe_script` for a Python entry. |
+| Investigate an explanation | `recompute_records` runs offline Python on selected records. Use `read_calculation` for saved work, `check_evaluation_controls` for the grader and `probe_script` for a Python or Node.js entry. |
 | Trace sources | `inspect_component`, `inspect_citation`, `inspect_research` and [authorized research](research.md#independent-acceptance-research) let the reviewer check a claim or find further sources. |
 | Try a new input | `run_probe` takes a single task or a `cases` array. Choose `observeOnly: true` to collect an answer without grading, give [criteria](scoring.md#choose-how-to-grade) for a direct check, or provide a purpose to delegate design. |
 | Compare or repeat | `compare_probe` adds a missing starting answer to a candidate case. `repeat_probe` requests a cumulative number of extra answers on that input. `paired: true` repeats both sides. |
@@ -94,9 +94,9 @@ For verified submissions `inspect_records` and `recompute_records` can show `act
 
 For service calls, browser observations, managed operations or rejected attempts, inspect `actions` and any `check.assessments`. Compare the original judgment with the [additional service check](service-rules.md) and note any gaps in the recorded actions.
 
-### Compare locked Python scripts on the same files
+### Compare locked scripts on the same files
 
-Use `probe_script` in development for a saved candidate or in independent review for an eligible locked entry. In the latter role, `acceptance_state.scriptProbes.entries` lists available Python entries. Use `run_probe` to obtain a full answer from the answering model.
+Use `probe_script` in development for a saved candidate or in independent review for an eligible locked entry. In the latter role, `acceptance_state.scriptProbes.entries` lists available Python and Node.js entries. Use `run_probe` to obtain a full answer from the answering model.
 
 Choose a listed `component` and `path`. To check how both scripts handle files from an existing public trial, select a citation in `scriptProbes.publicInputs` and send it as `publicInput`. The tool copies only the verified, visible input files. Optional `argv` specifies script arguments. The visible delivery paths are the default `outputs`. For daily requests with hidden collection paths, specify the files to collect according to the script interface. The public file list excludes repeated, unverified, archived, binary, service and registered environment cases. This shortcut supplies neither the prompt nor an earlier answer to the script.
 
@@ -117,7 +117,7 @@ A successful diagnosis includes ready-to-use arguments in `actions.read`. If bot
 
 For a comparison with a previous installation, `scriptProbes.originalEntries` lists available starting scripts separately from the candidate. Run one script, then submit the other target with its `component`, `path`, `side` (`original` or `candidate`) and the first batch number as `replay`. This starts new isolated processes on the exact saved inputs with the same arguments, requested outputs and timeouts. It never reruns the generator. It requires a compatible command interface. Different commands need separate batches. Inspect both outputs for correctness before comparing speed. This does not establish that either model used its script in a full run.
 
-The first response summarizes timings, exit status when available and collected filenames. `timing.durationMs` includes sandbox startup. A local timeout ends that item and discards partial output. A script error or timeout does not decide feasibility or score a submission. A review interruption leaves the completed prefix available in that review. Find the batch in `acceptance_state.scriptProbes.batches` and pass `{"read":1,"item":2}` to inspect one invocation, or omit `item` to read the batch. Indices start at one. A null result indicates no completed observation. These reads never execute the script again. Inputs generated during review, collected text and batch identifiers stay private. The diagnostic leaves the recorded grade and locked version unchanged.
+The first response summarizes timings, exit status when available and collected filenames. `timing.durationMs` includes sandbox startup. A local timeout ends that item. The private record keeps permitted output captured before the deadline and excludes unfinished files. A script error or timeout does not decide feasibility or score a submission. A review interruption leaves the completed prefix available in that review. Find the batch in `acceptance_state.scriptProbes.batches` and pass `{"read":1,"item":2}` to inspect one invocation, or omit `item` to read the batch. Indices start at one. A null result indicates no completed observation. These reads never execute the script again. Inputs generated during review, collected text and batch identifiers stay private. The diagnostic leaves the recorded grade and locked version unchanged.
 
 ### Retry a diagnostic tool
 

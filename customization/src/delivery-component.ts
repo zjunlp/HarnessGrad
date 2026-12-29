@@ -3,8 +3,28 @@ import { answerAdapters } from './answer-adapters.ts'
 import { launcherFor } from './answer-runtimes.ts'
 import type { Runtime } from './config.ts'
 import { deliverBundle } from './delivery.ts'
-import type { DeliveryProbeBinding, DeliveryReport } from './delivery-contract.ts'
-import { parseProbes, type InstallProbe } from './delivery-probe.ts'
+import type { DeliveryDiagnostics, DeliveryProbeBinding, DeliveryReport, RequiredEntries } from './delivery-contract.ts'
+import { parseProbes, protectedVector, type InstallProbe } from './delivery-probe.ts'
+
+// Keep command outputs out of report projections. A receipt is either
+// returned by the agent tool or attached to one delivery attempt.
+export function collectDeliveryDetails(details: DeliveryDiagnostics, ...keys: (string | undefined)[]) {
+  return {
+    onOperation(operation: import('./deploy-project.ts').ProjectOperation) {
+      const safe = protectedVector(operation, ...keys)
+        ? { action: operation.action, files: [], unavailable: '操作明细含受保护内容。' }
+        : operation
+      const operations = details.operations ??= []
+      operations.push(safe)
+    },
+    onProbe(result: import('./delivery-contract.ts').ProbeResult) {
+      if (protectedVector(result, ...keys))
+        (details.probes ??= []).push({ component: result.component, entry: result.entry, unavailable: '受保护内容未保留。' })
+      else (details.probes ??= []).push(result)
+    },
+  }
+}
+
 export type ProbeRequest = Omit<DeliveryProbeBinding, 'sha256'>
 
 // Synthetic examples use the deployment CLI's file and MCP validators.
@@ -28,7 +48,7 @@ export function syntheticProbe(request: ProbeRequest, report: DeliveryReport, ..
 // user-supplied commands directly on the host or call a remote model.
 export async function testComponent(
   skills: Skill[], probe: InstallProbe, report: DeliveryReport, runtime: Runtime | undefined, signal: AbortSignal,
-  authorize: () => void,
+  authorize: () => void, requiredEntries?: RequiredEntries, details?: DeliveryDiagnostics,
 ) {
   const { harness, version } = report.target
   const harnessBin = runtime?.binaries?.[harness].get(version)
@@ -36,7 +56,8 @@ export async function testComponent(
     return { status: 'uncertain', detail: '本次运行缺少可验证的底座，未执行组件检查。' } as const
   try {
     await deliverBundle(skills, version, signal, answerAdapters[harness].verify, {
-      report, authorize, nativeProbes: true, probes: [probe], harness, harnessBin,
+      report, requiredEntries, authorize, nativeProbes: true, probes: [probe], harness, harnessBin,
+      ...(details && collectDeliveryDetails(details, runtime.actor.apiKey, runtime.planner.apiKey)),
       checkedLauncher: () => launcherFor(runtime, harness, version),
     })
   } catch {

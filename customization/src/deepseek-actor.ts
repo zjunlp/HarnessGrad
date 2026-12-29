@@ -141,10 +141,10 @@ export function deepseekDecoder(skills: Skill[], recorder: ExecutionRecorder) {
           const root = !input.workdir || ['.', '/work', '/work/'].includes(input.workdir)
           const label = commandEvidence(input.command, skills)
           const command = !root && label.relative ? label.command.split(' ')[0] : label.command
-          recorder.start(callId, 'shell', command)
+          recorder.start(callId, 'shell', command, input)
           open.set(callId, { tool, command, root })
         } else if (localTool(tool) || deepseekMcpTool(tool, skills)) {
-          recorder.start(callId, localTool(tool) ? tool : 'mcp')
+          recorder.start(callId, localTool(tool) ? tool : 'mcp', undefined, input)
           open.set(callId, { tool })
         }
       } else if (type === 'shell_exit') {

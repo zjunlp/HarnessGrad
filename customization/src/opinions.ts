@@ -18,7 +18,7 @@ import { selectionTarget } from './selection-target.ts'
 import { digest, taskInput } from './execution.ts'
 import { failedTrials } from './delivery-history.ts'
 import { installedEvidence } from './delivery-observations.ts'
-import { deliveryEvidenceStatus } from './delivery-status.ts'
+import { deliveryLimitations } from './delivery-status.ts'
 import { releasedAssessments } from './diagnostic-observations.ts'
 import { isPublicRowAuthorized, publicSubmissionIntact, verifiedPublicObservation } from './public-execution-evidence.ts'
 import { resolveComparisonReceipt, type ResolvedComparisonReceipt } from './sealed-submission.ts'
@@ -239,20 +239,15 @@ export function projectRunOpinions(
     if (disputed) (disputed.rebuttedBy ??= []).push(op.id)
   }
 
-  const delivery = deliveryEvidenceStatus(run.delivery)
   const restriction = resolvePackageAuthority(run, records).revokedBlocks[0]?.reason
-  if (delivery) limitations.push(delivery.reason)
+  const delivery = deliveryLimitations(run.delivery)
+  limitations.push(...delivery)
   if (restriction) limitations.push(restriction)
   if (report) {
     if (reader !== 'development' || options.recipient) limitations.push(...report.limitations)
     limitations.push(...postHocLimitations(report, run), ...disputeLimitations(run))
     if (run.dailyRequest && !isRootDevelopmentRevoked(run))
       limitations.push(...dailyLimitations(report, run, space?.candidate ? 'candidate' : 'original'))
-  }
-  for (const entry of run.delivery?.report?.entries ?? []) {
-    if (entry.replay?.unrecovered)
-      limitations.push(entry.component + '/' + entry.entry + ' 在 ' + entry.replay.unrecovered +
-        ' 次装后业务作答中调用失败，未见同次作答恢复。入口独立检查另计。')
   }
   const sameDeployment = opinions.length && isSameDeploymentRun(run, records)
   const availableOriginal = originalAccess(run, records, runtime)
@@ -290,7 +285,7 @@ export function projectRunOpinions(
       if (sameDeployment) notices.add('两侧实际部署相同，重复作答无法测出换版收益。')
       if (op.target?.kind !== 'baseline') {
         if (restriction) notices.add(restriction)
-        if (delivery) notices.add(delivery.reason)
+        for (const note of delivery) notices.add(note)
       }
     }
     if (evidence) evidence(op, notices)

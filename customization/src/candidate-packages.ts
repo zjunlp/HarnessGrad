@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { Run, Skill } from '../contract.ts'
+import type { ProjectOperation } from './deploy-project.ts'
+import type { PackageDiagnostic } from './wheel-source.ts'
 import type { Records } from './records.ts'
 import { pin } from './dependency-pins.ts'
 import {
@@ -10,6 +12,7 @@ import {
 } from './controls.ts'
 import { componentDigest } from './components.ts'
 import { approvedPackageDeclaration } from './catalog.ts'
+import { producers } from './component-reuse.ts'
 import { componentLicenseIssue } from './component-license.ts'
 import { publishedComponent, registryComponentSources, registryId } from './registry-store.ts'
 import { OutboundBlockedError } from './research-client.ts'
@@ -31,14 +34,15 @@ function packageSession(live: Run, skill: Skill, records: Records) {
     if (!base?.skills?.length) throw new OutboundBlockedError('无法核实起始版的外发权限。')
     refs.push(...componentSources(base.skills, base))
   }
-  const id = (skill.origin ?? skill.derivedFrom)?.id
-  if (id && registryId(id)) {
-    const original = publishedComponent(id, project, records)
-    if (!original) throw new OutboundBlockedError('无法核实本次查包的组件来源。')
-    if (['local', 'zip'].includes(original.entry.kind)) restricted = true
-    refs.push(...registryComponentSources([original.skill], project, records))
-  } else if (id && !runOriginal(live, records, id) && !approvedPackageDeclaration(id)) {
-    throw new OutboundBlockedError('组件没有将依赖声明外发给包源的授权。')
+  for (const { origin: { id } } of producers(skill)) {
+    if (registryId(id)) {
+      const original = publishedComponent(id, project, records)
+      if (!original) throw new OutboundBlockedError('无法核实本次查包的组件来源。')
+      if (['local', 'zip'].includes(original.entry.kind)) restricted = true
+      refs.push(...registryComponentSources([original.skill], project, records))
+    } else if (!runOriginal(live, records, id) && !approvedPackageDeclaration(id)) {
+      throw new OutboundBlockedError('组件没有将依赖声明外发给包源的授权。')
+    }
   }
   return { ...live, reusedComponentSources: refs, sessionOutboundTainted: restricted }
 }
@@ -75,26 +79,40 @@ function approvedOriginal(run: Run, records: Records, skill: Skill) {
 // Exercise the installer's package selection, launcher and file receipts in
 // a fresh project. This check never runs a plugin or a model. The actual
 // archive and harness are verified independently after packaging.
-function checkProject(skills: Skill[], lock: ReturnType<typeof resolveDependencies>) {
+function checkProject(
+  skills: Skill[], lock: ReturnType<typeof resolveDependencies>, onOperation?: (operation: ProjectOperation) => void,
+) {
   const packages = projectPackages(skills, lock.sha256, lock)
   const bundle = { skills, sha256: lock.sha256, native: {} }
   let project: string | undefined
+  let operation: ProjectOperation = { action: 'install', files: [] }
   try {
     project = mkdtempSync(join(tmpdir(), 'hg-candidate-'))
-    applyFiles(project, bundle, 'install', packages)
-    if (applyFiles(project, bundle, 'verify', packages).length) throw new Error()
+    applyFiles(project, bundle, 'install', packages, undefined, operation)
+    onOperation?.(operation)
+    operation = { action: 'check-installed', files: [] }
+    const issues = applyFiles(project, bundle, 'verify', packages, undefined, operation)
+    if (issues.length) {
+      operation.failedPath = issues[0].path
+      throw new DependencyError('文件执行权限不符合声明。' + issues.map(issue => issue.path).join('、'))
+    }
   } catch (error) {
-    if (error instanceof DependencyError || error instanceof DependencyEnvironmentError) throw error
-    throw new DependencyError('未能在空项目中按锁安装并核对 Python 依赖文件和启动器。请检查依赖包、文件冲突和临时目录。')
+    const reason = error instanceof DependencyError || error instanceof DependencyEnvironmentError
+    operation.error ??= (error as NodeJS.ErrnoException)?.code ??
+      (reason ? error.message : '未能在空项目中按锁安装并核对 Python 依赖文件和启动器。')
+    if (reason) throw error
+    throw new DependencyError('候选安装预检失败。' + operation.error + (operation.failedPath ? ' ' + operation.failedPath : ''))
   } finally {
+    onOperation?.(operation)
     if (project) rmSync(project, { recursive: true, force: true })
   }
 }
 
 export async function prepareCandidatePackages(
   skills: Skill[], run: Run, records: Records, signal: AbortSignal,
-  { refresh = false, preflight = false, onActivity }: {
-    refresh?: boolean; preflight?: boolean; onActivity?: (text: string) => void
+  { refresh = false, preflight = false, onActivity, diagnostics, onOperation }: {
+    onOperation?: (operation: ProjectOperation) => void
+    refresh?: boolean; preflight?: boolean; diagnostics?: PackageDiagnostic[]; onActivity?: (text: string) => void
   } = {},
 ) {
   const issue = componentLicenseIssue(skills, records, 'trial', run)
@@ -143,7 +161,7 @@ export async function prepareCandidatePackages(
       onActivity?.('按候选组件 ' + skill.name + ' 的依赖声明向 ' + url.host + ' 请求 Python 包。')
     }
     const resolve = (active: AbortSignal) =>
-      prepareSkillDependencies([skill], { signal: active, authorize }, refresh)
+      prepareSkillDependencies([skill], { signal: active, authorize, diagnostics }, refresh)
     const [ready] = await withOutboundPermission(records, check, signal, resolve)
     prepared.push(ready)
   }
@@ -158,7 +176,7 @@ export async function prepareCandidatePackages(
   })
   const prerequisites = pythonPrerequisites(lock)
   if (preflight) {
-    checkProject(pinned, lock)
+    checkProject(pinned, lock, onOperation)
     prerequisites.unshift('已在空项目安装并核对 Python 依赖和启动器文件。预检未执行插件，请用 probe_script 或试用核实。')
   }
   return { skills: pinned, prerequisites }

@@ -11,7 +11,6 @@ import { responsesUrl } from './actor.ts'
 import { exportTarget } from './delivery-export.ts'
 import { inspectZip, restoreWheels } from './deploy.ts'
 import { DependencyEnvironmentError } from './dependency-runtime.ts'
-import { projectPackages } from './deploy-python.ts'
 import { validateStoredComponents } from './components.ts'
 import { verifyDependencyLock } from './delivery.ts'
 import {
@@ -128,7 +127,7 @@ export function preflight(run: Run, runtime: Runtime, archive: Buffer | undefine
     try {
       // A reopened project has its own installed packages. Inspect its files
       // with the installer, without requiring the original wheel cache.
-      if (!projectPackages(skills, bundle.sha256, dependencyLock)) verifyDependencyLock(skills, dependencyLock)
+      if (!skills.some(skill => skill.wheels)) verifyDependencyLock(skills, dependencyLock)
     } catch {
       throw new LaunchError('no_dependencies')
     }

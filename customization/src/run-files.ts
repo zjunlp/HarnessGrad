@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Run } from '../contract.ts'
+import { archivedFiles, type ComponentOriginals } from './import-contract.ts'
 import { decodeFileValues, encodeFileValues } from './file-values.ts'
 
 // These are values of the current snapshot, committed and collected in the
@@ -38,6 +39,21 @@ export function snapshotFiles<T extends Pick<Run, 'id'>>(db: DatabaseSync, run: 
 
 export class RunFileUnavailable extends Error {
   constructor() { super('运行记录中的文件缺失或内容校验失败，无法执行依赖该文件的操作。') }
+}
+
+// A source snapshot can outlive several candidate snapshots. Its archived
+// files are collected with the run, never with an individual draft.
+export function readOriginalFiles(db: DatabaseSync, runId: string, data: unknown): ComponentOriginals {
+  const { subdir, inventory }: ComponentOriginals = JSON.parse(String(data))
+  const read = db.prepare('SELECT bytes FROM run_component_files WHERE run_id=? AND sha256=?')
+  const archive = Object.fromEntries(Array.from(archivedFiles(inventory), ({ file, key }) => {
+    if (!file.sha256) throw new RunFileUnavailable()
+    const bytes = read.get(runId, file.sha256)?.bytes
+    if (!(bytes instanceof Uint8Array) || bytes.length !== file.bytes || hash(bytes) !== file.sha256)
+      throw new RunFileUnavailable()
+    return [key, Buffer.from(bytes).toString('base64')]
+  }))
+  return { subdir, inventory, archive }
 }
 
 export function readSnapshot<T = Run>(db: DatabaseSync, id: string, data: unknown, mode: 'onDemand' | 'verify' = 'onDemand'): T {

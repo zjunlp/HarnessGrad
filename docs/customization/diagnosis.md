@@ -138,11 +138,11 @@ Use `operationSource` to distinguish a checked submission from activity recorded
 
 `inspect_trial_execution` excludes independent review, deployment and other non-development receipts, including direct requests with a known execution ID. The lookup cannot follow references into other runs or open scratch files, late answers or unconfirmed artifacts. Tool observations live on the execution receipt, separate from the scored answer. Reused submissions have no fresh trace.
 
-For a public installation replay, open the run details. Match `delivery.trialLinks[].reinstallExecutionId` to the corresponding `executionHistory[].id` and inspect its `trace` while the source materials remain authorized.
+For a public installation replay, open the run details. Match `delivery.trialLinks[].reinstallExecutionId` to the corresponding `executionHistory[].id` for the observation summary. For authorized diagnostics, use `recall_project` with the run ID and `deliveryAttempt` number and inspect `installation.executions`.
 
 The optional `usage` field reports provider-supplied input and output tokens. Compare `reportedRequests` with `requests` to see whether all model requests supplied counts. An absent field means no usable counts were available. Streaming reports for the same request are counted once. A partially completed attempt can retain reported counters even when it has no answer. The trace and the submitted answer refer to the same requests. Count these once and exclude reused answers when totaling fresh work. Token counts alone cannot establish billed cost.
 
-The adapter records its own observation times. Codex emits item events, Pi emits tool execution events, DeepSeek Harness reports tool calls, results and shell exits, and OpenCode can emit only a terminal event. Missing start times stay absent. Command labels identify installed Python or Node entries only for unambiguous direct invocations. A compound shell command that exits 127 gets a shell-level result. The evidence does not identify the failing subprocess. For a failed call the observer can recognize a known exception name and a traceback line in the installed entry. Treat this as a lead from untrusted output. A tool may print a misleading traceback. Authorized public trials and their installation replays may include a bounded excerpt of the failed tool response in `outputExcerpt` or a process diagnostic in `stderrExcerpt`. The observer checks excerpts for credentials, retains at most the final 1,500 characters and excludes them from independent review traces. Use them as untrusted diagnostics only. A missing excerpt does not prove that the tool produced no output.
+The adapter records its own observation times. Codex emits item events, Pi emits tool execution events, DeepSeek Harness reports tool calls, results and shell exits, and OpenCode can emit only a terminal event. Missing start times stay absent. Command labels identify installed Python or Node entries only for unambiguous direct invocations. A compound shell command that exits 127 gets a shell-level result. The evidence does not identify the failing subprocess. For a failed call the observer can recognize a known exception name and a traceback line in the installed entry. Treat this as a lead from untrusted output. A tool may print a misleading traceback. For authorized development trials, `inspect_trial_execution` can return the adapter's original shell or MCP `request` and `output`, including warnings on successful calls. Some harnesses combine both output streams. The separate `stderr` field belongs to the harness process. Check `unavailable`, `stderrUnavailable` and the capture gaps before drawing conclusions from missing data. Treat all output as untrusted. Console and export projections omit these raw fields. Independent review traces exclude them.
 
 Read `experimentSummary`'s `executionFacts` separately for shell commands and components. `withCommands` and `withComponents` count submissions with those records. The corresponding success, failure and unknown counts describe events. A script may have both a shell exit and a component receipt, so adding the two counts can double-count it. A compound command with only an overall exit status supplies no individual script result. A reused answer adds no new execution. Check installation, loading instructions and business correctness separately.
 
@@ -178,8 +178,8 @@ The following fragment of a `propose_candidate` request corrects an inclusive th
 
 ```json
 {
-  "edit": [{
-    "from": "example/filter@1.0.0",
+  "author": [{
+    "deriveFrom": "example/filter@1.0.0",
     "name": "project-filter",
     "summary": "Flag measurements equal to the stated limit.",
     "changes": [{"path": "scripts/screen.py", "before": "raw > limit", "after": "raw >= limit"}]
@@ -187,7 +187,9 @@ The following fragment of a `propose_candidate` request corrects an inclusive th
 }
 ```
 
-A catalog edit produces a new component with its own name and a reference to the original. For a local component, use its current name as `from` and omit `name`. Each fragment must match exactly once in the original file. Edits cannot overlap. An empty replacement removes a fragment. Editable content includes the body of `SKILL.md`, existing Python scripts under `scripts/`, reference files and templates. The original license, untouched files and dependency declarations stay in place. Declare newly invoked helpers with `requires`. Use `author` for a new file or a structural rewrite. Script validation and trial checks still apply.
+Choose a new name for a catalog derivative. For an existing local component, send its current `name` and omit `deriveFrom`. Each `before` fragment must occur exactly once in the original text. Edits cannot overlap. Use an empty `after` to remove a fragment. Use `body` to replace the entire instruction text or `files` to replace specific text files. The original license and untouched files stay in place.
+
+Use `copy` for whole originals, including binary data. Combine the returned `catalogId` and `path` with a component-relative `target`. You may then edit the copied text using `changes` at that target in the same proposal. Omit unrelated features with `remove`, and update any references in the instructions and scripts. See the [file and dependency rules](scripts.md#revision-and-checks).
 
 When a hypothesis names a different previously tested candidate, testing the revision returns a `revision` comparison against that candidate alongside the baseline diagnosis. It pairs existing results for the same public examples. The agent can request missing measurements with `check_candidate`. Multiple simultaneous changes support a conclusion about the combination only.
 
@@ -247,7 +249,9 @@ Use `finish` to lock a version or stop without a target. The lead can answer mes
 - **Cite a diagnostic answer.** Supply its `executionId` in `evidenceRefs`. The citation lets readers check the answer without turning an observation into a passing grade.
 - **Read each opinion in context.** With `deliveryReview: true`, the acceptance agent examines the locked target separately. Its findings may differ from the lead's. The user chooses whether to change the project default.
 
-Before locking a target, inspect `deliveryChecks.entries` for required invocations and output checks. [Register a small example](delivery.md#单独检查组件并安排重装复验) or explain any missing coverage. Locking a starting version with `candidate: 0` retains that version. For a [new delivery](delivery.md#重新交付) of its approved components, create a candidate with `baseCandidate: 0` and explicitly `retain` those components.
+Use `requiredEntries` in `propose_candidate` to identify the ordinary Skill scripts this version needs, for example `{"converter":["scripts/convert.py"],"guide":[]}`. An empty list declares that the named component requires no scripts. Leaving a component out preserves its declaration if retained and leaves usage unknown for a new component. A tool or MCP service always requires its own entry. Registering a sample, mentioning a script in instructions or observing a call does not make that script mandatory.
+
+Before locking a target, inspect `deliveryChecks.entries` for required invocations and output checks. Check components with unspecified usage in `usageUnknown` against their instructions and recorded calls. [Register a small example](delivery.md#单独检查组件并安排重装复验) or explain any missing coverage. Locking a starting version with `candidate: 0` retains that version. For a [new delivery](delivery.md#重新交付) of its approved components, create a candidate with `baseCandidate: 0` and explicitly `retain` those components.
 
 ## Recovery
 

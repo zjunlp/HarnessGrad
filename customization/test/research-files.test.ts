@@ -580,7 +580,7 @@ for path in (s["path"], s["text_path"]):
     except OSError:
         pass`,
     })
-    assert.deepEqual(result, { ok: true, stdout: '13\n', stderr: '' })
+    assert.deepEqual(result, { ok: true, stdout: '13\n', stderr: '', exitCode: 0 })
     assert.equal(await text(await openResearchFile(f.input.runId, f.sources[0])), csv)
   },
 )
@@ -776,7 +776,7 @@ test('an offline analysis selects a local wheel for one invocation only and reje
   t.after(() => session.close())
   const analyze = (args: object) => session.tools.find(t => t.name === 'analyze_python')!.execute({ ...args })
   const code = 'import calcpack\nprint(calcpack.value)'
-  assert.partialDeepStrictEqual(await analyze({ code, packages: ['calcpack==1'] }), { ok: true, stdout: '104\n' })
+  assert.partialDeepStrictEqual(await analyze({ code, packages: ['calcpack == 1'] }), { ok: true, stdout: '104\n' })
   assert.equal(evidence[0].packages?.components[0].packages[0].version, '1')
   assert.partialDeepStrictEqual(await analyze({ code }), { ok: false })
   process.env.HG_CUSTOMIZATION_ANALYSIS_SCRATCH_MIB = '1'

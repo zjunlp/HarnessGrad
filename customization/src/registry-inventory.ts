@@ -1,8 +1,9 @@
+import { skillFileBytes } from './skill-files.ts'
 import { createHash } from 'node:crypto'
 import { strToU8, zipSync } from 'fflate'
 import type { Skill } from '../contract.ts'
 import type { Availability, RegistryEntry } from './registry-contract.ts'
-import type { ImportFile, ImportInventory } from './import-contract.ts'
+import { archivedFiles, type ImportFile, type ImportInventory } from './import-contract.ts'
 import { checkedDependencies } from './dependency-check.ts'
 import { validateDependencies } from './import-dependencies.ts'
 
@@ -16,16 +17,15 @@ function verify(file: ImportFile, bytes: Uint8Array) {
 
 function originals(inventory: ImportInventory, archive: Originals) {
   const pending = new Map(Object.entries(archive))
-  const raw: { file: ImportFile; bytes: Buffer }[] = []
-  for (const file of inventory.files) {
-    if (file.action !== 'archive') continue
-    const value = pending.get(file.path)
+  const raw: { file: ImportFile; bytes: Buffer; shared: boolean }[] = []
+  for (const { file, key, shared } of archivedFiles(inventory)) {
+    const value = pending.get(key)
     if (typeof value !== 'string') throw new Error(mismatch)
     const bytes = Buffer.from(value, 'base64')
     if (bytes.toString('base64') !== value) throw new Error(mismatch)
     verify(file, bytes)
-    raw.push({ file, bytes })
-    pending.delete(file.path)
+    raw.push({ file, bytes, shared })
+    pending.delete(key)
   }
   if (pending.size) throw new Error(mismatch)
   return raw
@@ -48,7 +48,7 @@ export function verifyInventory(skill: Skill, inventory?: ImportInventory, archi
     if (file.action === 'install') {
       const value = installed.get(file.path)
       if (value === undefined) throw new Error(mismatch)
-      verify(file, Buffer.from(value))
+      verify(file, skillFileBytes(skill, file.path))
       installed.delete(file.path)
     } else if (!['archive', 'exclude'].includes(file.action) || !file.reason) throw new Error(mismatch)
   }
@@ -61,10 +61,11 @@ export function verifyInventory(skill: Skill, inventory?: ImportInventory, archi
 export function originalZip(entry: RegistryEntry, archive: Originals) {
   if (!entry.inventory) throw new Error(mismatch)
   const files: Record<string, Uint8Array> = {}
-  const records = originals(entry.inventory, archive).map(({ file, bytes }, i) => {
+  const records = originals(entry.inventory, archive).map(({ file, bytes, shared }, i) => {
     const stored = 'originals/' + (i + 1) + '.bin'
     files[stored] = bytes
-    return { path: file.path, stored, sha256: file.sha256, bytes: file.bytes, reason: file.reason }
+    const sourcePath = file.sourcePath ?? (shared || !entry.subdir ? file.path : entry.subdir + '/' + file.path)
+    return { path: file.path, sourcePath, stored, sha256: file.sha256, bytes: file.bytes, reason: file.reason }
   })
   if (!records.length) throw new Error(mismatch)
   const index = { name: entry.name, version: entry.version, files: records }

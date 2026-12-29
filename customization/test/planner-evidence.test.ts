@@ -909,11 +909,11 @@ test('public probe diagnostics page through the same observation and recheck per
       skills: () => [{
         name: 'demo', kind: 'skill', summary: 'test',
         markdown: '---\nname: demo\ndescription: test\n---\nrun scripts/results.py',
-        files: { 'scripts/results.py': 'print("sample" * 1200 + "public-end-7130")' },
+        files: { 'scripts/results.py': 'import sys\nprint("sample" * 1200 + "public-end-7130")\nprint("unit warning", file=sys.stderr)' },
       }],
     })
     const result = await probe.execute({ candidate: 0, component: 'demo', path: 'scripts/results.py',
-      inputs: {}, outputs: ['missing.txt'] })
+      argv: ['--format', 'public table'], inputs: {}, outputs: ['missing.txt'] })
     const step: AgentStep = { tool: 'probe_script', startedAt: 1, summary: 'probe' }
     recordStep(step, f.run, model.apiKey, { candidate: 0 }, result)
     f.run.steps = [step]
@@ -933,7 +933,10 @@ test('public probe diagnostics page through the same observation and recheck per
     assert.equal(last.next, null)
     const recovered = JSON.parse(first.text + last.text)
     assert.match(recovered.stdout, /public-end-7130/)
-    assert.equal(recovered.stderr, '')
+    assert.equal(recovered.stderr, 'unit warning\n')
+    assert.partialDeepStrictEqual(recovered.command, {
+      program: 'python3', argv: ['--format', 'public table'], cwd: '/work', entry: '.agents/skills/demo/scripts/results.py',
+    })
     assert.match(recovered.error, /missing.txt/)
     assert.equal(recovered.complete, false)
     run.conversation = { revision: 1, messages: [], nextRunId: randomUUID() }
@@ -1134,4 +1137,28 @@ test('compaction keeps the latest findings, outstanding issues and user context 
   assert.match(summary.openIssues.at(-1), /problem-100/)
   assert.equal(summary.recordedConclusions.length + (summary.droppedConclusions ?? 0), count + 1)
   assert.equal(summary.openIssues.length + (summary.droppedIssues ?? 0), count)
+})
+
+test('package and installation diagnostics remain pageable after restart only with the original candidate', async t => {
+  const f = fixture(t)
+  f.run.attempts = [{ skills: [], reason: 'draft', changes: [], comparisons: [] }]
+  f.persist(f.run)
+  f.values.propose_candidate = { candidate: 1, draft: true, preparationError: 'incompatible wheel',
+    packageDiagnostics: [{ argv: ['uv', 'pip', 'install'], exitCode: 1, stderr: large }] }
+  f.values.bind_delivery_probe = { candidate: 1, ok: true, bound: true, source: 'agent',
+    diagnostics: { probes: [{ component: 'helper', entry: 'scripts/helper.py', stderr: large }] } }
+  const first = f.start()
+  const draft = await call(first, 'propose_candidate')
+  const checked = await call(first, 'bind_delivery_probe')
+  assert.equal(draft.preparationError, 'incompatible wheel')
+  assert.equal(checked.bound, true)
+  const run = f.restart()
+  const resumed = f.start(run)
+  for (const { resultRef } of [draft, checked]) {
+    assert.ok(resultRef)
+    const page = await call(resumed, 'read_tool_result', { resultRef, find: tail })
+    assert.ok(JSON.stringify(page).includes(tail))
+  }
+  run.attempts = []
+  assert.deepEqual((await call(resumed, 'read_session_history')).items, [])
 })

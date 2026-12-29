@@ -106,8 +106,15 @@ export function consoleExecutions(run: Run, full: boolean, sealed: Set<string>) 
   const executionHistory = visible?.map((entry): Execution => {
     const {
       unconfirmed: _files, late: _late, trialOperations: _calls, trialEvidence: _saved,
-      trialSubmission: _status, trace, ...receipt
+      trialSubmission: _status, trace: raw, ...receipt
     } = entry
+    // Only the permission-checked trial reader can return raw diagnostics.
+    // Both the console and downloadable reports use this projection.
+    let trace
+    if (raw) {
+      const { stderr: _stderr, ...summary } = raw
+      trace = { ...summary, calls: raw.calls.map(({ request: _request, output: _output, ...call }) => call) }
+    }
     if (entry.scope === 'installation') {
       return {
         ...receipt,

@@ -17,6 +17,7 @@ import {
 import { checkPublicTerms, researchSecret, safeOutbound } from './research-privacy.ts'
 import { OutboundBlockedError, type OutboundGate } from './research-client.ts'
 import { inspectSource, importSkills, importByteLimit, type GitReader } from './registry-source.ts'
+import { checkOriginalPaths } from './import-related.ts'
 import type { ImportInput } from './registry-contract.ts'
 import { manualSkillNet, type DiscoveryTransport } from './discovery-http.ts'
 import { requestFields, type RequestIssue } from './research-diagnostics.ts'
@@ -244,7 +245,7 @@ export class Discovery {
       if (cached) return cached
       const data = await ctx.io.git(path)
       ctx.signal.throwIfAborted()
-      if (/\/git\/(trees|blobs)\/|\/contents\/.*\?ref=[a-f0-9]{40}$/.test(path)) this.#cache.set(path, data)
+      if (!data.truncated && /\/git\/(trees|blobs)\/|\/contents\/.*\?ref=[a-f0-9]{40}$/.test(path)) this.#cache.set(path, data)
       return data
     }
   }
@@ -371,8 +372,9 @@ export class Discovery {
       const bytes = this.#bytes(ctx)
       release =
         s.kind === 'clawhub' ? await fetchClawHub(s, read, bytes) : await fetchOpenSauce(s, read, bytes)
-      input = release.input
-      input.sha256 ??= createHash('sha256').update(release.archive).digest('hex')
+      // A local fingerprint can identify a normalized file set, but only
+      // the upstream checksum binds the original download.
+      input = { ...release.input, sha256: release.input.sha256 ?? createHash('sha256').update(release.archive).digest('hex') }
       // The verified release may declare terms absent from the search card.
       // Retain both when they differ and apply the normal per-use checks.
       if (release.license) candidate = mergeListings(hit, {
@@ -386,11 +388,16 @@ export class Discovery {
       release?.archive,
       s.kind === 'github' ? s.skillName : undefined,
     )
-    if (!result.components.length) throw new Error('此版本没有找到匹配的 SKILL.md，无法导入。')
     if (!isDeepStrictEqual(this.#check(ctx), settings)) throw new Error('来源设置已变更，请重新搜索。')
-    const inspectionId = randomUUID()
-    const view = { ...result, candidate, inspectionId, ...(release && { ref: release.version }) }
+    const inspectionId = result.components.some(c => !c.problem) ? randomUUID() : ''
+    const view = { ...result, candidate, inspectionId, ...(release && { ref: release.version }),
+      ...(!inspectionId && { metadataOnly: true, unavailable: result.problem }),
+      ...(result.commit && s.kind === 'github' && {
+        rawBase: 'https://raw.githubusercontent.com/' + s.repo + '/' + result.commit + '/',
+        next: '如不能自动导入，可在获准会话用 download_source 按 rawBase 和逐段编码的原路径单独查阅公开文件。'
+      }) }
     if (researchSecret(view)) throw new Error('插件清单包含不宜展示的内容。')
+    if (!inspectionId) return view
     const root = release?.url ?? result.source.toLowerCase()
     const version = result.commit ?? release?.version
     if (version) for (const { subdir, name } of result.components)
@@ -403,13 +410,13 @@ export class Discovery {
     return view
   }
 
-  async load(ctx: DiscoveryContext, inspectionId: string, selection?: unknown) {
+  async load(ctx: DiscoveryContext, inspectionId: string, selection?: unknown, originalPaths?: unknown) {
     this.#gate(ctx)
     const settings = this.#check(ctx)
     const ticket = this.#tickets.get(inspectionId)
     if (!ticket) throw new Error('请先检查插件，使用当前 inspectionId 选择组件。')
     const { view, release } = ticket
-    const paths = new Set(view.components.map((c) => c.subdir))
+    const paths = new Set(view.components.filter(c => !c.problem).map((c) => c.subdir))
     const subdirs = selection ?? (paths.size === 1 ? [...paths] : undefined)
     if (
       !Array.isArray(subdirs) ||
@@ -418,8 +425,9 @@ export class Discovery {
       new Set(subdirs).size !== subdirs.length
     )
       throw new Error('请选择检查结果中的组件 subdir，根目录用空字符串。')
-    const input = { ...ticket.input, subdirs, expectedCommit: view.commit }
-    const items = await importSkills(input, '', release?.archive, this.#git(ctx))
+    checkOriginalPaths(originalPaths)
+    const input = { ...ticket.input, subdirs, expectedCommit: view.commit, ...(originalPaths && { originalPaths }) }
+    const items = await importSkills({ ...input, sha256: release?.input.sha256 }, '', release?.archive, this.#git(ctx))
     if (!isDeepStrictEqual(this.#check(ctx), settings)) throw new Error('来源设置已变更，请重新检查。')
     if (release)
       for (const item of items) {

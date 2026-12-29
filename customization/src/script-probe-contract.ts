@@ -19,11 +19,21 @@ export type ScriptTiming = {
 
 export type ScriptObservation = {
   ok: boolean
+  command?: {
+    program: 'python3' | 'node'
+    launcher?: string
+    cwd: '/work'
+    entry: string
+    argv: string[]
+  }
   detailsWithheld?: boolean
+  unavailable?: { stdout?: string; stderr?: string }
   error?: string
   stdout?: string
   stderr?: string
   exitCode?: number | null
+  launcherExitCode?: number | null
+  signal?: string
   timing?: ScriptTiming
   truncated?: boolean
   artifacts?: Record<string, string>

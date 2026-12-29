@@ -235,6 +235,7 @@ test('cleanResearchTool supports dynamic mid-run outbound clues and persists dis
   const run = makeRun('dynamic-clues-run', { goalAllowOutboundSearch: false })
   records.put(run)
   const remote = fixtureOrigin()
+  remote.files.set('shared/rates.csv', 'month,rate\nJanuary,42\n')
   const catalog = new RunCatalog([], run.id, 'codex')
 
   const tool = cleanResearchTool({
@@ -253,7 +254,13 @@ test('cleanResearchTool supports dynamic mid-run outbound clues and persists dis
         query: 'https://github.com/team/rules/tree/main/skills/sample-table',
       })) as { candidates: { id: string }[] }
       const v = (await inspect.execute({ id: s.candidates[0].id })) as { inspectionId: string }
-      await imp.execute({ inspectionId: v.inspectionId })
+      const imported = await imp.execute({ inspectionId: v.inspectionId }) as { components: { catalogId: string }[] }
+      const reader = input.tools.find(x => x.name === 'read_plugin_source')!
+      const path = 'shared/rates.csv'
+      const original = await reader.execute({ catalogId: imported.components[0].catalogId, path }) as { text: string }
+      assert.equal(original.text, remote.files.get(path))
+      const denied = await reader.execute({ catalogId: 'another-session', path }) as { error: string }
+      assert.match(denied.error, /当前会话/)
       await fin.execute({ summary: 'imported plugin from follow-up clue' })
     },
     log() {},

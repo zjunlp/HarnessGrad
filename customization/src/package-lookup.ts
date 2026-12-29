@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { Run } from '../contract.ts'
 import { currentMessages } from './conversation.ts'
-import { validateDependencies } from './import-dependencies.ts'
+import { normalizePackage, validateDependencies } from './import-dependencies.ts'
 import { privateContent } from './planner-data.ts'
 import type { PackageLookup } from './project-contract.ts'
 import { researchSecret } from './research-privacy.ts'
@@ -12,10 +12,12 @@ function declaration(purpose: PackageLookup['purpose'], packages: string[]): Pac
 }
 
 export function lookupQuestion(input: unknown, apiKey: string) {
-  const { purpose, packages } = (input ?? {}) as Partial<PackageLookup>
-  if ((purpose !== 'plugin' && purpose !== 'analysis') || !Array.isArray(packages) || !packages.length ||
-    privateContent(packages, apiKey) || researchSecret(packages)) return
+  const { purpose, packages: names } = (input ?? {}) as Partial<PackageLookup>
+  if ((purpose !== 'plugin' && purpose !== 'analysis') || !Array.isArray(names) || !names.length ||
+    privateContent(names, apiKey) || researchSecret(names)) return
+  let packages: string[]
   try {
+    packages = names.map(normalizePackage)
     validateDependencies({ packages, python: [], commands: [], services: [], notes: [], network: false })
   } catch { return }
   const lookup = declaration(purpose, packages)

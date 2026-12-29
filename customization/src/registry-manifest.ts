@@ -1,3 +1,4 @@
+import { binaryFiles } from './skill-files.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { validateExpectedFile } from './file-content.ts'
 import type { ComponentDeclaration } from './registry-contract.ts'
@@ -7,7 +8,7 @@ import { validateStoredComponent, validateStoredDeclaration } from './components
 import { pluginPlan, validatePlugin } from './plugins.ts'
 import { isHarness } from './harness.ts'
 import { supportsHarness } from './component-selection.ts'
-import { validateDependencies } from './import-dependencies.ts'
+import { normalizePackage, validateDependencies } from './import-dependencies.ts'
 import { privateContent } from './planner-data.ts'
 
 // Empty declarations in a marketplace listing and the plugin manifest
@@ -23,6 +24,7 @@ export function declaredCapability(value: unknown): boolean {
 type Receipt = Omit<Partial<Skill>, 'files'> & {
   name: string
   files: string[]
+  binaryFiles?: ReturnType<typeof binaryFiles>
   path: string
   sha256?: string
 }
@@ -32,11 +34,13 @@ const receiptFields = [
   ...declaredFields,
   'name',
   'files',
+  'binaryFiles',
   'path',
   'plugin',
   'pluginGroup',
   'origin',
   'derivedFrom',
+  'reuse',
   'history',
   'sha256',
 ]
@@ -68,11 +72,14 @@ function fields(value: unknown, allowed: string[]) {
 export function declaration(value: unknown, name: string): ComponentDeclaration {
   if (!fields(value, declaredFields))
     throw new Error('请核对组件声明，只支持 kind、entry、requires、runtime 和 dependencies。')
-  const declared = value as ComponentDeclaration
+  const declared = structuredClone(value) as ComponentDeclaration
+  for (const section of [declared.runtime, declared.dependencies]) {
+    if (Array.isArray(section?.packages)) section.packages = section.packages.map(normalizePackage)
+  }
   if (declared.kind === undefined) throw new Error('组件声明缺少 kind。')
   validateStoredDeclaration({ name, ...declared })
-  if (declared.dependencies?.fromScripts)
-    throw new Error('清单只声明组件本身的要求，脚本要求由宿主根据实际文件读取。')
+  if (declared.dependencies?.fromFiles || declared.dependencies?.restrictions)
+    throw new Error('清单只声明组件本身的要求，文件要求和运行限制由宿主核对。')
   return componentInfo(declared)
 }
 
@@ -152,6 +159,8 @@ export function restoreReceipt(skill: Skill, row?: Receipt, sidecar?: string) {
     JSON.stringify([...row.files].sort()) !== JSON.stringify(files)
   )
     throw new Error('组件与交付清单中的文件不一致。')
+  if (!isDeepStrictEqual(binaryFiles(skill), row.binaryFiles))
+    throw new Error('二进制附件的路径、大小或摘要与交付清单不一致。')
   if (row.plugin !== undefined) skill.plugin = checkedPlugin(row.plugin)
   if (row.kind !== undefined) skill.kind = row.kind
   if (row.entry !== undefined) skill.entry = row.entry
@@ -159,6 +168,7 @@ export function restoreReceipt(skill: Skill, row?: Receipt, sidecar?: string) {
   if (row.runtime !== undefined) skill.runtime = row.runtime
   if (row.dependencies !== undefined) skill.dependencies = row.dependencies
   if (row.derivedFrom !== undefined) skill.derivedFrom = cleanOrigin(row.derivedFrom)
+  if (row.reuse !== undefined) skill.reuse = row.reuse.map(source => ({ ...source, origin: cleanOrigin(source.origin) }))
   if (row.history !== undefined) skill.history = row.history.map(({ name, sha256 }) => ({ name, sha256 }))
   validateStoredComponent(skill)
   if (stated && !isDeepStrictEqual(componentInfo(skill), stated))

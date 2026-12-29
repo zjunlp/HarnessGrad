@@ -3,6 +3,8 @@ import type { AcceptanceSpace } from './acceptance-contract.ts'
 import { type AuthorityRecords, developmentFilesRevoked, isMaterialGroupRevokedLive } from './controls.ts'
 import { caseEvidenceIds, findingHistory, linkedFindings } from './citation-links.ts'
 import { researchSecret } from './research-privacy.ts'
+import { RunCatalog } from './run-catalog.ts'
+import type { Records } from './records.ts'
 
 // A stored analysis can continue to cite a development attachment after a
 // grant changes. Check the grant when reading, including during an open session.
@@ -13,6 +15,15 @@ export function canReadResearch(run: Pick<Run, 'id'> & Partial<Run>, records?: A
         item.outputs?.some(output => output.id.startsWith('ace-')))) return false
     if (item.materials?.length && (isMaterialGroupRevokedLive(run, 'development-inputs', records) ||
         isMaterialGroupRevokedLive(records?.get?.(run.id), 'development-inputs', records))) return false
+    if (item.pluginFiles?.length) {
+      try {
+        const live = records?.get?.(run.id)
+        if (!live || !records || !('savedOriginals' in records)) return false
+        const catalog = RunCatalog.forRun(live, records as Records)
+        catalog.refreshRestrictions(run)
+        if (item.pluginFiles.some(ref => catalog.original(ref).sha256 !== ref.sha256)) return false
+      } catch { return false }
+    }
     return !developmentFilesRevoked(run, item.developmentFiles, records)
   }
 }

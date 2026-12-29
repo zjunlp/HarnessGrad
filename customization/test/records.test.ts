@@ -194,7 +194,7 @@ test('selection rechecks current limitations but ignores progress and export-onl
   assert.equal(db.selectionReceipts(version.id).length, 1)
 })
 
-test('selection binds required entry outcomes and the tested environment, ignoring optional probes and logs', t => {
+test('selection binds required outcomes, failed optional checks and the tested environment, ignoring unrelated logs', t => {
   const db = new Records(':memory:')
   t.after(() => db.close())
   const archive = Uint8Array.of(17)
@@ -208,12 +208,39 @@ test('selection binds required entry outcomes and the tested environment, ignori
   report.install.detail = 'Different log'
   db.put(version, archive)
   assert.equal(db.selectionReview(version)!.fingerprint, initial.fingerprint)
+  report.entries[0].tool = { status: 'fail', detail: 'Private check output' }
+  db.put(version, archive)
+  const optional = db.selectionReview(version)!
+  assert.notEqual(optional.fingerprint, initial.fingerprint)
+  assert.equal(optional.technical?.entries[0].required, false)
+  assert.equal(optional.technical?.entries[0].tool, 'fail')
+  assert.match(optional.limitations.join(' '), /format\.py/)
+  assert.doesNotMatch(JSON.stringify(optional), /Private check output/)
+  assert.equal('conflict' in db.selectChecked(version, { expectedReview: initial.fingerprint })!, true)
+  report.usageUnknown = ['component']
+  db.put(version, archive)
+  const unclear = db.selectionReview(version)!
+  assert.notEqual(unclear.fingerprint, optional.fingerprint)
+  assert.deepEqual(unclear.technical?.usageUnknown, ['component'])
+  assert.match(unclear.limitations.join(' '), /用途尚未说明/)
+  assert.equal('conflict' in db.selectChecked(version, { expectedReview: optional.fingerprint })!, true)
+  delete report.usageUnknown
   report.entries[0].required = true
+  db.put(version, archive)
+  assert.equal(db.selectionReview(version), undefined)
+  report.entries[0].tool = check
   db.put(version, archive)
   const required = db.selectionReview(version)!
   assert.notEqual(required.fingerprint, initial.fingerprint)
   assert.equal(required.technical?.entries[0].entry, 'format.py')
   assert.doesNotMatch(JSON.stringify(required), /Optional logs|Different log/)
+  report.entries[0].replay = { succeeded: 1, failed: 1, unknown: 0, unrecovered: 1 }
+  db.put(version, archive)
+  const counterexample = db.selectionReview(version)!
+  assert.notEqual(counterexample.fingerprint, required.fingerprint)
+  assert.equal(counterexample.technical?.entries[0].replay?.unrecovered, 1)
+  assert.match(counterexample.limitations.join(' '), /未见同次作答恢复/)
+  delete report.entries[0].replay
   report.target.dependencySha256 = 'b'.repeat(64)
   db.put(version, archive)
   assert.notEqual(db.selectionReview(version)!.fingerprint, required.fingerprint)

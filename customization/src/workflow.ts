@@ -3,6 +3,7 @@ import { inheritedRecommendation, needsDeliveryReview, recommendationAuthor } fr
 import { isFixedTrial } from './public-cases.ts'
 import { requestedInstallations } from './delivery-scope.ts'
 import { deliveryAttempt, isFailedDelivery } from './delivery-contract.ts'
+import { selectedEntries } from './delivery-report.ts'
 import { matchesDeliveryTarget } from './delivery-attempt.ts'
 import { actorRoute } from './deployment-comparison.ts'
 import { experimentScheduler } from './experiment-scheduler.ts'
@@ -557,7 +558,8 @@ function validate(
       // here, leaving executable dependency checks to trial and selection.
       validateStoredComponents(source.skills, harness)
       const checked = checkSelection(source.skills, project, id => readSkill(id, project, records))
-      draft = { source: draftSource, skills: checked, refs: componentSources(checked, source, 'draft') }
+      draft = { source: draftSource, skills: checked, requiredEntries: selectedEntries(source),
+        refs: componentSources(checked, source, 'draft') }
     } catch (error) {
       throw new RequestError(400, error instanceof Error ? error.message : '无法沿用原候选组件。')
     }
@@ -602,7 +604,7 @@ function validate(
         base.stage !== 'ready' || !base.restored || !base.skills?.length ||
         (base.harness ?? 'codex') !== harness || base.harnessVersion !== version)
       throw new RequestError(input.baselineId !== undefined ? 400 : 409,
-        label + ' 不可用，需选择本项目中已重装通过且底座版本相同的对照版本。' + advise)
+        label + ' 不可用，需选择本项目中已核实安装且底座版本相同的对照版本。' + advise)
     if (!records.archive(base.id))
       throw new RequestError(409, label + ' 的交付包缺失或已损坏。' + advise)
     const gate = canUseAsBaseline(base, records, { explicit: explicitBaseline })
@@ -1228,6 +1230,7 @@ export class Workflow {
       prepared.editingAttempt = 1
       prepared.attempts = [{
         id: randomUUID(), versionKind: 'bundle', skills: draft.skills,
+        requiredEntries: draft.requiredEntries,
         reason: '沿用交付失败的组件作为可编辑草稿。', changes: [],
       }]
       prepared.reusedComponentSources = draft.refs

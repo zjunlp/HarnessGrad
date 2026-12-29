@@ -38,6 +38,8 @@ import { licenseKey } from '../src/component-license.ts'
 import { sourceComponentDigest } from '../src/components.ts'
 import { Records, terminal } from '../src/records.ts'
 import { Workflow } from '../src/workflow.ts'
+import { dispatchTool } from '../src/session-tools.ts'
+import { designTool } from '../src/designer.ts'
 import { UnconfirmedArtifacts } from '../src/unconfirmed-artifacts.ts'
 
 const model = { model: 'fixture', baseUrl: 'https://example.invalid', apiKey: 'offline-fixture' }
@@ -656,7 +658,7 @@ test('attributed installed calls survive a removal retry without creating new ou
   }
 })
 
-test('missing installed calls prevent project selection but allow a personal copy', async t => {
+test('an acknowledged missing installed call remains unverified through activation and continuation', async t => {
   const { db, attempt, answers } = await fixture(t, ':memory:', extractor)
   const pending = db.get('delivery')!
   delete pending.installationTrials
@@ -671,7 +673,16 @@ test('missing installed calls prevent project selection but allow a personal cop
   db.put(run, bytes)
   const retained: Run = { ...run, id: 'retained', stage: 'unchanged', projectId: run.id, baselineId: run.id,
     selectedAttempt: undefined, versionKind: 'baseline', delivery: undefined, skill: undefined, skills: undefined }
-  const flow = new Workflow(runtime, db, {} as Engines, { deferDispatch: true })
+  let context: unknown
+  const unexpected = (): never => assert.fail('unexpected model or agent call')
+  const flow = new Workflow(runtime, db, {
+    designChecks: unexpected, designTool, grade: unexpected, createTask: unexpected, reviewTask: unexpected,
+    actors: { codex: { answer: unexpected, verify: unexpected } },
+    async session(session) {
+      context = session.context
+      await dispatchTool(session, { kind: 'tool', name: 'finish', args: { stop: true, reason: 'Observation only' } })
+    },
+  })
   const app = api(flow)
   try {
     const url = '/api/customization/runs/' + run.id
@@ -684,13 +695,31 @@ test('missing installed calls prevent project selection but allow a personal cop
     assert.equal(first.operationPermissions.selfDownload.allowed, true)
     assert.equal(first.operationPermissions.isolatedUse.allowed, true)
     assert.equal(first.operationPermissions.shareProject.allowed, false)
-    assert.equal(first.operationPermissions.selectForProject.allowed, false)
-    assert.match(first.operationPermissions.selectForProject.reason, /extract\.py/)
-    assert.equal(first.selectionReview, undefined)
+    assert.equal(first.operationPermissions.selectForProject.allowed, true)
+    assert.equal(first.selectionReview.technical.entries[0].invocation, 'uncertain')
+    assert.match(first.selectionReview.limitations.join(' '), /extract\.py/)
     assert.deepEqual((await app.inject(url + '/download')).rawPayload, bytes)
     assert.equal((await select('0'.repeat(64))).statusCode, 409)
-    assert.equal(selectionTarget(retained, db).allowed, false)
+    assert.equal(selectionTarget(retained, db).allowed, true)
+    assert.equal(db.selectionReview(retained)?.technical?.entries[0].invocation, 'uncertain')
     assert.equal(db.get(run.id)?.active, false)
+    const success = await select(first.selectionReview.fingerprint)
+    assert.equal(success.statusCode, 200, success.body)
+    assert.equal(db.get(run.id)?.active, true)
+    assert.equal((await read()).operationPermissions.shareProject.allowed, false)
+    assert.deepEqual((await read()).delivery.report, first.delivery.report)
+    const continuation = await app.inject({ method: 'POST', url: '/api/customization/runs',
+      payload: { parentId: run.id, goal: 'Check another file' } })
+    assert.equal(continuation.statusCode, 202, continuation.body)
+    const child = (await app.inject('/api/customization/runs/' + continuation.json().id)).json()
+    assert.equal(child.baselineId, run.id)
+    assert.match(child.baselineLimitations.join(' '), /extract\.py/)
+    if (!terminal(db.get(child.id)!.stage)) await new Promise<void>(resolve => {
+      const off = db.watch(child.id, row => {
+        if (terminal(row.stage)) { off(); resolve() }
+      })
+    })
+    assert.partialDeepStrictEqual(context, { baselineId: run.id, baselineLimitations: child.baselineLimitations })
     assert.equal((await app.inject({ method: 'POST', url: url + '/delivery-checks', payload: {} })).statusCode, 404)
     assert.deepEqual((await read()).delivery, first.delivery)
     assert.deepEqual(answers, [])

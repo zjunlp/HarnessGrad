@@ -277,6 +277,8 @@ const aliases = new Map(Object.entries({
   inspect_component: '实现审查',
   inspect_records: '执行证据',
   inspect_skill: '插件详情',
+  read_plugin_source: '查阅插件原件 共享文件',
+  fetch_plugin_source: '补取插件原件',
   search_skills: '查找组件',
   read_skill_file: '组件文件',
   search_knowledge: '找方法 经验 反例',

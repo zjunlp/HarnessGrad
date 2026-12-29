@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import {
   closeSync,
   constants,
+  fchmodSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -34,7 +35,7 @@ function open(root: string, relative: string) {
     const stat = fstatSync(fd)
     if (!stat.isFile() || stat.nlink !== 1 || stat.mode & 0o002 ||
       realpathSync.native('/proc/self/fd/' + fd) !== path) throw new Error()
-    return fd
+    return { fd, executable: !!(stat.mode & 0o100) }
   } catch (error) {
     closeSync(fd)
     throw error
@@ -42,7 +43,7 @@ function open(root: string, relative: string) {
 }
 
 export function readMetadata(root: string, relative: string) {
-  const fd = open(root, relative)
+  const { fd } = open(root, relative)
   try {
     return readFileSync(fd)
   } finally {
@@ -97,7 +98,13 @@ function packageFiles(root: string) {
   return files.sort()
 }
 
-export function hashFile(fd: number, buffer: Buffer, target?: number) {
+// Preserve only the owner execution bit from an authorized wheel. The same
+// inventory and hash cover staging, installation and offline verification.
+export type PackageFile = [path: string, executable: boolean]
+
+export function hashPackageFile(
+  hash: ReturnType<typeof createHash>, file: PackageFile, fd: number, buffer: Buffer, target?: number,
+) {
   const fileHash = createHash('sha256')
   let length
   while ((length = readSync(fd, buffer))) {
@@ -107,20 +114,22 @@ export function hashFile(fd: number, buffer: Buffer, target?: number) {
       while (offset < length) offset += writeSync(target, buffer, offset, length - offset)
     }
   }
-  return fileHash.digest('hex')
+  const digest = fileHash.digest('hex')
+  hash.update(JSON.stringify([...file, digest]))
+  return digest
 }
 
 // Stage the exact bytes we hash into a private directory. The actor subsequently
 // sees only this copy, never the mutable source directory. Stream large wheels.
-export function snapshotPackages(root: string, destination?: string, onFiles?: (files: string[]) => void) {
+export function snapshotPackages(root: string, destination?: string, onFiles?: (files: PackageFile[]) => void) {
   const distributions = scanDistributions(root)
   if (!distributions.size) throw new Error()
   const metadata = new Map([...distributions.values()].map(d => [d.metadata, d.metadataSha256]))
   const hash = createHash('sha256')
   const buffer = Buffer.allocUnsafe(128 * 1024)
-  const files = packageFiles(root)
-  for (const path of files) {
-    const fd = open(root, path)
+  const files: PackageFile[] = []
+  for (const path of packageFiles(root)) {
+    const { fd, executable } = open(root, path)
     let target: number | undefined
     try {
       if (destination) {
@@ -128,12 +137,14 @@ export function snapshotPackages(root: string, destination?: string, onFiles?: (
         mkdirSync(dirname(output), { recursive: true, mode: 0o700 })
         target = openSync(output, 'wx', 0o400)
       }
-      const digest = hashFile(fd, buffer, target)
+      const file: PackageFile = [path, executable]
+      const digest = hashPackageFile(hash, file, fd, buffer, target)
+      if (target !== undefined && executable) fchmodSync(target, 0o500)
+      if (onFiles) files.push(file)
       if (metadata.has(path)) {
         if (metadata.get(path) !== digest) throw new Error()
         metadata.delete(path)
       }
-      hash.update(JSON.stringify([path, digest]))
     } finally {
       closeSync(fd)
       if (target !== undefined) closeSync(target)

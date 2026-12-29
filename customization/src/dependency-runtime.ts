@@ -1,4 +1,4 @@
-import { checkPins, pin, DependencyEnvironmentError } from './dependency-pins.ts'
+import { pin, DependencyEnvironmentError } from './dependency-pins.ts'
 import { execFileSync } from 'node:child_process'
 import { lstatSync, realpathSync, statSync } from 'node:fs'
 import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
@@ -7,11 +7,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Skill } from '../contract.ts'
 import type { DependencyLock, WheelSet } from './project-contract.ts'
-import { validateDependencies } from './import-dependencies.ts'
+import { normalizePackage, validateDependencies } from './import-dependencies.ts'
 import { DependencyError, installWheels, type PackageAccess } from './wheel-source.ts'
 import { isNodeHelper, isPythonHelper } from './bundle-files.ts'
 import { analysisEnvironment } from './analysis-packages.ts'
-import { scanDistributions, snapshotPackages, readMetadata, sha256 } from './dependency-files.ts'
+import { scanDistributions, snapshotPackages, readMetadata, sha256, type PackageFile } from './dependency-files.ts'
 import { fixedFileDigest } from './fixed-runtime.ts'
 import { customizationHome } from './state-paths.ts'
 import { researchSecret } from './research-privacy.ts'
@@ -99,7 +99,7 @@ export function supportedVersionRange(spec: string) {
 }
 
 export function skillPackages(skill: Pick<Skill, 'runtime' | 'dependencies'>) {
-  return [...new Set([...(skill.runtime?.packages ?? []), ...(skill.dependencies?.packages ?? [])])]
+  return [...new Set([...(skill.runtime?.packages ?? []), ...(skill.dependencies?.packages ?? [])].map(normalizePackage))]
 }
 
 export function usesPython(skill: Skill) {
@@ -112,7 +112,7 @@ export function usesNode(skill: Skill) {
   return !!skill.dependencies?.commands.includes('node') || Object.keys(skill.files ?? {}).some(isNodeHelper)
 }
 
-type OnFiles = (skillName: string, files: string[]) => void
+type OnFiles = (skillName: string, files: PackageFile[]) => void
 
 // Only interpreters needed by the components belong in the portable lock.
 // The service's own execution environment is pinned separately.
@@ -185,17 +185,6 @@ export async function verifyOfflineDependencies(skills: Skill[]) {
   } finally {
     await Promise.all(roots.map(dir => rm(dir, { recursive: true, force: true })))
   }
-}
-
-// The probe uses -I -S and a separate process. It mounts only its own
-// distribution files and adds their path after the process policy is active.
-export function probeDependencies(root: string, skill: Skill) {
-  const destination = join(root, 'skill-packages')
-  const lock = build([skill], { destination })
-  checkPins([skill], lock)
-  const mounts = lock.components[0].packages.length
-    ? ['--ro-bind', join(destination, skill.name), '/opt/skill-packages'] : []
-  return { lock, mounts }
 }
 
 const series = (version: string) => version.split('.').slice(0, 2).join('.')
@@ -283,7 +272,9 @@ export function hasWheelSet(requests: string[], lock: WheelSet) {
 }
 
 function cachePointer(requests: string[], python: string) {
-  return sha256(JSON.stringify([requests.slice().sort(), pythonSeries(python), wheelPlatform])) + '.json'
+  // uv embeds the interpreter path in generated scripts and RECORD. A
+  // private cache lookup must distinguish even same-series installations.
+  return sha256(JSON.stringify([requests.slice().sort(), python, fixedFileDigest(python), wheelPlatform])) + '.json'
 }
 
 function fromCache(skill: Skill, requests: string[], python: string, lock?: WheelSet): Skill | undefined {
@@ -337,7 +328,7 @@ async function prepare(
   await mkdir(parent, { recursive: true, mode: 0o700 })
   const root = await mkdtemp(join(cache(), '.stage-'))
   try {
-    const { destination, source } = await installWheels(requests, python, root, access, lock)
+    const { destination, source } = await installWheels(requests, python, root, { ...access, component: skill.name }, lock)
     access.signal?.throwIfAborted()
     let snapshot: ReturnType<typeof snapshotPackages>
     try {
@@ -387,10 +378,15 @@ export async function prepareSkillDependencies(
 export async function prepareAnalysisPackages(
   packages: string[], python: string, destination: string, access: PackageAccess = {},
 ): Promise<{ directory: string; lock: DependencyLock }> {
+  packages = [...new Set(packages.map(normalizePackage))]
   validateRequests(packages)
-  const existing = await analysisEnvironment(packages, python, destination, access.signal, pythonVersion(python))
+  const existing = await analysisEnvironment(packages, python, destination, access, pythonVersion(python))
   if (existing) return existing
   const input: Skill = { name: 'analysis', summary: '', markdown: '', runtime: { packages } }
+  // Use the same spelling as clean project rebuilds when research uses the
+  // system interpreter. Custom research interpreters retain their own path.
+  if (lstatSync('/usr/bin/python3', { throwIfNoEntry: false }) &&
+    realpathSync(python) === realpathSync('/usr/bin/python3')) python = '/usr/bin/python3'
   const skill = await prepare(input, python, access)
   const lock = build([skill], { destination, executable: python })
   return { directory: join(destination, skill.name), lock }

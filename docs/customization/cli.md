@@ -210,7 +210,7 @@ node customization/src/cli.ts add-opinion "$RUN" --audience shared --basis "空�
 - 固定复测因判分依据不明而等待时，先用 `show "$RUN"` 查看问题。主试用可用 `continue "$RUN" --expected '期望结果'` 或 `continue "$RUN" --scoring criteria.json` 补充。补充案例用 `continue "$RUN" --input revision.json` 提交修订后的 `materialGroups`，保留原组和案例编号。关联运行沿用固定组件和未改动的获准材料，原问题与已有结果仍可在原运行查看。
 - 普通 `continue` 默认以项目当前选用且底座、版本与权限均兼容的非归档交付为对照（CLI 与 HTTP 共用服务端默认基线解析）。可用 `--baseline 运行编号` 显式指定项目内另一份交付（包括经核实的快照归档交付），或用 `--baseline bare`（HTTP 传 `"baselineId": null`）明确测试无组件底座。澄清默认沿用原对照与未撤权分组。组件对照使用完整父版本。`show` 标明受测起始版，并提醒它与当前选用版的差异。
 - `waiting` 且 `replyMode` 为 `message` 时，用 `continue "$RUN" --answer "缺少信息时用 X"` 回答主 Agent，也可以通过 `--input` 传入带 `answer` 的 JSON。服务在同一运行内恢复进度，保留原试用与判据。`replyMode` 为 `revision` 时，先用 `show "$RUN" --json` 核对输入，再用 `continue "$RUN"` 配合 `--trial`、`--expected` 或 `--input` 提交修订。沿用原条件时加 `--confirm-criteria`。
-- `select` 选用通过必要技术检查的版本或裸底座，列表以星号标记。选用不修改本地项目文件。用户可以按权限下载包进行修复，即使业务复测未通过。下载目标文件必须不存在。
+- `select` 选用通过必要技术检查的版本或裸底座，列表以星号标记。仅缺装后调用证据、用法未说明或有可选入口失败时，先核对显示的验装事实和限制，再用 `--expected-review` 确认。选用改变后续适用委托的默认对照，不修改本地项目文件或验装结果。`show` 会同时显示受测起始版的交付限制。用户可以按权限下载包进行修复，即使业务复测未通过。下载目标文件必须不存在。
 - 加 `--json` 获取结构化结果。事件流每行一份完整快照，可能包含业务输入和原始答案，请保护重定向文件。命令成功返回 0。请求失败、预检未就绪、跟踪到失败或取消时返回 1。
 
 运行快照用 `hasScoring: true` 标记已有评分方案。评分脚本和检查样本留在服务端。`continue` 沿用公开试用且未指定新判据时，会请求沿用上次的方案。用 JSON 直接提交续作时，在相应试用或验收项内传 `reuseScoring: true`，并保持输入、文件和期望答案与父版本一致。要换方案，请改传新的 `scoring`。消融对照自动沿用原评分条件。
