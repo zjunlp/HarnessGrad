@@ -6,7 +6,7 @@ case "$workdir" in
   /work|/work/*|/tmp|/tmp/*|/repo|/repo/*) ;;
   *) exit 1 ;;
 esac
-# Keep only the project interpreter path inherited from an installed launcher.
+# Keep only the project interpreter path inherited from the launcher.
 terminal_path=/bin
 if [[ :$PATH: =~ :(/work/\.agents/\.hgpy-[a-f0-9]{64}/bin): ]]; then terminal_path="${BASH_REMATCH[1]}:/bin"; fi
 flags=()
@@ -25,7 +25,6 @@ fi
 exec /run/bwrap --unshare-user "${flags[@]}" --unshare-pid --unshare-net --unshare-ipc --unshare-uts \
   --cap-drop ALL --clearenv --die-with-parent --new-session --proc /proc --dev /dev \
   --ro-bind /usr/lib /usr/lib --ro-bind /usr/lib64 /usr/lib64 \
-  --ro-bind-try /opt/skill-packages /opt/skill-packages \
   --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink ../bin /usr/bin \
   --ro-bind /bin /bin --bind /scratch/home /home/actor --bind /tmp /tmp \
   --bind /work /work --ro-bind /work/.agents /work/.agents --remount-ro / --chdir "$workdir" \

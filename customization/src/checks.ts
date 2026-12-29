@@ -6,6 +6,7 @@ import { contextPass } from './evaluation/environment.ts'
 import { randomInt } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Check, EvaluationProtocol, FileTask, TaskService, Verdict } from '../contract.ts'
+import type { PackageLookup } from './project-contract.ts'
 import { taskBrowserStatus } from './environments/task-browser.ts'
 import { validateFileTask } from './file-task.ts'
 import { deliveryPaths, fileCoverage, hasFileReference, outputModeSchema } from './file-contract.ts'
@@ -33,9 +34,11 @@ type Design = Decision & TrialContext & {
 export class NeedsClarification extends Error {
   override name = 'NeedsClarification'
   readonly replyMode: 'message' | 'revision'
-  constructor(message: string, replyMode: 'message' | 'revision' = 'revision') {
+  readonly packageLookup?: PackageLookup
+  constructor(message: string, replyMode: 'message' | 'revision' = 'revision', packageLookup?: PackageLookup) {
     super(message)
     this.replyMode = replyMode
+    this.packageLookup = packageLookup
   }
 }
 

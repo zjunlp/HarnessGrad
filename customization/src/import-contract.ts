@@ -8,7 +8,7 @@ export interface ImportDependencies {
   notes: string[]
   // The part contributed solely by editable scripts. Replacing a script
   // must not remove matching requirements also declared by its component.
-  fromScripts?: Partial<Pick<ImportDependencies, 'python' | 'packages' | 'network' | 'notes'>>
+  fromScripts?: Partial<Pick<ImportDependencies, 'python' | 'packages' | 'notes'>>
 }
 
 export interface ImportFile {

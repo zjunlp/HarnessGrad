@@ -196,13 +196,13 @@ test('workbench and daily tryout install the archive and use their own locked Py
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, '#!/bin/sh\nexit 1\n', { mode: 0o700 })
   }
-  const { packages, command, component } = workbenchPackage(t)
+  const { packages, command, component } = await workbenchPackage(t)
   const version = '1.2.3'
   const report = deliveryReport('codex', version, [component])
   const bytes = Buffer.from(await deliverBundle([component], version, t.signal, async () => {}, {
     harnessBin: bin, report,
   }))
-  component.files['scripts/total.py'] = 'print("changed before launch")\n'
+  component.files!['scripts/total.py'] = 'print("changed before launch")\n'
   const { run, runtime, digest } = receipt(report, bin)
   const path = join(home, 'vendor/codex-resources/bwrap')
   runtime.launchers!.codex.set(version, { bin, path, sha256: fixedFileDigest(path) })
@@ -266,7 +266,7 @@ test('workbench and daily tryout install the archive and use their own locked Py
   assert.equal(failed?.state, 'failed')
   assert.match(failed?.message ?? '', /依赖/)
   assert.equal(calls.length, 2)
-  const module = join(bench.project, '.agents/.hgpy-' + digest, 'packages/toy_dist.py')
+  const module = join(bench.project, '.agents/.hgpy-' + digest, 'packages', component.name, 'toy_dist.py')
   chmodSync(module, 0o600)
   writeFileSync(module, 'def answer(n): return 6\n')
   assert.throws(open, { code: 'changed' })

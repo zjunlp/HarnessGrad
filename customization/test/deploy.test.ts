@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { wheel } from './wheel-fixture.ts'
+import { createHash } from 'node:crypto'
 import { prepareSkillDependencies, resolveDependencies } from '../src/dependency-runtime.ts'
 import { inspectZip, managedProject, verifyDeployment } from '../src/deploy.ts'
 import { nativeFixture } from './native-fixture.ts'
@@ -222,7 +223,7 @@ test('a Node-only script keeps its tested interpreter lock on a target without P
   const changed = zipSync({ ...files, 'manifest.json': strToU8(JSON.stringify(manifest)) })
   const errors = check(changed, false, root, 'install', env).errors.join(' ')
   assert.match(errors, /解释器/)
-  assert.doesNotMatch(errors, /HG_CUSTOMIZATION_SKILL_PACKAGES/)
+  assert.doesNotMatch(errors, /wheel|PyPI/i)
 })
 
 test('a fresh install grants owner execute only to Python 3 entry scripts', (t) => {
@@ -678,21 +679,17 @@ test('a standard library plugin can import its own helpers during reinstall and 
   assert.deepEqual(readdirSync(project), [])
 })
 
-test('normal project startup dispatches direct Python scripts by entry and does not need the service package store', async t => {
+test('project startup uses each script’s locked package version without the wheelhouse or cache', async t => {
   const { root, project, check } = fixture(t)
   // The synthetic CLI uses the same command as a normal user. PATH also has a
   // different python3 command, which must not run for an installed script.
   writeFileSync(join(root, 'codex'), '#!/bin/sh\nexec python3 "$@"\n')
-  const stores = [1, 2].map(version => {
-    const dir = join(root, 'packages-' + version)
-    const meta = join(dir, 'toy-' + version + '.dist-info')
-    mkdirSync(meta, { recursive: true })
-    writeFileSync(join(meta, 'METADATA'), 'Name: toy\nVersion: ' + version + '\n')
-    writeFileSync(join(dir, 'toy.py'), 'n = ' + version + '\n')
-    return dir
-  })
-  const settings = { HG_CUSTOMIZATION_SKILL_PACKAGES: stores.join(':') }
-  environment(t, settings)
+  const source = join(root, 'wheels')
+  mkdirSync(source)
+  for (const version of ['1', '2'])
+    writeFileSync(join(source, 'toy-' + version + '-py3-none-any.whl'), wheel('toy', version, 'n = ' + version + '\n'))
+  const settings = { HG_CUSTOMIZATION_DIR: join(root, 'cache'), HG_CUSTOMIZATION_WHEELHOUSE: source }
+  environment(t, { ...settings, HG_CUSTOMIZATION_ONLINE_PACKAGES: undefined })
   const script = [
     'import os, sys, toy', 'from pathlib import Path',
     'if not sys.argv[0].startswith(".agents/skills/"): raise RuntimeError(sys.argv[0])',
@@ -700,11 +697,12 @@ test('normal project startup dispatches direct Python scripts by entry and does 
     'print(toy.n * int(sys.argv[1]) * int(Path(__file__).with_name("rate.txt").read_text()))',
     'if "--flags" in sys.argv: print(sys.stdout.write_through, sys.flags.optimize, sys.warnoptions[-1], sys.flags.utf8_mode)',
   ].join('\n')
-  const skills = [pythonSkill('first', 'toy==1', script), pythonSkill('second', 'toy==2', script)]
+  const skills = await prepareSkillDependencies([pythonSkill('first', 'toy==1', script), pythonSkill('second', 'toy==2', script)])
   for (const skill of skills) skill.files!['scripts/rate.txt'] = '1'
   const zip = await deliverBundle(skills, '1', t.signal, async () => {}, {})
   const { launcher } = check(zip, true, root, 'install', settings)
-  for (const dir of stores) rmSync(dir, { recursive: true })
+  rmSync(source, { recursive: true })
+  rmSync(settings.HG_CUSTOMIZATION_DIR, { recursive: true })
   for (const [name, expected] of [['first', '7'], ['second', '14']]) {
     const entry = '.agents/skills/' + name + '/scripts/read.py'
     assert.equal(readFileSync(join(project, entry), 'utf8'), script)
@@ -730,14 +728,47 @@ test('normal project startup dispatches direct Python scripts by entry and does 
   assert.deepEqual(readdirSync(project), [])
 })
 
+test('a different Python patch build can install the locked packages but cannot reuse the trial identity', async t => {
+  const { root, project, check } = fixture(t)
+  const settings = { HG_CUSTOMIZATION_WHEELHOUSE: root, HG_CUSTOMIZATION_DIR: join(root, 'cache') }
+  environment(t, settings)
+  writeFileSync(join(root, 'toy-1-py3-none-any.whl'), wheel('toy', '1', 'n=17\n'))
+  const skills = await prepareSkillDependencies([pythonSkill('sample', 'toy', 'import toy\nprint(toy.n)\n')])
+  const files = unzipSync(await deliverBundle(skills, '1', t.signal, async () => {}, {}))
+  const manifest = JSON.parse(strFromU8(files['manifest.json']))
+  const { sha256, ...conditions } = manifest.dependencyLock
+  const [major, minor, patch] = conditions.python.version.split('.').map(Number)
+  function archive(version: string) {
+    const python = { entry: 'python3', version, sha256: 'a'.repeat(64) }
+    const data = { ...conditions, python }
+    manifest.dependencyLock = { ...data, sha256: createHash('sha256').update(JSON.stringify(data)).digest('hex') }
+    return zipSync({ ...files, 'manifest.json': strToU8(JSON.stringify(manifest)) })
+  }
+  check(archive([major, minor + 1, patch].join('.')), false, root, 'install', settings)
+  const compatible = archive([major, minor, patch + 1].join('.'))
+  const restored = inspectZip(compatible).skills
+  assert.notEqual(resolveDependencies(restored).sha256, manifest.dependencyLock.sha256)
+  assert.equal(resolveDependencies(restored).sha256, sha256)
+  await assert.rejects(deliverBundle(restored, '1', t.signal, async () => {}, {}), /解释器或依赖文件已变化/)
+  const { launcher, warnings } = check(compatible, true, root, 'install', settings)
+  assert.match(warnings.join(' '), /构建不同/)
+  assert.equal(execFileSync(join(project, launcher), ['python3', '.agents/skills/sample/scripts/read.py'], {
+    cwd: project, env: { PATH: root }, encoding: 'utf8',
+  }).trim(), '17')
+  check(compatible, true, root, 'check-installed')
+  check(compatible, true, root, 'remove')
+})
+
 test('a clean target rebuilds the selected wheel versions from local files with no cache or implicit mounts', async t => {
   const { root, project, check } = fixture(t)
   const source = join(root, 'wheels')
   mkdirSync(source)
-  writeFileSync(join(source, 'part-2-py3-none-any.whl'), wheel('part', '2', 'n=2\n'))
+  const original = join(source, 'part-2-py3-none-any.whl')
+  const bytes = wheel('part', '2', 'n=2\n')
+  writeFileSync(original, bytes)
   writeFileSync(join(source, 'kit-1-py3-none-any.whl'), wheel('kit', '1', 'from part import n\n', 'part>=2'))
   const settings = { HG_CUSTOMIZATION_WHEELHOUSE: source, HG_CUSTOMIZATION_DIR: join(root, 'producer') }
-  environment(t, { ...settings, HG_CUSTOMIZATION_SKILL_PACKAGES: undefined, HG_CUSTOMIZATION_WHEEL_INDEX: undefined })
+  environment(t, { ...settings, HG_CUSTOMIZATION_ONLINE_PACKAGES: undefined })
   const [skill] = await prepareSkillDependencies([pythonSkill('sample', 'kit', 'from kit import n\nimport part\nprint(n)\nprint(part.__file__)\n')])
   const zip = await deliverBundle([skill], '1', t.signal, async () => {}, {})
   rmSync(settings.HG_CUSTOMIZATION_DIR, { recursive: true })
@@ -747,12 +778,11 @@ test('a clean target rebuilds the selected wheel versions from local files with 
   check(zip, true, path, 'check', settings)
   assert.equal(existsSync(settings.HG_CUSTOMIZATION_DIR), false)
   assert.deepEqual(readdirSync(project), [])
-  const original = join(source, 'part-2-py3-none-any.whl')
   writeFileSync(original, wheel('part', '2', 'n=321\n'))
   check(zip, false, path, 'check', settings)
   check(zip, false, path, 'install', settings)
   assert.deepEqual(readdirSync(project), [])
-  writeFileSync(original, wheel('part', '2', 'n=2\n'))
+  writeFileSync(original, bytes)
   const { launcher } = check(zip, true, path, 'install', settings)
   rmSync(settings.HG_CUSTOMIZATION_DIR, { recursive: true })
   rmSync(source, { recursive: true })

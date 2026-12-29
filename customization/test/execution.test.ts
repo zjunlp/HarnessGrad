@@ -82,11 +82,7 @@ test('only browser trials require a matching browser installation, grading-only 
   assert.ok(execution(project, runtime, row, 'original', []))
 })
 
-test('an unsatisfied Python requirement on the default platform cannot yield a usable execution identity', t => {
-  const saved = process.env
-  process.env = { ...saved }
-  delete process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
-  t.after(() => { process.env = saved })
+test('an unprepared dependency or incompatible Python version cannot yield a usable execution identity', () => {
   for (const spec of [{ packages: ['sample-data==1'] }, { python: '>=999' }]) {
     const skills = [{ ...one, runtime: spec }]
     const { ticket, error } = prepareExecution(run, runtime, row, 'candidate', skills)

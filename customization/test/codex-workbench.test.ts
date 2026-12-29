@@ -160,7 +160,7 @@ test('Codex invokes installed MCP in a daily tryout and the delivered workbench'
 test('Codex reuses installed Python packages across restarts and refuses changed scripts', {
   skip: built ? nativeFixture('codex').skip : 'Build the optional Codex workbench', timeout: 90_000,
 }, async t => {
-  const { module, command, component } = workbenchPackage(t)
+  const { module, command, component } = await workbenchPackage(t)
   const bench = await nativeWorkbench(t, 'codex', (res, n) =>
     reply(res, 'gpt-5.4', n, n % 2 ? { name: 'exec_command', args: { cmd: 'python3 ' + command } } : '完成。'),
   'openai-responses', undefined, [component])

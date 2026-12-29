@@ -14,6 +14,7 @@ import { componentLicenseIssue } from './component-license.ts'
 import { publishedComponent, registryComponentSources, registryId } from './registry-store.ts'
 import { OutboundBlockedError } from './research-client.ts'
 import { withOutboundPermission } from './research-access.ts'
+import { restrictedLookup } from './package-lookup.ts'
 import { DependencyEnvironmentError, DependencyError, prepareSkillDependencies, resolveDependencies, skillPackages } from './dependency-runtime.ts'
 import { applyFiles } from './deploy-files.ts'
 import { projectPackages, pythonPrerequisites } from './deploy-python.ts'
@@ -24,6 +25,7 @@ import { projectPackages, pythonPrerequisites } from './deploy-python.ts'
 function packageSession(live: Run, skill: Skill, records: Records) {
   const project = live.projectId ?? live.id
   const refs = [...(live.reusedComponentSources ?? [])]
+  let restricted = live.sessionOutboundTainted
   if (live.baselineId) {
     const base = records.get(live.baselineId, project)
     if (!base?.skills?.length) throw new OutboundBlockedError('无法核实起始版的外发权限。')
@@ -32,13 +34,13 @@ function packageSession(live: Run, skill: Skill, records: Records) {
   const id = (skill.origin ?? skill.derivedFrom)?.id
   if (id && registryId(id)) {
     const original = publishedComponent(id, project, records)
-    if (!original || ['local', 'zip'].includes(original.entry.kind))
-      throw new OutboundBlockedError('本地或上传组件未授权外发依赖声明，请使用预供包或本地 wheel。')
+    if (!original) throw new OutboundBlockedError('无法核实本次查包的组件来源。')
+    if (['local', 'zip'].includes(original.entry.kind)) restricted = true
     refs.push(...registryComponentSources([original.skill], project, records))
   } else if (id && !runOriginal(live, records, id) && !approvedPackageDeclaration(id)) {
     throw new OutboundBlockedError('组件没有将依赖声明外发给包源的授权。')
   }
-  return { ...live, reusedComponentSources: refs }
+  return { ...live, reusedComponentSources: refs, sessionOutboundTainted: restricted }
 }
 
 function runOriginal(run: Run, records: Records, id: string) {
@@ -83,7 +85,7 @@ function checkProject(skills: Skill[], lock: ReturnType<typeof resolveDependenci
     if (applyFiles(project, bundle, 'verify', packages).length) throw new Error()
   } catch (error) {
     if (error instanceof DependencyError || error instanceof DependencyEnvironmentError) throw error
-    throw new DependencyError('未能在空项目中按锁安装并核对 Python 依赖文件和启动器。请检查预供包、文件冲突和临时目录。')
+    throw new DependencyError('未能在空项目中按锁安装并核对 Python 依赖文件和启动器。请检查依赖包、文件冲突和临时目录。')
   } finally {
     if (project) rmSync(project, { recursive: true, force: true })
   }
@@ -91,8 +93,8 @@ function checkProject(skills: Skill[], lock: ReturnType<typeof resolveDependenci
 
 export async function prepareCandidatePackages(
   skills: Skill[], run: Run, records: Records, signal: AbortSignal,
-  { refresh = false, wheelComponents = [], preflight = false, onActivity }: {
-    refresh?: boolean; wheelComponents?: string[]; preflight?: boolean; onActivity?: (text: string) => void
+  { refresh = false, preflight = false, onActivity }: {
+    refresh?: boolean; preflight?: boolean; onActivity?: (text: string) => void
   } = {},
 ) {
   const issue = componentLicenseIssue(skills, records, 'trial', run)
@@ -100,12 +102,8 @@ export async function prepareCandidatePackages(
   if (!skills.some(s => skillPackages(s).length)) return { skills, prerequisites: [] }
   const prepared: Skill[] = []
   for (const skill of skills) {
-    // Refresh a wheel selection from wheels, even on a host that now has
-    // a matching preinstallation.
-    const requireWheels = !!skill.wheels || wheelComponents.includes(skill.name)
-    // A pinned preinstalled environment cannot be restored by downloading
-    // different artifacts. Verify it in place unless asked to refresh.
-    if (!skillPackages(skill).length || (!refresh && !requireWheels && skill.dependencyPin)) {
+    const packages = skillPackages(skill)
+    if (!packages.length) {
       prepared.push(skill)
       continue
     }
@@ -130,7 +128,7 @@ export async function prepareCandidatePackages(
         if (!effectiveSessionOutbound(session, records).toolNetwork)
           return { allowed: false as const, reason: '来源版本已停用联网取包。' }
         if (hasRestrictedSessionMaterial(session, records))
-          return { allowed: false as const, reason: '会话含有限制外发的材料，仅可取用已获准的组件原始依赖声明。' }
+          return restrictedLookup(current, 'plugin', packages)
         return { allowed: true as const }
       } catch (error) {
         if (error instanceof OutboundBlockedError)
@@ -145,7 +143,7 @@ export async function prepareCandidatePackages(
       onActivity?.('按候选组件 ' + skill.name + ' 的依赖声明向 ' + url.host + ' 请求 Python 包。')
     }
     const resolve = (active: AbortSignal) =>
-      prepareSkillDependencies([skill], { signal: active, authorize }, refresh, !requireWheels)
+      prepareSkillDependencies([skill], { signal: active, authorize }, refresh)
     const [ready] = await withOutboundPermission(records, check, signal, resolve)
     prepared.push(ready)
   }
@@ -154,8 +152,7 @@ export async function prepareCandidatePackages(
   const pinned = prepared.map((skill, i) => {
     if (!skillPackages(skill).length) return skill
     const dependencyPin = pin(lock, i)
-    const switched = wheelComponents.includes(skill.name) && !skills[i].wheels
-    if (!refresh && !switched && skill.dependencyPin && dependencyPin !== skill.dependencyPin)
+    if (!refresh && skill.dependencyPin && dependencyPin !== skill.dependencyPin)
       throw new DependencyError(skill.name + ' 的依赖已变化。若要测试新组合，请用 refreshDependencies 明确更新。')
     return { ...skill, dependencyPin }
   })

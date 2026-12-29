@@ -10,8 +10,7 @@ import { componentDigest, validateStoredComponent } from './components.ts'
 import { canExportEntry, componentSources, sourceSharingIssue, type AuthorityRecords } from './controls.ts'
 import { importLicense, licenseIssue, needsLicenseReview } from './component-license.ts'
 import { mergeListings } from './discovery-listings.ts'
-import { packageSnapshot } from './dependency-runtime.ts'
-import { availability, originalZip, stagingStatus, verifyInventory } from './registry-inventory.ts'
+import { availability, originalZip, verifyInventory } from './registry-inventory.ts'
 import type { RegistryEntry, ImportInput, RegistryDetail } from './registry-contract.ts'
 import { customizationHome } from './state-paths.ts'
 import { deliveryGroup } from './plugins.ts'
@@ -257,7 +256,7 @@ export function registryCatalog(projectId?: string, { includeHistory = false, re
       const historical = seen.has(entry.sourceId)
       if (historical && !includeHistory) continue
       seen.add(entry.sourceId)
-      if (stagingStatus(entry).status !== 'ready') continue
+      if (availability(entry).status === 'blocked') continue
       if (!checkEntrySourcePermission(entry, records, undefined, true).allowed) continue
       const item = publicEntry(entry)
       if (historical) item.historical = true
@@ -315,8 +314,8 @@ export function publishedComponent(id: string, projectId?: string, records?: Aut
       .get(id, scope, project)
     if (!row) return []
     const entry = metadata(row.metadata, db)
-    const status = stagingStatus(entry)
-    if (status.status !== 'ready') throw new Error(status.reasons.join(' '))
+    const status = availability(entry)
+    if (status.status === 'blocked') throw new Error(status.reasons.join(' '))
     const perm = checkEntrySourcePermission(entry, records)
     if (!perm.allowed) throw new Error(perm.reason)
     const skill: Skill = JSON.parse(row.skill as string)
@@ -377,13 +376,12 @@ export class Registry {
         'SELECT inventory,archive IS NOT NULL AS present FROM main.private_files WHERE key=? AND sourceId=?',
       )
       .get(entry.key, entry.sourceId)
-    return this.describe(entry, row, packageSnapshot(), records)
+    return this.describe(entry, row, records)
   }
 
   private describe(
     entry: StoredRegistryEntry,
     row?: { inventory?: unknown; present?: unknown },
-    inspect = packageSnapshot(),
     records = this.records,
     metadataOnly = false,
   ) {
@@ -391,7 +389,7 @@ export class Registry {
       entry.inventory = JSON.parse(row.inventory)
       if (row.present) entry.hasOriginals = true
     }
-    entry.availability = availability(entry, inspect)
+    entry.availability = availability(entry)
     const perm = checkEntrySourcePermission(entry, records, undefined, metadataOnly)
     if (!perm.allowed) {
       entry.availability = {
@@ -403,7 +401,6 @@ export class Registry {
   }
 
   list(projectId?: string, records = this.records): RegistryEntry[] {
-    const inspect = packageSnapshot()
     return this.db
       .prepare(
         `SELECT h.metadata, f.inventory, f.archive IS NOT NULL AS present
@@ -414,7 +411,7 @@ export class Registry {
           " ORDER BY metadata->>'createdAt' DESC, revision DESC",
       )
       .all(projectId ?? null)
-      .map((row) => this.describe(metadata(row.metadata, this.db, 'history'), row, inspect, records, true))
+      .map((row) => this.describe(metadata(row.metadata, this.db, 'history'), row, records, true))
   }
 
   get(key: string, projectId?: string, records = this.records): RegistryDetail | undefined {
@@ -611,7 +608,7 @@ export class Registry {
       const { availability, hasOriginals, ...entry } = current.entry
       if (entry.state === 'withdrawn' || (state === 'published' && entry.state !== 'draft')) return
       if (state === 'published') {
-        if (stagingStatus(entry).status !== 'ready' || !checkEntrySourcePermission(entry, this.records).allowed ||
+        if (availability?.status === 'blocked' || !checkEntrySourcePermission(entry, this.records).allowed ||
             componentDigest(current.skill) !== entry.componentSha256) return
         validateStoredComponent(current.skill)
       }

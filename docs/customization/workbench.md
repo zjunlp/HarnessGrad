@@ -69,7 +69,7 @@ GET 工作台状态可返回 sidebars、suggested 和运行中的 sidebar、dire
 
 ## 打开与授权
 
-- 服务核对原始交付包与报告的摘要、底座、平台、版本、可执行文件及依赖。缺少对应版本时请恢复原安装。服务不会从 PATH 或其他底座选择替代品。初次安装需要按[依赖准备方式](scripts.md#dependency-scope-and-probes)提供与交付锁一致的本地 Python 包或 wheel 缓存，工作台不会联网取包。构建、安装、终端或权限检查失败会阻止启动。任务成绩、工具效果和未完成的验证请另看交付报告。
+- 服务核对原始交付包与报告的摘要、底座、平台、版本、可执行文件及依赖。缺少对应版本时请恢复原安装。服务不会从 PATH 或其他底座选择替代品。初次安装需要按[依赖准备方式](scripts.md#dependency-scope-and-probes)提供与交付锁一致的本机缓存或本地 wheel 目录，工作台不会联网取包。构建、安装、终端或权限检查失败会阻止启动。任务成绩、工具效果和未完成的验证请另看交付报告。
 - 展示与执行统一由 `operationPermissions.isolatedUse`（`canRunIsolatedUse`）治理，打开工作台前以及多轮对话每轮向模型发包前（`beforeSend`）均实时校验权限与 `remoteModel` 外发策略：
   - `block_publication`（阻止发布/导出）与 `trialOnly` 均**不会**阻止打开或使用本机隔离工作台。
   - 撤销该包所需材料时，阻止启动（状态返回 `unavailable` 且 `code: "blocked"`，或打开接口返回 HTTP 409）。

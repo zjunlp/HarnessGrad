@@ -49,7 +49,7 @@ export const componentSchema = {
   runtime: {
     type: 'object',
     additionalProperties: false,
-    description: 'Python 3 默认提供标准库。skill 和 tool 可声明所需的发行包与版本约束。宿主按授权从预供库或指定 wheel 来源准备，脚本不能自行安装。派生版本保留上游要求。',
+    description: 'Python 3 默认提供标准库。skill 和 tool 可声明所需的发行包与版本约束。宿主优先复用已核实的缓存，按部署和授权从本地 wheel 目录或 PyPI 准备整组依赖。脚本不能自行安装。派生版本保留上游要求。',
     properties: {
       harness: { type: 'string', enum: HARNESSES, description: '仅在组件依赖特定底座时填写。通用组件省略。' },
       python: { type: 'string', description: '如 3 或 >=3.9。' },

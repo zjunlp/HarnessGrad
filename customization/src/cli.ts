@@ -32,7 +32,7 @@ const help = `用法  node customization/src/cli.ts 命令 [选项]
   start --goal 需求            可用 --trial、--daily-request、--expected、--exact、--reference、--scoring 文件、--file-task 文件、--environment 名称、--delivery-review、--goal-allow-outbound-search on|off
   message 编号 消息 [--operation-id UUID] [--allow-outbound-search] [--background]  向当前版本提问或补充要求，不解除等待。答复使用 continue 编号 --answer 文字
   withdraw-message 编号 消息编号  撤回来信并停止后续使用
-  continue 编号 [--answer 答复] [--baseline 版本编号|bare]  根据已有版本创建新版本，可使用 start 参数。省略对照由服务按本次操作确定，bare 仅指定无组件底座作为对照
+  continue 编号 [--answer 答复 [--allow-package-lookup 问题编号]] [--baseline 版本编号|bare]  根据已有版本创建新版本，可使用 start 参数。省略对照由服务按本次操作确定，bare 仅指定无组件底座作为对照
   continue 编号 --baseline 同一编号 --goal "沿用本版获准组件，补齐入口样例并重新交付"  重新验装并保留原报告
   continue 编号 --reuse-draft    从交付失败的组件草稿继续修改，对照版本另选
     --confirm-criteria          已核对待澄清版本的输入与判据，沿用未修改的项并开始
@@ -117,6 +117,7 @@ function argumentsOf(args: string[]) {
         'goal-allow-outbound-search': string,
         'operation-id': string,
         'allow-outbound-search': boolean,
+        'allow-package-lookup': string,
         background: boolean,
         format: string,
         execution: string,
@@ -451,6 +452,7 @@ function details(run: Run) {
           (m.sequence ? '#' + m.sequence + ' ' : '') +
           m.text +
           (m.allowOutboundSearch ? '（可联网线索）' : '') +
+          (m.packageLookup && m.withdrawnAt === undefined ? m.packageLookup.allowed ? '（已允许该次查包）' : '（未允许查包）' : '') +
           (m.resolvesClarification === false ? '（仅背景补充）' : '') +
           (m.afterClosingCutoff ? '（结案截止后）' : ''),
         ...(m.previousReplies ?? []).map(entry => '早前回复 ' + entry.reply),
@@ -460,6 +462,8 @@ function details(run: Run) {
       ].filter(Boolean).join('\n'),
     ),
     run.question,
+    run.packageLookup && run.questionId &&
+      '如同意本次查包，请用 continue ' + run.id + ' --answer 答复 --allow-package-lookup ' + run.questionId + '。省略查包选项表示拒绝。',
     run.stage === 'waiting' && run.replyMode === 'revision' &&
       (run.reuseSkill
         ? '请用 continue ' + run.id + ' 补充对应案例的输入、期望答案或评分方案，沿用本版插件复测。'
@@ -556,6 +560,9 @@ async function submit(options: Options, parentId?: string) {
   if (draft.answer !== undefined && options.answer !== undefined && draft.answer !== options.answer)
     throw new CliError('答复不一致，请仅指定一次 answer。')
   const { answer = options.answer, ...body }: StartRequest = draft
+  const lookupId = options['allow-package-lookup']
+  if (lookupId !== undefined && (!parentId || !answer || !lookupId))
+    throw new CliError('--allow-package-lookup 只能用于答复当前查包问题。')
   if (options.scoring !== undefined) body.scoring = await readInput<ScoringPlan>(options.scoring)
   if (options['file-task'] !== undefined)
     body.fileTask = await readInput<NonNullable<StartRequest['fileTask']>>(options['file-task'])
@@ -655,6 +662,9 @@ async function submit(options: Options, parentId?: string) {
       throw new CliError('该版本没有待答复的问题。')
     const reviewing = previous.stage === 'waiting' && previous.replyMode === 'revision'
     const editing = options.baseline !== undefined || Object.keys(body).some(key => key !== 'operationId' && key !== 'parentId')
+    if (lookupId && (editing || confirmed || !(prior ? prior.packageLookup : previous.packageLookup) ||
+      lookupId !== (prior ? prior.questionId : previous.questionId)))
+      throw new CliError('查包授权须单独答复，且须核对当前问题编号。')
     if (reviewing && !prior && !confirmed && !editing)
       throw new CliError('请传入修订，或用 --confirm-criteria 确认沿用当前输入和判据。')
     if (answer !== undefined) describeMessage(previous, false)
@@ -665,6 +675,7 @@ async function submit(options: Options, parentId?: string) {
       console.error('operationId=' + clean(operationId))
       const replied = await query<Run>(runPath(parentId) + '/messages', {
         operationId, text: answer, resolvesClarification: true, questionId: prior ? prior.questionId : previous.questionId,
+        ...(lookupId && { allowPackageLookup: true }),
       })
       return replied.conversation?.nextRunId ? query<Run>(runPath(replied.conversation.nextRunId)) : replied
     }

@@ -32,7 +32,7 @@ import { canReadResearch, publicResearch } from './public-research.ts'
 import { researchWorkspace } from './research-workspace.ts'
 import { consoleExecutionVisibility, consoleSnapshot, deliverySnapshot } from './console-snapshot.ts'
 import { verifiedTrialSnapshot } from './public-execution-evidence.ts'
-import { canSelfDownload, effectiveOutboundPolicy, isMaterialGroupRevokedLive } from './controls.ts'
+import { canSelfDownload, effectiveOutboundPolicy, isMaterialGroupRevokedLive, isSnapshotArchived } from './controls.ts'
 import { installedEvaluation } from './deployment-comparison.ts'
 import { computeOperationPermissions, isTextCredentialSafe } from './opinions.ts'
 import type { UserOpinionInput, OutboundPolicy } from './material-groups.ts'
@@ -144,6 +144,7 @@ export function api(flow: Workflow, settings?: Settings) {
     const search = settings && status.search ? settings.nativeProbe.apply(status.search) : status.search
     const restoreState = records.restoreState()
     const storageErrors = flow.unconfirmedStorageErrors()
+    const outboundPolicy = effectiveOutboundPolicy(run, records)
     return {
       ...status,
       ...(flow.engines.acceptanceSession && { fieldReview: true as const }),
@@ -151,8 +152,8 @@ export function api(flow: Workflow, settings?: Settings) {
       environments: taskEnvironments(),
       search,
       researchProviders: agentSources(records).enabled,
-      dependencyHosts: wheelHosts(),
-      outboundPolicy: effectiveOutboundPolicy(run, records),
+      dependencyHosts: outboundPolicy.toolNetwork && !isSnapshotArchived(run) ? wheelHosts() : [],
+      outboundPolicy,
       viewMeta: records.currentViewMeta(),
       formatVersion: formats.runs,
       ...(restoreState && { restoreState }),
@@ -462,7 +463,7 @@ export function api(flow: Workflow, settings?: Settings) {
       return { revision, run: snapshot(get(req.params.id)) }
     },
   )
-  app.post<ById & { Body: { operationId: string; text: string; allowOutboundSearch?: boolean; resolvesClarification?: boolean; questionId?: string } }>(
+  app.post<ById & { Body: { operationId: string; text: string; allowOutboundSearch?: boolean; allowPackageLookup?: boolean; resolvesClarification?: boolean; questionId?: string } }>(
     route + '/messages',
     {
       schema: {
@@ -474,6 +475,7 @@ export function api(flow: Workflow, settings?: Settings) {
             operationId: { type: 'string' },
             text: { type: 'string', minLength: 1 },
             allowOutboundSearch: { type: 'boolean' },
+            allowPackageLookup: { type: 'boolean' },
             resolvesClarification: { type: 'boolean' },
             questionId: { type: 'string', minLength: 1 },
           },

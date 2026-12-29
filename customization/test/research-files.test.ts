@@ -27,6 +27,9 @@ async function fixture(t: TestContext) {
   t.after(() => rm(dir, { recursive: true, force: true }))
   const env = {
     HG_CUSTOMIZATION_DIR: dir,
+    HG_CUSTOMIZATION_WHEELHOUSE: dir,
+    HG_CUSTOMIZATION_ONLINE_PACKAGES: '',
+    HG_CUSTOMIZATION_ANALYSIS_SCRATCH_MIB: '',
     HG_CUSTOMIZATION_RESEARCH: '',
     HG_CUSTOMIZATION_DOWNLOAD_BYTES: '',
     HG_CUSTOMIZATION_SEARCH_PROVIDER: 'brave',
@@ -767,11 +770,6 @@ test('an offline analysis selects a local wheel for one invocation only and reje
 }, async t => {
   const { wheel } = await import('./wheel-fixture.ts')
   const f = await fixture(t)
-  const prev = process.env
-  process.env = { ...prev, HG_CUSTOMIZATION_WHEELHOUSE: f.dir }
-  delete process.env.HG_CUSTOMIZATION_WHEEL_INDEX
-  delete process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
-  t.after(() => { process.env = prev })
   await writeFile(join(f.dir, 'calcpack-1-py3-none-any.whl'), wheel('calcpack', '1', 'value = 104'))
   const evidence: ResearchEvidence[] = []
   const session = researchSession({ ...f.input, evidence, checkOutbound: () => ({ allowed: false, reason: 'offline' }) })

@@ -959,6 +959,7 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   attempts?: Attempt[]
   question?: string
   questionId?: string
+  packageLookup?: import('./src/project-contract.ts').PackageLookup
   replyMode?: 'message' | 'revision'
   nextAction?: import('./src/decision-contract.ts').NextAction
   conclusion?: string

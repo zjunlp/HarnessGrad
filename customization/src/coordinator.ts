@@ -53,13 +53,14 @@ import { makeVariant, variantFields, contrastReport } from './contrast.ts'
 import type { Variant } from './contrast-contract.ts'
 import { agentSources, discoveryTools } from './discovery-tools.ts'
 import { prepareCandidatePackages } from './candidate-packages.ts'
-import { DependencyEnvironmentError, DependencyError, resolveDependencies, skillPackages } from './dependency-runtime.ts'
+import { DependencyEnvironmentError, DependencyError, resolveDependencies } from './dependency-runtime.ts'
 import { checkPins } from './dependency-pins.ts'
 import { OutboundBlockedError } from './research-client.ts'
 import { RunCatalog } from './run-catalog.ts'
 import { supportsHarness } from './component-selection.ts'
 import { checkSelection, matchSkills } from './catalog.ts'
 import { browserAuthoring, NeedsClarification } from './checks.ts'
+import { lookupQuestion } from './package-lookup.ts'
 import { taskBrowserStatus } from './environments/task-browser.ts'
 import { submissionWorkspace } from './file-contract.ts'
 import { scopeFeedback } from './probe-feedback.ts'
@@ -104,6 +105,7 @@ import { evidenceIds, evidenceSelection } from './research-review.ts'
 import { caseKey, type Records } from './records.ts'
 import {
   checkSessionOutboundSearch,
+  effectiveSessionOutbound,
   isMaterialGroupRevokedLive,
   recordSessionRead,
   groupRestrictsSearch,
@@ -342,6 +344,7 @@ export async function coordinate(ctx: Context) {
   let editing = run.editingAttempt ?? 0
   let checks: Comparison[] = []
   let question: string | undefined
+  let packageLookup: Run['packageLookup']
   let formalRevision = false
   const projectId = run.projectId ?? run.id
   const harness = run.harness ?? 'codex'
@@ -845,7 +848,7 @@ export async function coordinate(ctx: Context) {
     ...deliveryOptions(run, id, attempts[id - 1].skills),
     changes: attempts[id - 1].changes,
     next: attempts[id - 1].preparationError
-      ? '环境未就绪，草稿已保留。可替换或移除组件，或用 propose_candidate 的 retain 保留组件后重试。wheelComponents 可指定改用 wheel 的组件，refreshDependencies 可重新解析。'
+      ? '环境未就绪，草稿已保留。可替换或移除组件，或用 propose_candidate 的 retain 保留组件后重试。refreshDependencies 可重新解析。'
       : publicCases.length
       ? '用 check_candidate 实测，或继续编辑。'
       : !missingDevelopment().length
@@ -859,20 +862,16 @@ export async function coordinate(ctx: Context) {
     measure = true,
     source = branchSource(attempts, initialDraft, editing),
     refreshDependencies = false,
-    wheelComponents: unknown = [],
   ) => {
     const reason = authorText(request.model.apiKey, design.reason)
     if (!reason) throw new CheckIssue('请在 reason 说明设计依据，勿含凭据或本地路径。')
     if (design.versionKind !== 'bare') validateBundle(design.skills)
     else if (design.skills.length || !baseline.length) throw new CheckIssue('裸底座对照需从带插件的起始版停用全部组件。')
-    if (!Array.isArray(wheelComponents) || wheelComponents.some(name =>
-      !design.skills.some(skill => skill.name === name && skillPackages(skill).length)))
-      throw new CheckIssue('wheelComponents 请列出这次组合中已声明第三方 Python 依赖的组件名。')
     let preparationError: string | undefined
     let prerequisites: string[] = []
     try {
       const prepared = await prepareCandidatePackages(design.skills, run, records, signal,
-        { refresh: refreshDependencies, wheelComponents, preflight: !measure, onActivity: log })
+        { refresh: refreshDependencies, preflight: !measure, onActivity: log })
       const { skills } = prepared
       prerequisites = prepared.prerequisites
       const changed = skills.filter((s, i) => s.dependencyPin && s.dependencyPin !== design.skills[i].dependencyPin)
@@ -1635,7 +1634,6 @@ export async function coordinate(ctx: Context) {
         properties: {
           ...(writer.parameters.properties as object),
           refreshDependencies: { type: 'boolean', description: '显式重新解析运行依赖。可仅用 retain 保留同一套组件。实际依赖变化时作为新组合试用，不继承旧成绩。' },
-          wheelComponents: { type: 'array', items: string, description: '列出需用锁定 wheel 的组件名。即使有本机预供包，也改用核实过的缓存或本地 wheel，获准后可向 PyPI 查询依赖。可配合 retain 重试。' },
           test: { type: 'boolean', description: '传 false 做依赖预检、存草稿，不派发试用。未准备案例时自动保存为草稿。' },
           baseCandidate: { type: 'integer', minimum: 0, description: '默认从当前版本编辑。0 采用起始草稿，未配置 baselineId 时起始版本为裸底座。retain 须列出要保留的组件。' },
           take: { type: 'array', description: '从指定版本直接带入组件，替换同名来源。无需再在 retain 中列出。可通过 edit.from 继续修改。',
@@ -1655,7 +1653,7 @@ export async function coordinate(ctx: Context) {
           },
         },
       },
-      execute: async ({ citations, baseCandidate = editing, take, hypothesis: input, test: measure, refreshDependencies, wheelComponents, ...args }) => {
+      execute: async ({ citations, baseCandidate = editing, take, hypothesis: input, test: measure, refreshDependencies, ...args }) => {
         const execute = publicCases.length > 0 && measure !== false
         const branch = branchSource(attempts, initialDraft, baseCandidate, take)
         const prediction = input !== undefined ? hypothesis(input, branch.base, attempts, publicCases) : undefined
@@ -1682,7 +1680,7 @@ export async function coordinate(ctx: Context) {
             throw new CheckIssue(e.message)
           throw new CheckIssue('候选不符合交付要求，请检查组件文件和目录条目。')
         }
-        return submit(design, citations, prediction, execute, branch, refreshDependencies === true, wheelComponents)
+        return submit(design, citations, prediction, execute, branch, refreshDependencies === true)
       },
     },
     tool(
@@ -1752,14 +1750,26 @@ export async function coordinate(ctx: Context) {
     ),
     tool(
       'ask_user',
-      '缺少用户才知道的必要规则时，提交一个具体问题并停下来等待回答。',
-      { question: string },
+      '需要用户决定时，提出具体问题并等待回答。仅在联网查包受限且确需该依赖时附上 packageLookup，说明原因并给出完整声明。研究分析用 analysis，答题插件用 plugin。',
+      {
+        question: string,
+        packageLookup: {
+          type: 'object', additionalProperties: false, required: ['purpose', 'packages'],
+          properties: { purpose: { type: 'string', enum: ['analysis', 'plugin'] }, packages: { type: 'array', minItems: 1, items: string } },
+        },
+      },
       async (args) => {
-        question = authorText(request.model.apiKey, args.question)
-        if (!question) throw new CheckIssue('请在 question 提供问题，勿含凭据或本地路径。')
+        const text = authorText(request.model.apiKey, args.question)
+        if (!text) throw new CheckIssue('请在 question 提供问题，勿含凭据或本地路径。')
+        const lookup = lookupQuestion(args.packageLookup, request.model.apiKey)
+        if (args.packageLookup !== undefined && (!lookup || !effectiveSessionOutbound(records.get(run.id) ?? run, records).toolNetwork))
+          throw new CheckIssue('请核对查包用途、包名与版本范围，并确认部署及本次委托允许联网取包。')
+        question = lookup ? text + '\n' + lookup.text : text
+        packageLookup = lookup?.lookup
         done = true
         return {}
       },
+      ['question'],
     ),
     tool(
       'finish',
@@ -2264,7 +2274,7 @@ export async function coordinate(ctx: Context) {
       },
     })
     signal.throwIfAborted()
-    if (question) throw new NeedsClarification(question, formalRevision ? 'revision' : 'message')
+    if (question) throw new NeedsClarification(question, formalRevision ? 'revision' : 'message', packageLookup)
     if (!done) throw new Error('主 Agent 未选择可验证的方案')
     return checks
   } finally {

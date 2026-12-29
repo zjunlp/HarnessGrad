@@ -204,7 +204,7 @@ test('incomplete, conflicting, cyclic and unsupported runtime declarations fail 
   invalid({ harness: 'codex' }, /需要 codex.*pi/)
   invalid({ python: '>=3.9999' }, /Python/)
   invalid({ python: '3.*' }, /Python/)
-  invalid({ packages: ['numpy'] }, /标准库/)
+  invalid({ packages: ['numpy'] }, /准备.*numpy/)
   invalid({ run: 'pip install' }, /运行环境/)
   invalid(null, /运行环境/)
   assert.throws(

@@ -20,8 +20,6 @@ import { inspectSource, importSkills, importByteLimit, type GitReader } from './
 import type { ImportInput } from './registry-contract.ts'
 import { manualSkillNet, type DiscoveryTransport } from './discovery-http.ts'
 import { requestFields, type RequestIssue } from './research-diagnostics.ts'
-import { packageSnapshot } from './dependency-runtime.ts'
-import { previewAvailability } from './dependency-check.ts'
 
 export function defaults(): DiscoverySettings {
   return {
@@ -389,8 +387,6 @@ export class Discovery {
       s.kind === 'github' ? s.skillName : undefined,
     )
     if (!result.components.length) throw new Error('此版本没有找到匹配的 SKILL.md，无法导入。')
-    const packages = packageSnapshot()
-    for (const c of result.components) c.availability = previewAvailability(c, packages)
     if (!isDeepStrictEqual(this.#check(ctx), settings)) throw new Error('来源设置已变更，请重新搜索。')
     const inspectionId = randomUUID()
     const view = { ...result, candidate, inspectionId, ...(release && { ref: release.version }) }

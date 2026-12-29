@@ -222,9 +222,11 @@ Private records use the `ace-` prefix. Downloaded originals and extracted text l
 
 ## Preparing a scientific Python environment
 
-The service operator chooses the analysis interpreter and any default packages. An agent can request additional packages for one `analyze_python` call using `packages`, for example `["openpyxl>=3.1"]`. The host prepares compatible dependencies using the [configured package sources](scripts.md#dependency-scope-and-probes) and mounts them read-only in that calculation. The calculation runs offline. Queries to an external index require permission for the current session to send the package requirements. Restricted sessions can still use locally available dependencies. A package preparation failure leaves saved inputs available for another attempt.
+The operator chooses the analysis interpreter and its read-only package directory. Omit `packages` in `analyze_python` to use that environment directly. To request a particular combination, pass a list such as `["openpyxl>=3.1", "numpy"]`. Include everything the calculation imports from third-party distributions.
 
-An analysis environment proves only that the calculation could run there. For an answering plugin, declare the packages in the component and use `propose_candidate` with `test: false` to [check the project installation](scripts.md#dependency-scope-and-probes). Read `prerequisites` for the actual versions and target machine requirements. If a necessary preinstallation will be unavailable, try `wheelComponents` with the affected component names. A failed preflight leaves the draft and research records available. A PyPI request needs the applicable package lookup permission even when public search is enabled.
+With an explicit list, the host uses `uv` offline to check whether the installed distributions satisfy the requirements and their dependencies. If they do, the calculation can reuse the directory. The record identifies the interpreter and lists every installed distribution in that profile by name, version and `METADATA` digest. This check cannot establish whether a module will import. When the profile cannot satisfy the list, the host prepares the complete request in a separate directory using the [configured package sources](scripts.md#dependency-scope-and-probes). The calculation sees that directory in place of the default packages and runs offline. A preparation failure leaves the saved inputs available for another attempt.
+
+To use a package in an answering plugin, declare it on the component. Research packages stay in the analysis environment. Use `propose_candidate` with `test: false` to [check the project installation](scripts.md#dependency-scope-and-probes) and read `prerequisites` for the versions and target machine requirements. Permission to search the web does not grant permission to send a restricted package declaration to PyPI.
 
 The calculation records its resolved package versions and file digests. Other calculations, scoring scripts, the original harness and the selected plugin each use their own environments. Declare any dependencies needed by a delivered plugin on the component itself.
 
@@ -243,7 +245,7 @@ uv pip compile --python "$HG_CUSTOMIZATION_ANALYSIS_PYTHON" --only-binary=:all: 
   --no-header --no-annotate customization/analysis/requirements.in -o customization/analysis/requirements.lock
 ```
 
-The default interpreter exposes the standard library. The optional scientific profile contains general numerical, tabular, plotting, image, PDF and HDF5 tools. Keep domain-specific packages out of this profile. Declare answering plugin dependencies in the [component library](library.md) and provision them separately. A service operator may prepare a dedicated package directory for an interpreter with a matching Python version, platform and ABI. For instance, install reviewed wheels from an offline wheelhouse on the host, then set the service environment.
+The default interpreter exposes the standard library. The optional scientific profile contains general numerical, tabular, plotting, image, PDF and HDF5 tools. Keep domain-specific packages out of this profile. For a custom analysis profile, the operator may prepare a dedicated package directory for an interpreter with a matching Python version, platform and ABI. For instance, install reviewed wheels from an offline wheelhouse on the host, then set the service environment.
 
 ```sh
 /opt/analysis/bin/python3 -m pip install --no-index --find-links=/opt/wheels \

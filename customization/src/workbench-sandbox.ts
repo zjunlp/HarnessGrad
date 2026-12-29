@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import type { Skill } from '../contract.ts'
 import { responsesUrl } from './actor.ts'
 import type { Model } from './config.ts'
-import { skillPackageMounts } from './dependency-runtime.ts'
+import { systemPythonMasks } from './skill-package-mounts.ts'
 import { answerSystemCommands } from './answer-commands.ts'
 import { installedCodexMcp } from './mcp.ts'
 import { projectInstructions } from './project-instructions.ts'
@@ -102,7 +102,7 @@ export async function prepareWorkbenchSandbox(opts: Session) {
     '--cap-drop', 'ALL', '--new-session', '--die-with-parent', '--clearenv',
     '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
     '--ro-bind', '/usr/lib', '/usr/lib', '--ro-bind', '/usr/lib64', '/usr/lib64',
-    ...(await skillPackageMounts(root, [])),
+    ...systemPythonMasks(root),
     '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64', '--symlink', '../bin', '/usr/bin',
     ...[...answerSystemCommands,
       'cp', 'mv', 'diff', 'find', 'sort', 'cut', 'tr', 'pwd', 'date', 'rm', 'touch', 'awk', 'printf']

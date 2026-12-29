@@ -134,6 +134,7 @@ node customization/src/cli.ts show "$RUN" --json
 
 - 主 Agent 按序接收消息，可合并说明多条背景的影响。服务分别记录送达和处理情况。仍有有效来信待处理时，系统会阻止持久外部写入和正常锁版。
 - 等待澄清时，普通消息不会恢复运行。用 `continue "$RUN" --answer '答复'` 回答当前问题。HTTP 答复须同时提供 `resolvesClarification: true` 和当前 `questionId`。
+- 如问题涉及[联网查包](scripts.md#dependency-scope-and-probes)，用 `show "$RUN" --json` 核对 `questionId` 及 `packageLookup` 中的用途、完整依赖声明和接收站点。同意时用 `continue "$RUN" --answer '同意查包' --allow-package-lookup "$QUESTION_ID"`，将 `$QUESTION_ID` 设为所核对的问题编号。仅发送文字答复视为拒绝。HTTP 答复须额外传 `allowPackageLookup: true` 才表示同意。授权涵盖解析所需的间接依赖，仅对这次委托、相同用途、声明和站点有效。答复消息的 `packageLookup.allowed` 记录选择。撤回答复后，后续请求不能再使用该授权。拒绝后仍可使用本地资源。
 - 主 Agent 通过 `request_revision` 提出正式变更后，用户可直接用 `continue "$RUN" --expected '新期望'` 等选项提交修订并创建关联运行。沿用现有输入和判据时加 `--confirm-criteria`。聊天内容与正式目标分开保留。
 - 用 `withdraw-message "$RUN" "$op"` 撤回指定消息。撤回会停止后续使用，已发出的请求可能已经送达。
 - `--allow-outbound-search`（HTTP `allowOutboundSearch: true`）将本条消息明确选作可联网研究线索，供独立干净检索会话使用，不会连带开放其他消息或附件。

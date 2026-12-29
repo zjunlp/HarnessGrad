@@ -9,7 +9,7 @@ import { componentDigest, validateStoredComponents } from './components.ts'
 import { needsDependencyLock, projectHarness, verifiedProjectFiles, verifyDependencyLock } from './delivery.ts'
 import { deliveryProfiles } from './environments/runtime-archive.ts'
 import { projectPackages, pythonLauncher, pythonRoot } from './deploy-python.ts'
-import { bindDependencyLock, DependencyEnvironmentError, prepareSkillDependencies, verifyOfflineDependencies } from './dependency-runtime.ts'
+import { bindDependencyLock, DependencyEnvironmentError, prepareSkillDependencies, pythonBuildNotice, verifyOfflineDependencies } from './dependency-runtime.ts'
 import { fixedFileDigest } from './fixed-runtime.ts'
 import { checkRuntime } from './deploy-runtime.ts'
 import { HARNESSES, isHarness, mcpPaths } from './harness.ts'
@@ -178,10 +178,11 @@ function applyProject(
   if (bundle.profiles.length)
     warnings.push('轻量包只附带任务环境清单。若要复现原业务试验，请另行准备清单中的运行时和其他环境组件。')
   try {
+    const notice = pythonBuildNotice(bundle.dependencyLock)
+    if (notice) warnings.push(notice)
     if (packages && action === 'check-installed') {
       const { lock } = packages
-      if (lock.python?.sha256 !== fixedFileDigest('/usr/bin/python3') ||
-          (lock.node && lock.node.sha256 !== fixedFileDigest(process.execPath))) throw new Error()
+      if (!lock.python || (lock.node && lock.node.sha256 !== fixedFileDigest(process.execPath))) throw new Error()
     } else {
       if (offlineLock === null) throw new Error()
       verifyDependencyLock(skills, bundle.dependencyLock, offlineLock)
@@ -189,8 +190,7 @@ function applyProject(
   } catch {
     const reason = '无法重现清单中的运行条件，请核对脚本、解释器和依赖文件。' +
       (action === 'check-installed' ? '请保留修改并核对安装回执。' :
-        skills.some(skill => skill.wheels) ? '请检查本地 wheel 来源、uv 和缓存。预检离线，获准联网取包时可用 install --allow-package-download。' :
-        packages ? '请检查 HG_CUSTOMIZATION_SKILL_PACKAGES。' : '')
+        skills.some(skill => skill.wheels) ? '请检查本地 wheel 来源、uv 和缓存。预检离线，获准联网取包时可用 install --allow-package-download。' : '')
     if (managed) throw new DependencyEnvironmentError(reason)
     errors.push(reason)
   }
@@ -257,6 +257,7 @@ export async function restoreWheels(skills: Skill[], allowDownload: boolean, sig
   if (!skills.some(skill => skill.wheels)) return skills
   const prepared = await prepareSkillDependencies(skills.filter(skill => skill.wheels), {
     signal,
+    allowDownload,
     // Source restrictions and content verification are enforced by the resolver.
     authorize: allowDownload ? () => signal?.throwIfAborted() : undefined,
   })

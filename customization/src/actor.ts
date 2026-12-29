@@ -20,7 +20,7 @@ import type { Model } from './config.ts'
 import { validateComponents, validateStoredComponents } from './components.ts'
 import { stageComponents } from './stage-components.ts'
 import { installedProject, type InstalledProject } from './deploy-files.ts'
-import { skillPackageMounts } from './dependency-runtime.ts'
+import { stageTrialPython, systemPythonMasks } from './skill-package-mounts.ts'
 import { answerCommandMounts } from './answer-commands.ts'
 import {
   artifactReport,
@@ -330,6 +330,7 @@ async function sandbox(root: string, codex: string, skills: Skill[], files?: Act
   const vendor = dirname(dirname(codex))
   const bridge = fileURLToPath(new URL('./actor-bridge.ts', import.meta.url))
   const instructions = projectInstructions(skills)
+  const launcher = installed ? installed.launcher : await stageTrialPython(root, skills, dependencySha256)
   // Bind only the runtime and the disposable inputs. The empty skills mount
   // suppresses Codex's bundled skills on both sides of the comparison.
   return [
@@ -361,7 +362,7 @@ async function sandbox(root: string, codex: string, skills: Skill[], files?: Act
     '--ro-bind',
     '/usr/lib64',
     '/usr/lib64',
-    ...(await (installed ? skillPackageMounts(root, []) : skillPackageMounts(root, skills, dependencySha256))),
+    ...systemPythonMasks(root),
     '--symlink',
     'usr/lib',
     '/lib',
@@ -406,7 +407,7 @@ async function sandbox(root: string, codex: string, skills: Skill[], files?: Act
     '--tmpfs',
     '/work',
     '--ro-bind',
-    installed ? join(installed.project, '.agents') : join(root, 'agents'),
+    join(installed?.project ?? root, '.agents'),
     '/work/.agents',
     ...(instructions ? ['--ro-bind', join(installed?.project ?? root, 'AGENTS.md'), '/work/AGENTS.md'] : []),
     ...(await stageInputFiles(root, files)),
@@ -441,7 +442,7 @@ async function sandbox(root: string, codex: string, skills: Skill[], files?: Act
     '--',
     '/bin/prlimit',
     '--nproc=2048',
-    ...(installed?.launcher ? [installed.launcher] : []),
+    ...(launcher ? [launcher] : []),
     ...fileCommand(['/bin/node', '--experimental-strip-types', '/run/actor-bridge.ts', '--scratch',
       ...(files?.mounts?.some(m => m.target === '/repo' && m.writable) ? ['--repo'] : [])], files),
   ]
@@ -578,7 +579,7 @@ export async function runActor(input: ActorInput): Promise<ActorResult> {
     if (!input[installedProject]) {
       // Preserve the bare Codex baseline without creating a skills directory.
       if (state.skills.length) await stageComponents(root, state.skills, projectInstructions(state.skills))
-      else await mkdir(join(root, 'agents'))
+      else await mkdir(join(root, '.agents'))
     }
     await writeFile(
       join(root, 'config.toml'),

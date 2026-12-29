@@ -592,7 +592,7 @@ export const analysisMaterials = {
   description: '只注入明确选择的文本。未请求为 None，空文本为 ""，请求不可用材料会拒绝执行。',
 }
 type SessionInput = ResearchInput & ResearchInputs & {
-  checkDependencies?: OutboundGate
+  checkDependencies?: (packages: string[]) => ReturnType<OutboundGate>
   materialRanges?: import('./material-groups.ts').SearchInput[]
   actor?: 'planner' | 'reviewer'
   delegatedBy?: 'planner' | 'reviewer'
@@ -666,7 +666,7 @@ export function researchSession(input: SessionInput) {
     fileIds: { type: 'array', items: { type: 'string' }, uniqueItems: true },
     saveAs: { type: 'string', minLength: 1, description: '将完整非空 stdout 保留为指定名称的文件。' },
     outputFiles: { type: 'array', items: { type: 'string' }, uniqueItems: true, description: '填写要保留的相对文件名，须全部生成。' },
-    packages: { type: 'array', items: { type: 'string' }, uniqueItems: true, description: '本次需要的 Python 包和版本约束。宿主按许可准备，只读加载。' },
+    packages: { type: 'array', items: { type: 'string' }, uniqueItems: true, description: '本次分析所需的全部 Python 包和版本约束。预装环境不能完整满足时，宿主按许可另行准备这组包及间接依赖，不混用预装包。' },
     sourceIds: { type: 'array', items: { type: 'string' }, uniqueItems: true },
   }
   const operations: CancellableTool[] = [analysis, ...research, evidence.list]
@@ -716,7 +716,7 @@ export function researchSession(input: SessionInput) {
             workspace,
             outputFiles,
             packages,
-            checkOutbound: input.checkDependencies ?? input.checkOutbound,
+            checkOutbound: input.checkDependencies ? () => input.checkDependencies!(packages) : input.checkOutbound,
             records: input.records,
             strictOutput: true,
             runId: input.runId,

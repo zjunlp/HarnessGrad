@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { globSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,11 +12,13 @@ import { answerAdapters } from '../src/answer-adapters.ts'
 import { answerRuntimes, launcherFor } from '../src/answer-runtimes.ts'
 import { example, type Runtime } from '../src/config.ts'
 import { deliverBundle, type DeliveryEnvironment } from '../src/delivery.ts'
+import { prepareSkillDependencies } from '../src/dependency-runtime.ts'
 import { deliveryReport, deliveryVerified } from '../src/delivery-report.ts'
 import type { ActorWire, Harness } from '../src/harness.ts'
 import { mcpScript } from '../src/designer-mcp.ts'
 import { Tryouts } from '../src/tryout.ts'
 import { Workbenches } from '../src/workbench.ts'
+import { offlineWheels, wheel } from './wheel-fixture.ts'
 
 const skills: Skill[] = [{
   name: 'report-policy', kind: 'instruction', summary: '报告规则',
@@ -89,21 +91,12 @@ export async function tryInstalledMcp(t: TestContext, bench: Awaited<ReturnType<
   }
 }
 
-export function workbenchPackage(t: TestContext) {
+export async function workbenchPackage(t: TestContext) {
   const packages = mkdtempSync(join(tmpdir(), 'hg-workbench-package-'))
-  const metadata = join(packages, 'toy_dist-1.10.dist-info')
-  mkdirSync(metadata)
-  writeFileSync(join(metadata, 'METADATA'), 'Metadata-Version: 2.2\nName: Toy_Dist\nVersion: 1.10\n\n')
-  const module = join(packages, 'toy_dist.py')
-  writeFileSync(module, 'def answer(n): return n * 3\n')
-  const previous = process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
-  process.env.HG_CUSTOMIZATION_SKILL_PACKAGES = packages
-  t.after(() => {
-    if (previous === undefined) delete process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
-    else process.env.HG_CUSTOMIZATION_SKILL_PACKAGES = previous
-    rmSync(packages, { recursive: true, force: true })
-  })
-  const component = {
+  offlineWheels(t, packages)
+  t.after(() => rmSync(packages, { recursive: true, force: true }))
+  writeFileSync(join(packages, 'toy_dist-1.10-py3-none-any.whl'), wheel('toy_dist', '1.10', 'def answer(n): return n * 3\n'))
+  const [component] = await prepareSkillDependencies([{
     name: 'calculate', summary: '汇总',
     markdown: '---\nname: calculate\ndescription: 计算总额。\n---\n\n使用 scripts/total.py 写出汇总。\n',
     runtime: { packages: ['toy-dist>=1.9,<2'] },
@@ -114,8 +107,10 @@ export function workbenchPackage(t: TestContext) {
         'units = int(Path(__file__).with_name("units.txt").read_text())\n' +
         'output.write_text(str(toy_dist.answer(units)))\n',
     },
-  }
-  return { component, packages, module, command: '.agents/skills/calculate/scripts/total.py' }
+  }])
+  const modules = globSync(join(packages, '**/toy_dist.py'))
+  assert.equal(modules.length, 1)
+  return { component, packages, module: modules[0], command: '.agents/skills/calculate/scripts/total.py' }
 }
 
 // Real delivery archive and CLI. The only model endpoint is this loopback fixture.

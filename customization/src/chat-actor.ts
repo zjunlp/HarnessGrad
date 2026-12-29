@@ -14,7 +14,7 @@ import { chatEndpoint } from './chat-endpoint.ts'
 import { validateComponents, validateStoredComponents } from './components.ts'
 import { installedProject } from './deploy-files.ts'
 import { readInstalledMcp } from './mcp.ts'
-import { skillPackageMounts } from './dependency-runtime.ts'
+import { stageTrialPython, systemPythonMasks } from './skill-package-mounts.ts'
 import { answerCommandMounts } from './answer-commands.ts'
 import { artifactReport, fileCommand, filePrompt, privateArtifacts, serveCollector, stageInputFiles } from './file-task.ts'
 import { nativeProjectFiles } from './fixed-runtime.ts'
@@ -218,7 +218,7 @@ async function stage<E>(
   const installed = input[installedProject]
   if (!installed) await stageComponents(root, skills, instructions)
   const project = installed?.project ?? root
-  const agents = installed ? join(project, '.agents') : join(root, 'agents')
+  const launcher = installed ? installed.launcher : await stageTrialPython(root, skills, input.dependencySha256)
   await writeFile(join(root, 'shell'), shell, { flag: 'wx', mode: 0o500 })
   await writeFile(join(root, 'bridge.ts'), target.bridge, { flag: 'wx', mode: 0o400 })
   const options = execFileSync(bwrap, ['--help'], { env: {}, encoding: 'utf8' })
@@ -243,7 +243,7 @@ async function stage<E>(
     '--setenv', 'SHELL', '/run/terminal/bash',
     ...settings,
     ...(options.includes('--disable-userns') ? ['--setenv', 'HG_DISABLE_USERNS', '1'] : []),
-    ...(await (installed ? skillPackageMounts(root, []) : skillPackageMounts(root, skills, input.dependencySha256))),
+    ...systemPythonMasks(root),
     ...answerCommandMounts(process.execPath),
     '--ro-bind', bwrap, '/run/bwrap',
     ...(config ? ['--symlink', '/run/bwrap', '/bin/bwrap'] : []),
@@ -251,11 +251,11 @@ async function stage<E>(
     '--ro-bind', join(root, 'bridge.ts'), '/run/bridge.ts',
     '--ro-bind', join(root, 'model.sock'), '/run/model.sock',
     ...(workbench ? await mountWorkbench(root, workbench) : [...size, '--tmpfs', '/work']),
-    '--ro-bind', agents, '/work/.agents',
+    '--ro-bind', join(project, '.agents'), '/work/.agents',
     ...nativeProjectFiles(project, instructions),
     ...(workbench ? [] : await stageInputFiles(root, input.files)),
     '--remount-ro', '/', '--chdir', '/work', '--',
-    ...(installed?.launcher ? [installed.launcher] : []),
+    ...(launcher ? [launcher] : []),
     ...fileCommand(command, input.files),
   ]
 }

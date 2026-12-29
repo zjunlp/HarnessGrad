@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import https from 'node:https'
-import { Readable } from 'node:stream'
-import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,10 +14,12 @@ import { Records } from '../src/records.ts'
 import { readSkill } from '../src/catalog.ts'
 import { Registry, readPublished } from '../src/registry-store.ts'
 import { bindDependencyLock, localReplacement, prepareAnalysisPackages, prepareSkillDependencies,
-  resolveDependencies, skillPackageMounts, stageProjectDependencies } from '../src/dependency-runtime.ts'
+  resolveDependencies } from '../src/dependency-runtime.ts'
+import { stageTrialPython } from '../src/skill-package-mounts.ts'
+import { stageComponents } from '../src/stage-components.ts'
 import { requireDependencies } from '../src/dependency-check.ts'
 import { ActorUnavailable } from '../src/trial-failure.ts'
-import { wheel } from './wheel-fixture.ts'
+import { mockSource, wheel } from './wheel-fixture.ts'
 import { packageFixture } from './native-fixture.ts'
 
 const skill: Skill = {
@@ -35,8 +34,7 @@ function setup(t: TestContext) {
   const directory = join(root, 'wheelhouse')
   mkdirSync(directory)
   process.env = { ...saved, HG_CUSTOMIZATION_DIR: join(root, 'storage'), HG_CUSTOMIZATION_WHEELHOUSE: directory }
-  delete process.env.HG_CUSTOMIZATION_WHEEL_INDEX
-  delete process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
+  delete process.env.HG_CUSTOMIZATION_ONLINE_PACKAGES
   t.after(() => {
     process.env = saved
     rmSync(root, { recursive: true, force: true })
@@ -54,13 +52,14 @@ test('a new direct dependency brings its transitive wheel to the actor, research
   const lock = resolveDependencies(prepared)
   assert.deepEqual(lock.components[0].packages.map(p => p.name), ['accumulator', 'part'])
   assert.ok(!JSON.stringify(lock).includes(root))
-  await skillPackageMounts(root, prepared, lock.sha256)
-  const run = (path: string) => execFileSync('/usr/bin/python3',
-    ['-IBS', '-c', 'import sys; sys.path.append(sys.argv[1]); ' + skill.files!['scripts/main.py'], path],
-    { encoding: 'utf8' }).trim()
-  assert.equal(run(join(root, 'skill-packages')), '2')
+  const run = (cwd: string, launcher: string) => execFileSync(join(cwd, launcher),
+    ['python3', '.agents/skills/totals/scripts/main.py'], { cwd, env: { PATH: '/usr/bin:/bin' }, encoding: 'utf8' }).trim()
+  await stageComponents(root, prepared)
+  assert.equal(run(root, (await stageTrialPython(root, prepared, lock.sha256))!), '2')
   const research = await prepareAnalysisPackages(['accumulator>=1'], '/usr/bin/python3', join(root, 'analysis'), access)
-  assert.equal(run(research.directory), '2')
+  assert.equal(execFileSync('/usr/bin/python3',
+    ['-IBS', '-c', 'import sys; sys.path.append(sys.argv[1]); ' + skill.files!['scripts/main.py'], research.directory],
+    { encoding: 'utf8' }).trim(), '2')
   writeFileSync(join(directory, 'part-3-py3-none-any.whl'), wheel('part', '3', 'n=3'))
   const refreshed = await prepareSkillDependencies(prepared, access, true)
   assert.notEqual(resolveDependencies(refreshed).sha256, lock.sha256)
@@ -69,12 +68,40 @@ test('a new direct dependency brings its transitive wheel to the actor, research
   const restored: Skill[] = [{ ...skill }]
   bindDependencyLock(restored, JSON.parse(JSON.stringify(lock)))
   await prepareSkillDependencies(restored, access)
-  const installed = stageProjectDependencies(restored, join(root, 'installed'))
-  assert.deepEqual(installed.lock, lock)
-  assert.equal(run(installed.paths.get('.agents/skills/totals/scripts/main.py')!), '2')
+  const project = join(root, 'installed')
+  mkdirSync(project)
+  const packages = projectPackages(restored, lock.sha256, lock)!
+  applyFiles(project, { skills: restored, sha256: lock.sha256, native: {} }, 'install', packages)
+  assert.equal(run(project, pythonLauncher(packages)), '2')
   writeFileSync(join(directory, 'part-2-py3-none-any.whl'), wheel('part', '2', 'n=9'))
   process.env.HG_CUSTOMIZATION_DIR = join(root, 'replacement-cache')
   await assert.rejects(prepareSkillDependencies(restored, access), /原锁/)
+})
+
+test('an installed plugin discovers entry points and dotfiles without running package startup hooks', async t => {
+  const { root, directory } = setup(t)
+  const code = [
+    'from pathlib import Path',
+    'def data(): return Path(__file__).with_name(".assets").joinpath(".value").read_text()',
+  ].join('\n')
+  writeFileSync(join(directory, 'accumulator-1-py3-none-any.whl'), wheel('accumulator', '1', code, undefined, {
+    '.assets/.value': '42',
+    'accumulator-1.dist-info/entry_points.txt': '[calculations]\ncompute = accumulator:data\n',
+    'setup.pth': 'import sys; sys.exit(1)\n',
+    'sitecustomize.py': 'raise SystemExit(1)\n',
+  }))
+  const script = 'from importlib.metadata import distribution\nprint(next(iter(distribution("accumulator").entry_points)).load()())'
+  const skills = await prepareSkillDependencies([{ ...skill, files: { 'scripts/main.py': script } }])
+  const lock = resolveDependencies(skills)
+  const packages = projectPackages(skills, lock.sha256, lock)!
+  const bundle = { skills, sha256: lock.sha256, native: {} }
+  const project = join(root, 'project')
+  mkdirSync(project)
+  applyFiles(project, bundle, 'install', packages)
+  const output = execFileSync(join(project, pythonLauncher(packages)),
+    ['python3', '.agents/skills/totals/scripts/main.py'], { cwd: project, encoding: 'utf8' })
+  assert.equal(output.trim(), '42')
+  applyFiles(project, bundle, 'remove', packages)
 })
 
 test('preparation does not use a different index or switch from a missing lock to a newer wheel', async t => {
@@ -85,12 +112,11 @@ test('preparation does not use a different index or switch from a missing lock t
   const store = join(process.env.HG_CUSTOMIZATION_DIR!, 'wheel-cache', mounted.sha256)
   writeFileSync(join(store, 'part.py'), 'n=4')
   // Losing verified bytes between preflight and launch is a host failure.
-  await assert.rejects(skillPackageMounts(root, prepared, verified.sha256), ActorUnavailable)
+  await assert.rejects(stageTrialPython(root, prepared, verified.sha256), ActorUnavailable)
   rmSync(directory, { recursive: true })
   delete process.env.HG_CUSTOMIZATION_WHEELHOUSE
-  process.env.HG_CUSTOMIZATION_WHEEL_INDEX = 'https://example.com/simple'
-  await assert.rejects(prepareSkillDependencies([skill], { authorize() { assert.fail('unexpected source') } }, true), /仅支持/)
-  process.env.HG_CUSTOMIZATION_WHEEL_INDEX = 'https://pypi.org/simple'
+  await assert.rejects(prepareSkillDependencies([skill], { authorize() { assert.fail('unexpected source') } }, true), /启用 PyPI/)
+  process.env.HG_CUSTOMIZATION_ONLINE_PACKAGES = '1'
   await assert.rejects(prepareSkillDependencies([skill], {}, true), /未授权/)
   const calls: URL[] = []
   await assert.rejects(prepareSkillDependencies([skill], { authorize(url) {
@@ -99,35 +125,6 @@ test('preparation does not use a different index or switch from a missing lock t
   } }, true), /permission withdrawn/)
   assert.deepEqual(calls.map(url => url.href), ['https://pypi.org/simple/accumulator/'])
 })
-
-function mockSource(t: TestContext, onRequest?: (url: URL) => void) {
-  delete process.env.HG_CUSTOMIZATION_RESEARCH
-  delete process.env.HG_CUSTOMIZATION_WHEELHOUSE
-  process.env.HG_CUSTOMIZATION_WHEEL_INDEX = 'https://pypi.org/simple'
-  const files = new Map([
-    ['accumulator', wheel('accumulator', '1', 'import part', 'part==1')],
-    ['part', wheel('part', '1', 'n=1')],
-  ])
-  const received: string[] = []
-  t.mock.method(https, 'get', (url: URL, _: unknown, done: (stream: Readable) => void) => {
-    received.push(url.href)
-    onRequest?.(url)
-    const key = url.pathname.split('/')[2]
-    const data = files.get(key)!
-    const filename = key + '-1-py3-none-any.whl'
-    const record = {
-      filename, url: 'https://files.pythonhosted.org/packages/' + key + '/' + filename,
-      hashes: { sha256: createHash('sha256').update(data).digest('hex') },
-    }
-    const body = url.hostname === 'pypi.org'
-      ? JSON.stringify({ name: key, files: [record], meta: { 'api-version': '1.0' } })
-      : data
-    const response = Object.assign(Readable.from([body]), { statusCode: 200, headers: {} })
-    done(response)
-    return response
-  })
-  return { received, files }
-}
 
 test('controlled resolver authorizes every index and wheel request including indirect downloads', async t => {
   const { root, directory } = setup(t)
@@ -141,7 +138,7 @@ test('controlled resolver authorizes every index and wheel request including ind
   const lock = resolveDependencies(ready)
   assert.equal(lock.components[0].packages.length, 2)
   const calls = received.length
-  delete process.env.HG_CUSTOMIZATION_WHEEL_INDEX
+  delete process.env.HG_CUSTOMIZATION_ONLINE_PACKAGES
   const cached = await prepareSkillDependencies([skill])
   assert.deepEqual(resolveDependencies(cached), lock)
   // A different installation has only an offline copy of the pinned wheels.
@@ -154,7 +151,7 @@ test('controlled resolver authorizes every index and wheel request including ind
 
   // A grant revoked after the top-level lookup stops the next actual send.
   delete process.env.HG_CUSTOMIZATION_WHEELHOUSE
-  process.env.HG_CUSTOMIZATION_WHEEL_INDEX = 'https://pypi.org/simple'
+  process.env.HG_CUSTOMIZATION_ONLINE_PACKAGES = '1'
   await assert.rejects(prepareSkillDependencies([skill], { authorize(url) {
     if (url.pathname === '/simple/part/') throw new Error('revoked')
   } }, true), /revoked/)
@@ -207,87 +204,6 @@ test('a baseline or private catalog grant does not authorize sending its require
   assert.ok((await prepare(selected))[0].dependencyPin)
   assert.deepEqual(received, [])
   assert.deepEqual(log, [])
-})
-
-test('a proposal can replace just one working preinstallation, then run the installed scripts without either source', async t => {
-  const { records, run, directory } = candidate(t)
-  run.outboundPolicy = { remoteModel: false, hostedSearch: false, toolNetwork: false }
-  records.put(run)
-  const store = join(directory, 'installed')
-  mkdirSync(join(store, 'accumulator-9.dist-info'), { recursive: true })
-  writeFileSync(join(store, 'accumulator-9.dist-info/METADATA'), 'Name: accumulator\nVersion: 9\n')
-  writeFileSync(join(store, 'accumulator.py'), 'total = 9')
-  writeFileSync(join(store, 'undeclared.py'), 'missing = False')
-  process.env.HG_CUSTOMIZATION_SKILL_PACKAGES = store
-  const main = 'import importlib.util\nassert importlib.util.find_spec("undeclared") is None\n' + skill.files!['scripts/main.py']
-  const first = { ...skill, files: { 'scripts/main.py': main } }
-  const sibling = { ...first, name: 'other', markdown: skill.markdown.replace('totals', 'other') }
-  const local = await prepareCandidatePackages([first, sibling], run, records, t.signal, { preflight: true })
-  assert.match(local.prerequisites.join(' '), /目标机前提.*accumulator==9/)
-  assert.ok(!local.prerequisites.join(' ').includes(store))
-  const { skills, prerequisites } = await prepareCandidatePackages(local.skills, run, records, t.signal,
-    { preflight: true, wheelComponents: ['totals'] })
-  assert.match(prerequisites.join(' '), /空项目.*totals.*accumulator==1.*part==2.*other.*accumulator==9/)
-  assert.notEqual(skills[0].dependencyPin, local.skills[0].dependencyPin)
-  assert.equal(skills[1].dependencyPin, local.skills[1].dependencyPin)
-  const refreshed = await prepareCandidatePackages(skills, run, records, t.signal, { refresh: true })
-  assert.deepEqual(refreshed.skills, skills)
-  delete process.env.HG_CUSTOMIZATION_WHEELHOUSE
-  const cached = await prepareCandidatePackages(local.skills, run, records, t.signal,
-    { wheelComponents: ['totals'] })
-  assert.deepEqual(cached.skills, skills)
-
-  const project = mkdtempSync(join(tmpdir(), 'hg-standalone-'))
-  t.after(() => rmSync(project, { recursive: true, force: true }))
-  const lock = resolveDependencies(skills)
-  const packages = projectPackages(skills, lock.sha256, lock)!
-  const bundle = { skills, sha256: lock.sha256, native: {} }
-  applyFiles(project, bundle, 'install', packages)
-  rmSync(directory, { recursive: true })
-  rmSync(process.env.HG_CUSTOMIZATION_DIR!, { recursive: true })
-  assert.deepEqual(applyFiles(project, bundle, 'verify', packages), [])
-  for (const [name, value] of [['totals', '2'], ['other', '9']]) {
-    assert.equal(execFileSync(join(project, pythonLauncher(packages)), ['python3', '.agents/skills/' + name + '/scripts/main.py'],
-      { cwd: project, env: { PATH: '/usr/bin:/bin' }, encoding: 'utf8' }).trim(), value)
-  }
-  applyFiles(project, bundle, 'remove', packages)
-})
-
-test('switching a working preinstallation to wheels grants no permission to query the index', async t => {
-  const { records, run, directory, prepare } = candidate(t)
-  run.outboundPolicy = { remoteModel: true, hostedSearch: false, toolNetwork: false }
-  records.put(run)
-  const installed = join(directory, 'installed')
-  stageProjectDependencies(await prepareSkillDependencies([skill]), installed)
-  process.env.HG_CUSTOMIZATION_SKILL_PACKAGES = installed
-  process.env.HG_CUSTOMIZATION_DIR = join(directory, 'empty-cache')
-  const { received } = mockSource(t)
-  const local = await prepare(skill)
-  assert.ok(local[0].dependencyPin && !local[0].wheels)
-  await assert.rejects(prepareCandidatePackages(local, run, records, t.signal,
-    { wheelComponents: ['totals'], preflight: true }), /停用联网/)
-  assert.deepEqual(received, [])
-  assert.deepEqual(await prepare(local[0]), local)
-})
-
-test('a missing pinned preinstallation never triggers a replacement download until explicitly refreshed', async t => {
-  const { records, run, prepare, directory, log } = candidate(t)
-  records.put(run)
-  const installed = join(directory, 'installed')
-  stageProjectDependencies(await prepareSkillDependencies([skill]), installed)
-  process.env.HG_CUSTOMIZATION_SKILL_PACKAGES = installed
-  const [pinned] = await prepare(skill)
-  assert.ok(pinned.dependencyPin && !pinned.wheels)
-  delete process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
-  process.env.HG_CUSTOMIZATION_DIR = join(directory, 'other-cache')
-  const { received } = mockSource(t)
-  await assert.rejects(prepare(pinned), /准备运行依赖/)
-  assert.equal(received.length, 0)
-  assert.equal(log.length, 0)
-  const [updated] = await prepare(pinned, true)
-  assert.notEqual(updated.dependencyPin, pinned.dependencyPin)
-  assert.ok(received.length > 0)
-  assert.ok(log.every(text => !text.includes('accumulator') && !text.includes('part')))
 })
 
 test('only a public import’s original requirements may leave a restricted session and revocation stops later sends', async t => {
@@ -420,4 +336,38 @@ test('a host catalog may explicitly authorize lookup while user content and usag
   assert.equal(received.length, 0)
   assert.ok((await prepare(entry))[0].dependencyPin)
   assert.ok(received.length > 0)
+})
+
+test('a private plugin lookup can use one explicit declaration until the reply is withdrawn', async t => {
+  const { records, run, prepare } = candidate(t)
+  run.sessionOutboundTainted = true
+  const scope = { purpose: 'plugin' as const, packages: ['accumulator>=1'], hosts: ['pypi.org', 'files.pythonhosted.org'] }
+  const reply = {
+    id: 'approval', runId: run.id, text: 'Yes', createdAt: 1, state: 'answered' as const, resolvesClarification: true,
+    questionId: 'question', sequence: 1, packageLookup: { ...scope, allowed: false },
+  }
+  let withdraw = false
+  const { received } = mockSource(t, () => {
+    if (withdraw) records.mutateRun(run.id, live => {
+      live.conversation!.messages.find(m => m.id === 'approved')!.withdrawnAt = Date.now()
+      return { result: undefined }
+    }, { authChanged: 'global' })
+  })
+  run.conversation = { revision: 1, messages: [reply] }
+  records.put(run)
+  await assert.rejects(prepare(skill), /用户未同意/)
+  run.conversation.messages.push({ ...reply, id: 'approved', sequence: 2, packageLookup: { ...scope, allowed: true } })
+  records.put(run)
+  const { checkSessionDependencies } = await import('../src/controls.ts')
+  assert.equal(checkSessionDependencies(run, records, scope.packages).allowed, false)
+  await assert.rejects(prepare({ ...skill, runtime: { packages: ['accumulator>=1', 'part'] } }), /ask_user/)
+  assert.equal(received.length, 0)
+  assert.ok((await prepare(skill))[0].dependencyPin)
+  assert.ok(received.includes('https://pypi.org/simple/part/'))
+  const count = received.length
+  withdraw = true
+  await assert.rejects(prepare(skill, true), /外发|未同意/)
+  assert.equal(received.length, count + 1)
+  assert.ok((await prepare(skill))[0].dependencyPin)
+  assert.equal(received.length, count + 1)
 })

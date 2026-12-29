@@ -11,8 +11,9 @@ import { isDeepStrictEqual } from 'node:util'
 import type { ImportInventory } from './import-contract.ts'
 import { detectDependencies, hasDependencies } from './import-dependencies.ts'
 import { asText, checkPlan, collectFiles, planFiles } from './import-files.ts'
-import { componentDigest } from './components.ts'
-import { receiptManifest, restoreReceipt } from './registry-manifest.ts'
+import { componentDigest, validateStoredDeclaration } from './components.ts'
+import { previewAvailability } from './dependency-check.ts'
+import { declaration, parseMetadata, receiptManifest, restoreReceipt } from './registry-manifest.ts'
 import { HARNESSES, mcpPaths } from './harness.ts'
 import { requireHarness } from './component-selection.ts'
 import type { Skill, Origin } from '../contract.ts'
@@ -22,7 +23,7 @@ import { readRegular } from './catalog-files.ts'
 import { fileLicense, checkReceiptLicense } from './component-license.ts'
 
 import { nativePackages, nativeRequirements, ownerOf } from './registry-native.ts'
-import type { ImportInput, ReleasedSkill, RegistryInspection } from './registry-contract.ts'
+import type { Availability, ImportInput, ReleasedSkill, RegistryInspection } from './registry-contract.ts'
 import { publicAddress } from './research-client.ts'
 import { privateContent } from './planner-data.ts'
 
@@ -357,11 +358,15 @@ export async function inspectSource(
     const description = skillField(text, 'description') ?? ''
     let problem: string | undefined
     let inventory: ImportInventory | undefined
+    let availability: Availability
     try {
       const plan = planFiles(files, subdir)
       // Preview deliberately does not read scripts. Preserve the signed
       // declarations until the attachment contents can be checked at import.
-      const dependencies = receipt?.dependencies && { ...receipt.dependencies, fromScripts: undefined }
+      const sidecar = prefix + 'component.json'
+      if (receipt) validateStoredDeclaration(receipt)
+      const declared = receipt ?? (files.has(sidecar) ? declaration(parseMetadata(await decode(sidecar)), name) : undefined)
+      const dependencies = declared?.dependencies && { ...declared.dependencies, fromScripts: undefined }
       const skill = { name, markdown: text, summary: description, dependencies }
       const native = nativeRequirements(parent, subdir)
       inventory = {
@@ -371,14 +376,19 @@ export async function inspectSource(
       }
       checkPlan(plan, text)
       validateBundle([skill])
+      availability = previewAvailability({
+        kind: declared?.kind, runtime: declared?.runtime, dependencies: inventory.dependencies,
+      })
     } catch (error) {
       problem = error instanceof Error ? error.message : '组件格式不受支持。'
+      availability = { status: 'blocked', reasons: [problem] }
     }
     choices.push({
       subdir,
       name: name || basename(subdir) || 'SKILL.md',
       description,
       pluginId: plugin?.id,
+      availability,
       ...(inventory && { inventory }),
       ...(problem && { problem }),
     })

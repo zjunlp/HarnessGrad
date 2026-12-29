@@ -1638,6 +1638,7 @@ export async function runExperiment(
       run.question = error.message
       run.questionId = randomUUID()
       run.replyMode = run.conversation?.closingCutoffSequence === undefined ? error.replyMode : 'revision'
+      run.packageLookup = run.replyMode === 'message' ? error.packageLookup : undefined
       run.nextAction = { action: 'ask_user', owner: 'user', reason: run.replyMode === 'message'
         ? '请回复主 Agent 的问题，继续当前任务。'
         : run.reuseSkill ? '请补充对应案例的输入、期望答案或评分方案，沿用本版插件复测。'

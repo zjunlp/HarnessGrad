@@ -7,7 +7,9 @@ import { fixtureOrigin } from './discovery-fixture.ts'
 import assert from 'node:assert/strict'
 import { readProtocol } from '../src/protocol.ts'
 import { test, type TestContext } from 'node:test'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { globSync } from 'node:fs'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mockSource, offlineWheels, wheel } from './wheel-fixture.ts'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { strFromU8, unzipSync } from 'fflate'
@@ -984,21 +986,26 @@ test('an interrupted draft can resume editing but cannot be submitted as a fixed
   assert.deepEqual(revised.attempts?.[0].skills, [plan])
 })
 
+async function wheelhouse(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), 'hg-package-choice-'))
+  offlineWheels(t, root)
+  t.after(() => rm(root, { recursive: true, force: true }))
+  return root
+}
+
+async function samplePackage(t: TestContext) {
+  const root = await wheelhouse(t)
+  await writeFile(join(root, 'sample-1-py3-none-any.whl'), wheel('sample', '1', 'value=42\n'))
+  const module = () => {
+    const paths = globSync(join(root, '**/sample.py'))
+    assert.equal(paths.length, 1)
+    return paths[0]
+  }
+  return { root, module }
+}
+
 test('an unchanged package version cannot hide different dependency bytes while reuse is queued', async t => {
-  const { mkdir, writeFile } = await import('node:fs/promises')
-  const root = await mkdtemp(join(tmpdir(), 'hg-queued-deps-'))
-  const info = join(root, 'sample-1.dist-info')
-  const prior = process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
-  process.env.HG_CUSTOMIZATION_SKILL_PACKAGES = root
-  t.after(async () => {
-    if (prior === undefined) delete process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
-    else process.env.HG_CUSTOMIZATION_SKILL_PACKAGES = prior
-    await rm(root, { recursive: true, force: true })
-  })
-  await mkdir(info)
-  await writeFile(join(info, 'METADATA'), 'Name: sample\nVersion: 1\n')
-  const module = join(root, 'sample.py')
-  await writeFile(module, 'value=42\n')
+  const { module } = await samplePackage(t)
   const skill = { ...plan, runtime: { packages: ['sample==1'] }, files: { 'scripts/sample.py': 'import sample' } }
   const { flow, completed, records } = await serialFixture(t, { design: async () => change(skill) })
   const input = { goal: 'test', policy: 'specified' as const, trial: 'first', expected: 'first A', exact: true }
@@ -1011,11 +1018,12 @@ test('an unchanged package version cannot hide different dependency bytes while 
   assert.ok(records.get(queued.id)?.reuseDependencies)
   await flow.pause(queued.id)
   await flow.cancel(blocker.id)
-  await writeFile(module, 'value=43\n')
+  const installed = module()
+  await writeFile(installed, 'value=43\n')
   assert.throws(() => flow.start(reuse), { statusCode: 409 })
   assert.throws(() => flow.resume(queued.id), { statusCode: 409 })
   assert.equal(records.get(queued.id)?.executionHistory?.length ?? 0, 0)
-  await writeFile(module, 'value=42\n')
+  await writeFile(installed, 'value=42\n')
   const done = await completed(flow.resume(queued.id).id)
   assert.equal(done.stage, 'ready', done.error)
   assert.deepEqual(done.reuseDependencies, queued.reuseDependencies)
@@ -3090,95 +3098,50 @@ test('resume a stability check at its interrupted execution and retain a failed 
   assert.match(run.limitations!.join(''), /复测未通过/)
 })
 
-for (const origin of ['candidate', 'platform'] as const) {
-  test('preflight records ' + origin + ' dependency failure before any actor dispatch', async t => {
-    const { mkdir, writeFile } = await import('node:fs/promises')
-    const root = await mkdtemp(join(tmpdir(), 'hg-preflight-'))
-    const info = join(root, 'sample-1.dist-info')
-    const previous = process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
-    process.env.HG_CUSTOMIZATION_SKILL_PACKAGES = root
-    t.after(async () => {
-      if (previous === undefined) delete process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
-      else process.env.HG_CUSTOMIZATION_SKILL_PACKAGES = previous
-      await rm(root, { recursive: true, force: true })
-    })
-    async function provide() {
-      await mkdir(info, { recursive: true })
-      await writeFile(join(info, 'METADATA'), 'Name: sample\nVersion: 1\n')
-      await writeFile(join(root, 'sample.py'), 'value=42\n')
-    }
-    await provide()
-    let dispatched = 0
-    let returned = false
-    const { experimentSummary } = await import('../src/experiment-summary.ts')
-    const { flow, completed, records } = await fixture(t, {
-      designTool,
-      session: async session => {
-        const call = fieldCalls(session)
-        const draft = await call('propose_candidate', {
-          reason: '准备工具',
-          author: [{
-            name: 'distribution', description: '工单分类', body: '运行工单分类。', summary: '分类',
-            runtime: { packages: ['sample==1'] },
-          }],
-        })
-        assert.equal(draft.draft, true, JSON.stringify(draft))
-        await call('prepare_trial', { baseline: false })
-        // A valid empty store rejects this requirement. Removing the entire
-        // configured store instead makes the platform unavailable.
-        await rm(origin === 'platform' ? root : info, { recursive: true })
-        const failure = await call('check_candidate', { candidate: draft.candidate })
-        returned = true
-        assert.equal(dispatched, 0)
-        assert.equal(failure.side, 'candidate')
-        assert.match(failure.error, /执行前.*sample==1/)
-        const diagnostic = await call('inspect_trial_execution', { execution: failure.execution })
-        assert.equal(diagnostic.status, 'failed')
-        assert.equal(diagnostic.failureOrigin, 'candidate')
-        assert.equal(diagnostic.missing, undefined)
-        assert.equal(diagnostic.dependencies, undefined)
-        const current = experimentSummary(records.get(records.list()[0].id)!).candidate
-        assert.equal(current.unavailable, 1)
-        assert.equal(current.assessed, 0)
-        assert.equal(current.pending, 0)
-        await provide()
-        const retried = await call('check_candidate', { candidate: draft.candidate })
-        assert.equal(retried.verdict.status, 'pass')
-        await call('finish', { candidate: draft.candidate, reason: '重试已通过' })
-      },
-      answer: async ({ prompt }) => {
-        dispatched++
-        return { output: prompt + ' A', skillRead: true }
-      },
-    })
-    const result = await completed(flow.start(fixedRequest).id)
-    assert.equal(result.stage, origin === 'platform' ? 'paused' : 'ready', result.error)
-    assert.equal(returned, origin === 'candidate')
-    const [failure, retry] = result.executionHistory!
-    assert.equal(failure.status, 'failed')
-    assert.equal(failure.failureOrigin, origin)
-    assert.ok(failure.endedAt! >= failure.at)
-    assert.match(failure.reason!, /未启动答题底座/)
-    assert.ok(!JSON.stringify(failure).includes(root))
-    assert.equal(failure.receipt, undefined)
-    assert.equal(failure.answerDigest, undefined)
-    const count = experimentSummary(result).candidate
-    assert.equal(count.failedAttempts, 1)
-    assert.equal(count.planned, 1)
-    if (origin === 'candidate') {
-      assert.equal(count.passed, 1)
-      assert.equal(retry.retryOf, failure.id)
-      assert.notEqual(retry.version, failure.version)
-      assert.equal(retry.status, 'completed')
-    } else {
-      assert.equal(count.unknown, 1)
-      assert.equal(count.unavailable, 0)
-      assert.equal(dispatched, 0)
-      assert.equal(result.attempts?.[0].comparisons?.[0].candidateVerdict, undefined)
-      assert.equal(retry, undefined)
-    }
+test('losing a prepared dependency before dispatch pauses the trial without scoring the candidate', async t => {
+  const { root, module } = await samplePackage(t)
+  const { experimentSummary } = await import('../src/experiment-summary.ts')
+  let dispatched = 0
+  const { flow, completed } = await fixture(t, {
+    designTool,
+    session: async session => {
+      const call = fieldCalls(session)
+      const draft = await call('propose_candidate', {
+        reason: '准备工具',
+        author: [{
+          name: 'distribution', description: '工单分类', body: '运行工单分类。', summary: '分类',
+          runtime: { packages: ['sample==1'] },
+        }],
+      })
+      assert.ok(draft.draft && !draft.preparationError, JSON.stringify(draft))
+      await call('prepare_trial', { baseline: false })
+      await rm(module())
+      await call('check_candidate', { candidate: draft.candidate })
+    },
+    answer: async () => {
+      dispatched++
+      return { output: 'unexpected', skillRead: true }
+    },
   })
-}
+  const result = await completed(flow.start(fixedRequest).id)
+  assert.equal(result.stage, 'paused', result.error)
+  assert.equal(dispatched, 0)
+  assert.equal(result.attempts?.[0].comparisons?.[0].candidateVerdict, undefined)
+  assert.equal(result.executionHistory?.length, 1)
+  const [failure] = result.executionHistory!
+  assert.equal(failure.status, 'failed')
+  assert.equal(failure.failureOrigin, 'platform')
+  assert.ok(failure.endedAt! >= failure.at)
+  assert.match(failure.reason!, /未启动答题底座/)
+  assert.ok(!JSON.stringify(failure).includes(root))
+  assert.equal(failure.receipt, undefined)
+  assert.equal(failure.answerDigest, undefined)
+  const count = experimentSummary(result).candidate
+  assert.equal(count.failedAttempts, 1)
+  assert.equal(count.planned, 1)
+  assert.equal(count.unknown, 1)
+  assert.equal(count.unavailable, 0)
+})
 
 test('private repeat requests are cumulative, do not change the plan and expose counterexamples', async t => {
   let answers = 0
@@ -4228,14 +4191,7 @@ test('a field reviewer can audit adverse public observations without grading, no
 
 for (const source of ['import', 'author'])
 test(source + ' can select either tested dependency version without inheriting the other score', { skip: !process.env.HG_CODEX_BIN && !process.env.HG_BWRAP_BIN && 'Requires Bubblewrap' }, async t => {
-  const { wheel } = await import('./wheel-fixture.ts')
-  const { writeFile } = await import('node:fs/promises')
-  const root = await mkdtemp(join(tmpdir(), 'hg-package-choice-'))
-  const saved = process.env
-  process.env = { ...saved, HG_CUSTOMIZATION_DIR: join(root, 'private'), HG_CUSTOMIZATION_WHEELHOUSE: root }
-  delete process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
-  delete process.env.HG_CUSTOMIZATION_WHEEL_INDEX
-  t.after(async () => { process.env = saved; await rm(root, { recursive: true, force: true }) })
+  const root = await wheelhouse(t)
   const add = (version: string) => writeFile(join(root, 'calculator-' + version + '-py3-none-any.whl'),
     wheel('calculator', version, 'release = ' + version))
   const remote = fixtureOrigin()
@@ -4272,7 +4228,7 @@ test(source + ' can select either tested dependency version without inheriting t
       assert.ok(blocked.error, JSON.stringify(blocked))
       assert.equal(calls.length, 0)
       const checked = await call('propose_candidate', {
-        retain: ['sample-table'], wheelComponents: ['sample-table'], test: false, reason: 'verify the project setup',
+        retain: ['sample-table'], test: false, reason: 'verify the project setup',
       })
       assert.ok(checked.draft && !checked.preparationError, JSON.stringify(checked))
       assert.match(checked.prerequisites.join(' '), /空项目.*calculator==1.*HG_CUSTOMIZATION_WHEELHOUSE/)
@@ -4406,4 +4362,68 @@ test('internal-only sources can be tried without giving the author access to the
     assert.equal(!!result.trialOnly, trialOnly)
   }
   assert.deepEqual(reads, [[false, false, false], [true, true, true]])
+})
+
+test('a lookup reply resumes the same agent and authorizes just the declaration shown by the service', async t => {
+  const { checkSessionDependencies, checkSessionOutboundSearch } = await import('../src/controls.ts')
+  const saved = process.env
+  const root = await mkdtemp(join(tmpdir(), 'hg-package-question-'))
+  process.env = { ...saved, HG_CUSTOMIZATION_DIR: root, HG_CUSTOMIZATION_ANALYSIS_PACKAGES: '' }
+  t.after(async () => { process.env = saved; await rm(root, { recursive: true, force: true }) })
+  const { received } = mockSource(t)
+  const packages = ['accumulator>=1', 'part==1']
+  const request = { question: 'Check the data?', packageLookup: { purpose: 'analysis', packages } }
+  const seen: unknown[] = []
+  const { app, flow, records, completed } = await fixture(t, {
+    session: async session => {
+      const call = agentCalls(session, [])
+      const { pendingMessages } = session.context as { pendingMessages?: { messageId: string; packageLookup: unknown }[] }
+      for (const m of pendingMessages ?? []) {
+        seen.push(m.packageLookup)
+        await call('reply_to_user', { messageId: m.messageId, reply: 'Received.' })
+      }
+      if (!pendingMessages?.length && seen.length) {
+        await call('ask_user', { question: 'What should I do next?' })
+        return
+      }
+      const result = await call('analyze_python', { code: 'import accumulator; print(accumulator.part.n)', packages })
+      if (!seen.length) {
+        assert.match(result.error, /ask_user/)
+        assert.equal(received.length, 0)
+        await call('ask_user', request)
+      } else {
+        assert.ok(received.includes('https://pypi.org/simple/accumulator/'))
+        if (process.env.HG_BWRAP_BIN || process.env.HG_CODEX_BIN) assert.equal(result.stdout, '1\n')
+        await call('ask_user', { question: 'Any other questions?' })
+      }
+    },
+  })
+  const pending = await completed(flow.start({ ...fixedRequest, goalAllowOutboundSearch: false }).id)
+  const id = pending.id
+  assert.equal(pending.stage, 'waiting', pending.error)
+  const lookup = { ...request.packageLookup, hosts: ['pypi.org', 'files.pythonhosted.org'] }
+  assert.deepEqual((await app.inject({ method: 'GET', url: runs + '/' + id })).json().packageLookup, lookup)
+  assert.match(pending.question!, /pypi\.org.*files\.pythonhosted\.org.*间接依赖/)
+  const operationId = crypto.randomUUID()
+  const reply = { operationId, text: 'Continue', resolvesClarification: true, questionId: pending.questionId }
+  const send = (fields: object) => app.inject({ method: 'POST', url: runs + '/' + id + '/messages', payload: { ...reply, ...fields } })
+  const permitted = (names: string[]) => checkSessionDependencies(pending, records, names).allowed
+  assert.equal(permitted(packages), false)
+  assert.equal((await send({ allowPackageLookup: true, questionId: 'stale' })).statusCode, 409)
+  assert.equal((await send({ allowPackageLookup: true })).statusCode, 202)
+  const next = await completed(id)
+  assert.equal(next.stage, 'waiting', next.error)
+  assert.equal(next.packageLookup, undefined)
+  assert.deepEqual(seen, [{ ...lookup, allowed: true }])
+  assert.equal((await send({})).statusCode, 409)
+  assert.equal((await send({ operationId: crypto.randomUUID(), questionId: next.questionId, allowPackageLookup: true })).statusCode, 409)
+  assert.equal(permitted(packages.toReversed()), true)
+  assert.equal(permitted(['accumulator>=1']), false)
+  assert.equal(permitted(['accumulator>=2', 'part==1']), false)
+  assert.equal(checkSessionOutboundSearch(next, records).allowed, false)
+  const copy = flow.start({ parentId: id, goal: 'Follow-up commission' })
+  assert.equal(checkSessionDependencies(copy, records, packages).allowed, false)
+  assert.equal((await completed(copy.id)).stage, 'waiting')
+  flow.updateRunControls(id, { action: 'withdraw_message', messageId: operationId })
+  assert.equal(permitted(packages), false)
 })

@@ -4,7 +4,7 @@ import { isPythonHelper, validText } from './bundle-files.ts'
 import { projectInstructions } from './project-instructions.ts'
 import { pluginPlan, validatePlugin } from './plugins.ts'
 import { checkPins } from './dependency-pins.ts'
-import { DependencyEnvironmentError, resolveDependencies, skillPackages, usesNode, usesPython } from './dependency-runtime.ts'
+import { compatibleLock, DependencyEnvironmentError, pythonBuildNotice, resolveDependencies, skillPackages, usesNode, usesPython } from './dependency-runtime.ts'
 import type { InstalledProject } from './deploy-files.ts'
 import { pythonPrerequisites } from './deploy-python.ts'
 import type { inspectZip } from './deploy-project.ts'
@@ -15,7 +15,6 @@ import { strToU8, zipSync } from 'fflate'
 import { lstat, mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { isDeepStrictEqual } from 'node:util'
 import type { Answer, Harness, Origin, Skill, Verdict } from '../contract.ts'
 import { assembleComponents, componentDigest, validateComponent, validateComponents, validateStoredComponents } from './components.ts'
 import { check, needsTerminal, recordCheck, summarizeEntries } from './delivery-report.ts'
@@ -110,7 +109,8 @@ export function dependencyLock(skills: Skill[], resolved?: ReturnType<typeof res
 }
 
 export function verifyDependencyLock(skills: Skill[], lock: unknown, resolved?: ReturnType<typeof resolveDependencies>) {
-  if (!isDeepStrictEqual(lock, dependencyLock(skills, resolved)))
+  const actual = needsDependencyLock(skills) ? resolved ?? resolveDependencies(skills) : undefined
+  if (actual ? !compatibleLock(lock, actual) : lock !== undefined)
     throw new Error('脚本入口、解释器或包文件与交付锁不一致，请按清单准备依赖后重试。')
 }
 
@@ -124,7 +124,7 @@ function runtimeInstructions(skills: Skill[], lock: ReturnType<typeof dependency
     lines.push('自动安装会为多文件 Python 组件预留空的只读 __pycache__ 目录，请勿将文件放入其中。')
   if (packages.length) lines.push(
     '第三方 Python 包需求为 ' + packages.join('、') + '。轻量 ZIP 携带 dependencyLock，不含第三方包。请优先使用可信的 deploy.ts install 自动安装。',
-    '预供包使用 HG_CUSTOMIZATION_SKILL_PACKAGES。wheel 按锁使用本机缓存或 HG_CUSTOMIZATION_WHEELHOUSE，缺少缓存时需提供 uv。仅在允许向 PyPI 发送清单中的依赖查询时设置 HG_CUSTOMIZATION_WHEEL_INDEX=https://pypi.org/simple，并为 install 或 verify 加 --allow-package-download。',
+    '优先使用本机已核实的缓存，缺少缓存时用 uv 从 HG_CUSTOMIZATION_WHEELHOUSE 指定的本地目录重建。对于来自 PyPI 的包，未指定本地目录时可为 install 或 verify 加 --allow-package-download，允许向 PyPI 查询和下载依赖。',
     '安装后从项目根目录使用安装结果中的启动器运行底座。它只为本次会话调整 PATH。用 python3 直接运行脚本即可使用本组件的依赖，支持 -u、-O、-W、-X 等常用选项。绝对解释器路径、模块启动或自行重置 PATH 的终端需另验。手动复制不会创建该环境。',
   )
   if (lock) lines.push(...pythonPrerequisites(lock))
@@ -483,6 +483,8 @@ export async function verifyArchive(
     project = await mkdtemp(join(tmpdir(), 'hg-reinstall-'))
     matchRuntime()
     const deployment = managedProject(bundle, project, 'install', info.authorize)
+    const notice = pythonBuildNotice(lock)
+    if (report && notice) report.build.detail += notice
     const input = { project, deployment, name: names[0], names, harnessBin: info.harnessBin, version, signal, skills: bundle.skills }
     const mcpConfig = bundle.files[mcpPaths(harness).archive]
     await checkTree(project, deployment.paths)

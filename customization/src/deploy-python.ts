@@ -6,26 +6,29 @@ import { join } from 'node:path'
 import type { Skill } from '../contract.ts'
 import { isPythonHelper, pythonFlags, pythonScriptMain } from './bundle-files.ts'
 import { hashFile, validatePackagePath } from './dependency-files.ts'
-import { skillPackages, stageProjectDependencies } from './dependency-runtime.ts'
+import { compatibleLock, skillPackages, stageProjectDependencies } from './dependency-runtime.ts'
 import type { DependencyLock } from './project-contract.ts'
 
 // Both proposal feedback and the installation guide describe the tested
 // source for each component, without naming any operator-owned directory.
 export function pythonPrerequisites(lock: DependencyLock) {
   const lines = lock.components.flatMap(({ name, packages, wheels }) => {
-    if (!packages.length) return []
-    const pins = packages.map(p => p.name + '==' + p.version).join('、')
-    if (!wheels) return [name + ' 的目标机前提为 HG_CUSTOMIZATION_SKILL_PACKAGES 中与受测文件摘要一致的预供包 ' + pins + '。']
+    if (!packages.length || !wheels) return []
+    const pins = wheels.pins.join('、')
     const origin = wheels.source === 'wheelhouse' ? '本地 wheel 目录 HG_CUSTOMIZATION_WHEELHOUSE' : '获准的 PyPI 或相同内容的本地 wheel 目录'
     return [name + ' 使用 ' + wheels.platform + ' 的锁定依赖 ' + pins + '。可用已核实的缓存，重建来源为' + origin + '。']
   })
-  if (lock.python) lines.unshift('系统 /usr/bin/python3 版本 ' + lock.python.version + '，SHA-256 ' + lock.python.sha256 + '。')
+  if (lock.python) {
+    const { version, sha256 } = lock.python
+    const minor = version.split('.').slice(0, 2).join('.')
+    lines.unshift('系统 /usr/bin/python3 需为 ' + minor + '.x 且符合组件声明的版本范围。实测版本 ' + version + '，SHA-256 ' + sha256 + '。')
+  }
   return lines
 }
 
 export type ProjectPackages = {
   digest: string
-  lock: ReturnType<typeof stageProjectDependencies>['lock']
+  lock: DependencyLock
 }
 
 export function projectPackages(skills: Skill[], sha256: string, lock: unknown): ProjectPackages | undefined {
@@ -85,11 +88,27 @@ ${pythonScriptMain}
 `
 }
 
+export function pythonLaunchers(skills: Skill[], packages: ProjectPackages) {
+  const root = pythonRoot(packages)
+  const entries: Record<string, string> = {}
+  for (const skill of skills) {
+    if (!skillPackages(skill).length) continue
+    for (const file of Object.keys(skill.files ?? {}).filter(isPythonHelper).sort())
+      entries['.agents/skills/' + skill.name + '/' + file] = skill.name
+  }
+  const run = `#!/bin/sh
+set -eu
+cd -P -- "\${0%/*}/../.."
+export PATH="$PWD/${root}/bin:$PATH"
+exec "$@"
+`
+  return new Map([[root + '/bin/python3', selector(entries)], [pythonLauncher(packages), run]])
+}
+
 export type DeploymentFile = string | ((fd: number) => void)
 
-// The installation inventory records package membership, not trusted paths.
-// Recompute the same per-distribution digest as lockDistribution on install,
-// check and remove, even after the original package source goes away.
+// The inventory records file names only. Verify the full component payload
+// on install, check and removal, even after the wheel source has gone away.
 export function projectPythonFiles(
   files: Map<string, DeploymentFile>, scripts: Set<string>, skills: Skill[],
   packages: ProjectPackages, source: { staging: string } | { read: (path: string) => string },
@@ -104,53 +123,37 @@ export function projectPythonFiles(
     if (!Array.isArray(saved)) throw mismatch
     for (const row of saved) groups.push(row)
   } else {
-    const { lock } = stageProjectDependencies(skills, source.staging, (_, __, paths) => groups.push(paths))
-    if (lock.sha256 !== packages.lock.sha256) throw mismatch
+    const { lock } = stageProjectDependencies(skills, source.staging, (_, paths) => groups.push(paths))
+    if (!compatibleLock(packages.lock, lock)) throw mismatch
   }
   files.set(inventory, JSON.stringify(groups))
   const selected = packages.lock.components.filter(item => item.packages.length)
-  const entries: Record<string, string> = {}
+  if (groups.length !== selected.length) throw mismatch
   const buffer = Buffer.allocUnsafe(128 * 1024)
-  let group = 0
-  for (const component of selected) {
-    const name = component.name
-    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) throw mismatch
-    const suffix = selected.length === 1 ? '' : name
-    const skill = skills.find(s => s.name === name)!
-    for (const file of Object.keys(skill.files ?? {}).filter(isPythonHelper).sort())
-      entries['.agents/skills/' + name + '/' + file] = suffix
-    for (const distribution of component.packages) {
-      const paths = groups[group++]
-      if (!Array.isArray(paths) || !paths.length) throw mismatch
-      const hash = createHash('sha256')
-      for (const [index, path] of paths.entries()) {
-        if (typeof path !== 'string') throw mismatch
-        validatePackagePath(path)
-        const key = join(root, 'packages', suffix, path)
-        if (files.has(key)) throw mismatch
-        files.set(key, (fd) => {
-          const input = staging ? openSync(join(staging, suffix, path), constants.O_RDONLY | constants.O_NOFOLLOW) : fd
-          try {
-            const digest = hashFile(input, buffer, staging ? fd : undefined)
-            hash.update(JSON.stringify([path, digest]))
-            if (index === paths.length - 1 && hash.digest('hex') !== distribution.sha256) throw mismatch
-          } finally {
-            if (staging) closeSync(input)
-          }
-        })
-      }
+  for (const [group, { name, wheels }] of selected.entries()) {
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || !wheels) throw mismatch
+    const paths = groups[group]
+    if (!Array.isArray(paths) || !paths.length) throw mismatch
+    const hash = createHash('sha256')
+    for (const [index, path] of paths.entries()) {
+      if (typeof path !== 'string') throw mismatch
+      validatePackagePath(path)
+      const key = join(root, 'packages', name, path)
+      if (files.has(key)) throw mismatch
+      files.set(key, (fd) => {
+        const input = staging ? openSync(join(staging, name, path), constants.O_RDONLY | constants.O_NOFOLLOW) : fd
+        try {
+          const digest = hashFile(input, buffer, staging ? fd : undefined)
+          hash.update(JSON.stringify([path, digest]))
+          if (index === paths.length - 1 && hash.digest('hex') !== wheels.payloadSha256) throw mismatch
+        } finally {
+          if (staging) closeSync(input)
+        }
+      })
     }
   }
-  if (group !== groups.length) throw mismatch
-  const bin = root + '/bin/python3'
-  const run = pythonLauncher(packages)
-  files.set(bin, selector(entries))
-  files.set(run, `#!/bin/sh
-set -eu
-cd -P -- "\${0%/*}/../.."
-export PATH="$PWD/${root}/bin:$PATH"
-exec "$@"
-`)
-  scripts.add(bin)
-  scripts.add(run)
+  for (const [path, content] of pythonLaunchers(skills, packages)) {
+    files.set(path, content)
+    scripts.add(path)
+  }
 }

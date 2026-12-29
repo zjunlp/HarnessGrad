@@ -123,15 +123,13 @@ node customization/src/deploy.ts check "$archive" "$project"
 
 [DeepSeek Harness](deepseek-harness.md) 从最近包含 `.git` 的目录发现项目技能。没有该目录时使用当前工作目录。请在项目根目录安装和启动。DSH 优先读取 `.dsh/skills/`，也识别平铺的 Markdown。预检会报告与本包同名的 `.dsh/skills/<name>`、`.dsh/skills/<name>.md` 和 `.agents/skills/<name>.md`。若其他目录的文件头也声明了相同名称，仍需手动核实实际来源。没有 MCP 时，可使用 `dsh --profile headless "你的任务"` 启动。
 
-`manifest.json` 中的 `dependencyLock` 只锁定组件实际使用的解释器。仅使用 Node.js 的组件核对 Node.js 的版本和可执行文件摘要，无需系统 Python。混合使用两种解释器的组件须同时核对两者。
+`manifest.json` 中的 `dependencyLock` 记录组件用到的解释器、入口和依赖。只用 Node.js 的组件核对 Node.js 版本和可执行文件摘要，无需系统 Python。Python 组件使用系统 `/usr/bin/python3`，主次版本须与受测版本相同，并满足组件声明的版本范围。使用第三方包时还需匹配受测平台。混合组件同时检查两者。兼容性检查通过后，仍需在目标机器上试用才能确认任务表现。
 
-需要检查 Python 版本时，若 `PATH` 中的 `python3` 指向系统解释器，程序使用固定的 `/usr/bin/python3 -IBS --version` 核对完整版本号。自定义解释器或包装程序不会被执行，请根据预检提示在可信环境中手动核对版本和依赖。隔离 MCP 服务使用固定的系统解释器。
+第三方 Python 包按锁重建。随包 `README.md` 列出各组件所需的版本和来源。重建时请在可信的 `PATH` 中提供 `uv`。安装器核对依赖目录的内容摘要和各发行包的元数据摘要，无法匹配时停止安装，不自动更换版本。
 
-第三方 Python 包按 `manifest.json` 的 `dependencyLock` 重建。随包 `README.md` 列出各组件所需的包版本、本地前提或 wheel 来源。预检比对解释器、组件入口及包文件。没有本机缓存但已提供本地 wheel 目录时，预检通过可信的 `uv` 在临时目录中离线重建并核对实际文件，不写入项目和持久缓存。只有在线包源且缺少本地文件时，离线预检不能确认。可根据清单和[包源配置](scripts.md#dependency-scope-and-probes)准备以下对应条件，再运行安装或复验。
-
-- 预供包由 `HG_CUSTOMIZATION_SKILL_PACKAGES` 提供，多个绝对路径用冒号分隔。
-- 来自本地 wheel 的依赖使用 `HG_CUSTOMIZATION_WHEELHOUSE` 指定的目录。恢复缺失的 wheel 缓存时，需在可信的 `PATH` 中提供 `uv`。
-- 来自 PyPI 的依赖可以用已核对的本机缓存或本地 wheel 镜像重建。允许向 PyPI 发送包名、版本与间接依赖查询并下载文件时，设置 `HG_CUSTOMIZATION_WHEEL_INDEX=https://pypi.org/simple`，在 `install` 或 `verify` 命令后加 `--allow-package-download`。默认离线。取得的实际文件与锁不符时安装失败，不自动换版。
+- 默认离线。可用已核实的本机缓存或将 `HG_CUSTOMIZATION_WHEELHOUSE` 设为本地 wheel 目录的绝对路径，备齐直接和间接依赖。该目录也可用于恢复匹配的 PyPI 依赖。设置此目录后，即使允许下载也只使用本地资源。
+- 仅当依赖锁的来源是 PyPI 且本地文件不足时，才需要考虑在线下载。确认允许向 `pypi.org` 和 `files.pythonhosted.org` 发送依赖查询和下载请求后，在本次 `install` 或 `verify` 命令中加 `--allow-package-download` 即可。无需配置定制服务。来自本地目录的依赖只能离线恢复。
+- `check` 始终离线。本机缺少所需缓存和 wheel 时，预检无法确认运行条件。
 
 用 `--json` 读取路径、错误和提醒。退出码 0 表示未发现阻断项，1 表示需要处理。预检沿用 `HG_CUSTOMIZATION_IMPORT_BYTES`，默认 1 MiB，检查 ZIP 和展开后的总大小。较大的可信包可显式调高该值。旧包如缺少组件摘要，请重新导出再检查。
 
@@ -139,6 +137,12 @@ node customization/src/deploy.ts check "$archive" "$project"
 
 ```sh
 node customization/src/deploy.ts install "$archive" "$project"
+```
+
+如需按锁从 PyPI 获取缺少的包，可改用以下命令。
+
+```sh
+node customization/src/deploy.ts install "$archive" "$project" --allow-package-download
 ```
 
 命令会重复预检。它只新建组件、必要的原生配置和项目私有依赖，拒绝合并旧目录、覆盖配置或沿符号链接写入。安装本地 MCP 时会创建[对应底座的项目配置](#安装本地-mcp-服务)。启动已授权的项目可能自动运行其中的服务。安装后请保留原 ZIP 和 `.agents/.harnessgrad-<摘要>.json` 回执。
@@ -155,7 +159,7 @@ launcher=$(printf '%s' "$result" | node -p 'JSON.parse(require("fs").readFileSyn
 test -n "$launcher" && (cd "$project" && "./$launcher" codex)
 ```
 
-启动器只为该会话调整 `PATH`。底座终端用 `python3 .agents/skills/<组件名>/scripts/<脚本名>.py` 直接运行脚本时，项目解释器入口将使用锁定的系统 Python 和对应组件的依赖，不写入字节码缓存。支持常用的解释器选项，包括 `-u`、`-B`、`-O`、`-W` 和 `-X`，例如 `python3 -u .agents/skills/<组件名>/scripts/<脚本名>.py`。脚本路径之后的参数原样传递。普通 Python 命令仍按原来的 `PATH` 选择解释器。绝对解释器路径、固定解释器的脚本首行、`python3 -m`、主动重设 `PATH` 的终端不在此保证范围。不同组件可以加载不同版本的包，同一项目下的内容对项目用户可见。
+启动器只为该会话调整 `PATH`。底座终端用 `python3 .agents/skills/<组件名>/scripts/<脚本名>.py` 直接运行脚本时，项目解释器入口使用本机系统 Python 和对应组件的锁定依赖，不写入字节码缓存。试答和安装后的脚本使用相同的依赖选择方式。启动器不会处理 `.pth` 文件，也不会把 wheel 自带的命令加入 `PATH`。支持常用的解释器选项，包括 `-u`、`-B`、`-O`、`-W` 和 `-X`，例如 `python3 -u .agents/skills/<组件名>/scripts/<脚本名>.py`。脚本路径之后的参数原样传递。普通 Python 命令仍按原来的 `PATH` 选择解释器。绝对解释器路径、固定解释器的脚本首行、`python3 -m`、主动重设 `PATH` 的终端不在此保证范围。不同组件可以加载不同版本的包，同一项目下的内容对项目用户可见。
 
 服务试用和[工作台](workbench.md)从交付 ZIP 准备各自的受管项目。重新打开工作台时核对安装回执和已装文件，保留会话工作文件。重装后的脚本检查与业务复测使用安装好的项目文件，有第三方依赖时通过上述启动器加载。独立的 `verify` 命令用本机模拟接口让底座执行指定脚本样例，不核实个人环境中的启动配置或日常模型是否会自主选择该工具。
 
@@ -177,7 +181,7 @@ node customization/src/deploy.ts check-installed "$archive" "$project"
 node customization/src/deploy.ts remove "$archive" "$project"
 ```
 
-核对和卸载使用同一 ZIP 的回执、组件内容与项目私有依赖文件，无需再次访问原预供目录或下载缓存。文件有改动、目录内多了文件或缺少回执时，请手动检查并保留自己的修改。卸载只删除本包添加的文件和本次创建的空目录。安装与移除涉及多个文件，强制中断后请核对磁盘状态。
+核对和卸载使用同一 ZIP 的回执、组件内容与项目私有依赖文件，无需再次访问包源或下载缓存。文件有改动、目录内多了文件或缺少回执时，请手动检查并保留自己的修改。卸载只删除本包添加的文件和本次创建的空目录。安装与移除涉及多个文件，强制中断后请核对磁盘状态。
 
 ### 哪些组件需要额外安装
 

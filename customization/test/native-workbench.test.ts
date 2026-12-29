@@ -106,7 +106,7 @@ for (const harness of ['pi', 'opencode', 'deepseek-harness'] as const) {
 
   test(harness + ' invokes the installed Python package after its original source is gone',
     { ...nativeFixture(harness), timeout: 90_000 }, async t => {
-      const { packages, command, component } = workbenchPackage(t)
+      const { packages, command, component } = await workbenchPackage(t)
       const tool = { name: harness === 'opencode' ? 'shell' : 'bash',
         args: { description: '计算总额', command: 'python3 ' + command } }
       const bench = await nativeWorkbench(t, harness, (res, index) =>

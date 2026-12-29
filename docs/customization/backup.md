@@ -2,6 +2,8 @@
 
 备份范围不包含[交付工作台](workbench.md)的 `workbenches/` 目录和[模拟业务试用](tryout.md)的 `tryouts/` 目录（两者的 `history.sqlite` 各自采用严格的 `PRAGMA user_version` 版本检查）。需要保留使用阶段的对话、文件和试用记录时，请停止服务并单独备份相应的完整目录。
 
+备份也不包含 Python 依赖缓存 `wheel-cache/` 和外置的科学分析环境。需离线恢复时，请另行保存[交付锁所需的 wheel](delivery.md#在目标项目检查或安装)，按需准备[分析环境](research.md#preparing-a-scientific-python-environment)。
+
 使用运行服务的同一 Linux 用户，在仓库根目录执行命令。需要 Node.js 26、已挂载的 `/proc`、`/usr/bin/python3` 的标准库和支持 `renameat2(RENAME_NOREPLACE)` 的本地文件系统。备份命令不依赖服务连接或模型凭据，也不会启动、停止服务或恢复任务执行。
 
 备份、验证和恢复会核对[数据库格式](recovery.md#database-formats)。快照必须包含运行数据库。方法库和组件库按需创建，快照包含这些库时才核对其版本。已完成或复用的执行必须能核实封存回执。

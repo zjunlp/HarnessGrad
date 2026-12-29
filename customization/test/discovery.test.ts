@@ -923,7 +923,8 @@ test('a standalone child can be inspected before preparing its own packages with
   const result = await call('import_plugin', { inspectionId })
   assert.equal(result.error, undefined)
   const row = result.components[0]
-  assert.equal(row.availability.status, 'blocked')
+  assert.equal(row.availability.status, 'unverified')
+  assert.match(row.availability.reasons.join(' '), /sample-missing-tool==1/)
   const skill = catalog.read(row.catalogId)
   assert.equal(skill.plugin?.name, 'utilities')
   assert.ok(skill.plugin.gaps?.length)

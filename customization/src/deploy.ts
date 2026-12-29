@@ -16,7 +16,7 @@ const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const usage = [
   'node customization/src/deploy.ts check|install|check-installed|remove <交付包.zip> <已有项目目录> [--json]',
   'node customization/src/deploy.ts verify <交付包.zip> [--format lightweight|environment|standalone] [--probes <探针.json>] [--json]',
-  'install 和 verify 可加 --allow-package-download，从已配置的包源按锁下载。默认离线。',
+  '默认离线。install 和 verify 可加 --allow-package-download，按锁从 PyPI 下载。配置 HG_CUSTOMIZATION_WHEELHOUSE 时只用本地目录。',
   '脚本 outputs 填 {} 或 MCP 省略 expectedText 时仅核实调用。无输入文件时 inputs 也填 {}。本地结果不会改变原报告。',
 ].join('\n')
 

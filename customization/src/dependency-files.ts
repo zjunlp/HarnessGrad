@@ -14,10 +14,9 @@ import {
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-export type Distribution = {
+type Distribution = {
   name: string
   version: string
-  root: string
   metadata: string
   metadataSha256: string
 }
@@ -26,8 +25,7 @@ export function sha256(bytes: Buffer | string) {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
-// Only the operator's dedicated package store is read. No symlinks, devices,
-// FIFOs, hard links or files supplied by a user-selected project directory.
+// Read only regular files in the private installation or metadata snapshot.
 function open(root: string, relative: string) {
   const path = join(root, relative)
   if (!path.startsWith(root + '/') || realpathSync.native(path) !== path) throw new Error()
@@ -53,49 +51,50 @@ export function readMetadata(root: string, relative: string) {
 }
 
 export function validatePackagePath(path: string) {
-  if (path.split('/').some((part) => !part || part.startsWith('.') || /[\\\p{Cc}\p{Cf}]/u.test(part)))
+  if (path.split('/').some((part) => !part || part === '.' || part === '..' || /[\\\p{Cc}\p{Cf}]/u.test(part)))
     throw new Error()
 }
 
-function included(path: string) {
-  validatePackagePath(path)
-  // Do not copy startup hooks, stale bytecode, direct_url.json or other
-  // installer metadata that can include the operator's machine paths.
-  return !/(?:^|\/)(?:__pycache__|[^/]+\.dist-info|sitecustomize|usercustomize)(?:\.|\/|$)|\.(?:pth|py[co])$/i.test(path)
+const distribution = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/i
+const normalized = (name: string) => name.toLowerCase().replace(/[-_.]+/g, '-')
+
+export function scanDistributions(dir: string) {
+  const versions = new Map<string, Distribution>()
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.endsWith('.dist-info')) continue
+    const metadata = entry.name + '/METADATA'
+    const bytes = readMetadata(dir, metadata)
+    const headers = bytes.toString('utf8').split(/\r?\n\r?\n/, 1)[0]
+    const name = /^Name:[ \t]*(.+)$/im.exec(headers)?.[1]?.trim()
+    const version = /^Version:[ \t]*(.+)$/im.exec(headers)?.[1]?.trim()
+    if (!name || !distribution.test(name) || !version || !/^v?\d[a-z0-9._+!-]*$/i.test(version)) throw new Error()
+    const key = normalized(name)
+    if (versions.has(key)) throw new Error()
+    versions.set(key, {
+      name: key, version, metadata, metadataSha256: sha256(bytes),
+    })
+  }
+  return versions
 }
 
-function payload({ root, metadata, name }: Distribution) {
-  const result = new Set<string>()
-  const record = dirname(metadata) + '/RECORD'
-  if (lstatSync(join(root, record), { throwIfNoEntry: false })) {
-    // The first CSV column may be quoted. Reject multi-line paths and
-    // unsupported rows. Never follow installer paths outside this tree.
-    for (const line of readMetadata(root, record).toString('utf8').split(/\r?\n/)) {
-      if (!line) continue
-      const row = /^(?:"((?:[^"]|"")*)"|([^",]+)),[^,]*,[0-9]*$/.exec(line)
-      if (!row) throw new Error()
-      const path = row[1]?.replaceAll('""', '"') ?? row[2]
-      if (included(path)) result.add(path)
+// uv installs into a new, private target. Preserve the whole tree, including
+// package resources and entry points. Startup hooks stay inert under -I -S.
+function packageFiles(root: string) {
+  const files: string[] = []
+  function collect(prefix: string) {
+    const dir = join(root, prefix)
+    const stat = lstatSync(dir)
+    if (!stat.isDirectory() || stat.mode & 0o002) throw new Error()
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = prefix + entry.name
+      validatePackagePath(path)
+      if (entry.isDirectory()) collect(path + '/')
+      else if (!entry.isFile()) throw new Error()
+      else if (path !== '.lock') files.push(path) // uv's target lock
     }
-  } else {
-    // Compatibility with operator-prepared pure Python modules without
-    // RECORD. Never infer other import names or copy the enclosing store.
-    const module = name.replaceAll('-', '_')
-    function collect(path: string) {
-      if (!included(path)) return
-      const info = lstatSync(join(root, path), { throwIfNoEntry: false })
-      if (!info) return
-      if (info.isFile()) result.add(path)
-      else if (info.isDirectory() && !(info.mode & 0o002)) {
-        for (const child of readdirSync(join(root, path))) collect(path + '/' + child)
-      } else throw new Error()
-    }
-    collect(module + '.py')
-    collect(module)
   }
-  if (!result.size) throw new Error()
-  result.add(metadata)
-  return [...result].sort()
+  collect('')
+  return files.sort()
 }
 
 export function hashFile(fd: number, buffer: Buffer, target?: number) {
@@ -113,14 +112,15 @@ export function hashFile(fd: number, buffer: Buffer, target?: number) {
 
 // Stage the exact bytes we hash into a private directory. The actor subsequently
 // sees only this copy, never the mutable source directory. Stream large wheels.
-export function lockDistribution(item: Distribution, owned: Set<string>, destination?: string, onFiles?: (files: string[]) => void) {
+export function snapshotPackages(root: string, destination?: string, onFiles?: (files: string[]) => void) {
+  const distributions = scanDistributions(root)
+  if (!distributions.size) throw new Error()
+  const metadata = new Map([...distributions.values()].map(d => [d.metadata, d.metadataSha256]))
   const hash = createHash('sha256')
   const buffer = Buffer.allocUnsafe(128 * 1024)
-  const files = payload(item)
+  const files = packageFiles(root)
   for (const path of files) {
-    if (owned.has(path)) throw new Error()
-    owned.add(path)
-    const fd = open(item.root, path)
+    const fd = open(root, path)
     let target: number | undefined
     try {
       if (destination) {
@@ -129,13 +129,21 @@ export function lockDistribution(item: Distribution, owned: Set<string>, destina
         target = openSync(output, 'wx', 0o400)
       }
       const digest = hashFile(fd, buffer, target)
-      if (path === item.metadata && digest !== item.metadataSha256) throw new Error()
+      if (metadata.has(path)) {
+        if (metadata.get(path) !== digest) throw new Error()
+        metadata.delete(path)
+      }
       hash.update(JSON.stringify([path, digest]))
     } finally {
       closeSync(fd)
       if (target !== undefined) closeSync(target)
     }
   }
+  if (metadata.size) throw new Error()
   onFiles?.(files)
-  return { name: item.name, version: item.version, sha256: hash.digest('hex') }
+  const packages = [...distributions.keys()].sort().map(name => {
+    const { version, metadataSha256 } = distributions.get(name)!
+    return { name, version, sha256: metadataSha256 }
+  })
+  return { packages, payloadSha256: hash.digest('hex') }
 }

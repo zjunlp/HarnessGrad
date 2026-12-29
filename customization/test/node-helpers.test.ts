@@ -45,14 +45,19 @@ test('Node helpers compile without evaluation and keep their literal imports thr
   assert.throws(() => validateComponents([{ ...skill, kind: 'tool', entry: 'scripts/sum.mjs' }]), /Python/)
 })
 
-test('external, missing, computed, network and invalid modules never qualify for automatic use', async () => {
+test('Node imports and optional calls do not imply required network access', async () => {
+  const skill = await load({ 'scripts/sum.mjs': "import 'node:https'\nexport const update = url => fetch(url)" })
+  assert.equal(skill.dependencies?.network, false)
+  await checkScripts([skill])
+  validateComponents([skill])
+})
+
+test('external, missing, computed and invalid modules never qualify for automatic use', async () => {
   for (const [path, code] of [
     ['scripts/sum.mjs', "import 'third-party'"],
     ['scripts/sum.mjs', "export * from '../lib/missing.mjs'"],
     ['scripts/sum.mjs', "import '/other.mjs'"],
     ['scripts/sum.mjs', 'await import(name)'],
-    ['scripts/sum.mjs', "import 'node:https'"],
-    ['scripts/sum.mjs', 'await fetch(url)'],
     ['scripts/sum.mjs', "import { createRequire } from 'node:module'"],
     ['scripts/sum.mjs', 'const = bad'],
     ['scripts/sum.cjs', "require('module-name')"],

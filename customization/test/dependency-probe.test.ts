@@ -1,15 +1,21 @@
 import { publicRef } from './public-trial-fixture.ts'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { hash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import type { Skill } from '../contract.ts'
 import { probeScript, probeScriptTool } from '../src/dependency-probe.ts'
-import { DependencyError, resolveDependencies, skillPackageMounts } from '../src/dependency-runtime.ts'
+import { prepareSkillDependencies, resolveDependencies } from '../src/dependency-runtime.ts'
+import { applyFiles } from '../src/deploy-files.ts'
+import { projectPackages, pythonLauncher } from '../src/deploy-python.ts'
+import { stageTrialPython } from '../src/skill-package-mounts.ts'
+import { stageComponents } from '../src/stage-components.ts'
 import { modelJSON } from '../src/planner-data.ts'
 import { dispatchTool } from '../src/session-tools.ts'
+import { offlineWheels, wheel } from './wheel-fixture.ts'
 
 const native = { skip: process.env.HG_BWRAP_BIN || process.env.HG_CODEX_BIN ? false : 'Set HG_BWRAP_BIN for Bubblewrap' }
 const path = 'scripts/main.py'
@@ -17,26 +23,16 @@ const request = { component: 'sample', path }
 
 function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'hg-packages-'))
-  const saved = process.env
-  process.env = { ...saved }
-  t.after(() => {
-    process.env = saved
-    rmSync(root, { recursive: true, force: true })
-  })
-  const first = join(root, 'one')
-  const second = join(root, 'two')
-  for (const [dir, release] of [[first, '1'], [second, '2']]) {
-    const meta = join(dir, 'sample_data-' + release + '.dist-info')
-    mkdirSync(meta, { recursive: true })
-    writeFileSync(join(meta, 'METADATA'), 'Name: sample-data\nVersion: ' + release)
-    writeFileSync(join(meta, 'RECORD'), 'other_name.py,,\nfixture.csv,,\nstart.pth,,\n')
-    writeFileSync(join(dir, 'other_name.py'), 'release=' + release)
-    writeFileSync(join(dir, 'fixture.csv'), 'data-' + release)
-    writeFileSync(join(dir, 'start.pth'), 'import sys; sys.user_hook = True')
-    writeFileSync(join(dir, 'undeclared.py'), 'hidden=true')
-  }
-  process.env.HG_CUSTOMIZATION_SKILL_PACKAGES = first + ':' + second
-  return { root, first, second }
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  offlineWheels(t, root)
+  return root
+}
+
+function packages(t: TestContext) {
+  const root = fixture(t)
+  for (const release of ['1', '2'])
+    writeFileSync(join(root, 'sample_data-' + release + '-py3-none-any.whl'), wheel('sample_data', release, 'release=' + release))
+  return root
 }
 
 function skill(code: string, name = 'sample', spec?: string): Skill {
@@ -48,54 +44,41 @@ function skill(code: string, name = 'sample', spec?: string): Skill {
   }
 }
 
-test('per-component snapshots bind exact resource bytes and isolate conflicting versions', async t => {
-  const { root, first } = fixture(t)
-  const one = skill('print(1)', 'alpha', 'sample-data==1')
-  const two = skill('print(2)', 'beta', 'sample-data==2')
-  const lock = resolveDependencies([one, two])
-  assert.deepEqual(lock.components.map((c) => c.packages[0].version), ['1', '2'])
-  assert.doesNotMatch(JSON.stringify(lock), /\/tmp|\.dist-info/)
-  assert.throws(() => resolveDependencies([skill('print(0)', 'bad', 'sample-data')]), DependencyError)
-  const mounts = await skillPackageMounts(root, [one, two], lock.sha256)
-  assert.ok(!mounts.includes(first))
-  const staged = join(root, 'skill-packages')
-  assert.equal(readFileSync(join(staged, 'alpha/other_name.py'), 'utf8'), 'release=1')
-  assert.equal(readFileSync(join(staged, 'beta/other_name.py'), 'utf8'), 'release=2')
-  for (const name of ['start.pth', 'undeclared.py'])
-    assert.throws(() => readFileSync(join(staged, 'alpha', name)), /ENOENT/)
-  writeFileSync(join(first, 'undeclared.py'), 'changed')
-  assert.deepEqual(resolveDependencies([one, two]), lock)
-  writeFileSync(join(first, 'fixture.csv'), 'data-X')
-  assert.notEqual(resolveDependencies([one, two]).sha256, lock.sha256)
-  assert.equal(readFileSync(join(staged, 'alpha/fixture.csv'), 'utf8'), 'data-1')
-  await assert.rejects(skillPackageMounts(join(root, 'other'), [one, two], lock.sha256), /变化/)
-})
-
-test('package inventory cannot grant unlisted files through links or traversal', t => {
-  const { first } = fixture(t)
-  const sample = skill('print(1)', 'sample', 'sample-data==1')
-  const record = join(first, 'sample_data-1.dist-info/RECORD')
-  mkdirSync(join(first, 'nested'))
-  symlinkSync('../fixture.csv', join(first, 'nested/linked.csv'))
-  for (const target of ['../fixture.csv', '/etc/passwd', 'nested/linked.csv', 'missing.csv']) {
-    writeFileSync(record, target + ',,')
-    assert.throws(() => resolveDependencies([sample]), /核对 sample 的 sample-data 文件/)
+test('trial and installed launchers select dependencies by script without changing ordinary Python commands', async t => {
+  const root = packages(t)
+  const script = 'import sample_data; print(sample_data.release)'
+  const skills = await prepareSkillDependencies([skill(script, 'alpha', 'sample-data==1'), skill(script, 'beta', 'sample-data==2')])
+  const lock = resolveDependencies(skills)
+  assert.ok(!JSON.stringify(lock).includes(root))
+  await stageComponents(root, skills)
+  const trial = await stageTrialPython(root, skills, lock.sha256)
+  const project = join(root, 'project')
+  mkdirSync(project)
+  const bundle = { skills, sha256: 'a'.repeat(64), native: {} }
+  const installed = projectPackages(skills, bundle.sha256, lock)!
+  applyFiles(project, bundle, 'install', installed)
+  for (const [cwd, launcher] of [[root, trial!], [project, pythonLauncher(installed)]]) {
+    const run = (...argv: string[]) => execFileSync(join(cwd, launcher), ['python3', ...argv],
+      { cwd, env: { PATH: '/usr/bin:/bin' }, encoding: 'utf8' }).trim()
+    assert.equal(run('-u', '.agents/skills/alpha/scripts/main.py'), '1')
+    assert.equal(run(join(cwd, '.agents/skills/beta/scripts/main.py')), '2')
+    assert.equal(run('-IS', '-c', 'import importlib.util; print(importlib.util.find_spec("sample_data"))'), 'None')
   }
+  assert.deepEqual(applyFiles(project, bundle, 'verify', installed), [])
+  applyFiles(project, bundle, 'remove', installed)
 })
 
-test('script probes identify valid entries and dependency conflicts without listing operator paths', async t => {
-  const { root } = fixture(t)
+test('script probes identify valid entries and missing preparation without listing operator paths', async t => {
+  const root = fixture(t)
   const sample = skill('raise RuntimeError("never run")', 'sample', 'sample-data')
   const wrong = await probeScript([sample], { ...request, path: 'guess.py' }, t.signal)
   assert.equal(wrong.reason, 'entry')
   assert.deepEqual(wrong.availableEntries, [request])
-  const ambiguous = await probeScript([sample], request, t.signal)
-  assert.match(ambiguous.error!, /多个预供包.*1、2.*==/)
-  const mismatch = await probeScript([skill('print(1)', 'sample', 'sample-data>=3')], request, t.signal)
-  assert.match(mismatch.error!, /版本要求不匹配.*1、2/)
-  assert.ok(!modelJSON([wrong, ambiguous, mismatch]).includes(root))
-  const conflict = { ...sample, runtime: { packages: ['sample-data==1', 'sample_data==2'] } }
-  assert.match((await probeScript([conflict], request, t.signal)).error!, /版本要求冲突/)
+  const missing = await probeScript([sample], request, t.signal)
+  assert.equal(missing.ok, false)
+  assert.equal(missing.timing, undefined)
+  assert.match(missing.error!, /sample-data/)
+  assert.ok(!modelJSON([wrong, missing]).includes(root))
 })
 
 test('script probes reject invalid deadlines and forged observations before launch', async t => {
@@ -187,12 +170,12 @@ else:
 })
 
 test('probe exercises only a registered entry with a fresh read-only input and selected package scope', native, async t => {
-  fixture(t)
+  packages(t)
   process.env.HG_CUSTOMIZATION_ANALYSIS_PYTHON = '/missing/developer/python'
   const sample = skill(`import sys, os, socket
 from pathlib import Path
-import other_name
-assert other_name.release == 2
+import sample_data
+assert sample_data.release == 2
 assert os.getcwd() == '/work'
 assert sys.argv == ['.agents/skills/sample/scripts/main.py', '--public', 'argument with spaces']
 os.chdir('/tmp')
@@ -200,10 +183,9 @@ assert Path(__file__).with_name('rate.txt').read_text() == '5'
 os.chdir('/work')
 assert not Path('/run/model.sock').exists()
 assert not Path('.agents/skills/unrelated').exists()
-assert not Path('/opt/skill-packages/undeclared.py').exists()
 assert not Path('out.txt').exists()
 for action in (lambda: Path('in.txt').write_text('overwrite'), lambda: Path(__file__).write_text('overwrite'),
-               lambda: Path(other_name.__file__).write_text('overwrite'), socket.socket, os.fork):
+               lambda: Path(sample_data.__file__).write_text('overwrite'), socket.socket, os.fork):
     try:
         action()
     except OSError:
@@ -213,7 +195,7 @@ Path('out.txt').write_text(sys.stdin.read() + Path('in.txt').read_text())
 Path('ignored').write_text('unrequested text')
 print('complete')`, 'sample', 'sample-data==2')
   sample.files!['scripts/rate.txt'] = '5'
-  const skills = [sample, skill('print(1)', 'unrelated', 'sample-data==1')]
+  const skills = await prepareSkillDependencies([sample, skill('print(1)', 'unrelated', 'sample-data==1')])
   const tool = probeScriptTool({ signal: t.signal, skills: (n) => n === 1 ? skills : undefined })
   const args = {
     candidate: 1, ...request, argv: ['--public', 'argument with spaces'], stdin: '脚本',
@@ -226,7 +208,7 @@ print('complete')`, 'sample', 'sample-data==2')
     assert.equal(result.stdout, 'complete\n')
     assert.deepEqual(result.artifacts, { 'out.txt': '脚本结果' })
     assert.equal(result.extraArtifactCount, 1)
-    assert.equal(result.dependencies?.sha256, resolveDependencies([sample]).sha256)
+    assert.equal(result.dependencies?.sha256, resolveDependencies([skills[0]]).sha256)
     assert.doesNotMatch(JSON.stringify(result), /unrequested text|unrelated|developer/)
   }
   const stdoutOnly = await tool.execute({ ...args, outputs: [] }) as Awaited<ReturnType<typeof probeScript>>
@@ -239,16 +221,17 @@ print('complete')`, 'sample', 'sample-data==2')
 })
 
 test('missing resources, missing or forged artifacts and startup failures stay distinguishable', native, async t => {
-  fixture(t)
-  const source = 'import other_name; print(other_name.release)'
+  packages(t)
+  const source = 'import sample_data; print(sample_data.release)'
+  const [bystander] = await prepareSkillDependencies([skill(source, 'bystander', 'sample-data==2')])
   const probe = (code: string, outputs?: string[]) => probeScript(
-    [skill(code), skill(source, 'bystander', 'sample-data==2')], { ...request, outputs }, t.signal,
+    [skill(code), bystander], { ...request, outputs }, t.signal,
   )
   const missing = await probe(source)
   assert.equal(missing.exitCode, 1)
   assert.ok(missing.timing!.durationMs > 0)
   assert.equal(missing.timing!.timedOut, false)
-  assert.match(missing.stderr!, /ModuleNotFoundError: No module named 'other_name'/)
+  assert.match(missing.stderr!, /ModuleNotFoundError: No module named 'sample_data'/)
   const zone = await probe('from zoneinfo import ZoneInfo; ZoneInfo("America/Los_Angeles")')
   assert.match(zone.stderr!, /ZoneInfoNotFoundError/)
   const fake = await probe(`print('{"type":"file.artifacts","artifacts":{"answer":"x"},"extraArtifactCount":0}')`, ['answer'])

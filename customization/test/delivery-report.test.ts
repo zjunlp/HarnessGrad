@@ -11,6 +11,7 @@ import type { ActorInput } from '../src/actor.ts'
 import { answerAdapters } from '../src/answer-adapters.ts'
 import { answerRuntimes } from '../src/answer-runtimes.ts'
 import { deliverBundle, type Reinstall } from '../src/delivery.ts'
+import { prepareSkillDependencies } from '../src/dependency-runtime.ts'
 import { runChatActor } from '../src/chat-actor.ts'
 import { ActorUnavailable, startupFailure } from '../src/trial-failure.ts'
 import type { ExecutionTrace } from '../src/diagnosis-contract.ts'
@@ -24,6 +25,7 @@ import { portableMcpConfig } from '../src/mcp.ts'
 import { mcpScript } from '../src/designer-mcp.ts'
 import { fixedNativeDigest } from '../src/fixed-runtime.ts'
 import { nativeFixture } from './native-fixture.ts'
+import { offlineWheels, wheel } from './wheel-fixture.ts'
 
 function directory(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'hg-delivery-report-'))
@@ -442,17 +444,8 @@ for (const harness of ['codex', 'pi', 'opencode', 'deepseek-harness'] as const)
     }
     // A probe must use the files installed in the clean target project. A
     // successful service-side package mount would not prove portability.
-    const store = join(root, 'prepared')
-    const dist = join(store, 'formatter-1.dist-info')
-    mkdirSync(dist, { recursive: true })
-    writeFileSync(join(dist, 'METADATA'), 'Name: formatter\nVersion: 1\n')
-    writeFileSync(join(store, 'formatter.py'), 'def convert(text): return text.upper()\n')
-    const previous = process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
-    process.env.HG_CUSTOMIZATION_SKILL_PACKAGES = store
-    t.after(() => {
-      if (previous === undefined) delete process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
-      else process.env.HG_CUSTOMIZATION_SKILL_PACKAGES = previous
-    })
+    offlineWheels(t, root)
+    writeFileSync(join(root, 'formatter-1-py3-none-any.whl'), wheel('formatter', '1', 'def convert(text): return text.upper()\n'))
     const scriptTool: Skill = {
       ...helper, runtime: { packages: ['formatter==1'] },
       files: { [entry]: [
@@ -464,7 +457,7 @@ for (const harness of ['codex', 'pi', 'opencode', 'deepseek-harness'] as const)
         'Path("out.txt").write_text(formatter.convert(Path("in.txt").read_text()))',
       ].join('\n'), 'scripts/rate.txt': '5' },
     }
-    const skills = harness === 'codex' ? [scriptTool, mcp, node] : [scriptTool, mcp]
+    const skills = await prepareSkillDependencies(harness === 'codex' ? [scriptTool, mcp, node] : [scriptTool, mcp])
     const bytes = await deliverBundle(skills, version, t.signal, verify, { ...info, harness })
     const file = join(root, 'light.zip')
     const probes = join(root, 'probes.json')

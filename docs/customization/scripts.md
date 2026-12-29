@@ -142,42 +142,35 @@ Set `runtime.harness` to `codex`, `pi`, `opencode` or `deepseek-harness` only wh
 
 ### Dependency scope and probes
 
-Declare distributions and version constraints in `runtime.packages`, for example `{"packages":["sample-data>=2,<3"]}`, or in a PEP 723 script block using `dependencies` and `requires-python`. The host combines these with component declarations and supported requirements files. Replacing a script changes only its own requirements. A package independently declared by the component remains required. The host prepares a separate set for each component. A missing package can prevent execution while leaving the component available for inspection. The analysis tool accepts its own `packages` list and uses the configured analysis interpreter. Preparing one of these environments does not install packages into the baseline harness or the evaluator.
+Declare the direct dependencies in `runtime.packages`, for example `{"runtime":{"packages":["sample-data>=2,<3"]}}`. The host combines them with supported requirements files and PEP 723 script declarations. Replacing a script changes only that script's declarations. A dependency declared separately by the component stays in force. Each component gets its own packages. The [research environment](research.md#preparing-a-scientific-python-environment), baseline harness and evaluator stay separate.
 
-By default the host checks the operator's preinstalled packages first, then the verified cache and an explicitly enabled wheel source. Wheel resolution uses trusted `uv` on the host PATH and accepts compatible wheels and their transitive dependencies. It skips source builds and component installation commands. The scripts themselves have no network or installation privileges.
+The host uses `uv` on its trusted PATH to resolve and prepare compatible wheels, including transitive dependencies. It skips source builds and upstream installation commands. Scripts run offline. Import and catalog previews describe requirements without installing packages or running the component.
 
-To check installation before a full trial, pass `test: false` to `propose_candidate`. With third-party Python packages, the host prepares a clean temporary project with the installer and verifies the dependency and launcher files. It uses declared packages and checked cache entries, without importing research directories or executing the plugin. Read `prerequisites` in the result or use `list_candidates` with the saved candidate number.
+| Host configuration | Source for a new resolution |
+| --- | --- |
+| Default | Local resources only. The host can reuse a verified cached environment. |
+| `HG_CUSTOMIZATION_ONLINE_PACKAGES=1` | The host may query PyPI at `pypi.org` and fetch wheels from `files.pythonhosted.org` when authorized. |
+| `HG_CUSTOMIZATION_WHEELHOUSE` | Absolute path to a trusted local wheel directory. Supply the whole dependency tree. This selects offline resolution even if PyPI is enabled. |
 
-If the result lists a preinstallation, the target machine needs the same package files at install time. To try a wheel for one component, include its name in `wheelComponents`. For example, a candidate containing only `table-export` can be checked again with the following request.
+**Permission to send package names.** The host checks outbound permission before contacting the index or downloading wheels. A public component pinned by the host can use its original declarations. For a deployment-managed catalog, set `"allowPackageLookup": true` on a specific entry in `HG_CUSTOMIZATION_CATALOG_DIR/index.json` to authorize its original declarations. A local import or an uploaded ZIP carries no automatic lookup permission. Editing the requirements does not transfer the original permission to the new list. A local cache hit or offline resolution needs no network approval.
+
+When the service and run permit downloads but the declarations lack permission, the main agent can use `ask_user` with `packageLookup`. Set `purpose` to `plugin` or `analysis` and include the full `packages` list. The service supplies the destination sites. The user can [approve the request](cli.md#运行中提问或补充要求) for that purpose, list and sites in this run, including the indirect queries needed for resolution. On refusal, use local resources or change the approach. The answer script itself gets no network access.
+
+**Checking a candidate.** Pass `test: false` to `propose_candidate`. For third-party Python dependencies the host prepares a clean temporary project and checks the installed files and launcher without running plugin code or calling the answering model. Read `prerequisites` in the result or use `list_candidates` with the saved candidate number. A preparation failure returns a draft with `preparationError`. Keep the components you want in `retain` to retry. For example, to recheck a draft containing only `table-export` after the missing wheels become available, submit the following request.
 
 ```json
 {
   "retain": ["table-export"],
-  "wheelComponents": ["table-export"],
   "test": false,
-  "reason": "Check whether the exporter can be installed using wheels alone."
+  "reason": "Check whether the exporter and its dependencies can be installed."
 }
 ```
 
-List all unchanged components in `retain`. List only the ones that require wheels in `wheelComponents`. This selection grants no permission to query an index. A refresh of a wheel selection continues to use wheels. A usable installation still needs a script or harness trial to establish actual behavior.
+An unprepared draft cannot run a trial or a probe. To request a fresh resolution, set `refreshDependencies: true` on the proposal. A changed lock requires a separate trial.
 
-| Operator setting | Scope |
-| --- | --- |
-| `HG_CUSTOMIZATION_SKILL_PACKAGES` | Optional colon-separated absolute paths to dedicated directories of **installed** distributions for the system Python. Declare every required distribution explicitly, including indirect dependencies. Keep conflicting versions in separate stores and pin the desired one. Ambiguous matches cannot select a store. |
-| `HG_CUSTOMIZATION_WHEELHOUSE` | Absolute path to a trusted directory of **wheel files**. Resolution is offline. This takes precedence over the public index. Include compatible wheels for the complete dependency tree. |
-| `HG_CUSTOMIZATION_WHEEL_INDEX=https://pypi.org/simple` | Opt in to the public index and wheel files from `files.pythonhosted.org`. Each index query and download, including indirect ones, requires outbound permission. No redirect, third-party index, custom authentication or component-specified URL is accepted. |
+**Installation and execution.** The lightweight archive carries a lock with the tested interpreter, platform, script entries, versions, sources and content digests. [Installation](delivery.md#在目标项目检查或安装) checks the Python major and minor version, declared constraints, platform and digests of the prepared package directory and distribution metadata. The host keeps `wheel-cache/` under its private customization data directory. The offline backup excludes this cache. Keep the matching wheels for offline restoration.
 
-Enabling a public source does not authorize disclosure of package names. A session restricted by internal material may use local resources. The host may look up the original package requests of a fixed public download from a supported discovery provider, GitHub or a public index. It verifies the stored version and declarations before each request. For a deployment-managed catalog, set `"allowPackageLookup": true` on a specific entry in `HG_CUSTOMIZATION_CATALOG_DIR/index.json` to permit lookup of its original declarations. Local directory imports and uploaded ZIPs use local resources only. Editing a component does not transfer a lookup grant to new requests. Disabling tool network access stops all online lookup. The deployment command needs an explicit [download option](delivery.md) to fetch missing wheels.
-
-If preparation fails, `propose_candidate` returns a draft with a `preparationError`. Inspect or edit the draft, or use `retain` on a new proposal to retry with the same declarations. An unprepared draft cannot answer a task, run a script probe, or become the selected installation. Changing instructions alone keeps the previously tested dependencies. A direct replacement comparison uses preinstalled packages or a verified local cache. It never fetches a new package set for an existing version.
-
-The lightweight archive carries the dependency lock. It identifies the interpreter, script entries, exact installed payload digests and, for wheels, the source, platform and resolved versions. A new resolution can be requested with `refreshDependencies` on `propose_candidate`. A change to the dependency lock requires a separate trial. Rebuilding an existing version checks the actual bytes against the original lock. A local wheelhouse can restore a matching public-index lock offline. A local wheelhouse lock does not authorize sending package names to a public index.
-
-The host stores wheel resolutions in `wheel-cache/` under its customization data directory. Treat it as private runtime data. The offline backup excludes this cache. Keep the exact wheels or the installed package stores available for restoration. A cache miss during execution does not start a download. Prepare the original dependencies before retrying.
-
-During a trial the runner copies selected files from each distribution's `RECORD` into a private read-only snapshot, checking file content, relative paths and the interpreter against the execution lock. The supported records describe installed files within the store. Paths outside the store fail validation. Bytecode, hooks, and installer metadata other than `METADATA` stay out. Without a `RECORD`, provide a pure Python module or package directory named after the normalized distribution with underscores. Use `RECORD` for other import names. Record the content hash of the selected bytes even when an upstream version is unchanged.
-
-After automatic installation, use the project launcher shown in the installation receipt to start the harness. A direct `python3 .agents/skills/<name>/<path>` call selects that component's packages. An absolute interpreter such as `/usr/bin/python3` bypasses the PATH selector. Standalone Python snippets get no component search path. The shared terminal can read other approved components' staged files. Keep mutually untrusted components in separate environments. Matching metadata alone cannot establish importability or correct answers.
+Trials and installed projects use the same launcher to select dependencies. Start the installed harness with the launcher in the receipt. From the project root, call `python3 .agents/skills/<name>/scripts/<file>.py`. An absolute interpreter path such as `/usr/bin/python3` bypasses the PATH selector. Standalone Python snippets get no component search path. The launcher skips `.pth` processing and does not add wheel command-line entry points to PATH. The shared terminal can read other approved components' staged files. Keep mutually untrusted components in separate environments. Run the script or a harness trial to check imports and behavior.
 
 After saving a public candidate with `test: false`, the planner can run `probe_script` before a full trial. For the example above, the request below prints the sum. Candidate 0 denotes the original.
 

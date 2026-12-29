@@ -33,9 +33,8 @@ export function validateDependencies(input: unknown): asserts input is ImportDep
     ) ||
     (data.fromScripts !== undefined && (!data.fromScripts || typeof data.fromScripts !== 'object' ||
       Array.isArray(data.fromScripts) || Object.entries(data.fromScripts).some(([key, values]) =>
-        key === 'network' ? values !== true || !data.network :
-          !['packages', 'python', 'notes'].includes(key) || !Array.isArray(values) ||
-          values.some(value => !data[key as keyof typeof patterns].includes(value))))) ||
+        !['packages', 'python', 'notes'].includes(key) || !Array.isArray(values) ||
+        values.some(value => !data[key as keyof typeof patterns].includes(value))))) ||
     privateContent(input)
   )
     throw new Error('组件依赖声明无效，请核对版本范围、程序和服务标识，不要填写命令行、网址或凭证。')
@@ -45,7 +44,7 @@ export function hasDependencies(deps: ImportDependencies) {
   return deps.network || keys.some((key) => deps[key].length > 0)
 }
 
-const unsupported = '存在未能静态解析的依赖，请人工核对。'
+const unsupported = '存在未能静态解析的依赖，请核对并补充实际需要的包。'
 
 export const testSource =
   /(?:^|\/)(?:tests?|__tests__)(?:\/|$)|(?:^|\/)(?:test_[^/]+|[^/]+_test)\.(?:py|[mc]js)$|\.(?:test|spec)\.[mc]js$/i
@@ -64,7 +63,8 @@ const unsupportedReasons = unsupportedScripts.map(
 const permissions = '未适配 SKILL.md 的 allowed-tools 工具权限声明，仅可保存草稿。'
 
 export function blocksInstallation(note: string) {
-  return note === permissions || unsupportedReasons.includes(note)
+  return note === permissions || unsupportedReasons.includes(note) ||
+    note === nodeSyntax || note === nodeReview || note === nodeUnavailable
 }
 
 export function unsupportedScript(path: string) {
@@ -97,7 +97,6 @@ process.stdin.on('end', () => {
 `
 
 const nodeSyntax = 'Node.js 脚本未通过语法检查。'
-const nodeNetwork = 'Node.js 脚本声明了联网能力。'
 const nodeReview = 'Node.js 脚本需要外部模块、缺失文件或动态加载，请人工核对。'
 const nodeUnavailable = '无法完成 Node.js 静态检查，请检查 Node.js 26 运行环境。'
 type NodeSources = [string, string][]
@@ -120,7 +119,6 @@ function inspectModules(files: NodeSources) {
   const imports: string[][] = JSON.parse(parsed.stdout)
   const installed = new Set(files.map(([path]) => path))
   for (const [i, [path, source]] of files.entries()) {
-    if (/\b(?:fetch|WebSocket|EventSource)\b/.test(source)) return nodeNetwork
     // Treat ambiguous loaders as review-only, including aliases of require.
     // False positives in comments or strings are preferable to guessing.
     if (/\b(?:import\s*[(/]|eval\b|Function\b|createRequire\b|getBuiltinModule\b|dlopen\b|_load\b|mainModule\b|binding\b)|\\u/.test(source))
@@ -134,7 +132,6 @@ function inspectModules(files: NodeSources) {
     if (/\brequire\b/.test(remaining)) return nodeReview
     for (const specifier of imports[i]) {
       const name = specifier.replace(/^node:/, '')
-      if (/^(?:https?|http2|dgram|dns|net|tls)(?:[/:]|$)/.test(name)) return nodeNetwork
       if (/^(?:module|vm|child_process|worker_threads|cluster|inspector)(?:\/|$)/.test(name)) return nodeReview
       if (isBuiltin(specifier)) continue
       if (!/^\.\.?\//.test(specifier) || !installed.has(posix.join(posix.dirname(path), specifier)))
@@ -223,36 +220,6 @@ function inlineScript(deps: ImportDependencies, text: string) {
   }
 }
 
-// Recognize calls in syntax, not comments or examples in Python strings.
-// The parser receives plain text on stdin and never imports the component.
-const inspectPython = String.raw`
-import ast, json, sys
-tree = ast.parse(sys.stdin.read())
-def network(call):
-    if not isinstance(call, ast.Call): return False
-    f = call.func
-    if isinstance(f, ast.Name): return f.id in ("urlopen", "urlretrieve")
-    if not isinstance(f, ast.Attribute): return False
-    return f.attr in ("urlopen", "urlretrieve") or (isinstance(f.value, ast.Name)
-        and f.value.id in ("requests", "httpx") and f.attr in ("get", "post", "request"))
-print(json.dumps(any(network(n) for n in ast.walk(tree))))
-`
-const pythonCalls = new WeakMap<Record<string, string>, Map<string, { content: string; network: boolean }>>()
-function callsNetwork(files: Record<string, string>, path: string, content: string) {
-  if (!/\b(?:urlopen|urlretrieve|requests|httpx)\b/.test(content)) return false
-  let memo = pythonCalls.get(files)
-  if (!memo) pythonCalls.set(files, memo = new Map())
-  const prior = memo.get(path)
-  if (prior?.content === content) return prior.network
-  const parsed = spawnSync('/usr/bin/python3', ['-IBS', '-c', inspectPython], {
-    input: content, encoding: 'utf8', env: {}, cwd: '/', stdio: ['pipe', 'pipe', 'ignore'],
-  })
-  if (parsed.status !== 0) return undefined
-  const network = parsed.stdout.trim() === 'true'
-  memo.set(path, { content, network })
-  return network
-}
-
 const scriptFields = ['python', 'packages', 'notes'] as const
 
 // A component carries its complete effective requirements. Only recompute the
@@ -271,17 +238,17 @@ export function detectDependencies(
     packages: [...(declared?.packages ?? [])],
     services: [...(declared?.services ?? []), ...services],
     commands: [...(declared?.commands ?? [])],
+    // Only declare a hard network requirement explicitly. Offline execution
+    // is enforced by the sandbox, including for optional network paths.
     network: declared?.network ?? false,
     notes: [...(declared?.notes ?? []), ...notes],
   }
   for (const key of scriptFields)
     deps[key] = deps[key].filter(value => !declared?.fromScripts?.[key]?.includes(value))
-  if (declared?.fromScripts?.network) deps.network = false
   const text = skill.markdown
   if (Object.keys(skill.files ?? {}).some(isNodeHelper)) {
     deps.commands.push('node')
     const issue = nodeIssue(skill)
-    if (issue === nodeNetwork) deps.network = true
     if (issue) deps.notes.push(issue)
   }
   if (skillRuntimeFields(text).includes('allowed-tools')) deps.notes.push(permissions)
@@ -294,7 +261,7 @@ export function detectDependencies(
         path,
       )
     )
-      deps.notes.push('组件还包含其他依赖清单，请人工核对。')
+      deps.notes.push('附加清单未自动解析，请核对脚本实际需要的依赖。')
     if (testSource.test(path)) continue
     if (action === 'archive' || (action === 'exclude' && /^(?:scripts|lib|src|helpers)\//i.test(path))) {
       const reason = unsupportedScript(path)
@@ -304,7 +271,7 @@ export function detectDependencies(
       }
     }
     if (action !== 'install' && (requirementsFile.test(path) || /^scripts\//i.test(path)))
-      deps.notes.push('有依赖或脚本目录中的文件未安装，请人工核对。')
+      deps.notes.push('部分依赖清单或脚本目录中的文件未安装，请核对文件列表。')
   }
 
   const scripts: ImportDependencies = { python: [], packages: [], commands: [], services: [], notes: [], network: false }
@@ -317,9 +284,6 @@ export function detectDependencies(
     } else if (isPythonHelper(path)) {
       const source = content.replace(/^\uFEFF/, '')
       inlineScript(scripts, source)
-      const network = callsNetwork(skill.files!, path, source)
-      if (network === undefined) scripts.notes.push('未能核对 Python 的离线运行条件。')
-      if (network) scripts.network = true
     }
   }
   for (const key of scriptFields) {
@@ -328,10 +292,6 @@ export function detectDependencies(
       (deps.fromScripts ??= {})[key] = added
       deps[key].push(...added)
     }
-  }
-  if (scripts.network && !deps.network) {
-    deps.network = true
-    deps.fromScripts = { ...deps.fromScripts, network: true }
   }
   for (const key of keys) deps[key] = [...new Set(deps[key])].sort()
   validateDependencies(deps)

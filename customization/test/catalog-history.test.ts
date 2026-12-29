@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -34,7 +34,6 @@ function fixture(t: TestContext) {
     HG_CUSTOMIZATION_PROJECT_LIBRARY: join(root, 'shared'),
   }
   delete process.env.HG_CUSTOMIZATION_CATALOG_DIR
-  delete process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
   const registry = new Registry()
   t.after(() => {
     registry.close()
@@ -59,7 +58,7 @@ function fixture(t: TestContext) {
     if (!draft) assert.equal(registry.change(key, 'published', projectId), true)
     return registry.get(key, projectId)!.entry
   }
-  return { registry, release, root }
+  return { registry, release }
 }
 
 test('only explicit catalog history exposes superseded releases in the same project', (t) => {
@@ -89,18 +88,11 @@ test('only explicit catalog history exposes superseded releases in the same proj
 })
 
 test('missing packages keep the latest release inspectable without promoting an older version', (t) => {
-  const { root, release } = fixture(t)
-  const packages = join(root, 'packages')
-  const info = join(packages, 'example_tool-1.dist-info')
-  mkdirSync(info, { recursive: true })
-  writeFileSync(join(info, 'METADATA'), 'Name: example-tool\nVersion: 1\n')
-  writeFileSync(join(packages, 'example_tool.py'), 'raise RuntimeError("never execute")')
-  process.env.HG_CUSTOMIZATION_SKILL_PACKAGES = packages
+  const { release } = fixture(t)
   const needsPackage = { runtime: { packages: ['example-tool'] } }
   const first = release('Old tool.', needsPackage)
   const middle = release('No packages.')
   const latest = release('New tool.', needsPackage)
-  delete process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
 
   assert.deepEqual(registryCatalog().map((item) => item.id), [latest.id])
   const entries = registryCatalog(undefined, history)

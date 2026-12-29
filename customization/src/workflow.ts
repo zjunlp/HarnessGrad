@@ -783,7 +783,7 @@ export class Workflow {
   }
   message(
     id: string,
-    input: { operationId: string; text: string; allowOutboundSearch?: boolean; resolvesClarification?: boolean; questionId?: string },
+    input: { operationId: string; text: string; allowOutboundSearch?: boolean; allowPackageLookup?: boolean; resolvesClarification?: boolean; questionId?: string },
   ) {
     if (this.closing || !this.dispatching) throw new RequestError(503, '定制服务暂不可用。')
     const job = this.jobs.get(id)
@@ -803,6 +803,7 @@ export class Workflow {
       if (prior) {
         if (prior.runId !== id || prior.text !== text ||
           Boolean(prior.allowOutboundSearch) !== (input.allowOutboundSearch === true) ||
+          Boolean(prior.packageLookup?.allowed) !== (input.allowPackageLookup === true) ||
           prior.questionId !== input.questionId || prior.resolvesClarification !== input.resolvesClarification)
           throw new RequestError(409, '消息编号已用于其他内容、用途或联网授权。')
         return { result: {}, persist: false }
@@ -819,12 +820,15 @@ export class Workflow {
       if (resume && (locked || run.stage !== 'waiting' || run.replyMode !== 'message' ||
           !input.questionId || input.questionId !== run.questionId))
         throw new RequestError(409, '待澄清问题已变更或须在编辑器确认，请刷新后核对。')
+      if (input.allowPackageLookup && (!resume || !run.packageLookup))
+        throw new RequestError(409, '请针对当前待确认的依赖声明答复。')
       if (!resume && input.questionId !== undefined) throw new RequestError(400, '答复问题须明确选择回复并继续。')
       const now = Date.now()
       const message: ProjectMessage = {
         id: key, runId: id, revision: thread.revision, text, sequence: maxMessageSequence(run) + 1, createdAt: now,
         state: 'received',
         ...(input.allowOutboundSearch && { allowOutboundSearch: true }),
+        ...(resume && run.packageLookup && { packageLookup: { ...run.packageLookup, allowed: input.allowPackageLookup === true } }),
         ...(input.resolvesClarification === false && { resolvesClarification: false }),
         ...(locked && { afterClosingCutoff: true }),
         ...(resume && { resolvesClarification: true, questionId: run.questionId, inReplyTo: run.question }),
@@ -835,6 +839,7 @@ export class Workflow {
         run.stage = 'queued'
         delete run.question
         delete run.questionId
+        delete run.packageLookup
         delete run.replyMode
         delete run.nextAction
         delete run.resumedAt

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { strToU8, zipSync } from 'fflate'
-import { componentDigest, validateComponents } from '../src/components.ts'
+import { assembleProposal, componentDigest, validateComponents } from '../src/components.ts'
 import { dependencyStatus } from '../src/dependency-check.ts'
 import { editComponent } from '../src/component-edit.ts'
 import { authorComponent } from '../src/designer-components.ts'
@@ -180,8 +180,6 @@ test('Python helpers preserve component boundaries, script types and private exc
   assert.deepEqual(Object.keys(item.archive!), ['lib/test_internal.py'])
   assert.doesNotMatch(JSON.stringify(item), /never-read|never-return/)
 
-  const [network] = await importSkills(zip({ 'SKILL.md': doc(), 'lib/remote.py': 'requests.get(url)' }), '')
-  assert.equal(dependencyStatus(network.skill).status, 'blocked')
   const [local] = await importSkills(
     zip({ 'SKILL.md': doc(), 'lib/local.py': 'print(".agents/skills/other/lib/helper.py")' }),
     '',
@@ -441,7 +439,7 @@ test('authoring and editing recompute script requirements and retain overlapping
   assert.deepEqual(base.skill.dependencies?.packages, ['maps', 'summary'])
 })
 
-test('Python comments, quoted examples and empty permissions do not request a runtime capability', async () => {
+test('Python call names, quoted examples and empty permissions do not imply required network access', async () => {
   const src = '# Never use requests.get(url)\nprint("urlopen(url)")'
   const [item] = await importSkills(zip({
     'SKILL.md': doc().replace('name:', 'allowed-tools: []\nname:'),
@@ -449,7 +447,24 @@ test('Python comments, quoted examples and empty permissions do not request a ru
   }), '')
   validateComponents([item.skill])
   assert.equal(item.skill.dependencies, undefined)
-  const needsNetwork = authorComponent({ name: 'sample', markdown: doc(), summary: 'Run' }, '', 'Run',
-    { files: { 'scripts/main.py': 'requests.get(url)' } }, new Map(), assert.fail)
-  assert.throws(() => validateComponents([needsNetwork]), /联网/)
+  const local = authorComponent({ name: 'sample', markdown: doc(), summary: 'Run' }, '', 'Run',
+    { files: { 'scripts/main.py': 'requests = {}\nprint(requests.get("local"))' } }, new Map(), assert.fail)
+  validateComponents([local])
+})
+
+test('an auxiliary manifest leaves declared packages intact and permits offline trials', async () => {
+  const files = {
+    'SKILL.md': doc('Run scripts/read.py.'),
+    'scripts/read.py': 'from urllib.request import urlopen\ndef refresh(url): return urlopen(url)\nprint(42)',
+    'pyproject.toml': '[tool.formatter]\nline-length = 90',
+  }
+  const [plain] = await importSkills(zip(files), '')
+  assert.equal(dependencyStatus(plain.skill).status, 'unverified')
+  assert.ok(plain.skill.dependencies?.notes.length)
+  assembleProposal([plain.skill], 'codex')
+  validateComponents([plain.skill])
+  const [withPackages] = await importSkills(zip({ ...files, 'requirements.txt': 'sample[report]>=1' }), '')
+  assert.deepEqual(withPackages.skill.dependencies?.packages, ['sample[report]>=1'])
+  assembleProposal([withPackages.skill], 'codex')
+  assert.throws(() => validateComponents([withPackages.skill]), /sample\[report\]/)
 })

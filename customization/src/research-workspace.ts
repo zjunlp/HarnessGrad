@@ -55,7 +55,7 @@ export function researchInputs(run: Run, records?: AuthorityRecords) {
     }
     return inputs
   }
-  return { readAttachments, canUseInputs, checkDependencies: () => checkSessionDependencies(run, records) }
+  return { readAttachments, canUseInputs, checkDependencies: (packages: string[]) => checkSessionDependencies(run, records, packages) }
 }
 
 export function inputSources(files: AnalysisFile[], root = false) {

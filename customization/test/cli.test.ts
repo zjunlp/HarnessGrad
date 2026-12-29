@@ -134,6 +134,9 @@ async function localService(t: TestContext) {
     if (path.endsWith('/opinions')) return reply({ revision: body, run: fixture })
     if (path.endsWith('/messages'))
       return reply({ ...fixture, stage: 'queued', conversation: { revision: 1, messages: [] } })
+    if (path.endsWith('/lookup'))
+      return reply({ ...fixture, id: 'lookup', replyMode: 'message',
+        packageLookup: { purpose: 'analysis', packages: ['part>=1'], hosts: ['pypi.org', 'files.pythonhosted.org'] } })
     if (path.endsWith('/review'))
       return reply({ ...fixture, id: 'review', replyMode: 'revision', conversation: { revision: 2, messages: [
         { state: 'applied', revision: 2, text: 'Blue', requestedRevisionIn: 'first' },
@@ -831,4 +834,18 @@ test('start and continue share authorizations for research without changing mode
   const count = requests.length
   assert.notEqual((await cli(['start', '--goal', 'review', '--research', 'off', '--clue', 'goal'])).code, 0)
   assert.equal(requests.length, count)
+})
+
+test('CLI grants package lookup only with the pending question ID', async t => {
+  const { cli, requests } = await localService(t)
+  const answer = ['continue', 'lookup', '--answer', 'Yes']
+  assert.match((await cli(['show', 'lookup'])).stdout, /--allow-package-lookup question-1/)
+  assert.notEqual((await cli([...answer, '--allow-package-lookup', 'another'])).code, 0)
+  assert.ok(!requests.some(r => r.method === 'POST'))
+  assert.equal((await cli(answer)).code, 0)
+  assert.equal(requests.at(-1)?.body?.allowPackageLookup, undefined)
+  assert.equal((await cli([...answer, '--allow-package-lookup', 'question-1'])).code, 0)
+  assert.partialDeepStrictEqual(requests.at(-1)?.body, {
+    questionId: 'question-1', resolvesClarification: true, allowPackageLookup: true,
+  })
 })

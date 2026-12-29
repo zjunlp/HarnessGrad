@@ -21,9 +21,6 @@ import {
   registryId,
   registryScope,
 } from './registry-store.ts'
-import { stagingStatus } from './registry-inventory.ts'
-import { packageSnapshot } from './dependency-runtime.ts'
-import { previewAvailability } from './dependency-check.ts'
 import { fromIndex, release, readIndex, type ReleaseReader } from './registry-release.ts'
 import type { ImportInput, ReleaseInput, RegistryEntry } from './registry-contract.ts'
 import { github as defaultGithub, importSkills, inspectSource, type GitReader } from './registry-source.ts'
@@ -336,10 +333,7 @@ export function registerRegistry(
     project(req)
     if (req.body.kind === 'github') requireToolNetwork()
     try {
-      const result = await inspectSource(req.body, importsRoot(), checkedGit)
-      const inspect = packageSnapshot()
-      for (const choice of result.components) choice.availability = previewAvailability(choice, inspect)
-      return result
+      return await inspectSource(req.body, importsRoot(), checkedGit)
     } catch (error) {
       if (error instanceof RequestError) throw error
       throw new RequestError(
@@ -365,8 +359,7 @@ export function registerRegistry(
       const projectId = project(req)
       const { entry } = get(req.params.key, projectId)
       if (action === 'publish') {
-        const status = stagingStatus(entry)
-        if (status.status !== 'ready') throw new RequestError(409, status.reasons.join(' '))
+        if (entry.availability?.status === 'blocked') throw new RequestError(409, entry.availability.reasons.join(' '))
         requireSourcePermission(entry, registryScope(entry.scope))
       }
       if (!registry().change(entry.key, action === 'publish' ? 'published' : 'withdrawn', projectId))

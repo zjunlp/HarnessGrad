@@ -1,5 +1,11 @@
 import type { ActivityTrace, Answer, ServiceEvidence, TaskComponentReport } from '../contract.ts'
 
+export type PackageLookup = {
+  purpose: 'plugin' | 'analysis'
+  packages: string[]
+  hosts: string[]
+}
+
 export type ProjectMessage = {
   id: string
   runId: string
@@ -11,6 +17,7 @@ export type ProjectMessage = {
   sequence?: number
   // Explicit user selection permitting this message as an outbound research clue (Plan §4.1).
   allowOutboundSearch?: boolean
+  packageLookup?: PackageLookup & { allowed: boolean }
   // Whether this message answers a pending clarification question when stage === 'waiting' (Plan §6.1).
   resolvesClarification?: boolean
   questionId?: string
@@ -58,6 +65,7 @@ export interface WheelSet {
   requests: string[]
   platform: string
   interpreter: string
+  payloadSha256: string
   source: 'wheelhouse' | 'pypi'
   pins: string[]
   sha256: string

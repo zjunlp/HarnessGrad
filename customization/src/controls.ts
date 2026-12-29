@@ -5,6 +5,7 @@ import { componentLicenseIssue, currentOrigin, needsLicenseReview } from './comp
 import { componentDigest, deployedComponentDigest } from './components.ts'
 import { rootInputs, searchInventory, sameInput, selectedText } from './search-inputs.ts'
 import { researchSecret } from './research-privacy.ts'
+import { restrictedLookup } from './package-lookup.ts'
 import type { Comparison, DevelopmentFileSource, Run, Skill } from '../contract.ts'
 import {
   defaultOutboundPolicy,
@@ -740,12 +741,12 @@ export function checkSessionOutboundSearch(
 
 // Agent-supplied requirements can contain material from the current session.
 // Predetermined declarations from trusted components use their own source grant.
-export function checkSessionDependencies(run: Run, records?: AuthorityRecords) {
+export function checkSessionDependencies(run: Run, records?: AuthorityRecords, packages: string[] = []) {
   const current = records?.get?.(run.id) ?? run
   if (isSnapshotArchived(current) || !effectiveSessionOutbound(current, records).toolNetwork)
     return { allowed: false as const, reason: '当前委托或来源已停止联网取包。' }
   if (run.sessionOutboundTainted || hasRestrictedSessionMaterial(current, records))
-    return { allowed: false as const, reason: '当前会话含内部内容，不能将自拟的依赖声明发到包源。' }
+    return restrictedLookup(current, 'analysis', packages)
   return { allowed: true as const }
 }
 

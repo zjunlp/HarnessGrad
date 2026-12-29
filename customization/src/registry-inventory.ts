@@ -3,7 +3,6 @@ import { strToU8, zipSync } from 'fflate'
 import type { Skill } from '../contract.ts'
 import type { Availability, RegistryEntry } from './registry-contract.ts'
 import type { ImportFile, ImportInventory } from './import-contract.ts'
-import { packageSnapshot } from './dependency-runtime.ts'
 import { checkedDependencies } from './dependency-check.ts'
 import { validateDependencies } from './import-dependencies.ts'
 
@@ -76,22 +75,13 @@ export function originalZip(entry: RegistryEntry, archive: Originals) {
   return zipSync(files, { mtime: new Date(2000, 0, 1) })
 }
 
-export function availability(
-  entry: Pick<RegistryEntry, 'component' | 'inventory'>,
-  inspect = packageSnapshot(),
-  deferPackages = false,
-): Availability {
+// An unverified component may be selected for preparation and an offline
+// trial. A direct library export still requires a ready component.
+export function availability(entry: Pick<RegistryEntry, 'component' | 'inventory'>): Availability {
   const component = entry.component ?? {}
-  const current = checkedDependencies(component, entry.inventory?.dependencies, inspect, 'system', deferPackages)
+  const current = checkedDependencies(component, entry.inventory?.dependencies)
   const required = component.requires?.filter((item) => !item.optional).map((item) => item.name)
   if (current.status === 'ready' && required?.length)
     current.reasons.push('当前只核验单个组件。组合试用和交付还需匹配依赖组件 ' + required.join('、') + '。')
   return current
-}
-
-// A catalog entry can be inspected and selected for preparation without
-// claiming its interpreter can already run the component. Nothing else is
-// deferred, in particular undeclared requirements and unsupported services.
-export function stagingStatus(entry: Pick<RegistryEntry, 'component' | 'inventory'>) {
-  return availability(entry, undefined, true)
 }
