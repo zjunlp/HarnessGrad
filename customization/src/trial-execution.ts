@@ -1,6 +1,10 @@
-import type { Comparison, Skill, TrialSide as RequestedSide } from '../contract.ts'
+import type { Comparison, Run, Skill, TrialSide as RequestedSide } from '../contract.ts'
 import { sameCheck } from './evidence-overlap.ts'
+import { privateContent } from './planner-data.ts'
 import { repeatTemplate } from './repeat-plan.ts'
+import { serviceInput, ServiceValidationError } from './service-contract.ts'
+import { confirmed } from './tool-operations.ts'
+import type { TrialFailure } from './trial-failure.ts'
 import { CheckIssue, hasObservedSide, type DirectTrialSpec } from './trials.ts'
 
 type Side = 'original' | 'candidate'
@@ -12,6 +16,49 @@ export type PublicTrial = {
   candidate: number
   side: TrialSide
   repeats?: number
+}
+
+// Reserve the answers a call can produce. A different explanation, grader or
+// batch envelope must not release an unresolved write to the same side.
+export function probeTargets(args: Record<string, unknown>, current: number, role: 'author' | 'peer') {
+  const targets = new Set<unknown>()
+  for (const item of Array.isArray(args.cases) ? args.cases : [args]) {
+    if (!item || typeof item !== 'object') continue
+    const candidate = item.candidate ?? current
+    let service = item.service ?? item.fileTask?.service
+    if (service) {
+      try { service = serviceInput(service) } catch (error) {
+        // Invalid submissions still go through the normal parameter checks.
+        if (!(error instanceof ServiceValidationError)) throw error
+      }
+    }
+    const input = [
+      item.prompt ?? item.purpose, item.inputs ?? item.fileTask?.inputs ?? {},
+      Array.isArray(item.inputFileIds) && item.inputFileIds.every((id: unknown) => typeof id === 'string')
+        ? [...item.inputFileIds].sort() : [], service,
+    ]
+    // The author's diagnostic observation targets a single version. A peer
+    // can observe both sides of a public trial without grading either.
+    if (role === 'author' && item.observeOnly) targets.add([candidate, input])
+    else {
+      if (item.side !== 'candidate') targets.add([0, input])
+      if (candidate && item.side !== 'original') targets.add([candidate, input])
+    }
+  }
+  return targets
+}
+
+// A reported failure is still an error for the Agent. Only a terminal
+// execution receipt allows a new request to retry the same measurement.
+export function failedExecution(run: Run, error: TrialFailure, apiKey: string) {
+  const receipt = run.executionHistory?.find(r => r.id === error.receipt)
+  const message = privateContent(error.message, apiKey)
+    ? '执行未完成，错误详情包含受保护内容。' : error.message
+  const result = {
+    error: message, execution: error.receipt, side: receipt?.side,
+    ...(receipt?.status === 'failed' && error.relatedExecutions?.length && { relatedExecutions: error.relatedExecutions }),
+  }
+  return receipt?.status === 'failed' ? confirmed(result) : result
 }
 
 export function publicTrialSelection(

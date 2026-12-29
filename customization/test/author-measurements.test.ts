@@ -6,6 +6,7 @@ import { modelJSON } from '../src/planner-data.ts'
 import { authorEvidence } from '../src/planner-evidence.ts'
 import { resumeProjection } from '../src/planner-checkpoint.ts'
 import { diagnosticObservations } from '../src/diagnostic-observations.ts'
+import { projectRunOpinions } from '../src/opinions.ts'
 import { api } from '../src/api.ts'
 import { Workflow } from '../src/workflow.ts'
 import { consoleSnapshot } from '../src/console-snapshot.ts'
@@ -114,7 +115,8 @@ test('the author can repeat a measured side and grade a saved observation before
         assert.match(wrong.output, /引用字段/)
         assert.equal(session.isDone(), false)
         await call('finish', { ...finish, evidenceRefs: [
-          { executionId: primary.execution }, { executionId: a.outcomes[0].execution }, { executionId: alternative },
+          { executionId: primary.execution }, { executionId: a.outcomes[0].execution },
+          { executionId: execution }, { executionId: alternative },
         ] })
       } catch (error) { failure = error; throw error }
     },
@@ -125,7 +127,7 @@ test('the author can repeat a measured side and grade a saved observation before
   assert.equal(saved.stage, 'ready', saved.error ?? saved.activities?.at(-1)?.text)
   assert.equal(saved.comparisons?.length, 1)
   assert.deepEqual(saved.selectionRationale?.evidenceRefs?.map(ref => [ref.comparison, ref.side, ref.repeat]),
-    [[1, 'candidate', undefined], [1, 'original', 1], [undefined, 'candidate', undefined]])
+    [[1, 'candidate', undefined], [1, 'original', 1], [undefined, 'candidate', undefined], [undefined, 'candidate', undefined]])
   assert.equal(saved.selectionRationale?.evidenceRefs?.at(-1)?.candidate, 2)
   assert.equal(saved.comparisons?.[0].repetitions?.length, 2)
   assert.ok(saved.comparisons?.[0].repetitions?.[0].executionIds?.original)
@@ -143,8 +145,22 @@ test('the author can repeat a measured side and grade a saved observation before
   const exported = download.json()
   assert.deepEqual(detail.diagnosticObservations, diagnostics)
   const signed = (detail as Run).opinions!.find(op => op.author === 'planner')!
+  const observation = diagnostics[0].executionId
+  assert.equal(signed.evidenceRefs?.find(ref => ref.executionId === observation)?.candidate, 1)
+  assert.ok(!signed.notices?.some(note => /无法核对|无法对应|待核实/.test(note)))
+  assert.ok(!signed.measurements?.some(item => item.executionId === observation))
   assert.equal(signed.measurements?.at(-1)?.candidate, 2)
   assert.ok(signed.counterexamples?.some(ref => ref.postHoc && ref.sameCase && ref.repeat === 1 && ref.status === 'fail'))
+  assert.ok(signed.counterexamples?.every(ref => ref.side === 'candidate'))
+  const retained = projectRunOpinions({ ...saved, selectionRationale: { ...saved.selectionRationale!, decision: 'keep' } }, records)
+  assert.ok(retained.opinions[0].counterexamples?.every(ref => ref.side === 'original'))
+  const comment = await app.inject({ method: 'POST', url: route + '/opinions', payload: {
+    basis: 'Check the second candidate.', target: { kind: 'candidate', candidate: 2 }, evidenceRefs: signed.evidenceRefs,
+  } })
+  assert.equal(comment.statusCode, 200)
+  const other = comment.json().run.opinions.at(-1)
+  assert.deepEqual(other.measurements, signed.measurements)
+  assert.equal(other.counterexamples, undefined)
   assert.deepEqual(exported.opinions, detail.opinions)
   assert.deepEqual(exported.diagnosticObservations, diagnostics)
   assert.equal(exported.observationAssessments, undefined)
@@ -217,7 +233,7 @@ test('retaining the original can cite the failed candidate without changing the 
   assert.equal(opinion.evidenceRefs?.[0].candidate, 1)
   assert.equal(opinion.evidenceRefs?.[0].comparison, undefined)
   assert.ok(opinion.measurements?.some(item => item.executionId === executionId && item.status === 'fail'))
-  assert.ok(opinion.counterexamples?.some(item => item.candidate === 1 && item.status === 'fail'))
+  assert.equal(opinion.counterexamples, undefined)
 })
 
 test('a public trial can be checked after the fact without changing the commission or its original grade', async t => {
@@ -304,7 +320,8 @@ test('a failed retrospective reading is visible alongside a later scored pass wi
         const resumed = resumeProjection(run, 'author', session, records).context as typeof list
         assert.deepEqual(resumed.resume.diagnosticObservations, list.diagnosticObservations)
         assert.equal(JSON.parse(publicReviewData(run, 0, first, [], undefined, records)).assessments[0].verdict.status, 'fail')
-        await call('finish', { candidate: 0, reason: 'Report both readings.' })
+        await call('finish', { candidate: 0, reason: 'Report both readings.',
+          evidenceRefs: [{ executionId: first }, { executionId: scored }] })
       } catch (error) { failure = error; throw error }
     },
     acceptanceSession: async session => {
@@ -336,13 +353,20 @@ test('a failed retrospective reading is visible alongside a later scored pass wi
   assert.equal(run.comparisons?.[0].originalVerdict?.status, 'pass')
   assert.equal(run.publicObservations?.[0].originalVerdict, undefined)
   assert.equal(run.acceptance?.field?.report?.coverage.cases, 1)
+  const planner = (source: Run) => projectRunOpinions(source, records).opinions.find(op => op.author === 'planner')!
+  const cited = planner(run)
+  assert.deepEqual(cited.evidenceRefs?.map(ref => ref.side), ['original', 'original'])
+  assert.deepEqual(cited.measurements?.map(m => m.executionId), [scored!])
+  assert.ok(cited.counterexamples?.some(m => m.executionId === first && m.postHoc))
   const changed = structuredClone(run)
   changed.publicObservations![0].original!.output = 'tampered'
   assert.deepEqual(diagnosticObservations(changed, records), [])
+  assert.match(planner(changed).notices?.join(' ') ?? '', /待核实/)
   const revoked = structuredClone(run)
   revoked.materialGroups = [{ id: 'development-inputs', label: 'primary', purpose: 'development',
     mandatory: false, allowOutboundSearch: false, allowDistribution: false,
     caseCount: 0, revokedAt: 2 }]
   records.put(revoked)
   assert.deepEqual(diagnosticObservations(run, records), [])
+  assert.match(planner(run).notices?.join(' ') ?? '', /不可访问|待核实/)
 })

@@ -311,9 +311,9 @@ export async function checkDeployment({ headless = false }: { headless?: boolean
     await probe(
       'models',
       '模型地址、请求协议、思考强度或限额不匹配',
-      '请检查定制和答题模型的地址、协议及思考强度。最大输出不可超过定制模型上下文窗口。',
+      '请检查定制、答题及独立评分模型的地址、协议及思考强度。独立评分需配置 HG_CUSTOMIZATION_GRADER_ 的 MODEL、BASE_URL 和 API_KEY。最大输出不可超过定制模型上下文窗口。',
       async () => {
-        const { planner, actor } = configuredModels(models)
+        const { planner, actor, grader } = configuredModels(models)
         const wire = planner.wireApi
         const { wireApis, invalidWireApis } = actorWireSettings(models)
         if (!wire || !supportsThinking(planner.model, planner.thinkingLevel, wire) ||
@@ -322,12 +322,18 @@ export async function checkDeployment({ headless = false }: { headless?: boolean
           throw new Error()
         }
         modelEndpoint(planner.baseUrl, wire)
+        if (grader) {
+          if (!grader.model || !grader.apiKey || !grader.wireApi ||
+              !supportsThinking(grader.model, grader.thinkingLevel, grader.wireApi)) throw new Error()
+          modelEndpoint(grader.baseUrl, grader.wireApi)
+        }
         const profile = await resolvePlannerProfile(planner, wire, sdk)
         const origin = { pi: 'Pi 模型表', override: '显式设置', fallback: '本地默认，服务端未确认' }
         return '定制模型 ' + wire + '，上下文窗口 ' + profile.contextWindow +
           '（' + origin[profile.source.contextWindow] + '），最大输出 ' + profile.maxTokens +
           '（' + origin[profile.source.maxTokens] + '），输入 ' + profile.input.join('/') +
-          '（' + origin[profile.source.input] + '）。未调用模型。'
+          '（' + origin[profile.source.input] + '）。' +
+          (grader ? '独立评分模型 ' + grader.wireApi : '评分共用定制模型') + '。未调用模型。'
       },
     )
   } else

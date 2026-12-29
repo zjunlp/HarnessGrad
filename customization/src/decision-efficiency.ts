@@ -1,7 +1,9 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { Comparison, Run, Skill } from '../contract.ts'
 import { differentStart, isUngradedTrial } from './assessment-score.ts'
-import { quotedRequirement, sampleFields, sampleScope, samplesFor, submission, ticketIndex, type SampleScope } from './case-obligations.ts'
+import {
+  measurableEfficiency, quotedRequirement, sampleFields, sampleScope, samplesFor, submission, ticketIndex, type SampleScope,
+} from './case-obligations.ts'
 import { statusForReview } from './field/disputes.ts'
 import type { EfficiencyComparison } from './decision-contract.ts'
 import { deployedComponentDigest } from './components.ts'
@@ -35,7 +37,7 @@ const units = { percent: '%', ms: ' ms', seconds: ' s', requests: ' 次' }
 
 export const efficiencySchema = {
   type: 'array',
-  description: '按用户原话登记答题效率要求，核对适用范围与质量前提。程序只计算明确填写的口径。偏好不作门槛。费用等其他指标单列并说明实测与未知。',
+  description: '按用户原话在试验前登记答题效率要求，核对范围与质量前提。口径明确时，后续派发范围内的受测版本会新作答，不复用旧卷。登记本身不派发试验。偏好不作门槛。费用等其他指标单列并说明实测与未知。',
   items: {
     type: 'object',
     additionalProperties: false,
@@ -46,7 +48,7 @@ export const efficiencySchema = {
       ...sampleFields,
       count: { type: 'integer', minimum: 1, description: '明确要求测量的不同输入数。相同原文已约定数量时可省略。' },
       side: { type: 'string', enum: ['selected', 'original', 'candidate'], description: '单侧绝对要求的受测版本。' },
-      window: { type: 'string', enum: ['answer', 'unknown'], description: 'answer 为整次答题（准备、模型、工具和收卷），不含判分。计时范围不清填 unknown。' },
+      window: { type: 'string', enum: ['answer', 'unknown'], description: '耗时和请求次数均需明确统计范围。answer 为整次答题（准备、模型、工具和收卷），不含判分。范围不清填 unknown。' },
       comparison: { type: 'string', enum: ['selected', 'paired'], description: 'selected 核实受测版上限。paired 对比两版同题表现，缺少可比对照时保留缺口。' },
       statistic: { type: 'string', enum: statistics, description: '不同输入首答均值 mean、首答分位数 percentile（向上取整排名），或逐次 each（含同题复答）。其他起止点、样本或算法用 unsupported，不以均值代替。' },
       percentile: { type: 'number', exclusiveMinimum: 0, maximum: 100, description: '仅 percentile 提供，例如 P95 填 95。' },
@@ -239,8 +241,7 @@ export function compareEfficiency(
       ...(target?.normalized && { target: target.normalized.value + units[target.normalized.unit] }),
     }
     summarize(result, sample, target)
-    if (target && (target.scope === 'unknown' || target.window !== 'answer' ||
-        target.includeFailures === undefined || (!candidate && (!selected || side === 'candidate')) ||
+    if (target && (!measurableEfficiency(target) || (!candidate && (!selected || side === 'candidate')) ||
         (candidate === undefined && target.side !== 'original'))) result.status = 'unverified'
     return result
   }

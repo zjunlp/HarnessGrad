@@ -1,5 +1,6 @@
 import {
   canCallModelDestination,
+  canRunIsolatedUse,
   hasRestrictedSessionMaterial,
   hostedSearchPermitted,
   sessionRevocations,
@@ -371,6 +372,10 @@ export function plannerSession(
       const latest = records.get(run.id) ?? run
       if (isSnapshotArchived(latest)) {
         throw new Error('该记录来自历史快照归档，不自动发起模型外发调用。')
+      }
+      if (latest.draftSource) {
+        const permission = canRunIsolatedUse(latest, records)
+        if (!permission.allowed) throw new OutboundBlockedError(permission.reason)
       }
       const perm = canCallModelDestination(input.model.baseUrl, effectiveSessionOutbound(latest, records))
       if (!perm.allowed) throw new OutboundBlockedError(perm.reason)

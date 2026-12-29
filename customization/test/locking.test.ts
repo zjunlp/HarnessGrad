@@ -37,7 +37,8 @@ function fixture(t: TestContext, act: (call: Call) => Promise<void>) {
     actors: { codex: {
       async answer({ prompt, skills }) {
         prompts.push(prompt)
-        return { output: skills?.length ? prompt + ' OK' : 'OLD', skillRead: Boolean(skills?.length) }
+        return { output: skills?.length ? prompt + ' OK' : 'OLD', skillRead: Boolean(skills?.length),
+          usage: { requests: skills?.length ? 1 : 2, reportedRequests: 1, input: 10, output: 3 } }
       },
       verify: Object.assign(async () => { installs.push('installed') }, { verifyRemoved: async () => { installs.push('removed') } }),
     } },
@@ -214,6 +215,47 @@ test('an explicit fresh measurement bypasses reuse only for the requested new tr
   const [task, target] = commissionProgress(newTrial, undefined, undefined, records).requirements
   assert.equal(task.executions[0].sourceRunId, newTrial.id)
   assert.partialDeepStrictEqual(target, { missing: 0, reused: 0, fresh: true })
+})
+
+test('revising efficiency goals measures only the affected tasks and versions, without a fresh flag', async t => {
+  const paired = '任务 A 的平均请求次数至少减少一次。'
+  const single = '任务 B 对起始版的每次作答限时一分钟。'
+  let revised = false
+  const { flow, completed, prompts } = fixture(t, async call => {
+    if (revised) await call('record_requirements', { efficiency: [
+      { quote: paired, scope: 'cases', caseIds: ['a'], unit: 'inputs', role: 'objective', metric: 'requests',
+        comparison: 'paired', statistic: 'mean', window: 'answer', includeFailures: true,
+        normalized: { value: '1', unit: 'requests' }, rationale: '比较两版首答。' },
+      { quote: single, scope: 'cases', caseIds: ['b'], unit: 'inputs', role: 'objective', metric: 'durationMs',
+        comparison: 'selected', side: 'original', statistic: 'each', window: 'answer', includeFailures: true,
+        normalized: { value: '60', unit: 'seconds' }, rationale: '只检查起始版。' },
+    ] })
+    await call('prepare_trial')
+    await call('propose_candidate', proposal)
+    await call('finish', { candidate: 1, reason })
+  })
+  const input = {
+    goal, policy: 'specified' as const, trial: 'A', trialId: 'a', trialSide: 'both' as const, expected: 'A OK', exact: true,
+    materialGroups: [{ id: 'extra', purpose: 'development' as const, cases: [
+      { ...check('B'), id: 'b', side: 'both' as const }, { ...check('C'), id: 'c', side: 'both' as const },
+    ] }],
+  }
+  const parent = await completed(flow.start(input))
+  assert.equal(parent.stage, 'ready', parent.error)
+  assert.deepEqual(prompts.splice(0).sort(), ['A', 'A', 'B', 'B', 'C', 'C'])
+  revised = true
+  const next = await completed(flow.start({ ...input, parentId: parent.id, goal: goal + paired + single }))
+  assert.equal(next.stage, 'ready', next.error)
+  assert.deepEqual(prompts.sort(), ['A', 'A', 'B'])
+  const efficiency = next.assessment?.efficiency
+  assert.partialDeepStrictEqual(efficiency?.find(item => item.metric === 'requests'),
+    { status: 'met', pairs: 1, before: 2, after: 1 })
+  assert.partialDeepStrictEqual(efficiency?.find(item => item.metric === 'durationMs'),
+    { status: 'met', samples: 1, side: 'original' })
+  const reused = (id: string) => next.comparisons?.find(row => row.caseId === id)?.reusedExecutions
+  assert.equal(reused('b')?.candidate?.sourceRunId, parent.id)
+  assert.equal(reused('c')?.original?.sourceRunId, parent.id)
+  assert.equal(reused('c')?.candidate?.sourceRunId, parent.id)
 })
 
 test('a component comparison preserves commissioned observations, repeats and their interpretation', async t => {

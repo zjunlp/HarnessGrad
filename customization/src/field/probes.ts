@@ -147,7 +147,7 @@ export function probes(
   runner: Runner & { environmentRoot?: string; baseline?: Skill[] },
   log: Progress,
   _signal = runner.grading?.signal,
-  options?: { environmentRoot?: string; baseline?: Skill[]; records?: Pick<Records, 'get'> },
+  options?: { reviewerKey?: string; environmentRoot?: string; baseline?: Skill[]; records?: Pick<Records, 'get'> },
 ): AgentTool[] {
   if (!run.acceptance || !run.comparisons) return []
   const { acceptance: space, comparisons: rows } = run
@@ -155,7 +155,8 @@ export function probes(
   const selected = candidate ? 'candidate' : 'original'
   const verdict = candidate ? 'candidateVerdict' : 'originalVerdict'
   const { available } = taskBrowserStatus()
-  const secret = (data: unknown) => privateContent(data, runner.grading?.model.apiKey) || researchSecret(data)
+  const reviewerKey = options?.reviewerKey ?? runner.grading?.model.apiKey
+  const secret = (data: unknown) => privateContent(data, reviewerKey) || researchSecret(data)
   const authorize = () => {
     runner.grading?.signal.throwIfAborted()
     if (
@@ -286,7 +287,8 @@ export function probes(
 
   const verifyPlan = async (row: Comparison) => {
     if (!row.check.scoring || !runner.grading) return row
-    const record = await withActivity({ work: 'grading' }, () => prepareGrading(row, runner.grading!))
+    const record = await withActivity({ work: 'grading' }, () =>
+      prepareGrading(row, runner.gradingFor?.(row) ?? runner.grading!))
     if (record.status !== 'validated') {
       throw new CheckIssue(record.reason ?? '评分方案未通过检查。')
     }
@@ -325,7 +327,7 @@ export function probes(
       fallback: runner.checkIndependent ? 'delegate' : 'reject',
       read: id => evaluationFile(space, id, file => !developmentFilesRevoked(run, file.developmentFiles, options?.records)),
       acceptance: { space, scoring: value => parseScoring(value, space) },
-      signal: _signal, records: options?.records, authorize, apiKey: runner.grading?.model.apiKey,
+      signal: _signal, records: options?.records, authorize, apiKey: reviewerKey,
       task: {
         purpose,
         label: typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim() : purpose,
@@ -594,7 +596,8 @@ export function probes(
       checkReferenceFiles(space, args.outputFileIds, trial.row.check.prompt, trial.row.check.fileTask?.inputs ?? {})
       const result = await withActivity({ work: 'grading' }, () => appendEvaluation({
         run, space, row: trial.row, reason: label(reason), execution, ...materials, exact, match,
-        scoring: parseScoring(scoring, space), presenceOnly, serviceChecks, grading: runner.grading!,
+        scoring: parseScoring(scoring, space), presenceOnly, serviceChecks,
+        grading: runner.gradingFor?.(trial.row) ?? runner.grading!,
         ordinal: 'ordinal' in trial ? trial.ordinal : undefined,
         environmentRoot: options?.environmentRoot ?? runner.environmentRoot, baseline: options?.baseline ?? runner.baseline,
         records: options?.records, priorInspectedAt,

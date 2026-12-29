@@ -284,7 +284,7 @@ export function fulfillment(scope: Scope, side: Side, coverage: RequirementCover
     checkRepeats(scope, side, kind, findings, observations.repeats)
   // A quantity request constrains the number of answers, not their grade.
   if (selected && scope.plans && 'id' in scope.plans)
-    missing.push(...requirementGaps(commissionProgress(scope.plans, rows).requirements, false))
+    missing.push(...requirementGaps(commissionProgress(scope.plans, rows), false))
   const inspectionsOnly = scope.review && reviewChecks(scope, side, selected, coverage, findings)
   const assigned = required.length || scope.mandatory.some(ref => ref.mode === 'grade' &&
     ((selected && ref.side === 'selected') || ref.side === 'both' || ref.side === side)) || space?.conditions.length || coverage.length

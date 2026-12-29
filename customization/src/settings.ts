@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
-import { actorWireKey, actorWireSettings, configuredModels, supportsThinking } from './config.ts'
+import { actorWireKey, actorWireSettings, configuredModels, graderKeys, supportsThinking } from './config.ts'
 import { HARNESSES, harnessName, supportsActorWire } from './harness.ts'
 import { privateContent } from './planner-data.ts'
 import { responsesUrl } from './actor.ts'
@@ -23,15 +23,16 @@ import type { CustomizationSettings, SearchFields, SettingsPatch } from './setti
 
 type Env = NodeJS.ProcessEnv
 type Overrides = Omit<SettingsPatch, 'revision'>
-const sections = ['planner', 'actor', 'search', 'network'] as const
+const sections = ['planner', 'actor', 'grader', 'search', 'network'] as const
 const prefix = 'HG_CUSTOMIZATION_'
-const role = { planner: prefix, actor: prefix + 'ACTOR_' }
-const keys = ['API_KEY', 'ACTOR_API_KEY', 'SEARCH_API_KEY'].map((name) => prefix + name)
+const role = { planner: prefix, actor: prefix + 'ACTOR_', grader: prefix + 'GRADER_' }
 const known = [
   'MODEL',
+  'API_KEY',
   'BASE_URL',
   'THINKING_LEVEL',
   'ACTOR_MODEL',
+  'ACTOR_API_KEY',
   'ACTOR_BASE_URL',
   'ACTOR_THINKING_LEVEL',
   'PI_WIRE_API',
@@ -40,12 +41,14 @@ const known = [
   'RESEARCH',
   'WEB_PROXY',
   'SEARCH_PROVIDER',
+  'SEARCH_API_KEY',
   'SEARCH_ENGINE',
   'SEARCH_URL',
   'SEARCH_WORKSPACE',
 ]
   .map((name) => prefix + name)
-  .concat(keys, HARNESSES.map(actorWireKey))
+  .concat(graderKeys, HARNESSES.map(actorWireKey))
+const keys = known.filter(name => name.endsWith('_API_KEY'))
 const services = searchServices()
 
 export class SettingsError extends Error {}
@@ -99,7 +102,7 @@ function sameSearch(a: SearchFields, b: SearchFields) {
     (a.provider !== 'minimax' || a.engine === b.engine)
   )
 }
-function baseUrl(env: Env, key: 'planner' | 'actor') {
+function baseUrl(env: Env, key: keyof typeof role) {
   return env[role[key] + 'BASE_URL']?.trim().replace(/\/+$/, '') ?? ''
 }
 
@@ -107,9 +110,13 @@ function baseUrl(env: Env, key: 'planner' | 'actor') {
 // environment is inherited only while its destination is still the same.
 function effective(start: Env, overrides: Overrides): Env {
   const env = { ...start }
-  for (const key of ['planner', 'actor'] as const) {
+  for (const key of ['planner', 'actor', 'grader'] as const) {
     const row = overrides[key]
     if (!row) continue
+    if ('shared' in row) {
+      for (const field of graderKeys) env[field] = undefined
+      continue
+    }
     const name = role[key]
     env[name + 'MODEL'] = row.model
     env[name + 'BASE_URL'] = row.baseUrl
@@ -117,6 +124,8 @@ function effective(start: Env, overrides: Overrides): Env {
     env[name + 'API_KEY'] = row.apiKey ?? (row.baseUrl === baseUrl(start, key) ? start[name + 'API_KEY'] : '')
   }
   if (overrides.planner) env.HG_CUSTOMIZATION_PI_WIRE_API = overrides.planner.wireApi
+  if (overrides.grader && 'wireApi' in overrides.grader)
+    env.HG_CUSTOMIZATION_GRADER_WIRE_API = overrides.grader.wireApi
   for (const id of HARNESSES) {
     const wire = overrides.actor?.wireApis?.[id]
     if (wire) env[actorWireKey(id)] = wire
@@ -193,9 +202,13 @@ function update(start: Env, prior: Overrides, input: unknown, loading = false): 
           !env.HG_CUSTOMIZATION_SEARCH_API_KEY && { HG_CUSTOMIZATION_SEARCH_API_KEY: 'check-shape' }),
       })
       check(selection.config, selection.status.reason ?? '请检查搜索服务和密钥。')
+    } else if (name === 'grader' && typeof row === 'object' && 'shared' in row) {
+      record(row, ['shared'])
+      check(row.shared === true)
+      next.grader = { shared: true }
     } else {
       const allowed = ['model', 'baseUrl', 'apiKey', 'thinkingLevel']
-      allowed.push(name === 'planner' ? 'wireApi' : 'wireApis')
+      allowed.push(name === 'actor' ? 'wireApis' : 'wireApi')
       record(row, allowed)
       const model = field(row.model)
       const thinkingLevel = row.thinkingLevel === undefined ? 'default' : row.thinkingLevel
@@ -206,19 +219,21 @@ function update(start: Env, prior: Overrides, input: unknown, loading = false): 
       )
       check(url && publicUrl(url, previous), '请填写不含凭据或查询参数的模型地址。')
       const same = url === baseUrl(previous, name)
-      const apiKey = credential(row, prior[name]?.apiKey, same)
+      const saved = prior[name]
+      const apiKey = credential(row, saved && 'apiKey' in saved ? saved.apiKey : undefined, same)
       const fields = { model, baseUrl: url, apiKey }
-      if (name === 'planner') {
+      if (name !== 'actor') {
+        const label = name === 'grader' ? '评分模型' : '定制模型'
         const wireApi = row.wireApi
         check(
           wireApi === 'openai-completions' || wireApi === 'openai-responses',
-          '请选择定制模型的请求协议。',
+          '请选择' + label + '的请求协议。',
         )
         check(
           supportsThinking(model, thinkingLevel, wireApi),
-          '请选择当前定制模型和协议支持的思考强度。',
+          '请选择当前' + label + '和协议支持的思考强度。',
         )
-        next.planner = { ...fields, wireApi, thinkingLevel }
+        next[name] = { ...fields, wireApi, thinkingLevel }
       } else {
         check(supportsThinking(model, thinkingLevel, 'actor'), '请选择当前答题模型支持的思考强度。')
         const wireApis = { ...prior.actor?.wireApis }
@@ -234,7 +249,8 @@ function update(start: Env, prior: Overrides, input: unknown, loading = false): 
         next.actor = { ...fields, thinkingLevel, ...(Object.keys(wireApis).length && { wireApis }) }
       }
       try {
-        const endpoint = name === 'actor' ? responsesUrl(url) : modelEndpoint(url, next.planner!.wireApi)
+        const selected = next[name]
+        const endpoint = selected && 'wireApi' in selected ? modelEndpoint(url, selected.wireApi) : responsesUrl(url)
         if (url !== baseUrl(start, name)) checkModelAddress(url, endpoint)
       } catch {
         throw new SettingsError('请检查模型协议和地址。请用公网 HTTPS 域名或明确指定本机回环地址。')
@@ -315,7 +331,7 @@ export class Settings {
   }
   view(): CustomizationSettings {
     const env = this.current
-    const { planner, actor } = configuredModels(env)
+    const { planner, actor, grader } = configuredModels(env)
     const { wireApis, invalidWireApis } = actorWireSettings(env)
     const model = (row: typeof planner) => ({
       model: hidden(row.model, env) ? '' : row.model,
@@ -344,6 +360,12 @@ export class Settings {
         ...model(planner),
         overridden: !!this.overrides.planner,
         wireApi: planner.wireApi ?? '',
+      },
+      grader: {
+        ...model(grader ?? planner),
+        shared: !grader,
+        overridden: !!this.overrides.grader,
+        wireApi: (grader ?? planner).wireApi ?? '',
       },
       actor: {
         ...model(actor), overridden: !!this.overrides.actor,

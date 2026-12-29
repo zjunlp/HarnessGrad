@@ -1,5 +1,5 @@
 import type { Run } from '../../contract.ts'
-import type { AcceptanceSpace } from '../acceptance-contract.ts'
+import type { AcceptanceSpace, Runner } from '../acceptance-contract.ts'
 import type { EvaluationDiagnostic, EvaluationMethod } from '../acceptance-resources-contract.ts'
 import { sameCheck } from '../evidence-overlap.ts'
 import { digest } from '../execution.ts'
@@ -18,6 +18,7 @@ type Options = {
   run: Run
   space: AcceptanceSpace
   ctx: GradingContext
+  gradingFor?: Runner['gradingFor']
   environmentRoot?: string
   owned: () => boolean
   unsafe: (data: unknown) => boolean
@@ -32,7 +33,7 @@ function index(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 }
 
-export function diagnostics({ run, space, ctx, owned, unsafe, log, environmentRoot }: Options) {
+export function diagnostics({ run, space, ctx: fallback, gradingFor, owned, unsafe, log, environmentRoot }: Options) {
   const state = space.resources!
   // A method may be prepared before a candidate is selected.
   // No query against an existing answer is available during that phase.
@@ -42,6 +43,7 @@ export function diagnostics({ run, space, ctx, owned, unsafe, log, environmentRo
     const parent = run.comparisons?.[comparison - 1]
     const target = () => (repeat ? parent?.repetitions?.[repeat - 1] : parent)
     const row = target()
+    const ctx = row && gradingFor ? { ...gradingFor(row), signal: fallback.signal } : fallback
     const side = space.candidate ? 'candidate' : 'original'
     const verdict = side === 'candidate' ? row?.candidateVerdict : row?.originalVerdict
     const verify = () => {
@@ -82,11 +84,11 @@ export function diagnostics({ run, space, ctx, owned, unsafe, log, environmentRo
       }
     }
     verify()
-    return { comparison, version, repeat, row: row!, answer: row![side]!, binding: verdict!.binding!, verify }
+    return { comparison, version, repeat, row: row!, answer: row![side]!, binding: verdict!.binding!, verify, ctx }
   }
 
   async function replay(method: EvaluationMethod, args: Args) {
-    const { comparison, version, repeat, row, answer, binding, verify } = selected(
+    const { comparison, version, repeat, row, answer, binding, verify, ctx } = selected(
       args.comparison,
       args.gradingVersion,
       args.repeat,
@@ -108,7 +110,7 @@ export function diagnostics({ run, space, ctx, owned, unsafe, log, environmentRo
   }
 
   async function controls(args: Args) {
-    const { comparison, version, row, binding, verify } = selected(args.comparison, args.version)
+    const { comparison, version, row, binding, verify, ctx } = selected(args.comparison, args.version)
     const { derivation } = args
     if (derivation !== undefined && !text(derivation)) throw new CheckIssue('请说明对照的具体依据。')
     let tests: Control[]

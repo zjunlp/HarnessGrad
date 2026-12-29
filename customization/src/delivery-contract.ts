@@ -79,6 +79,38 @@ export interface DeliveryAttempt {
   reused?: { sample: number; from: number }[]
 }
 
+// Archived attempts omit rows whose grades came from another attempt.
+// The receipt and every reference keep the original one-based sample number.
+export function recordedRows(entry: DeliveryAttempt, archived: boolean) {
+  const omitted = new Set(archived ? entry.reused?.map(r => r.sample) : [])
+  let sample = 0
+  return (entry.trials ?? []).map(row => {
+    sample++
+    while (omitted.has(sample)) sample++
+    return { sample, row }
+  })
+}
+
+// A copied grade still belongs to its original attempt. If grading resumed on
+// the same submission, cite the attempt that recorded the result.
+export function installedSubmissions(delivery: Delivery) {
+  const rows = new Map<string, {
+    attempt: number; sample: number; candidate?: number; row: Comparison
+    link?: NonNullable<Delivery['trialLinks']>[number]
+  }>()
+  const history = delivery.history ?? []
+  for (const [i, entry] of [...history, delivery].entries()) {
+    const links = new Map(entry.trialLinks?.map(link => [link.sample, link]))
+    const reused = new Set(entry.reused?.map(item => item.sample))
+    for (const { row, sample } of recordedRows(entry, i < history.length)) {
+      const id = row.executionIds?.candidate
+      if (!id || reused.has(sample)) continue
+      rows.set(id, { attempt: i + 1, sample, candidate: entry.candidate, row, link: links.get(sample) })
+    }
+  }
+  return rows
+}
+
 export interface Delivery extends DeliveryAttempt {
   // Present when bundle passed internal verification but distribution/export is restricted by material policy.
   distributionRestricted?: {
@@ -91,6 +123,15 @@ export interface Delivery extends DeliveryAttempt {
   // One-based attempt and public sample. Never inferred from installation,
   // entry checks, a missing answer or an interrupted installation trial.
   counterevidence?: { attempt: number; sample: number; caseId?: string }[]
+}
+
+export function isFailedDelivery(run: Run) {
+  return run.stage === 'failed' && run.phase === 'packaging' && run.delivery?.status === 'failed' &&
+    !!run.skills?.length && !run.restoreContinuity?.archived && run.restoreContinuity?.mode !== 'snapshot'
+}
+
+export function deliveryAttempt(delivery: Delivery | undefined, attempt: number): DeliveryAttempt | undefined {
+  return attempt === (delivery?.history?.length ?? 0) + 1 ? delivery : delivery?.history?.[attempt - 1]
 }
 
 export type DeliveryFormat = 'lightweight' | 'environment' | 'standalone'

@@ -16,6 +16,7 @@ export type State = Effect | 'withheld'
 export type Receipt = { sequence: number; digest: string }
 type Resolution = {
   state: Effect
+  unresolved?: string[]
   receipt?: Receipt
   isError?: boolean
   withheld?: boolean
@@ -33,7 +34,7 @@ type Journal = ReturnType<Records['plannerJournal']>
 export type Gap = { target: string; missing: string[] }
 const resolution = Symbol('tool resolution')
 type Job = { id: string; state?: Effect; notify?: (state: Effect) => void }
-type Outcome = { gap?: Gap; confirmed?: true; receipt?: Receipt; job?: Job }
+type Outcome = { gap?: Gap; confirmed?: true; receipt?: Receipt; job?: Job; unresolvedItem?: Record<string, unknown> }
 export function outcome(value: unknown): Outcome | undefined {
   if (value && typeof value === 'object' && resolution in value) return value[resolution] as Outcome
 }
@@ -61,6 +62,12 @@ export function validationFailure<T extends { error: string }>(value: T, target:
 // action, e.g. a correction to an explicitly identified assessment.
 export function confirmed<T extends object>(value: T, gap?: Gap) {
   return Object.defineProperty(value, resolution, { value: { confirmed: true, gap }, configurable: true })
+}
+
+// The batch owner has verified the completed prefix and never started the
+// suffix. Only the unresolved item's target digests may enter the journal.
+export function unresolvedItem<T extends object>(value: T, item: Record<string, unknown>) {
+  return Object.defineProperty(value, resolution, { value: { unresolvedItem: item }, configurable: true })
 }
 
 export function operationState(value: unknown, failed: boolean): Effect {
@@ -126,8 +133,12 @@ export function toolOperations(journal?: Journal) {
   let sequence = 0
   function apply(entry: Entry) {
     const { targets, call, state } = entry
+    const unresolved = entry.unresolved
+    if (unresolved !== undefined && (state !== 'unconfirmed' || !Array.isArray(unresolved) ||
+        !unresolved.length || !unresolved.every(key => targets.includes(key))))
+      throw new Error('无法核对未确认操作的范围，已停止派发。')
     for (const action of targets) {
-      if (state === 'pending' || state === 'unconfirmed') writes.set(action, entry)
+      if (state === 'pending' || (state === 'unconfirmed' && (!unresolved || unresolved.includes(action)))) writes.set(action, entry)
       else writes.delete(action)
     }
     if (call) answered.set(call, entry)
@@ -178,6 +189,8 @@ export function toolOperations(journal?: Journal) {
       return {
         finish(result, reply, job) {
           const entry = { targets, request, call, ...result }
+          // If the effective target changed, keep the entire reservation.
+          if (job || entry.unresolved?.some(key => !targets.includes(key))) delete entry.unresolved
           if (job) {
             entry.jobId = job.id
             entry.state = job.state ?? 'pending'

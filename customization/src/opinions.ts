@@ -17,8 +17,10 @@ import {
 import { selectionTarget } from './selection-target.ts'
 import { digest, taskInput } from './execution.ts'
 import { failedTrials } from './delivery-history.ts'
+import { installedEvidence } from './delivery-observations.ts'
 import { deliveryEvidenceStatus } from './delivery-status.ts'
 import { releasedAssessments } from './diagnostic-observations.ts'
+import { isPublicRowAuthorized, publicSubmissionIntact, verifiedPublicObservation } from './public-execution-evidence.ts'
 import { resolveComparisonReceipt, type ResolvedComparisonReceipt } from './sealed-submission.ts'
 import { isUngradedTrial, reusedExecution } from './assessment-score.ts'
 import { citedFinding, evidenceResult, currentDisputes, disputeAffects, disputeLimitations } from './field/disputes.ts'
@@ -45,17 +47,19 @@ import { publicResearch } from './public-research.ts'
 import { peerExchange } from './cooperation-text.ts'
 
 export type OpinionReader = 'user' | 'delivery' | 'development'
+export const leadSelectionId = 'lead-selection'
 
 export function comparisonCaseId(row?: Pick<Comparison, 'caseId' | 'publicCase' | 'sample'>): string | undefined {
   return row?.caseId ?? row?.publicCase?.id ?? row?.sample?.id
 }
 
-type OpinionRuntime = Partial<Pick<Runtime, 'actor' | 'planner'>>
+type OpinionRuntime = Partial<Pick<Runtime, 'actor' | 'planner' | 'grader'>>
 
 export function isTextCredentialSafe(value: unknown, runtime?: OpinionRuntime): value is string {
   if (typeof value !== 'string') return false
   if (
     privateContent(value, runtime?.planner?.apiKey) ||
+    (runtime?.grader && privateContent(value, runtime.grader.apiKey)) ||
     privateContent(value, runtime?.actor?.apiKey)
   ) {
     return false
@@ -162,7 +166,7 @@ export function projectRunOpinions(
   // 1. Lead agent's selection rationale.
   if (run.selectionRationale?.reason?.trim()) {
     opinions.push({
-      id: 'lead-selection',
+      id: leadSelectionId,
       author: 'planner',
       at: run.selectionRationale.at,
       purpose: 'selection',
@@ -314,21 +318,24 @@ function opinionEvidence(
   const laterGrades = ifFilesAvailable(() => releasedAssessments(run, records instanceof Records ? records : undefined)) ?? []
 
   const installed = run.delivery ? failedTrials(run.delivery).filter(item => allowed(item.row)) : []
-  const evidence = collectEvidenceSlots(run)
+  const evidence = collectEvidenceSlots(run, records)
   const disputes = currentDisputes(run)
   const cache = new Map<string, ResolvedComparisonReceipt | null>()
   const read = (slot: EvidenceSlot) => {
-    const { first, row, side, executionId, comparison, candidate, caseId, repeat, criteriaVersion, evaluationVersion } = slot
-    if (!row || !first) return { issue: '无法核对所引答卷。' }
-    const label = (comparison ? '#' + comparison : '候选版 ' + candidate + ' · ' + executionId) +
-      (side === 'original' ? ' 起始版' : ' 候选版') + (repeat ? '复答 ' + repeat : '首答')
+    const { first, row, side, executionId, comparison, candidate, caseId, repeat, criteriaVersion, evaluationVersion, installation } = slot
+    const version = side === 'original' ? '起始版' : candidate ? '候选版 ' + candidate : '候选版'
+    const label = installation ? version + ' 第 ' + installation.attempt + ' 次安装后实测 #' + installation.sample
+      : slot.diagnostic ? version + ' 诊断试答 ' + executionId
+      : (comparison ? '#' + comparison + ' ' + version : version + ' · ' + executionId + ' ') +
+        (repeat ? '复答 ' + repeat : '首答')
     if (!allowed(first) || (first !== row && !allowed(row)))
       return { issue: label + '所用原件当前不可访问。' }
     const receipt = resolveComparisonReceipt(run, row, side, { records, localById: evidence.execById, cache })
     const ticket = receipt?.ticket
-    const verified = ticket && row[side] && ticket.side === side && ticket.receipt?.complete &&
-      ['completed', 'reused'].includes(ticket.status) && (receipt.crossRun || ticket.scope === row.kind) &&
-      ifFilesAvailable(() => ticket.input === taskInput(row.check) && ticket.answerDigest === digest(row[side]))
+    const verified = slot.diagnostic || installation ? evidence.submissionVerified(slot)
+      : ticket && row[side] && ticket.side === side && ticket.receipt?.complete &&
+        ['completed', 'reused'].includes(ticket.status) && (receipt.crossRun || ticket.scope === row.kind) &&
+        ifFilesAvailable(() => ticket.input === taskInput(row.check) && ticket.answerDigest === digest(row[side]))
     const issue = !verified ? label + '的实际执行或封存答卷待核实。'
       : reusedExecution(row, side, ticket) ? label + '沿用既有答卷，不计作新的同题对照。' : undefined
     const source = comparison ? run : { comparisons: [first], executionHistory: run.executionHistory }
@@ -338,7 +345,7 @@ function opinionEvidence(
       const result = evidenceResult(source, ref, disputes)
       return publicLink({
         comparison, candidate, side, repeat, executionId, criterion, caseId, criteriaVersion, evaluationVersion,
-        historyOf: first.historyOf, at: ticket?.endedAt ?? ticket?.at,
+        ...(installation && { installation }), historyOf: first.historyOf, at: ticket?.endedAt ?? ticket?.at,
         status: result === 'fail' || result === 'pass' ? result : 'uncertain' as const,
         ...(disputeAffects(disputes, row, ref) && { disputed: true as const }),
       }, runtime)
@@ -350,6 +357,7 @@ function opinionEvidence(
     if (!rows.has(slot)) rows.set(slot, read(slot))
     return rows.get(slot)!
   }
+  const versionOf = (slot: EvidenceSlot) => slot.side === 'original' ? 0 : slot.candidate ?? run.selectedAttempt
   return (op: ProjectedOpinion, notices: Set<string>) => {
     const cited = new Set<EvidenceSlot>()
     for (const ref of [...(op.links ?? []), ...(op.evidenceRefs ?? [])]) {
@@ -358,42 +366,49 @@ function opinionEvidence(
       const matches = matchingRefs(evidence, ref)
       if (!matches.length) notices.add('引用与现存答卷、执行或判分版本无法对应。')
       for (const { slot, link } of matches) {
-        cited.add(slot)
         const row = entry(slot)
         if (row.issue) notices.add(row.issue)
         if (!row.verified) continue
+        cited.add(slot)
         const measurement = row.measure?.(link.criterion)
         if (measurement?.disputed) notices.add(row.label + '有判分异议。')
         if (measurement) (op.measurements ??= []).push(measurement)
       }
     }
     const target = op.target
-    const candidate = (target && 'candidate' in target && target.candidate) || run.selectedAttempt
-    const selected = !candidate || candidate === run.selectedAttempt
+    const candidate = target && 'candidate' in target ? target.candidate ?? run.selectedAttempt : run.selectedAttempt
     const compare = op.decision === 'keep' || op.decision === 'alternatives' || target?.kind === 'comparison'
-    if (selected && (op.action || op.decision || op.assessment || target)) {
+    if (candidate === run.selectedAttempt && (op.action || op.decision || op.assessment || target)) {
       const details = run.assessment?.gapDetails
       const gaps = details && !compare && target?.kind === 'candidate' ? details.selected
         : details && !compare && target?.kind === 'baseline' && run.selectedAttempt ? details.baseline : run.assessment?.gaps
       for (const gap of gaps ?? []) notices.add(gap)
     }
     if (!target && !cited.size && !op.action && !op.decision && !op.assessment) return
-    const matchesVersion = (version: number) => version === 0
-      ? target?.kind !== 'candidate' || compare
-      : target?.kind !== 'baseline' && version === candidate
-    const references = [...cited].map(entry)
-    const citedVersions = new Set([...cited].map(slot => slot.side === 'original' ? 0 : slot.candidate ?? run.selectedAttempt))
+
+    // The locked version and the recommended version can differ. A citation
+    // never widens the recommendation, even when it documents the original fault.
+    const side = op.decision === 'keep' || op.action === 'retain' ? 'original'
+      : op.decision === 'adopt' || op.action === 'replace' ? 'candidate'
+      : op.decision === 'alternatives' || op.action === 'split' ? undefined
+      : target && 'side' in target ? target.side : undefined
+    const matchesVersion = (version: number | undefined) => version === 0
+      ? side !== 'candidate'
+      : side !== 'original' && version === candidate
+    const references = [...cited].map(slot => ({ ...entry(slot), version: versionOf(slot), executionId: slot.executionId }))
+    const sameCase = (version: number | undefined, key?: string, ...executions: (string | undefined)[]) =>
+      references.find(ref => ref.version === version &&
+        ((key && ref.key === key) || (ref.executionId && executions.includes(ref.executionId))))
     for (const slot of evidence.slots) {
-      const version = slot.side === 'original' ? 0 : slot.candidate ?? run.selectedAttempt
-      const onTarget = version === undefined ? target?.kind !== 'baseline' : matchesVersion(version)
-      if (!onTarget && version && !citedVersions.has(version) && version !== run.selectedAttempt) continue
+      // Installation failures and later assessments have their own scope below.
+      if (slot.diagnostic || slot.installation) continue
+      const version = versionOf(slot)
+      if (!matchesVersion(version)) continue
       const row = entry(slot)
       const fact = row.fact
       if (!fact) continue
-      const prior = row.key && (references.find(ref => ref.key === row.key && ref.fact?.side === slot.side) ??
-        references.find(ref => ref.key === row.key))
-      if (!onTarget && !prior) continue
       if (fact.status === 'pass' && !fact.disputed) continue
+      const prior = sameCase(version, row.key)
       if (row.issue) notices.add(row.issue)
       if (fact.disputed) notices.add(row.label + '有判分异议。')
       const changed: string[] = []
@@ -407,34 +422,30 @@ function opinionEvidence(
       const adverse = op.counterexamples ??= []
       adverse.push({ ...fact, ...(prior && { sameCase: true }), ...(changed.length && { changed }) })
     }
-    if (selected && target?.kind !== 'baseline') {
-      for (const { row, attempt, sample } of installed) {
-        const delivery = run.delivery?.history?.[attempt - 1] ?? run.delivery
-        const link = delivery?.trialLinks?.find(item => item.sample === sample)
-        const executionId = row.executionIds?.candidate
-        const caseId = link?.caseId ?? comparisonCaseId(row)
-        const sameCase = [...cited].some(item => (link?.originalExecutionId && item.executionId === link.originalExecutionId) ||
-          (caseId && item.caseId === caseId))
-        const adverse = op.counterexamples ??= []
-        adverse.push({ installation: { attempt, sample }, status: 'fail', side: 'candidate', caseId, executionId,
-          at: (executionId && evidence.execById.get(executionId)?.at) || delivery?.endedAt,
-          criteriaVersion: row.grading?.version, evaluationVersion: row.candidateVerdict?.version,
-          ...(sameCase && { sameCase: true, changed: ['重装后执行'] }) })
-      }
+    for (const { row, attempt, sample } of installed) {
+      const delivery = run.delivery?.history?.[attempt - 1] ?? run.delivery
+      const version = delivery?.candidate ?? run.selectedAttempt
+      if (!matchesVersion(version)) continue
+      const link = delivery?.trialLinks?.find(item => item.sample === sample)
+      const executionId = row.executionIds?.candidate
+      const caseId = link?.caseId ?? comparisonCaseId(row)
+      const prior = sameCase(version, caseId, link?.originalExecutionId)
+      const adverse = op.counterexamples ??= []
+      adverse.push({ installation: { attempt, sample }, status: 'fail', side: 'candidate', candidate: version, caseId, executionId,
+        at: (executionId && evidence.execById.get(executionId)?.at) || delivery?.endedAt,
+        criteriaVersion: row.grading?.version, evaluationVersion: row.candidateVerdict?.version,
+        ...(prior && { sameCase: true, changed: ['重装后执行'] }) })
     }
     for (const grade of laterGrades) {
-      if (grade.status === 'pass' || (!permittedReport && grade.author === 'reviewer')) continue
+      if (grade.status === 'pass' || !matchesVersion(grade.candidate) || (!permittedReport && grade.author === 'reviewer')) continue
+      const slot = evidence.slots.find(item => item.executionId === grade.execution && versionOf(item) === grade.candidate &&
+        (item.row.reusedExecutions?.[item.side]?.sourceRunId ?? run.id) === grade.sourceRunId)
+      if (!slot || !allowed(slot.row)) continue
       const observation = run.publicObservations?.find(item => item.executionIds?.[grade.side] === grade.execution)
-      const prior = [...cited].some(slot => slot.executionId === grade.execution ||
-        (observation?.repeatOf && slot.executionId === observation.repeatOf.execution) ||
-        (grade.caseId && slot.caseId === grade.caseId && citedVersions.has(grade.candidate)))
-      if (!prior && !matchesVersion(grade.candidate)) continue
-      const slot = evidence.slots.find(item => item.executionId === grade.execution)
-      const row = slot?.row ?? observation
-      if (!row || !allowed(row)) continue
+      const prior = sameCase(grade.candidate, slot.first.historyOf ?? grade.caseId, grade.execution, observation?.repeatOf?.execution)
       const adverse = op.counterexamples ??= []
       adverse.push({ postHoc: true, at: grade.at, executionId: grade.execution, side: grade.side,
-        comparison: slot?.comparison, candidate: grade.candidate || undefined, caseId: comparisonCaseId(row),
+        comparison: slot.comparison, candidate: grade.candidate || undefined, caseId: slot.caseId,
         sourceRunId: grade.sourceRunId, criteriaVersion: grade.criteriaVersion, evaluationVersion: grade.evaluationVersion,
         repeat: grade.repeat, status: grade.status === 'fail' ? 'fail' : 'uncertain',
         ...(prior && { sameCase: true }), ...(grade.priorVersion !== grade.criteriaVersion && { changed: ['判据'] }) })
@@ -680,21 +691,22 @@ export function validateOriginalRefs(
 }
 
 type EvidenceSlot = {
-  // Only unselected candidates lack a numbered result row.
   candidate?: number
-  first?: Comparison
+  diagnostic?: true
+  installation?: OpinionMeasurement['installation']
+  first: Comparison
   comparison?: number
   caseId?: string
   repeat?: number
   side: FieldLink['side']
   executionId?: string
   sourceRunIds: Set<string>
-  row?: Comparison
+  row: Comparison
   criteriaVersion?: string
   evaluationVersion?: string
 }
 
-function collectEvidenceSlots(run: Run) {
+function collectEvidenceSlots(run: Run, records?: AuthorityRecords) {
   const issued = new Map<string, FieldLink>()
   for (const finding of run.acceptance?.field?.report?.findings ?? []) {
     for (const link of finding.links) issued.set(link.observation, link)
@@ -705,14 +717,13 @@ function collectEvidenceSlots(run: Run) {
   }
 
   const execById = new Map((run.executionHistory ?? []).map((e) => [e.id, e]))
-  const comparisonExecIds = new Set<string>()
   const slots: EvidenceSlot[] = []
 
   const addIfNonEmpty = (set: Set<string>, value?: string) => {
     if (value?.trim()) set.add(value.trim())
   }
 
-  const addRow = (row: Comparison, comparison?: number, candidate?: number) => {
+  const addRow = (row: Comparison, location: Pick<EvidenceSlot, 'comparison' | 'candidate' | 'diagnostic' | 'installation'>) => {
     const parentCaseId = comparisonCaseId(row)
     const entries: Array<[Comparison, number | undefined]> = [
       [row, undefined],
@@ -721,14 +732,13 @@ function collectEvidenceSlots(run: Run) {
     for (const [item, repeatNo] of entries) {
       const slotCaseId = comparisonCaseId(item) ?? parentCaseId
       for (const side of ['original', 'candidate'] as const) {
-        if (candidate && side === 'original') continue
+        if ((location.candidate || location.installation) && side === 'original') continue
         const verdict = side === 'candidate' ? item.candidateVerdict : item.originalVerdict
         const execId = item.executionIds?.[side]
         const reuse = item.reusedExecutions?.[side]
         if (!item[side] && !verdict && !execId && !reuse) continue
 
         const executionId = execId ?? reuse?.executionId
-        if (executionId) comparisonExecIds.add(executionId)
         const localExec = execId ? execById.get(execId) : undefined
         const sourceRunIds = new Set<string>()
         addIfNonEmpty(sourceRunIds, run.id)
@@ -739,7 +749,7 @@ function collectEvidenceSlots(run: Run) {
         addIfNonEmpty(sourceRunIds, localExec?.reusedFrom?.runId)
 
         slots.push({
-          candidate, first: row, comparison,
+          ...location, first: row,
           caseId: slotCaseId,
           repeat: repeatNo,
           side,
@@ -753,27 +763,34 @@ function collectEvidenceSlots(run: Run) {
     }
   }
 
-  run.comparisons?.forEach((row, i) => addRow(row, i + 1))
+  run.comparisons?.forEach((row, i) => addRow(row, { comparison: i + 1 }))
   run.attempts?.forEach((attempt, i) => {
     if (run.selectedAttempt === i + 1) return
     for (const row of attempt.comparisons ?? [])
-      if (row.kind === 'development') addRow(row, undefined, i + 1)
+      if (row.kind === 'development') addRow(row, { candidate: i + 1 })
   })
 
-  for (const exec of run.executionHistory ?? []) {
-    if (comparisonExecIds.has(exec.id)) continue
-    const sourceRunIds = new Set<string>()
-    addIfNonEmpty(sourceRunIds, run.id)
-    addIfNonEmpty(sourceRunIds, exec.reusedFrom?.runId)
-    slots.push({
-      side: exec.side,
-      executionId: exec.id,
-      sourceRunIds,
-      criteriaVersion: exec.grading,
-    })
+  // An execution ticket alone does not establish that there is a public answer.
+  for (const row of run.publicObservations ?? [])
+    addRow(row, { diagnostic: true, candidate: row.candidateNo || undefined })
+  const installed = installedEvidence(run)
+  if (installed) {
+    for (const { row, attempt, sample, candidate } of installed.submissions.values())
+      addRow(row, { installation: { attempt, sample }, candidate })
   }
 
-  return { issued, slots, execById, selected: run.selectedAttempt }
+  // Check the original only for a cited submission. Neither a diagnostic nor an
+  // installed trial is a numbered comparison, and each has its own binding.
+  const submissionVerified = ({ row, diagnostic, installation, executionId }: EvidenceSlot) =>
+    ifFilesAvailable(() => {
+      if (!executionId) return false
+      if (diagnostic) return verifiedPublicObservation(run, records ?? {}, executionId)?.diagnostic === row
+      if (!installation || !row.candidate || !isPublicRowAuthorized(run, row, records)) return false
+      const ticket = execById.get(executionId)
+      return !!ticket && installed?.verified(ticket) &&
+        publicSubmissionIntact(run, ticket, row.candidate, records instanceof Records ? records.environmentRoot : undefined)
+    })
+  return { issued, slots, execById, selected: run.selectedAttempt, submissionVerified }
 }
 
 // An observation and any supplied coordinates must identify the same measurement.
@@ -790,6 +807,7 @@ function matchingRefs({ issued, slots, selected }: ReturnType<typeof collectEvid
   const matches: { slot: EvidenceSlot; link: OpinionEvidenceRef }[] = []
   for (const slot of slots) {
     const { comparison, caseId, side, repeat, executionId, row, criteriaVersion, evaluationVersion } = slot
+    if ((slot.diagnostic || slot.installation) && !ref.executionId) continue
     if (slot.candidate && !ref.executionId && !ref.candidate) continue
     if (ref.candidate !== undefined && (side !== 'candidate' || (slot.candidate ?? selected) !== ref.candidate)) continue
     if (ref.comparison !== undefined && comparison !== ref.comparison) continue
@@ -801,11 +819,7 @@ function matchingRefs({ issued, slots, selected }: ReturnType<typeof collectEvid
     if (ref.sourceRunId !== undefined && !slot.sourceRunIds.has(ref.sourceRunId)) continue
     if (ref.criteriaVersion && ref.criteriaVersion !== criteriaVersion) continue
     if (ref.evaluationVersion && ref.evaluationVersion !== evaluationVersion) continue
-    if (ref.criterion && (!row || !citedFinding(row, side, ref.criterion))) continue
-    if (!row) {
-      matches.push({ slot, link: { ...ref, side, executionId } })
-      continue
-    }
+    if (ref.criterion && !citedFinding(row, side, ref.criterion)) continue
     matches.push({ slot, link: {
       ...ref, ...(comparison && { comparison }), ...(slot.candidate && { candidate: slot.candidate }), ...(caseId && { caseId }), side,
       ...(!ref.sourceRunId && row.reusedExecutions?.[side] && { sourceRunId: row.reusedExecutions[side].sourceRunId }),
@@ -819,9 +833,10 @@ function matchingRefs({ issued, slots, selected }: ReturnType<typeof collectEvid
 export function validateEvidenceRefs(
   run: Run,
   refs: OpinionEvidenceRef[],
+  records?: AuthorityRecords,
 ): { ok: true; evidenceRefs: OpinionEvidenceRef[] } | { ok: false; error: string } {
   const sourceRuns = validSourceRunIds(run)
-  const slots = collectEvidenceSlots(run)
+  const slots = collectEvidenceSlots(run, records)
 
   const evidenceRefs: OpinionEvidenceRef[] = []
   for (const raw of refs) {
@@ -882,7 +897,8 @@ export function validateEvidenceRefs(
       continue
     }
 
-    const matched = matchingRefs(slots, ref).map(m => m.link)
+    const matches = matchingRefs(slots, ref)
+    const matched = matches.map(m => m.link)
     if (matched.length > 1 && ((!ref.comparison && !ref.caseId) || new Set(matched.map(m => m.comparison)).size > 1)) {
       return { ok: false, error: '引用对应多条实测记录，请明确指定案例、侧别和复答次序。' }
     }
@@ -892,6 +908,8 @@ export function validateEvidenceRefs(
         error: 'evidenceRefs 中的引用字段未匹配到当前运行的同一实测槽位（请核对案例、侧别、复答次序、执行编号、criterion 判项编号、判据/评判版本、来源运行或 observation 是否属于同一条记录）。',
       }
     }
+    if (matches.some(({ slot }) => (slot.diagnostic || slot.installation) && !slots.submissionVerified(slot)))
+      return { ok: false, error: '无法核实所引答卷的原件、执行记录或访问权限。' }
     evidenceRefs.push(...matched)
   }
   return { ok: true, evidenceRefs }
@@ -982,7 +1000,7 @@ export function validateOpinionRevisionInput(
   }
 
   if (!input.evidenceRefs?.length) return { ok: true, target }
-  const checked = validateEvidenceRefs(run, input.evidenceRefs)
+  const checked = validateEvidenceRefs(run, input.evidenceRefs, records)
   return checked.ok ? { ...checked, target } : checked
 }
 

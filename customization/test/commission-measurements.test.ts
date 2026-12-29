@@ -118,6 +118,26 @@ test('an unselected attempt shows progress separately and no observation creates
   assert.partialDeepStrictEqual(progress.candidates![0].requirements[0], { missing: 0, observed: 1, passed: 0 })
 })
 
+test('unselected drafts do not pool answers, hide failures or erase missing inputs', () => {
+  const { run, row, answer, measure } = fixture()
+  delete run.versionKind
+  delete run.selectedAttempt
+  run.comparisons = [answer(row('a', 'A'), 'oa', 'original'), answer(row('b', 'B'), 'ob', 'original')]
+  const [unstarted] = measure({ ...rule, side: 'both', repeats: 0 })
+  assert.partialDeepStrictEqual(unstarted, { answered: 2, required: 4, missing: 2 })
+  const first = answer(structuredClone(run.comparisons[0]), 'ca')
+  first.candidateVerdict!.status = 'fail'
+  first.candidate!.output = 'wrong'
+  run.executionHistory!.at(-1)!.answerDigest = digest(first.candidate)
+  const second = answer(structuredClone(run.comparisons[1]), 'cb')
+  run.attempts = [first, second].map(item => ({ skills: [], reason: 'draft', changes: [], comparisons: [item] }))
+  const { candidates, gaps } = commissionProgress(run)
+  assert.deepEqual(candidates?.map(v => v.requirements.map(r => [r.answered, r.missing, r.failed])),
+    [[[3, 1, 1]], [[3, 1, 0]]])
+  assert.ok(gaps.some(g => g.includes('#1') && g.includes('未通过')))
+  for (const draft of [1, 2]) assert.ok(gaps.some(g => g.includes('#' + draft) && g.includes('尚缺 1')))
+})
+
 test('interpretation accepts only quoted requirements, finite counts and existing task IDs', () => {
   const { run } = fixture()
   assert.equal(readMeasurements(run, []), undefined)

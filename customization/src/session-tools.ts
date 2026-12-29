@@ -185,7 +185,9 @@ export async function dispatchTool(
   // measurement, partial save or ambiguous reply stays protected unless the
   // tool itself verifies what was committed.
   const state = operationState(result, isError)
-  finish?.({ state, receipt: resolution?.receipt, isError: reply.isError, ...(withheld && { withheld }) },
+  const unresolved = state === 'unconfirmed' && !resolution?.job && resolution?.unresolvedItem && tool?.operationKey
+    ? operationTargets(tool, resolution.unresolvedItem) : undefined
+  finish?.({ state, unresolved, receipt: resolution?.receipt, isError: reply.isError, ...(withheld && { withheld }) },
     input.readReceipt ? undefined : reply, resolution?.job)
   return reply
 }

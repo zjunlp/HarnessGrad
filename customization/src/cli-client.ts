@@ -11,7 +11,9 @@ import type { Run } from '../contract.ts'
 import { customizationHome } from './state-paths.ts'
 import { formats } from './store-schema.ts'
 
-export class CliError extends Error {}
+export class CliError extends Error {
+  selectionReview?: Run['selectionReview']
+}
 
 export const home = customizationHome()
 export const descriptor = join(home, 'service.json')
@@ -102,12 +104,17 @@ async function response(path: string, body?: object, extraHeaders?: Record<strin
   })
   const code = res.statusCode ?? 0
   if (code >= 200 && code < 300) return res
-  const problem = (await json(res).catch(() => null)) as { message?: string } | null
+  const problem = (await json(res).catch(() => null)) as {
+    message?: string; conflict?: boolean; selectionReview?: Run['selectionReview']
+  } | null
   const reason =
     ((code >= 400 && code < 500) || code === 503) && typeof problem?.message === 'string'
       ? problem.message
       : '本地服务请求失败。'
-  throw new CliError('HTTP ' + code + ' ' + reason)
+  const error = new CliError('HTTP ' + code + ' ' + reason)
+  if (code === 409 && path.endsWith('/activate') && problem?.conflict === true)
+    error.selectionReview = problem.selectionReview
+  throw error
 }
 
 export async function query<T>(path: string, body?: object): Promise<T> {

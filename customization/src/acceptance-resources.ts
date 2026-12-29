@@ -1,6 +1,6 @@
 import { hash, randomUUID } from 'node:crypto'
 import { outcome, refused } from './tool-operations.ts'
-import type { AcceptanceSpace } from './acceptance-contract.ts'
+import type { AcceptanceSpace, Runner } from './acceptance-contract.ts'
 import { evidencePreview, recordProof } from './acceptance-observations.ts'
 import {
   acceptanceSourceDirectory,
@@ -30,6 +30,7 @@ export type { AcceptanceResourcesState } from './acceptance-resources-contract.t
 
 type Options = ReviewHost & {
   space: AcceptanceSpace
+  gradingFor?: Runner['gradingFor']
   environmentRoot?: string
   grants?: Set<string>
 }
@@ -116,6 +117,7 @@ export function acceptanceResources({
   transport,
   rawSession,
   grants,
+  gradingFor,
   request,
   log,
   environmentRoot,
@@ -315,6 +317,7 @@ export function acceptanceResources({
   const diagnostic = diagnostics({
     run,
     space,
+    gradingFor,
     owned,
     unsafe,
     log,

@@ -1,6 +1,6 @@
 # Choose and check the Pi customization model
 
-The customization agent, independent reviews and model-based grading use the Pi 1.12.0 SDK. Configure the answering harness separately. Selecting Pi as the answering harness starts its CLI in an isolated environment. The SDK settings below apply to the customization side only.
+The customization agent, independent reviews and model-based grading use the Pi 1.12.0 SDK. They share a model by default. Configuring a [separate grader](README.md#configure-models-and-network) affects only model-based criteria. Selecting Pi as the answering harness starts its CLI in an isolated environment. The SDK settings below apply to the customization side only.
 
 ## Select the model route
 
@@ -13,7 +13,7 @@ Set `HG_CUSTOMIZATION_PI_BIN` to the absolute path of the npm installation's `no
 | `HG_CUSTOMIZATION_PI_CONTEXT_WINDOW` | Optional positive integer. Overrides the token window Pi uses when budgeting output and deciding when to compact a conversation. |
 | `HG_CUSTOMIZATION_PI_MAX_TOKENS` | Optional positive integer up to the context window. Sets an output ceiling for each request. Pi can reduce the ceiling when the input needs more space. |
 
-The host looks up the API root, protocol and model ID together in the installed Pi model table. A match supplies the context window, maximum output, input types, reasoning levels and protocol settings. A relay with the same model name can have different limits. If the route is unknown, Pi uses its custom-model defaults of 128,000 context tokens and up to 16,384 output tokens for local planning. The assumed output ceiling is omitted from the upstream request. The fallback assumes text input and leaves provider pricing unverified.
+The host looks up the API root, protocol and model ID together in the installed Pi model table. A match supplies the context window, maximum output, input types, reasoning levels and protocol settings. A relay with the same model name can have different limits. If the route is unknown, Pi assumes text input and uses its custom-model defaults of 128,000 context tokens and up to 16,384 output tokens for local planning. The assumed output ceiling is omitted from the upstream request.
 
 For a relay with confirmed limits of 65,536 context tokens and 4,096 output tokens, set these before starting the service.
 
@@ -56,7 +56,7 @@ For a version, the shared material includes the user's authorized everyday reque
 
 ## Verify the configuration
 
-Run `node customization/src/deployment-check.ts --headless` with the service environment. When both models are configured, the `models` row identifies the protocol, window, output ceiling, input types and whether the values come from Pi, explicit configuration or unverified local defaults. This [offline check](deployment.md) reads metadata and makes no model call.
+Run `node customization/src/deployment-check.ts --headless` with the service environment. When the customization and answer models are configured, the `models` row identifies the planner's protocol, window, output ceiling, input types and whether the values come from Pi, explicit configuration or unverified local defaults. It also reports whether grading shares the planner or uses a separate model. This [offline check](deployment.md) reads metadata and makes no model call.
 
 The model test in Console may incur charges. When Pi is configured, the host prepares the SDK request locally and sends it over the tester's address-checked connection. The connection check depends on the required tool-call protocol. Optional scripting support is checked separately during use.
 

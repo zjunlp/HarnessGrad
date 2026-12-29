@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Comparison, Run } from '../../contract.ts'
 import type { Assessment, ObservationCounts } from '../decision-contract.ts'
 import type { DeliverySummary, FieldVersionCounts } from '../delivery-contract.ts'
-import { validateOriginalRefs } from '../opinions.ts'
+import { leadSelectionId, validateOriginalRefs } from '../opinions.ts'
 import { CheckIssue } from '../trials.ts'
 import { counts, observe } from '../acceptance/assessment/fulfillment.ts'
 import { isUngradedTrial } from '../assessment-score.ts'
@@ -132,7 +132,7 @@ export function bindReport(
   const valid = new Set(index.list.filter(entry => entry.inspectable).map(entry => entry.cite))
   const { run, records, baseline } = snapshot.context()
   const known = new Map<string, string>()
-  if (run.selectionRationale?.reason?.trim()) known.set('lead-selection', 'planner')
+  if (run.selectionRationale?.reason?.trim()) known.set(leadSelectionId, 'planner')
   for (const rev of run.opinionRevisions ?? []) if (rev.audience !== 'private') known.set(rev.id, rev.author)
   const replaced = new Set<string>()
   const usedIds = new Set(known.keys())

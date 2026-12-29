@@ -14,6 +14,7 @@ import type { Exchange } from '../cooperation-contract.ts'
 import { authorizedExchange, exchangeGrants, hasReviewEvidence } from '../cooperation-text.ts'
 import { readInteractionEvidence } from '../environments/interaction-evidence.ts'
 import { taskBrowserStatus } from '../environments/task-browser.ts'
+import { leadSelectionId, projectRunOpinions } from '../opinions.ts'
 import type { AgentTool } from '../planner.ts'
 import { privateContent } from '../planner-data.ts'
 import { recipientMessages } from '../conversation.ts'
@@ -42,7 +43,7 @@ const role = `你独立代表委托人对选定的交付对象给出一次独立
 const simulationAdvice = 'actions.observedEnvironment 中的仿真 signals 是按 unit 记录的观测。每段 segments 从 fromStep 起逐步列 values，missing 标出已执行步骤中缺测的范围。last 仅采每批末步。缺测、未执行、未登记和实测为零要区分。先根据用户要求确定限制，不能把事件本身或环境成功标记当作用户的判据。'
 const scriptAdvice = `可用 probe_script 隔离试跑锁定版或起始版的脚本。可直接传参数和文本文件，按 publicInput 引用公开文件，或用 code 生成批次。actions.read 可复看原件，actions.replayOther 可在另一版同名入口重放相同输入。脚本计时含启动，不能证明底座实际调用或业务效果。端到端实测用 run_probe。`
 const checking = `这是交付版独立复核。evidence 是可核查的答卷目录，你可以按需阅读和复用已有证据，也可以用 run_probe、compare_probe、repeat_probe、attach_criterion 和授权的研究/发现工具自主设计并执行多项试验。
-knownCounterexamples 与 unresolvedDisputes 列出了已知反例与未决争议，请核查它们对意见范围的影响。userSupplements 是补充原话。若有研发讨论记录，可通过 read_development_dialogue 按需查阅获准原文。
+knownCounterexamples 与 unresolvedDisputes 列出了已知反例与未决争议，请核查它们对意见范围的影响。userSupplements 是补充原话。可用 read_development_dialogue 按需查阅主 Agent 的选版意见与引用、历次需求解释和研发问答。意见可以反驳，rebuts 填意见编号。
 diagnosticObservations 中 firstAttempt 和 firstScored 分别是同输入、同版本首次尝试和首次按事前判据计分的执行编号。用 acceptance_state 的 publicObservation 传 observation 查原卷与历次补判，执行未完成不能推断业务失败。
 按委托、必测标记和用户对选版建议的要求核对实际结果。区分用户约定与自选试验、观察与计分、事前判据与事后补判。用户指定了 dailyRequest 时，说明是否按原话实测。deploymentScope 为 unchanged 或 sourceOnly 时，两版实际部署相同，差异不能计作版本改善。
 可用 text 直接回答，也可用 findings 分别写本批表现 batch、以后复用 reuse、换版 replacement 或操作权限 permission。用 target 指明对象，condition 限定适用范围，text 写出依据、反例和疑问。assessment 和 action 仅表示你的意见，均可省略。可按不同条件给出不同方向的意见，无需归并。指出缺少哪些验证，区分本批表现与对日常新输入的推测。建议不会触发返工、换版或授权。
@@ -361,8 +362,7 @@ export async function fieldSession(ctx: Context, runner: Runner): Promise<void> 
   const userSupplements = recipientMessages(run, ctx.records, request).delivered
     .map(({ id, sequence, inReplyTo, text }) => ({ id, sequence, inReplyTo, text }))
   const grants = new Set<string>()
-  const authorizedExchanges = () => {
-    const latest = liveRun()
+  const authorizedExchanges = (latest = liveRun()) => {
     return (latest.collaboration?.exchanges ?? []).filter(item => hasReviewEvidence(item) &&
       authorizedExchange({ run: latest, records: ctx.records }, request.model.apiKey, item, ctx.baseline))
   }
@@ -372,24 +372,28 @@ export async function fieldSession(ctx: Context, runner: Runner): Promise<void> 
     ...(trialExecutions?.length && { executionCount: trialExecutions.length }),
     ...(!reply && { replyMissing: true }),
   })
+  const interpretations = (source: Run) =>
+    source.interpretation ? [...(source.interpretationHistory ?? []), source.interpretation] : source.interpretationHistory ?? []
+  const authorIndex = (source: Run, restricted: boolean) => ({
+    ...(source.selectionRationale?.reason.trim() && { selectionId: leadSelectionId }),
+    ...(restricted ? { interpretationsWithheld: true } : { interpretationVersions: interpretations(source).map(item => item.version) }),
+  })
   const initialDialogues = authorizedExchanges()
   const development = developmentContext(ctx, space)
 
-  // Plan §5.2: Do NOT pre-stuff developmentDialogue prose or persuasive author narratives
-  // into initial scope. Provide only count/index and a lazy on-demand read tool.
-  // Guard root development materials with isRootDevelopmentRevoked(run).
+  // Keep the author's case for a version out of the reviewer's initial context.
   const scope = {
     goal: run.goal,
     ...reviewCommission(run, ctx.records),
     ...(!rootRevoked && {
       ...(run.reference !== undefined && { reference: run.reference }),
       ...(run.protocol !== undefined && { protocol: run.protocol }),
-      ...(run.interpretation && { interpretation: run.interpretation }),
       ...(run.dailyRequest !== undefined && { dailyRequest: run.dailyRequest }),
       ...scenarioContext(run),
     }),
     ...(rootRevoked && { developmentInputsRevoked: true }),
     ...(userSupplements.length && { userSupplements }),
+    ...authorIndex(run, rootRevoked),
     developmentDialogueCount: initialDialogues.length,
     ...(initialDialogues.length > 0 && {
       developmentDialogueIndex: initialDialogues.map(dialogueIndex),
@@ -401,7 +405,7 @@ export async function fieldSession(ctx: Context, runner: Runner): Promise<void> 
 
   const timing = () =>
     ctx.deadline == null ? {} : { remainingSeconds: Math.max(0, Math.floor((ctx.deadline - Date.now()) / 1000)) }
-  const resources = acceptanceResources({ ...ctx, space, log, grants })
+  const resources = acceptanceResources({ ...ctx, space, log, grants, gradingFor: runner.gradingFor })
   const obligations = commitments(ctx, space, log)
   const calculation = calculationEvidence(space, current)
   function canReadCalculation(index: number) {
@@ -456,6 +460,7 @@ export async function fieldSession(ctx: Context, runner: Runner): Promise<void> 
   )
 
   const trialTools = probes(run, runner, log, signal, {
+    reviewerKey: request.model.apiKey,
     environmentRoot: ctx.environmentRoot,
     baseline: ctx.baseline,
     records: ctx.records,
@@ -480,17 +485,44 @@ export async function fieldSession(ctx: Context, runner: Runner): Promise<void> 
 
   const readDialogue = tool(
     'read_development_dialogue',
-    '按需查阅获准的研发期协作问答原文。不传 id 时返回可查阅的对话索引与数量；传 id 时读取该条完整提问、答复、文件发现与执行引用。replyMissing 表示无可转交的回复正文，已登记的发现和执行引用仍可核查。仅返回当前仍获授权的记录。',
-    { id: { ...string, description: '可选，研发对话编号。省略时列出索引。' } },
+    '不传参数列出本次选版意见编号、需求解释版本和研发对话索引。id 填 selectionId 查主 Agent 的锁版理由、建议、引用及停止补测说明（authorNote），填对话编号查提问、答复、文件发现与执行引用。replyMissing 表示无可转交的回复正文。',
+    {
+      id: { ...string, description: '选版意见编号或研发对话编号。' },
+      interpretationVersion: { type: 'integer', minimum: 1, description: '按版本查当时的需求解释和更正理由。与 id 二选一。' },
+    },
     (args) => {
-      const list = authorizedExchanges()
-      if (args.id === undefined) {
+      const latest = liveRun()
+      const restricted = isMaterialGroupRevoked(run, 'development-inputs', ctx.records, latest)
+      if (args.interpretationVersion !== undefined) {
+        if (args.id !== undefined) throw new CheckIssue('请单独指定 id 或 interpretationVersion。')
+        if (restricted) throw new CheckIssue('当前未获授权查阅需求解释。')
+        const entry = interpretations(latest).find(item => item.version === args.interpretationVersion)
+        if (!entry) throw new CheckIssue('本次委托未记录该版本的需求解释。')
+        return entry
+      }
+      const targetId = args.id === undefined ? undefined : statement(args.id)
+      if (targetId === leadSelectionId) {
+        const selection = latest.selectionRationale
+        if (!selection?.reason.trim()) throw new CheckIssue('本次委托没有主 Agent 的选版意见。')
+        if (restricted) throw new CheckIssue('当前未获授权查阅选版意见。')
+        const { opinions } = projectRunOpinions(latest, ctx.records, { planner: request.model }, { reader: 'development' })
+        const opinion = opinions.find(item => item.id === targetId)
+        if (!opinion || opinion.withheld) throw new CheckIssue(opinion?.withheld ?? '主 Agent 的选版依据当前不可访问。')
+        for (const tag of selection.reasonGrants ?? []) grants.add(tag)
+        if (opinion.authorNote) for (const tag of latest.stopReasonGrants ?? []) grants.add(tag)
         return {
+          ...opinion, revision: selection.revision,
+          ...(latest.stopReason && !opinion.authorNote && { stopReasonWithheld: true }),
+        }
+      }
+      const list = authorizedExchanges(latest)
+      if (!targetId) {
+        return {
+          ...authorIndex(latest, restricted),
           count: list.length,
           exchanges: list.map(item => ({ ...dialogueIndex(item), requestedAt: item.requestedAt, repliedAt: item.repliedAt })),
         }
       }
-      const targetId = statement(args.id)
       const item = list.find((e) => e.id === targetId)
       if (!item) {
         throw new CheckIssue('未找到该研发对话，或该记录当前未获查阅授权。')

@@ -7,6 +7,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import Fastify from 'fastify'
+import { strFromU8, unzipSync } from 'fflate'
+import { fromIndex } from '../src/registry-release.ts'
 import type { Workflow } from '../src/workflow.ts'
 import type { Run } from '../contract.ts'
 import { withholdComponentText } from '../src/component-license.ts'
@@ -391,6 +393,9 @@ test('combining sources preserves restrictions in both directions', () => {
     assert.deepEqual(row.listings, hits.map(hit => ({ ...hit.listing, ...hit.signals })))
   }
   const different = { ...a, signals: { license: 'MIT' } }
+  const [equivalent] = combine([different, { ...a, signals: { license: 'MIT License' } }])
+  assert.equal(equivalent.signals?.license, 'MIT')
+  assert.deepEqual(equivalent.listings.map(item => item.license), ['MIT', 'MIT License'])
   const restricted = { ...a, signals: { license: 'No-Trial' } }
   const [row] = combine([different, different, restricted])
   assert.deepEqual(row.listings.map(item => item.license), ['MIT', 'No-Trial'])
@@ -484,7 +489,7 @@ test('a second agent inspecting the same release affects only its actual compone
   }
 })
 
-test('conflicting declarations stay visible on their own version and cannot become a grant', async t => {
+test('one review of the pinned terms resolves conflicting listings per use in the run and library', async t => {
   const records = recordsFor(t)
   records.saveDiscoverySettings({ enabled: ['marketplace'], marketplaces: [{ repo: 'team/rules', format: 'codex' }] })
   const run = { id: 'conflict', stage: 'planning', goalAllowOutboundSearch: true, goal: 'lookup' } as Run
@@ -505,16 +510,117 @@ test('conflicting declarations stay visible on their own version and cannot beco
   assert.equal(canSelfDownload({ ...run, skills: [] }, records).allowed, true)
   const app = Fastify()
   t.after(() => app.close())
-  registerRegistry(app, { records, runtime: {} } as Workflow, remote.io.git, undefined, () => remote.io)
+  registerRegistry(app, { records, runtime: { status: {} } } as Workflow, remote.io.git, undefined, () => remote.io)
   const url = '/api/customization/component-license?' + new URLSearchParams({ runId: run.id, catalogId: entry.catalogId })
-  const { target, canReview, declarations, allowedUses, restrictedUses } = (await app.inject(url)).json()
+  const { target, canReview, declarations, allowedUses, restrictedUses, attachedTerms } = (await app.inject(url)).json()
   assert.deepEqual(Object.values(declarations), ['MIT', 'Apache-2.0'])
-  assert.equal(canReview, false)
+  assert.equal(canReview, true)
   assert.deepEqual(allowedUses, ['trial'])
-  assert.deepEqual(restrictedUses, ['self', 'project', 'public'])
-  assert.equal((await app.inject({ method: 'POST', url, payload: {
-    target, uses: ['trial', 'self'], basis: 'I accept the risk.',
-  } })).statusCode, 409)
+  assert.deepEqual(restrictedUses, [])
+  assert.deepEqual(attachedTerms, ['LICENSE'])
+  const post = (path: string, payload: object = {}) =>
+    app.inject({ method: 'POST', url: '/api/customization/' + path, payload })
+  const review = (uses: string[]) => app.inject({ method: 'POST', url, payload: { target, uses } })
+  const personal = await review(['trial', 'self'])
+  assert.equal(personal.statusCode, 200, personal.body)
+  assert.match(personal.json().review.basis, /LICENSE SHA-256 [a-f0-9]{64}/)
+  assert.ok(canSelectForProject(run, records).allowed)
+  assert.ok(canSelfDownload(run, records).allowed)
+  assert.equal(canShareOrRelease(run, records, 'project').allowed, false)
+  const hits = (await post('discovery/search', { query: 'tools' })).json()
+  const inspected = (await post('discovery/inspect', { id: hits.candidates[0].id })).json()
+  const draft = await post('discovery/import', { inspectionId: inspected.inspectionId, subdirs: ['skills/sample-table'] })
+  assert.equal(draft.statusCode, 200, draft.body)
+  const { key } = draft.json().entries[0]
+  const library = '/api/customization/library/' + key
+  assert.equal((await post('library/' + key + '/publish')).statusCode, 200)
+  assert.equal((await app.inject(library + '/download')).statusCode, 200)
+  const release = (license: string) => post('library/release', {
+    confirmedPublic: true, selected: [{ key, license, source: 'https://example.org/table', author: 'Team' }],
+  })
+  assert.equal((await release('MIT')).statusCode, 409)
+  assert.equal((await review(['trial', 'public'])).statusCode, 200)
+  assert.equal((await release('CONFLICT')).statusCode, 400)
+  assert.equal((await release('Apache-2.0')).statusCode, 400)
+  const published = await release('MIT License')
+  assert.equal(published.statusCode, 200, published.statusCode === 200 ? '' : published.body)
+  const files = unzipSync(published.rawPayload)
+  const [row] = JSON.parse(strFromU8(files['index.json'])).entries
+  const [imported] = await fromIndex({
+    kind: 'index', source: 'https://example.org/index.json', name: row.name, sha256: row.sha256,
+  }, false, async url => files[url.pathname.slice(1)])
+  assert.equal(imported.license, 'MIT License')
+  assert.deepEqual(imported.skill.files, chosen.files)
+  assert.equal((await app.inject(library + '/download')).statusCode, 409)
+  assert.equal((await review([])).statusCode, 200)
+  assert.equal(canRunIsolatedUse(run, records).allowed, false)
+  assert.equal((await release('MIT')).statusCode, 409)
+})
+
+test('additional listings keep reviews and withdrawals on the same files, and can narrow their uses', async t => {
+  const records = recordsFor(t)
+  records.saveDiscoverySettings({ enabled: ['marketplace'], marketplaces: [{ repo: 'team/rules', format: 'codex' }] })
+  const remote = market(['Custom', 'Other', 'No-Redistribution'])
+  remote.files.delete('LICENSE')
+  const run = { id: 'terms', stage: 'planning', goalAllowOutboundSearch: true, goal: 'lookup' } as Run
+  records.put(run)
+  const { call, catalog } = agentImport(records, run, remote)
+  async function inspect(query: string) {
+    const { candidates } = await call('search_plugins', { query })
+    return call('inspect_plugin', { id: candidates[0].id })
+  }
+  const { inspectionId } = await inspect('tools-0')
+  const { components: [{ catalogId }] } = await call('import_plugin', { inspectionId })
+  run.skills = [catalog.read(catalogId)]
+  records.put(run)
+  const app = Fastify()
+  t.after(() => app.close())
+  registerRegistry(app, { records, runtime: {} } as Workflow, remote.io.git, undefined, () => remote.io)
+  const url = '/api/customization/component-license?' + new URLSearchParams({ runId: run.id, catalogId })
+  const { target } = (await app.inject(url)).json()
+  const submit = (uses: string[], basis?: string) =>
+    app.inject({ method: 'POST', url, payload: { target, uses, basis } })
+  assert.equal((await submit([])).statusCode, 200)
+  await inspect('tools-1')
+  records.put(run)
+  const conflict = (await app.inject(url)).json()
+  assert.equal(conflict.origin.license, 'CONFLICT')
+  assert.deepEqual(conflict.allowedUses, [])
+  assert.deepEqual(conflict.attachedTerms, [])
+  assert.equal((await submit(['trial', 'self'])).statusCode, 400)
+  const uses = ['trial', 'self', 'project']
+  assert.equal((await submit(uses, 'Publisher grant for this version and project.')).statusCode, 200)
+  assert.ok(canShareOrRelease(records.get(run.id)!, records, 'project').allowed)
+  await inspect('tools-2')
+  records.put(run)
+  assert.deepEqual((await app.inject(url)).json().allowedUses, ['trial', 'self'])
+  assert.equal((await submit(uses)).statusCode, 409)
+  assert.equal(canShareOrRelease(run, records, 'project').allowed, false)
+  assert.ok(canSelfDownload(run, records).allowed)
+})
+
+test('native plugin manifests remain inspectable alongside the child declaration', async t => {
+  const records = recordsFor(t)
+  const remote = fixtureOrigin()
+  const path = 'skills/sample-table/SKILL.md'
+  remote.files.set(path, remote.files.get(path)!.replace('name: sample-table', 'name: sample-table\nlicense: MIT'))
+  remote.files.set('.codex-plugin/plugin.json', JSON.stringify({ name: 'sample', license: 'Apache-2.0' }))
+  remote.files.set('.claude-plugin/plugin.json', JSON.stringify({ name: 'sample', license: 'No-Redistribution' }))
+  const app = Fastify()
+  t.after(() => app.close())
+  registerRegistry(app, { records, runtime: { status: {} } } as Workflow, remote.io.git)
+  const load = await app.inject({ method: 'POST', url: '/api/customization/library/import',
+    payload: { kind: 'github', source: 'team/rules', ref: 'main', subdir: 'skills/sample-table' } })
+  assert.equal(load.statusCode, 200, load.body)
+  const url = '/api/customization/component-license?' + new URLSearchParams({ key: load.json().entries[0].key })
+  const { target, declarations, restrictedUses } = (await app.inject(url)).json()
+  assert.equal(declarations['SKILL.md'], 'MIT')
+  assert.equal(declarations['.codex-plugin/plugin.json'], 'Apache-2.0')
+  assert.equal(declarations['.claude-plugin/plugin.json'], 'No-Redistribution')
+  assert.deepEqual(restrictedUses, ['project', 'public'])
+  const review = await app.inject({ method: 'POST', url, payload: { target, uses: ['trial', 'self'] } })
+  assert.equal(review.statusCode, 200, review.body)
+  assert.deepEqual((await app.inject(url)).json().allowedUses, ['trial', 'self'])
 })
 
 test('a redistribution restriction on one listing still permits review of personal use', async t => {
@@ -880,7 +986,7 @@ test('component use review preserves declared limits and separates instructions 
   const narrow = (uses: string[]) => app.inject({ method: 'POST', url, payload: { target, uses } })
   const fewer = await narrow(['trial'])
   assert.equal(fewer.statusCode, 200)
-  assert.equal(fewer.json().review.basis, 'May use individually.')
+  assert.match(fewer.json().review.basis, /LICENSE SHA-256 [a-f0-9]{64}\nMay use individually\./)
   assert.equal((await narrow([])).statusCode, 200)
   assert.deepEqual((await app.inject(url)).json().allowedUses, [])
 })
@@ -958,12 +1064,12 @@ test('reviewing a pinned component changes only authorized uses of that source, 
     { ...skill, origin: { ...skill.origin!, version: 'e'.repeat(40) } },
   ]) assert.equal(canSelfDownload({ ...selected, skills: [changed] }, records).allowed, false)
   const load = await app.inject({ method: 'POST', url: '/api/customization/library/import',
-    payload: { kind: 'github', source: 'team/rules', ref: 'main', subdir: 'skills/sample-table' } })
+    payload: { kind: 'github', source: 'Team/Rules', ref: 'main', subdir: 'skills/sample-table' } })
   assert.equal(load.statusCode, 200, load.body)
   const { key } = load.json().entries[0]
   const same = (await app.inject(api + new URLSearchParams({ key }))).json()
   assert.equal(same.target, target)
-  assert.equal(same.review?.basis, payload.basis)
+  assert.equal(same.review?.basis, fromTerms.json().review.basis + '\n' + payload.basis)
   const library = '/api/customization/library/' + key
   assert.equal((await app.inject({ method: 'POST', url: library + '/publish', payload: {} })).statusCode, 200)
   assert.equal((await app.inject(library + '/download')).statusCode, 200)

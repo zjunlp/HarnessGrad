@@ -78,7 +78,7 @@ Suppose the task asks for `totals.csv` and a short explanation in the reply. Set
 | `text` | Exact characters in the answer or a declared file. Use only for literal requirements. |
 | `csv`, `json` | Structured records in the answer or a declared file. Optional `key`, `absoluteTolerance` and `relativeTolerance` follow the file comparison rules. |
 | `bytes` | Exact bytes of a declared binary output. Supply canonical Base64. |
-| `model` | The customization model receives the task, one expectation and anonymous response text or a named text file. The judge can cite lines or flag an invalid criterion. Model calls, including controls, can incur charges. |
+| `model` | The [grading model](README.md#configure-models-and-network) receives the task, one expectation and anonymous response text or a named text file. It shares the customization model by default. The judge can cite lines or flag an invalid criterion. Model calls, including controls, can incur charges. |
 | `python` | Compute checks from the task input, the response and delivered files. Optional trace access includes tool kinds and statuses. See the [runnable example with an external evaluator](script-evaluation.md). |
 
 For a file task, each model check receives the original text inputs and a delivery inventory alongside its target file or reply. The broader user requirement stays available for context. The host detects missing files. Use [contextFiles](file-review.md) to read other declared text files for a joint check. A judge that lacks necessary evidence should report uncertainty. The same scope applies to control samples and actual submissions. When several samples or model checks are pending, the activity feed shows their positions without exposing private answers or criteria.

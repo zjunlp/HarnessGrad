@@ -13,7 +13,6 @@ export type NativePackage = {
   root: string
   plugin: PluginSource
   author?: string
-  license?: string
   directories: string[]
   services: string[]
   dependencyNotes: string[]
@@ -174,7 +173,8 @@ export async function nativePackages(
     const directories = new Set([join(root, 'skills')])
     const proofs: string[][] = []
     const authors = new Set<string>()
-    let name: string | undefined, version: string | undefined, license: string | undefined
+    const licenses: Record<string, string> = {}
+    let name: string | undefined, version: string | undefined
     names.sort((a, b) => variants.indexOf(a) - variants.indexOf(b))
     for (const file of names) {
       const text = await decode(join(root, file))
@@ -198,8 +198,7 @@ export async function nativePackages(
         if (author) authors.add(author)
       }
       const rights = label(data.license)
-      if (license && rights && license !== rights) throw new Error('原生插件清单中的许可相互冲突。')
-      license ??= rights
+      if (rights) licenses[file] = rights
       for (const dir of declaredPaths(data.skills, root)) directories.add(dir)
       warnings(data, gaps, services, notes)
       if (data.hooks === undefined && tree.has(join(root, 'hooks/hooks.json'))) gaps.add('未启用原生 Hooks。')
@@ -227,6 +226,7 @@ export async function nativePackages(
       version: version ?? revision.slice(0, 12),
       format: formats[manifest],
       manifest,
+      ...(Object.keys(licenses).length && { licenses }),
       revision,
       ...(gaps.size && { gaps: [...gaps] }),
     })
@@ -234,7 +234,6 @@ export async function nativePackages(
       root,
       plugin,
       author: [...authors].join('、') || undefined,
-      license,
       directories: [...directories],
       services: [...services].sort(),
       dependencyNotes: [...notes].sort(),

@@ -34,6 +34,8 @@ import { launchGovernanceBlocked } from '../src/delivery-launch.ts'
 import { resolveDefaultBaseline } from '../src/baseline.ts'
 import { deliveryOrigin, deliveryReplay } from '../src/delivery-observations.ts'
 import { actorWire } from '../src/harness.ts'
+import { licenseKey } from '../src/component-license.ts'
+import { sourceComponentDigest } from '../src/components.ts'
 import { Records, terminal } from '../src/records.ts'
 import { Workflow } from '../src/workflow.ts'
 import { UnconfirmedArtifacts } from '../src/unconfirmed-artifacts.ts'
@@ -207,6 +209,50 @@ test('retrying removal reuses failed and successful business observations withou
   assert.doesNotMatch(JSON.stringify(consoleSnapshot(done, runtime)), /PRIVATE|test\.py/)
 })
 
+test('opinions identify installed submissions across retries and recheck the cited originals', async t => {
+  const { db, attempt } = await fixture(t)
+  const interrupted = await attempt({ remove: true })
+  delete interrupted.delivery!.trials![1].candidateVerdict
+  db.put(interrupted)
+  const done = await attempt()
+  const route = '/api/customization/runs/' + done.id
+  const flow = new Workflow(runtime, db, {} as Engines, { deferDispatch: true })
+  const app = api(flow)
+  t.after(async () => { await app.close(); await flow.close() })
+  const [first, second] = done.delivery!.trials!.map(row => row.executionIds!.candidate!)
+  const submit = (evidenceRefs: object[]) => app.inject({
+    method: 'POST', url: route + '/opinions', payload: { basis: 'Installed results', evidenceRefs, audience: 'shared' },
+  })
+  assert.equal((await submit([{ executionId: first, caseId: 'case-2' }])).statusCode, 400)
+  const posted = await submit([{ executionId: first }, { executionId: second }])
+  assert.equal(posted.statusCode, 200, posted.body.slice(0, 300))
+  const { revision, run } = posted.json()
+  const opinion = (view: Run) => view.opinions!.find(item => item.id === revision.id)!
+  const submission = (view: Pick<Run, 'executionHistory'>, id: string) =>
+    view.executionHistory?.find(ticket => ticket.id === id)?.trialSubmission
+  assert.equal(submission(run, first), 'verified')
+  assert.equal(submission(run, second), 'verified')
+  assert.deepEqual(opinion(run).measurements?.map(m =>
+    [m.candidate, m.caseId, m.executionId, m.installation, m.status]), [
+    [1, 'case-1', first, { attempt: 1, sample: 1 }, 'pass'],
+    [1, 'case-2', second, { attempt: 2, sample: 2 }, 'pass'],
+  ])
+  assert.deepEqual(opinion((await app.inject(route + '/download?format=report')).json()), opinion(run))
+
+  const mismatched = db.get(done.id)!
+  mismatched.delivery!.history![0].trials![0].candidate!.output = 'not the submitted answer'
+  const changed = consoleSnapshot(mismatched, runtime, db)
+  assert.notEqual(submission(changed, first), 'verified')
+  assert.equal(submission(changed, second), 'verified')
+
+  const seal = done.executionHistory!.find(ticket => ticket.id === first)!.receipt!
+  rmSync(join(db.environmentRoot, sha256(done.id), 'objects', seal.evidenceDigest))
+  assert.equal((await submit([{ executionId: first }])).statusCode, 400)
+  const remaining = opinion((await app.inject(route)).json())
+  assert.deepEqual(remaining.measurements?.map(m => m.executionId), [second])
+  assert.match(remaining.notices?.join(' ') ?? '', /待核实/)
+})
+
 test('an interrupted business trial leaves a gap and retry only dispatches missing work', async t => {
   const { db, attempt, answers } = await fixture(t)
   const interrupted = await attempt({ interrupt: 'second' })
@@ -273,6 +319,20 @@ test('an optional supplied task can be observed without a prior answer or a clai
   assert.deepEqual(answers, ['just look'])
   assert.equal(done.delivery?.trialLinks?.[0].origin, 'reusedGrade')
   assert.equal(done.delivery?.trialLinks?.[0].status, 'observed')
+  const flow = new Workflow(runtime, db, {} as Engines, { deferDispatch: true })
+  t.after(() => flow.close())
+  const executionId = done.delivery!.trials![0].executionIds!.candidate!
+  const input = { basis: 'Observation only.', evidenceRefs: [{ executionId }] }
+  const revision = flow.addOpinionRevision(done.id, input)
+  const saved = db.get(done.id)!
+  const opinion = () => consoleSnapshot(saved, runtime, db).opinions!.find(op => op.id === revision.id)!
+  assert.equal(opinion().evidenceRefs?.[0].caseId, 'untested')
+  assert.equal(opinion().measurements, undefined)
+  assert.ok(!opinion().notices?.length)
+  saved.materialGroups!.find(group => group.id === 'optional')!.revokedAt = Date.now()
+  db.put(saved, db.archive(saved.id))
+  assert.match(opinion().notices?.join(' ') ?? '', /不可访问|待核实/)
+  assert.throws(() => flow.addOpinionRevision(done.id, input), /访问权限/)
 })
 
 test('a removed source and a denied material leave separate gaps without authorizing replacement cases', async t => {
@@ -359,6 +419,28 @@ test('an installation failure preserves the task assessment while immediately co
   assert.equal(visible.operationPermissions?.selfDownload.allowed, false)
   assert.deepEqual(answers, [])
   assert.equal(db.archive(failed.id), undefined)
+})
+
+test('an editable draft requires a matching delivery and current authorization to use the original files', async t => {
+  const origin = { id: 'sample/demo', version: 'v1', licensePending: true } as const
+  const { db, attempt } = await fixture(t, ':memory:', {
+    name: 'demo', summary: 'demo', origin, markdown: '---\nname: demo\ndescription: demo\n---\nUse A.\n',
+  })
+  const failed = await attempt({ install: true })
+  assert.equal(failed.delivery?.status, 'failed', failed.error)
+  const request = { parentId: failed.id, reuseDraft: true }
+  const flow = new Workflow(runtime, db, {} as Engines)
+  try {
+    const key = licenseKey(origin, sourceComponentDigest(failed.skills![0]))
+    db.recordComponentLicense(key, { uses: [], at: 1, basis: 'Withdrawn' })
+    assert.throws(() => flow.start(request), /隔离试用/)
+    db.recordComponentLicense(key, { uses: ['trial'], at: 2, basis: 'Restored' })
+    failed.skills![0].markdown += 'Changed after installation.'
+    db.put(failed)
+    assert.throws(() => flow.start(request), /交付记录/)
+  } finally {
+    await flow.close()
+  }
 })
 
 test('an issued installation blocks replay until a trusted stop, even if its trial row is missing', async t => {

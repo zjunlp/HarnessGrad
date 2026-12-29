@@ -23,10 +23,16 @@ export type Model = {
 export type Runtime = Partial<AnswerRuntimes> & {
   planner: Model
   actor: Model
+  grader?: Model
   status: Status
   modelRoute?: string
   timeoutMs?: number
 }
+
+export function modelKeys({ planner, actor, grader }: Runtime) {
+  return [planner.apiKey, actor.apiKey, ...(grader ? [grader.apiKey] : [])]
+}
+
 export const example = {
   goal: '给青岚书店定制一个 R8 客服工单分流助手。\n收到补寄、自取、转寄工单时，分别给出店内代码 E4、L2、J7。凡标有“需复核”的工单，优先分到 Z9。其他情况回复“待确认”。\n按输入顺序每行输出“工单号 分流码”，保留前导零，别加说明。',
   trial:
@@ -78,29 +84,38 @@ export function actorWireSettings(env: NodeJS.ProcessEnv) {
   return { wireApis, invalidWireApis }
 }
 
+export const graderKeys = ['MODEL', 'BASE_URL', 'API_KEY', 'THINKING_LEVEL', 'WIRE_API']
+  .map(key => 'HG_CUSTOMIZATION_GRADER_' + key)
+
 export function configuredModels(env: NodeJS.ProcessEnv) {
   const planner = model('HG_CUSTOMIZATION_', env)
   Object.assign(planner, plannerLimits(env))
   planner.wireApi = wireApi(env.HG_CUSTOMIZATION_PI_WIRE_API)
-  return { planner, actor: model('HG_CUSTOMIZATION_ACTOR_', env) }
+  // A partial independent configuration must not borrow a credential or
+  // silently send the grading request to the planner.
+  const grader = graderKeys.some(key => env[key]?.trim()) ? model('HG_CUSTOMIZATION_GRADER_', env) : undefined
+  if (grader) grader.wireApi = wireApi(env.HG_CUSTOMIZATION_GRADER_WIRE_API)
+  return { planner, grader, actor: model('HG_CUSTOMIZATION_ACTOR_', env) }
 }
 
 export function configuration(env: NodeJS.ProcessEnv = process.env): Runtime {
-  const { planner, actor } = configuredModels(env)
+  const { planner, grader, actor } = configuredModels(env)
   const { wireApis, invalidWireApis } = actorWireSettings(env)
   const missing: string[] = []
   for (const id of invalidWireApis) missing.push(harnessName(id) + ' 支持的答题协议')
-  if (!planner.wireApi) missing.push('定制模型请求协议（openai-completions 或 openai-responses）')
   for (const [label, cfg, wire] of [
-    ['定制模型', planner, planner.wireApi ?? ''],
+    ['定制模型', planner, planner.wireApi],
     ['答题模型', actor, 'actor'],
+    ['评分模型', grader, grader?.wireApi],
   ] as const) {
-    if (!supportsThinking(cfg.model, cfg.thinkingLevel, wire)) missing.push(label + '支持的思考强度')
+    if (!cfg) continue
+    if (!wire) missing.push(label + '请求协议（openai-completions 或 openai-responses）')
+    if (!supportsThinking(cfg.model, cfg.thinkingLevel, wire ?? '')) missing.push(label + '支持的思考强度')
     if (
       !cfg.model ||
       !cfg.baseUrl ||
       !cfg.apiKey ||
-      [planner.apiKey, actor.apiKey, env.HG_CUSTOMIZATION_SEARCH_API_KEY].some((key) =>
+      [planner.apiKey, actor.apiKey, grader?.apiKey, env.HG_CUSTOMIZATION_SEARCH_API_KEY].some((key) =>
         privateContent(cfg.model, key),
       ) ||
       /^(?:sk-|github_pat_|gh[pousr]_|Bearer\s+)/i.test(cfg.model)
@@ -137,6 +152,7 @@ export function configuration(env: NodeJS.ProcessEnv = process.env): Runtime {
     actor: actor.model,
     plannerThinkingLevel: planner.thinkingLevel,
     actorThinkingLevel: actor.thinkingLevel,
+    ...(grader && { grader: grader.model, graderThinkingLevel: grader.thinkingLevel }),
   }
   if (missing.length) status.problem = '请在定制设置中配置' + missing.join('、')
   const timeoutMs = customizationTimeoutMs()
@@ -146,8 +162,8 @@ export function configuration(env: NodeJS.ProcessEnv = process.env): Runtime {
     .update(JSON.stringify([
       planner.baseUrl, planner.wireApi, actor.baseUrl,
       ...(planner.contextWindow || planner.maxTokens ? [planner.contextWindow, planner.maxTokens] : []),
+      ...(grader ? [grader.baseUrl, grader.wireApi] : []),
     ]))
     .digest('hex')
-  return { planner, actor, status, timeoutMs, binaries, launchers, modelRoute,
-  }
+  return { planner, grader, actor, status, timeoutMs, binaries, launchers, modelRoute }
 }

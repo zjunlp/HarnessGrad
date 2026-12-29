@@ -175,7 +175,8 @@ export function sameExecution(a: Run, b: Run) {
     a.harnessVersion === b.harnessVersion && a.actor === b.actor && a.modelRoute === b.modelRoute &&
     (a.actorWireApi ?? actorWire(a.harness ?? 'codex')) === (b.actorWireApi ?? actorWire(b.harness ?? 'codex')) &&
     a.actorThinkingLevel === b.actorThinkingLevel && a.planner === b.planner &&
-    a.plannerThinkingLevel === b.plannerThinkingLevel
+    a.plannerThinkingLevel === b.plannerThinkingLevel &&
+    a.grader === b.grader && a.graderThinkingLevel === b.graderThinkingLevel
 }
 
 export const evidenceTables = `

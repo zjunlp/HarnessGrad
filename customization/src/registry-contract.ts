@@ -57,6 +57,11 @@ export type RegistryEntry = CatalogEntry & {
 }
 
 export type ComponentUse = 'trial' | 'self' | 'project' | 'public'
+// A discovery summary, never a license to print in a public release.
+export function isLicenseConflict(license?: string) {
+  return license?.trim().toLowerCase() === 'conflict'
+}
+
 export type LicenseReview = { uses: ComponentUse[]; basis: string; at: number }
 export interface ComponentLicense {
   target: string

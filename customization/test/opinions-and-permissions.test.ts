@@ -389,6 +389,29 @@ test('a failed repeat remains visible beside advice scoped to the first answer',
   assert.ok(firstOnly?.counterexamples?.some(item => item.repeat === 1 && item.sameCase))
 })
 
+test('a citation preserves both sides of a fix without making the other version a counterexample', async t => {
+  const { root, run, row1, row2 } = await sealedFieldFixture(t, { withGrading: true })
+  run.selectionRationale = { revision: 1, candidate: 1, decision: 'adopt', reason: 'Use the candidate.',
+    evidenceRefs: [{ executionId: row1.executionIds!.candidate }] }
+  run.acceptance!.field!.report = bindReport(assemble(run, { root, baseline: [] }), {
+    findings: [
+      { area: 'reuse', action: 'use', target: 'candidate', text: 'Use the fix.', evidence: ['E1C', 'E1O'] },
+      { area: 'reuse', action: 'use', target: 'baseline', text: 'Use the original.', evidence: ['E2O'] },
+      { area: 'replacement', action: 'replace', text: 'Switch.', evidence: ['E1C', 'E1O'] },
+      { area: 'replacement', action: 'retain', text: 'Keep.', evidence: ['E2C', 'E2O'] },
+      { area: 'replacement', action: 'split', text: 'Both have limits.', evidence: ['E1C'] },
+    ],
+  })
+  const [lead, use, baseline, replace, retain, split] = projectRunOpinions(run).opinions
+  assert.deepEqual(lead.measurements?.map(m => m.status), ['pass'])
+  assert.deepEqual(use.measurements?.map(m => [m.side, m.status]), [['candidate', 'pass'], ['original', 'fail']])
+  for (const op of [lead, use, replace])
+    assert.deepEqual(op.counterexamples?.map(m => m.executionId), [row2.executionIds!.candidate])
+  for (const op of [baseline, retain])
+    assert.deepEqual(op.counterexamples?.map(m => m.executionId), [row1.executionIds!.original])
+  assert.deepEqual(split.counterexamples?.map(m => [m.side, m.sameCase]), [['original', undefined], ['candidate', undefined]])
+})
+
 test('a later failure is marked beside the affected version without inventing citations or changing the advice', async t => {
   const { run, row2 } = await sealedFieldFixture(t, { withGrading: true })
   const at = Date.now()
@@ -422,6 +445,8 @@ test('a later failure is marked beside the affected version without inventing ci
   const installed = projectRunOpinions(run).opinions[0].counterexamples?.find(m => m.installation)
   assert.ok(installed?.sameCase)
   assert.deepEqual(installed.installation, { attempt: 1, sample: 1 })
+  run.selectionRationale.decision = 'keep'
+  assert.ok(!projectRunOpinions(run).opinions[0].counterexamples?.some(m => m.installation))
 })
 
 test('a selection cannot turn a reused answer into a new pair', async t => {

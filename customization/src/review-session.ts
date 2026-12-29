@@ -63,8 +63,8 @@ export function derivationIssue(value: unknown) {
   return '独立推导未定（' + invalidReasons[key] + '），请补充依据、澄清或换一个输入。'
 }
 
-// A local question belongs to the agent who commissioned the work. Only
-// the main agent can turn it into a user-facing clarification or revision.
+// The commissioning agent handles local questions. Fixed replay has no
+// lead agent, so the user can revise the case directly.
 export class AuthoringQuestion extends SubmissionIssue {
   draft?: unknown
   constructor(message: string, draft?: unknown) {

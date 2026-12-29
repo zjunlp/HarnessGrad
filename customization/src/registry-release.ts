@@ -4,12 +4,13 @@ import https from 'node:https'
 import type { IncomingMessage } from 'node:http'
 import { strToU8, zipSync } from 'fflate'
 import type { Skill } from '../contract.ts'
-import { componentLicenseIssue, type LicenseReader } from './component-license.ts'
+import { checkReceiptLicense, componentLicenseIssue, fileLicense, needsLicenseReview, type LicenseReader } from './component-license.ts'
 import { sourceSharingIssue } from './controls.ts'
 import { exportSkill } from './delivery.ts'
 import { sensitiveAttachment } from './import-files.ts'
 import { privateContent as sensitive } from './planner-data.ts'
 import { publicAddress, publicUrl } from './research-client.ts'
+import { isLicenseConflict } from './registry-contract.ts'
 import type {
   RegistryDetail,
   ReleaseInput,
@@ -165,16 +166,19 @@ export function release(input: ReleaseInput, get: (key: string) => RegistryDetai
     seen.add(entry.name)
     const issue = componentLicenseIssue([skill], records, 'public')
     if (issue) throw new Error(issue)
+    if (isLicenseConflict(license)) throw new Error('请填写核实后的公开许可名称。')
+    checkReceiptLicense(fileLicense(skill), license)
     // A recorded grant applies to this exact release. Do not treat its label
     // as an independent decision once the original terms have been reviewed.
     const declaration = entry.licensePending && entry.license === license
       ? undefined : { license, trialOnly: entry.trialOnly ?? skill.origin?.trialOnly }
     for (const grant of [entry.upstream, skill.derivedFrom, declaration]) {
-      if (!grant || ('licensePending' in grant && grant.licensePending)) continue
+      if (!grant || needsLicenseReview(grant)) continue
       const issue = sourceSharingIssue(grant, entry.name, 'public')
       if (issue) throw new Error(issue)
     }
-    if (entry.license && entry.license !== license) throw new Error('公开许可与原始许可不符。')
+    if (entry.license && !isLicenseConflict(entry.license) && entry.license !== license)
+      throw new Error('公开许可与原始许可不符。')
     const { name, version, description } = entry
     const file = name + '-' + version + '.zip'
     if (

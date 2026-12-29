@@ -105,7 +105,8 @@ async function localService(t: TestContext) {
         diagnosticObservations: [{ candidate: 2, executionId: 'read-1', status: 'completed',
           firstAttempt: 'read-1', firstScored: 'grade-2', postHoc: [{ request: 'after', status: 'fail' }] }],
         opinions: [
-          { id: 'lead', author: 'planner', purpose: 'selection', decision: 'adopt', text: 'Lead original', notices: ['Changed evidence'] },
+          { id: 'lead', author: 'planner', purpose: 'selection', decision: 'adopt', text: 'Lead original', notices: ['Changed evidence'],
+            measurements: [{ side: 'original', executionId: 'before', status: 'fail' }, { side: 'candidate', executionId: 'grade-2', status: 'pass' }] },
           { id: 'review', author: 'reviewer', purpose: 'replacement', action: 'retain', text: 'Keep the baseline' },
         ], deliveryReview: true, acceptance: { field: { report: { findings: [] } } },
         delivery: { status: 'unverified', report: { install: passed, terminal: passed, permissions: passed, remove: passed,
@@ -113,7 +114,16 @@ async function localService(t: TestContext) {
             tool: { status: 'uncertain' }, permissions: passed }], task: { status: 'not-applicable', detail: 'No test' } } },
       })
     }
-    if (path.endsWith('/limited')) return reply({ ...fixture, stage: 'ready', selectionReview: {
+    if (path.endsWith('/changing/activate')) return reply({
+      message: '请核对选用内容', conflict: true, currentSelection: 'v2', targetId: 'limited',
+      selectionReview: {
+        targetId: 'limited', previous: 'v2', harness: 'pi', harnessVersion: '1', candidate: 2, bare: false,
+        fingerprint: 'd'.repeat(64), archiveSha256: 'b'.repeat(64), limitations: ['New test failed'],
+        advice: [{ runId: 'limited', opinions: [] }],
+      },
+      diagnostics: 'private-diagnostics',
+    }, 409)
+    if (path.endsWith('/limited') || path.endsWith('/changing')) return reply({ ...fixture, stage: 'ready', selectionReview: {
       targetId: 'limited', previous: null, harness: 'pi', harnessVersion: '1', candidate: 2, bare: false,
       fingerprint: 'c'.repeat(64), archiveSha256: 'b'.repeat(64), limitations: ['Unmeasured orders'],
       advice: [{ runId: 'limited', opinions: [
@@ -128,6 +138,8 @@ async function localService(t: TestContext) {
       return reply({ ...fixture, id: 'review', replyMode: 'revision', conversation: { revision: 2, messages: [
         { state: 'applied', revision: 2, text: 'Blue', requestedRevisionIn: 'first' },
       ] } })
+    if (path.endsWith('/failed-package'))
+      return reply({ ...fixture, id: 'failed-package', stage: 'failed', phase: 'packaging', delivery: { status: 'failed' } })
     if (path.endsWith('/chosen'))
       return reply({ ...fixture, id: 'chosen', stage: 'ready', question: undefined,
         projectSelection: { id: 'installed', harness: 'pi', harnessVersion: '1.10.0', bare: false } })
@@ -310,6 +322,8 @@ test('show separates agreed checks, experiments, later judgments, advice and ins
   assert.match(stdout, /首次尝试=read-1  首次按事前判据计分=grade-2  事后补判=fail/)
   assert.match(stdout, /案例 #1  探索试验  candidate  首答  当前=pass  local\/grade-2/)
   assert.match(stdout, /planner.*adopt.*Lead original[^]*Changed evidence[^]*reviewer.*retain.*Keep the baseline/)
+  assert.match(stdout, /引用的实测  未通过 original\/before、通过 candidate\/grade-2/)
+  assert.doesNotMatch(stdout, /反例.*before/)
   assert.match(stdout, /终端隔离=pass  装后调用=未核实  独立输出检查=uncertain[^]*装后业务  未测/)
   const json = JSON.parse((await cli(['show', 'results', '--json'])).stdout)
   assert.equal(json.diagnosticObservations[0].postHoc[0].status, 'fail')
@@ -333,6 +347,17 @@ test('select shows limitations before accepting their fingerprint', async t => {
   assert.deepEqual(requests.at(-1)?.body, {
     expectedReview: 'c'.repeat(64), expectedSelection: null, expectedArchiveSha256: 'b'.repeat(64),
   })
+})
+
+test('select reports a concurrent change using only the latest visible details and never retries', async t => {
+  const { cli, requests } = await localService(t)
+  const result = await cli(['select', 'changing', '--expected-review', 'c'.repeat(64)])
+  assert.equal(result.code, 1)
+  assert.match(result.stderr, /HTTP 409 请核对选用内容/)
+  assert.match(result.stderr, /变化项.*当前选用.*署名意见.*选用限制/)
+  assert.match(result.stderr, /v2[^]*New test failed[^]*--expected-review d{64}/)
+  assert.doesNotMatch(result.stderr, /变化项.*交付包|Lead original|Review original|Unmeasured orders/)
+  assert.equal(requests.filter(r => r.method === 'POST').length, 1)
 })
 
 test('explicit bare activation is sent only on select', async t => {
@@ -406,6 +431,10 @@ test('continue leaves automatic baseline resolution to the service and names the
     assert.ok(result.stdout.includes('受测起始版 ' + (expected ?? '无组件底座')))
   }
   assert.match((await cli(['show', 'chosen'])).stdout, /项目当前选用 installed/)
+  const revision = await cli(['continue', 'failed-package', '--reuse-draft'])
+  assert.equal(revision.code, 0, revision.stderr)
+  assert.equal(requests.at(-1)?.body?.reuseDraft, true)
+  assert.equal(requests.at(-1)?.body?.baselineId, undefined)
   assert.notEqual((await cli(['start', '--goal', 'goal', '--baseline', 'bare'])).code, 0)
 })
 

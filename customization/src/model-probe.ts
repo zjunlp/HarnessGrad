@@ -1,11 +1,16 @@
 import { withThinking, thinkingLevels } from './thinking.ts'
+import { randomUUID } from 'node:crypto'
 import http, { type IncomingMessage } from 'node:http'
 import https from 'node:https'
 import type { LookupFunction } from 'node:net'
 import { createInterface } from 'node:readline'
+import { Readable } from 'node:stream'
 import { modelAddressKind } from './model-address.ts'
 import { responsesUrl } from './actor.ts'
-import type { Model } from './config.ts'
+import { answerAdapters } from './answer-adapters.ts'
+import { launcherFor } from './answer-runtimes.ts'
+import type { Model, Runtime } from './config.ts'
+import type { HarnessProbe } from './settings-contract.ts'
 import { nativeTranscript } from './native-events.ts'
 import { canRequestNative, nativeRequest, nativeRoute, type ModelBody } from './native-search.ts'
 import { chatEndpoint } from './chat-endpoint.ts'
@@ -14,7 +19,7 @@ import { modelEndpoint, plannerWire } from './planner-relay.ts'
 import { PlannerProtocolError, probeFunction } from './planner-model.ts'
 import { publicAddress } from './research-client.ts'
 
-type Target = 'planner' | Harness | 'native'
+type Target = 'planner' | 'grader' | Harness | 'native'
 class ProbeError extends Error {}
 // Distinguish failures after initiating a request from local validation errors.
 export class ModelProbeFailure extends Error {}
@@ -26,7 +31,7 @@ const searchPrompt =
 
 const toolPrompt = 'Call ' + probeFunction + ' once, using an empty JSON object for arguments. Do not reply in text.'
 
-async function prepare(model: Model, target: Target, signal: AbortSignal) {
+function endpoint(model: Model, target: Target) {
   const { baseUrl, apiKey } = model
   if (!model.model?.trim() || /\p{Cc}/u.test(model.model) || !apiKey?.trim() || /\p{Cc}/u.test(apiKey))
     throw new ProbeError('请检查模型名称和密钥。')
@@ -43,6 +48,11 @@ async function prepare(model: Model, target: Target, signal: AbortSignal) {
   if (route && !canRequestNative(route.state))
     throw new ProbeError(route.reason ?? '尚未适配该模型的原生搜索。')
   const local = checkModelAddress(baseUrl, url)
+  return { url, local, route, responses, wire }
+}
+
+async function prepare(model: Model, target: Target, signal: AbortSignal) {
+  const { url, local, route, responses, wire } = endpoint(model, target)
   const prompt = route ? searchPrompt : toolPrompt
   let payload: ModelBody
   if (!isHarness(target) && process.env.HG_CUSTOMIZATION_PI_BIN !== undefined) {
@@ -53,7 +63,7 @@ async function prepare(model: Model, target: Target, signal: AbortSignal) {
       payload = await buildPlannerProbe(model, prompt, signal)
     } catch (error) {
       if (error instanceof PlannerProtocolError) throw new ProbeError(error.message)
-      throw new ProbeError('定制模型请求构造失败，请检查 Pi 安装、协议和模型参数。')
+      throw new ProbeError('模型请求构造失败，请检查 Pi 安装、协议和模型参数。')
     }
   } else {
     // A single model-service probe with no executable tools or follow-up calls.
@@ -74,7 +84,7 @@ async function prepare(model: Model, target: Target, signal: AbortSignal) {
   return {
     url,
     local,
-    planner: target === 'planner' && process.env.HG_CUSTOMIZATION_PI_BIN !== undefined,
+    usesPi: !isHarness(target) && process.env.HG_CUSTOMIZATION_PI_BIN !== undefined,
     responses,
     provider: route?.provider,
     body: JSON.stringify(route ? nativeRequest(route, payload, { probe: true }) : payload),
@@ -90,7 +100,7 @@ export function checkModelAddress(baseUrl: string, url: URL) {
 }
 
 type Probe = Awaited<ReturnType<typeof prepare>>
-function post({ url, local, body }: Probe, model: Model, signal: AbortSignal) {
+function post({ url, local, body }: Pick<Probe, 'url' | 'local' | 'body'>, model: Model, signal: AbortSignal) {
   const client = url.protocol === 'https:' ? https : http
   return new Promise<IncomingMessage>((resolve, reject) => {
     // Validate DNS on the one socket that will carry the credential. No
@@ -116,6 +126,49 @@ function post({ url, local, body }: Probe, model: Model, signal: AbortSignal) {
       .on('error', reject)
       .end(body)
   })
+}
+
+// Run the same bare adapter as an experiment. Only the transport differs:
+// draft addresses retain the settings probe's per-connection DNS checks.
+export async function probeHarness(
+  runtime: Runtime, { harness, harnessVersion }: HarnessProbe,
+  model: Model, signal: AbortSignal, beforeSend: () => void,
+) {
+  const harnessBin = runtime.binaries?.[harness].get(harnessVersion)
+  if (!harnessBin) throw new ProbeError('请先选择已安装的底座和版本。')
+  const marker = randomUUID()
+  let problem = '请检查模型地址和请求协议。'
+  try {
+    signal.throwIfAborted()
+    const { url, local } = endpoint(model, harness)
+    problem = '底座试答未完成，请检查底座安装、隔离环境和答题模型设置。'
+    const answer = await answerAdapters[harness].answer({
+      harnessBin, harnessVersion, launcher: launcherFor(runtime, harness, harnessVersion),
+      model, signal, beforeSend, onActivity() {},
+      prompt: '请用工具读取 probe.txt，直接回复文件内容。',
+      files: { inputs: { 'probe.txt': marker }, outputs: [], reply: 'required' },
+      async postModel(destination, body, model, signal) {
+        if (destination.href !== url.href) throw new Error()
+        const response = await post({ url, local, body }, model, signal).catch(error => {
+          problem = '无法连接模型服务，请检查地址和网络。'
+          throw error
+        })
+        if (response.statusCode !== 200) {
+          response.destroy()
+          problem = httpFailure(response.statusCode ?? 0)
+          throw new Error()
+        }
+        return new Response(Readable.toWeb(response) as ReadableStream)
+      },
+    })
+    signal.throwIfAborted()
+    if (!answer.output.trim()) throw new ProbeError('所选底座未返回试答正文。')
+    if (!answer.output.includes(marker)) throw new ProbeError('所选底座已返回答复，但未能确认读取测试文件。')
+    return '所选底座已完成试答，答复包含测试文件中的随机值。'
+  } catch (error) {
+    if (signal.aborted) throw new ProbeError('底座试答已取消或超时。')
+    throw error instanceof ProbeError ? error : new ProbeError(problem)
+  }
 }
 
 function httpFailure(status: number) {
@@ -243,7 +296,9 @@ export async function probeModel(model: Model, target: Target, signal: AbortSign
     const result = await inspect(response, request)
     signal.throwIfAborted()
     if (target === 'native') return result
-    if (request.planner)
+    if (target === 'grader')
+      return result + '未执行工具。未验证实际评分结果。'
+    if (request.usesPi)
       return result + '未执行工具。脚本、搜索和结果回传未验证。'
     return result + '未执行工具。' + (target === 'planner' ? '未配置 Pi，仅核验模型接口。' : '')
   } catch (error) {

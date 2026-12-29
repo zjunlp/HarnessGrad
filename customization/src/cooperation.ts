@@ -586,7 +586,11 @@ export async function runDurable(original: SessionInput, mode: Mode = { kind: 's
               resolve: async () => ({ auth: { apiKey: route.model.apiKey }, source: 'relay' }),
             },
           },
-          models: [{ ...profile, id: model.model, provider, name: model.model, baseUrl: route.model.baseUrl, api: wire }],
+          models: [{
+            ...profile, id: model.model, provider, name: model.model, baseUrl: route.model.baseUrl, api: wire,
+            // Pi requires a price table. We record usage only, never a monetary estimate.
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          }],
           api: {
             ...service,
             streamSimple(model, messages, options) {

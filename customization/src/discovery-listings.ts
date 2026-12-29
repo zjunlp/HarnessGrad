@@ -19,6 +19,13 @@ export function pinnedVersion(source: DiscoverySource) {
   }
 }
 
+export function canonicalLabel(value: string) {
+  return value.trim()
+    .replace(/^MIT License$/i, 'MIT')
+    .replace(/^Apache(?: License)?[ -](?:Version )?2\.0$/i, 'Apache-2.0')
+    .toLowerCase()
+}
+
 export function mergeListings(first: DiscoveryCandidate, next: DiscoveryCandidate): DiscoveryCandidate {
   const listings = [...first.listings]
   for (const listing of next.listings) {
@@ -30,7 +37,8 @@ export function mergeListings(first: DiscoveryCandidate, next: DiscoveryCandidat
   if (right.authentication && right.authentication !== 'NONE') signals.authentication = right.authentication
   const permissions = [left.permissions, right.permissions].flatMap(p => Array.isArray(p) ? p : [])
   if (permissions.length) signals.permissions = [...new Set(permissions)]
-  if (left.license && right.license && left.license !== right.license) signals.license = 'CONFLICT'
+  if (typeof left.license === 'string' && typeof right.license === 'string' &&
+    canonicalLabel(left.license) !== canonicalLabel(right.license)) signals.license = 'CONFLICT'
   const unavailable = first.unavailable ?? next.unavailable
   return { ...first, description: first.description || next.description, listings, signals, ...(unavailable && { unavailable }) }
 }

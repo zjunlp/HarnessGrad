@@ -10,6 +10,7 @@ export interface PluginSource {
   version: string
   format: 'codex' | 'claude' | 'native' | 'project' | 'catalog'
   manifest?: string
+  licenses?: Record<string, string>
   revision?: string
   gaps?: string[]
 }

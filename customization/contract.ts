@@ -265,8 +265,10 @@ export interface Status {
   mode: 'live' | 'offline'
   planner: string
   actor: string
+  grader?: string
   plannerThinkingLevel?: ThinkingLevel
   actorThinkingLevel?: ThinkingLevel
+  graderThinkingLevel?: ThinkingLevel
   catalog?: CatalogEntry[]
   available: boolean
   problem?: string
@@ -647,6 +649,8 @@ export interface Inputs {
 // A continuation sends the user's operation. Only the stored commission requires a goal.
 export type StartRequest = Omit<Inputs, 'goal'> & {
   goal?: string
+  // Import the parent's failed delivery as editable work, never as a baseline.
+  reuseDraft?: boolean
   // Convenience input. Normalized to variant before the operation is registered.
   omitSkill?: string
   pruneUnusedTools?: boolean
@@ -747,6 +751,8 @@ export interface SelectionReview {
 
 export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersion' | 'materialGroups' | 'outboundPolicy' | 'baselineId'> {
   baselineId?: string
+  // Initial candidate 1 came from this one-based installation attempt.
+  draftSource?: { runId: string; attempt: number }
   // The resolved project default never grants permission to use an archived version.
   explicitBaseline?: boolean
   // The prior submission whose original goal and grant were retained.
@@ -859,9 +865,11 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   }
   delivery?: import('./src/delivery-contract.ts').Delivery
   planner: string
+  grader?: string
   actor: string
   // Older receipts have no recorded levels. Do not infer "default" from a missing field.
   plannerThinkingLevel?: ThinkingLevel
+  graderThinkingLevel?: ThinkingLevel
   actorThinkingLevel?: ThinkingLevel
   modelRoute?: string
   // New runs pin the measured answer environment. A legacy version label

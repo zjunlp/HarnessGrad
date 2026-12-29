@@ -59,7 +59,6 @@ test('profile matching binds the exact Pi model to its API root and wire', insta
     const relay = await resolvePlannerProfile({ ...official, baseUrl }, wire, sdk)
     assert.equal(relay.source.contextWindow, 'fallback')
     assert.deepEqual(relay.input, ['text'])
-    assert.equal(relay.cost.output, 0)
     assert.equal(relay.compat.requiresReasoningContentOnAssistantMessages, undefined)
   }
 })

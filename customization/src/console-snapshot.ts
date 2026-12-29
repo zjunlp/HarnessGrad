@@ -15,7 +15,7 @@ import { independentRequirements } from './evidence-overlap.ts'
 import type { AcceptanceCase, Comparison, Run, Verdict } from '../contract.ts'
 import type { GradingRecord } from './evaluation/types.ts'
 import type { AcceptanceSpace } from './acceptance-contract.ts'
-import type { Runtime } from './config.ts'
+import { modelKeys, type Runtime } from './config.ts'
 import type { FieldState } from './field/types.ts'
 import { currentDisputes, disputeAffects, disputeState, statusForReview } from './field/disputes.ts'
 import { safeText } from './field/publication.ts'
@@ -29,6 +29,7 @@ import { developmentFilesRevoked, isMaterialGroupRevokedLive, isRootDevelopmentR
 import {
   computeOperationPermissions,
   isTextCredentialSafe,
+  comparisonCaseId,
   projectRunOpinions,
   publicLink,
   type OpinionProjection,
@@ -405,7 +406,7 @@ export function consoleSnapshot(
   if (view.conversation) {
     const pending = new Set(inbox(run).map(m => m.id))
     const messages = view.conversation.messages.map(m => {
-      if (!messageAllowed(m.text, runtime.actor.apiKey, runtime.planner.apiKey))
+      if (!messageAllowed(m.text, ...modelKeys(runtime)))
         return { ...m, text: '', ...(pending.has(m.id) && { pendingReason: '无法送达，消息与当前凭据冲突。请撤回后重新发送。' }) }
       if (!pending.has(m.id)) return m
       const pendingReason = run.stage === 'cancelled' ? '运行已停止，未处理。'
@@ -522,7 +523,7 @@ export function consoleSnapshot(
       kind: row.kind, source: row.source, observeOnly: true as const, check: visible.check,
       candidateNo: row.candidateNo, revision: row.revision,
       ...(id && { executionIds: { [side]: id } }),
-      ...(verified && permitted(row) && { [side]: visible[side], repeatOf: row.repeatOf }),
+      ...(verified && permitted(row) && { caseId: comparisonCaseId(row), [side]: visible[side], repeatOf: row.repeatOf }),
     }]
   })
   // Rebuild from authorized executions, never from links in a cached snapshot.
@@ -602,7 +603,7 @@ export function consoleSnapshot(
     const host = { run, records }
     const exchanges = collaboration.exchanges.flatMap(item => {
       if (!peerExchange(host, runtime.planner.apiKey, item) ||
-          privateContent([item.question, item.reply, item.findings], runtime.actor.apiKey)) return []
+          modelKeys(runtime).some(key => privateContent([item.question, item.reply, item.findings], key))) return []
       const { id, revision, candidate, requestedAt, repliedAt, focus, files, examples, findings, trialExecutions } = item
       const question = exchangeText(host, runtime.planner.apiKey, item.question) ?? ''
       const reply = item.reply && shareableReply(host, runtime.planner.apiKey, item.reply)

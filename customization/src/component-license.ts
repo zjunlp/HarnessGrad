@@ -1,20 +1,24 @@
 import { hash, createHash } from 'node:crypto'
 import type { Origin, Run, Skill } from '../contract.ts'
-import type { ComponentUse } from './registry-contract.ts'
+import { isLicenseConflict, type ComponentUse } from './registry-contract.ts'
 import type { Records } from './records.ts'
 import type { Imported } from './registry-source.ts'
 import { checkMit } from './catalog-files.ts'
 import { skillField } from './bundle-files.ts'
 import { sourceComponentDigest } from './components.ts'
+import { canonicalLabel } from './discovery-listings.ts'
 
 export type { ComponentUse, LicenseReview } from './registry-contract.ts'
+
+export function needsLicenseReview(source: Pick<Origin, 'license' | 'licensePending'>) {
+  return source.licensePending || isLicenseConflict(source.license)
+}
 
 // Only structured declarations impose a restriction here. Preserve unfamiliar
 // terms for review instead of trying to interpret free-form license text.
 export function declaredUseIssue(origin: Pick<Origin, 'license' | 'trialOnly'>, use: ComponentUse) {
   const tag = origin.license?.trim().toLowerCase().replaceAll('_', '-').replaceAll(' ', '-')
   if (tag === 'no-trial') return '来源明确禁止试用。'
-  if (use !== 'trial' && tag === 'conflict') return '来源许可冲突，尚不能用于此用途。'
   if (use !== 'trial' && (origin.trialOnly || tag === 'trial-only')) return '该来源仅限隔离试用。'
   if ((use === 'public' || use === 'project') && tag === 'no-redistribution')
     return '来源明确禁止再分发。'
@@ -53,14 +57,19 @@ function verifiedLicense(skill: Skill, declarations: string[]): 'MIT' | 'Apache-
       // No automatic grant. Preserve the original text for review.
     }
   }
-  const canonical = (s: string) =>
-    s
-      .trim()
-      .replace(/^MIT License$/i, 'MIT')
-      .replace(/^Apache(?: License)?[ -](?:Version )?2\.0$/i, 'Apache-2.0')
-  if (!recognized || declarations.some(s => canonical(s).toLowerCase() !== recognized.toLowerCase()))
+  if (!recognized || declarations.some(s => canonicalLabel(s) !== recognized.toLowerCase()))
     return undefined
   return recognized
+}
+
+export function fileLicense(skill: Skill) {
+  const declared = skillField(skill.markdown, 'license')
+  return verifiedLicense(skill, declared ? [declared] : []) ?? declared
+}
+
+export function checkReceiptLicense(files: string | undefined, published: string | undefined) {
+  if (files && published && canonicalLabel(files) !== canonicalLabel(published))
+    throw new Error('组件清单与所附许可不一致。')
 }
 
 // Temporary imports and the library apply the same grant to identical
@@ -74,20 +83,20 @@ export function importLicense(
   // explicit prohibition in one of the underlying listings.
   const listings = item.discovery?.listings.map(listing => listing.license) ?? []
   const summary = item.discovery?.signals?.license
-  const labels = [...sources.map(s => s?.license), declared, item.license, ...listings, ...(summary === 'CONFLICT' ? [] : [summary])]
+  const native = Object.values(item.skill.plugin?.licenses ?? {})
+  const labels = [...sources.map(s => s?.license), declared, item.license, ...native, ...listings, summary]
     .filter((s): s is string => typeof s === 'string' && !!s.trim())
   const denied = labels.find(license => declaredUseIssue({ license }, 'trial'))
   if (denied) return { license: denied, licensePending: true }
-  const conflict = (license: string) => license.trim().toLowerCase() === 'conflict'
-  const restricted = labels.find(license => !conflict(license) && declaredUseIssue({ license }, 'self'))
+  const restricted = labels.find(license => declaredUseIssue({ license }, 'self'))
   const trialOnly = sources.some(s => s?.trialOnly) || !!restricted
   if (trialOnly) return { trialOnly: true, ...(restricted && { license: restricted }) }
-  if (labels.some(conflict)) return { licensePending: true, license: 'CONFLICT' }
   const limited = labels.find(license => declaredUseIssue({ license }, 'public'))
   // No-Redistribution still permits review of personal use. A presentation
   // summary of different labels cannot widen that restriction to all uses.
   if (limited) return { licensePending: true, license: limited }
-  if (summary === 'CONFLICT') return { licensePending: true, license: summary }
+  if (labels.some(isLicenseConflict) || new Set(labels.map(canonicalLabel)).size > 1)
+    return { licensePending: true, license: 'CONFLICT' }
   if (sources.some(s => s?.licensePending)) return { licensePending: true, license: labels[0] }
   if (!external) return {}
   const license = verifiedLicense(item.skill, labels)
@@ -103,7 +112,7 @@ export type LicenseReader = Partial<Pick<Records, 'componentLicense'>>
 // marketing label or the run in which the files happened to be acquired.
 export function licenseKey(origin: Origin, sha256: string) {
   const location = origin.source ?? origin.id
-  return hash('sha256', JSON.stringify([location, origin.upstreamVersion ?? origin.version, sha256, origin.license]))
+  return hash('sha256', JSON.stringify([location, origin.upstreamVersion ?? origin.version, sha256]))
 }
 
 export function licenseIssue(
@@ -111,9 +120,8 @@ export function licenseIssue(
 ) {
   const denied = declaredUseIssue(origin, use)
   if (denied) return denied
-  if (!origin.licensePending) return
   const review = records?.componentLicense?.(licenseKey(origin, sha256))
-  if (review ? review.uses.includes(use) : use === 'trial') return
+  if (review ? review.uses.includes(use) : !needsLicenseReview(origin) || use === 'trial') return
   const target = { trial: '隔离试用', self: '本人选用或下载', project: '项目共享', public: '公开发布' }[use]
   return '该版本尚无允许' + target + '的许可依据。'
 }
@@ -141,14 +149,14 @@ export function componentLicenseIssue(skills: Skill[], records: LicenseReader | 
       if (!origin) continue
       const sha = sourceComponentDigest(skill)
       const current = currentOrigin(origin, run)
-      const reason = licenseIssue(origin, sha, records, use) ??
-        (current !== origin ? licenseIssue(current, sha, records, use) : undefined)
+      // Recheck both sets of explicit limits against one decision on the files.
+      const reason = (current !== origin ? declaredUseIssue(origin, use) : undefined) ?? licenseIssue(current, sha, records, use)
       if (reason) return '组件「' + skill.name + '」' + reason
       // Editing cannot erase an explicit prohibition on the original. A grant
       // for its old bytes, conversely, is not a grant for the edited version.
-      if (origin === skill.derivedFrom && origin.licensePending) {
+      if (origin === skill.derivedFrom) {
         for (const revision of skill.history ?? []) {
-          const blocked = licenseIssue(origin, revision.sha256, records, 'trial')
+          const blocked = licenseIssue(current, revision.sha256, records, 'trial')
           if (blocked) return '原组件「' + revision.name + '」' + blocked
         }
       }
@@ -157,6 +165,7 @@ export function componentLicenseIssue(skills: Skill[], records: LicenseReader | 
 }
 
 export function reviewedUses(skill: Skill, records: LicenseReader) {
-  if (!skill.origin?.licensePending && !skill.derivedFrom?.licensePending) return
+  if (![skill.origin, skill.derivedFrom].some(source => source &&
+    (needsLicenseReview(source) || records.componentLicense?.(licenseKey(source, sourceComponentDigest(skill)))))) return
   return componentUses.filter(use => !componentLicenseIssue([skill], records, use))
 }

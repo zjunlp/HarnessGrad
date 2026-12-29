@@ -1,11 +1,11 @@
 import { researchSecret } from '../research-privacy.ts'
 import { observe, type Progress } from '../activity.ts'
 import { once } from 'node:events'
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { json } from 'node:stream/consumers'
+import { temporaryDirectory } from '../temporary.ts'
 import type { ActivityTrace, Answer, OperationFacts, TaskComponentReport, TaskReport } from '../../contract.ts'
 import type { ActorFiles } from '../file-task.ts'
 import { ActorUnavailable } from '../trial-failure.ts'
@@ -130,7 +130,7 @@ async function transport(active: Active[], session: ExecutionSession, history: O
       else response.destroy()
     }).finally(() => { pending = undefined })
   })
-  const directory = await mkdtemp(join(await realpath(tmpdir()), 'hg-env-'))
+  const directory = await temporaryDirectory('hg-env-', 'rpc.sock')
   const socket = join(directory, 'rpc.sock')
   try {
     server.listen({ path: socket })

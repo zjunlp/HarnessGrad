@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -30,6 +30,17 @@ function directory(t: TestContext) {
   t.after(() => rmSync(root, { force: true, recursive: true }))
   return root
 }
+
+function useScratch(t: TestContext, dir: string) {
+  const previous = process.env.TMPDIR
+  process.env.TMPDIR = dir
+  t.after(() => {
+    if (previous === undefined) delete process.env.TMPDIR
+    else process.env.TMPDIR = previous
+  })
+  return realpathSync(dir)
+}
+
 const base: Skill = { name: 'guide', summary: 'Guide', markdown: '---\nname: guide\ndescription: Guide\n---\nRead me.' }
 const entry = 'scripts/main.py'
 const helper: Skill = {
@@ -298,6 +309,10 @@ test('standalone includes only approved native bytes, rechecks authorization and
 
 test('the outer Codex MCP probe supplies library links before running the portable launcher', async t => {
   const project = directory(t)
+  // A probe only needs a file. Its path can exceed the Unix socket limit.
+  const long = join(directory(t), '临时'.repeat(20))
+  mkdirSync(long)
+  const scratch = useScratch(t, long)
   mkdirSync(join(project, '.codex'))
   writeFileSync(join(project, '.codex/config.toml'), portableMcpConfig([mcp]))
   const launcher = join(project, 'launcher')
@@ -306,12 +321,15 @@ test('the outer Codex MCP probe supplies library links before running the portab
     project, name: mcp.name, skills: [mcp], launcher, harnessBin: '/fixture/codex', signal: t.signal,
   }), /MCP/)
   const argv = readFileSync(join(project, 'probe-args'), 'utf8').split('\n')
+  assert.ok(argv.some(path => path.startsWith(scratch + '/')))
+  assert.deepEqual(readdirSync(scratch), [])
   const outer = argv.slice(0, argv.indexOf('--')).join(' ')
   for (const dir of ['lib', 'lib64']) assert.ok(outer.includes('--symlink usr/' + dir + ' /' + dir))
 })
 
 test('a spawned MCP trial exiting before the first request remains diagnosable without exposing private stderr', async t => {
   const launcher = join(directory(t), 'launcher')
+  const scratch = useScratch(t, directory(t))
   writeFileSync(launcher, '#!/bin/sh\nif [ "$1" = --help ]; then echo --disable-userns; exit; fi\necho "startup interrupted" >&2\nexit 1\n',
     { mode: 0o700 })
   assert.ok(startupFailure('Codex', [mcp], false) instanceof ActorUnavailable)
@@ -326,10 +344,15 @@ test('a spawned MCP trial exiting before the first request remains diagnosable w
         onActivity() {}, onTrace: trace => traces.push(trace),
       }, {
         id, installation: () => ({ bin: '/fixture/cli' }), tools: new Set(), bridge: Buffer.alloc(0),
-        sandbox: () => [], configure: () => ({ argv: [], settings: [] }), observed: () => false,
+        sandbox: () => [], observed: () => false,
+        configure: root => {
+          assert.equal(dirname(root), scratch)
+          return { argv: [], settings: [] }
+        },
         mcpTool: () => undefined, decoder: () => ({ accept() {}, result: () => undefined }),
       }), (error: unknown) => error instanceof Error && !(error instanceof ActorUnavailable) && /原因未确认/.test(error.message))
       assert.equal(traces.length, 1)
+      assert.deepEqual(readdirSync(scratch), [])
       assert.equal(traces[0].stderrExcerpt, captureOutputExcerpt ? 'startup interrupted' : undefined)
     }
   }

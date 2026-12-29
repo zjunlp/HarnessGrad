@@ -111,7 +111,7 @@ The main agent can document a user's numeric requirements with `record_requireme
     },
     {
       "metric": "requests", "role": "objective", "comparison": "paired",
-      "scope": "all", "unit": "inputs", "includeFailures": true,
+      "scope": "all", "unit": "inputs", "window": "answer", "includeFailures": true,
       "quote": "Reduce average requests per answer by at least 20%.",
       "statistic": "mean", "normalized": {"value": "20", "unit": "percent"},
       "rationale": "Compare mean model calls during each version's first answer to the same inputs, including failures."
@@ -131,7 +131,9 @@ The duration is elapsed time for the full answer execution. Request counts cover
 | `each` | Check each attempt, including repeats. A known violation remains visible even if another attempt is missing. |
 | `unsupported` | Record the limitation in `rationale`. The requested measure stays unverified. |
 
-A `scope` can cover all inputs, specified tasks, development or review, or a list of case IDs. Use `fresh: true` when fresh executions are required. Check the timing window and population before drawing a conclusion. For an unclear window choose `unknown`. Omit `includeFailures` if the user left failure handling unclear. A missing measurement or a zero percentage denominator may leave the target unresolved.
+A `scope` can cover all inputs, specified tasks, development or review, or a list of case IDs. Check the timing window and population before drawing a conclusion. For an unclear window choose `unknown`. Omit `includeFailures` if the user left failure handling unclear. A missing measurement or a zero percentage denominator may leave the target unresolved.
+
+When dispatching a development trial covered by a measurable answer cost target, the service requests a new execution for each side being measured. A paired target needs both sides. A limit on one named side still allows reuse on the other. Before selection, either side may become the selected version. The target itself does not schedule a trial. Use `fresh: true` to require a new answer even for a quantity request without a cost target. Resuming an interrupted operation uses its existing receipt.
 
 The portable result reports `samples` and `selected` for a single version or `pairs`, `before`, `after` and `delta` for paired aggregates. Per-attempt checks show `violations` and the highest value for a single version. Read `missing` and `excluded` alongside the measured population. Without a registered target, any paired averages are observations. Private source passages, reasoning and case identifiers stay outside the portable result.
 

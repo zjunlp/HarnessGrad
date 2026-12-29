@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process'
-import { lstat, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { temporaryDirectory } from './temporary.ts'
 import { mcpServerId, readInstalledMcp } from './mcp.ts'
 import { bubblewrap } from './codex.ts'
 import type { Reinstall } from './delivery.ts'
@@ -128,7 +129,7 @@ async function inspect(input: Install, phase: 'installed' | 'removed') {
       if (error.code !== 'ENOENT') throw new Error(failed)
     })) throw new Error('卸载后仍残留 Codex MCP 配置。')
   }
-  const root = phase === 'installed' && mcp ? await mkdtemp('/tmp/hg-probe-') : undefined
+  const root = phase === 'installed' && mcp ? await temporaryDirectory('hg-probe-') : undefined
   try {
     if (root) {
       // Trust only this disposable project. Load its installed MCP file.

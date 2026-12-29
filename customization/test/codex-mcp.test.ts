@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { json } from 'node:stream/consumers'
 import { test, type TestContext } from 'node:test'
@@ -67,7 +68,7 @@ const template: Skill = {
 }
 
 async function stage(t: TestContext, skills: Skill[]) {
-  const project = await mkdtemp('/tmp/hg-test-mcp-')
+  const project = await mkdtemp(join(tmpdir(), 'hg-test-mcp-'))
   t.after(() => rm(project, { recursive: true, force: true }))
   for (const skill of skills) {
     const files = { 'SKILL.md': skill.markdown, ...skill.files }

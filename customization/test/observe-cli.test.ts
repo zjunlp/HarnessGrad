@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { json } from 'node:stream/consumers'
 import { test } from 'node:test'
@@ -33,7 +34,7 @@ test('CLI observations execute the native Pi actor, reuse matching submissions a
   skip: root && pi ? false : 'Requires the local Pi planner SDK and a native Pi answer installation',
   timeout: 90_000,
 }, async t => {
-  const home = await mkdtemp('/tmp/hg-observe-cli-')
+  const home = await mkdtemp(join(tmpdir(), 'hg-observe-cli-'))
   const probes = [fileProbe, fileProbe, nextDay, textProbe]
   const actorCalls: string[] = []
   const callsAtPlannerTurn: number[] = []

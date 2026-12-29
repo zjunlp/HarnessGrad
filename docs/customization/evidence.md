@@ -53,7 +53,7 @@ The Pi sessions can use the same customization model. Isolation limits informati
 
 1. The main agent can send a question with `request_review` and optional `focus`, `files` and `examples`. Each consultation uses the active request and authorized development context. The reviewer can revisit source material, identify a defect, run a counterexample or recompute a result. Follow-up questions can reuse the authorized discussion. The service retains the questions, replies, references and trial records.
 2. Ordinary commissions can proceed from development to delivery checks. A consultation never consumes a commissioned review of the locked version.
-3. When the user requests a delivery review, the reviewer starts in a fresh context with the original task, locked target, authorized material, known counterexamples and unresolved disputes. `read_development_dialogue` retrieves authorized exchanges from the dialogue index on demand. The reviewer chooses how much to inspect and whether to experiment further.
+3. When the user requests a delivery review, the reviewer starts in a fresh context with the original task, locked target, authorized material, known counterexamples and unresolved disputes. The reviewer can [look up the lead’s decision, earlier interpretations and development discussions](field-study.md) on demand and choose whether to experiment further.
 4. The reviewer can submit text directly, give conditional findings with citations and limitations, or record disagreements about particular answers. Assessments of registered conditions stay separate. `submit_assessment` closes this review. It cannot order a repair, switch the project version or grant access.
 
 ### Material boundaries and evidence attribution

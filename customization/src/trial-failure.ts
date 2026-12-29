@@ -4,6 +4,8 @@ import type { Skill } from '../contract.ts'
 // in persistence, review, authorization and private tasks remain host errors.
 export class TrialFailure extends Error {
   receipt: string
+  // A paired trial or a repeat may already have other answers on record.
+  relatedExecutions?: string[]
   constructor(message: string, receipt: string) {
     super(message)
     this.receipt = receipt

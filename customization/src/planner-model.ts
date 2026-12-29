@@ -28,7 +28,6 @@ type Capabilities = {
   input: ('text' | 'image')[]
   reasoning: boolean
   thinkingLevelMap?: Record<string, string | null>
-  cost: { input: number; output: number; cacheRead: number; cacheWrite: number }
   compat: Record<string, unknown>
 }
 
@@ -139,7 +138,6 @@ export async function resolvePlannerProfile(model: Model, wire: WireApi, sdk?: s
     input: known?.input ?? ['text'],
     reasoning: known?.reasoning ?? levels.length > 1,
     thinkingLevelMap: known?.thinkingLevelMap,
-    cost: known?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     compat: {
       ...compat,
       // Keep instructions and tool declarations in the same stateless shape

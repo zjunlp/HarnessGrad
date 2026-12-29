@@ -360,6 +360,7 @@ test('reviewers can retrieve dialogue, counterexamples/disputes in scope, batch 
   kb.control(run, note.id, note.version, 'review', true)
   const noteGrant = [...currentKnowledgeGrants(run, records)][0]
   assert.ok(noteGrant)
+  run.selectionRationale = { revision: 1, candidate: 1, reason: '参考授权备注选用本版。', reasonGrants: [noteGrant] }
   const makeExchange = (
     id: string,
     focus: string,
@@ -469,8 +470,11 @@ test('reviewers can retrieve dialogue, counterexamples/disputes in scope, batch 
         assert.equal(ex1.focus, '建议保留我选择的版本')
         assert.equal(ex1.reply, 'UNIQUE_DIALOGUE_PROSE_EX1_DO_NOT_PRESTUFF')
 
-        // Live revocation of the knowledge grant immediately blocks reading ex-2.
+        // Listing records does not entitle the reviewer to read them after revocation.
         kb.change(run, { id: note.id, version: note.version }, 'user')
+        const selection = await call('read_development_dialogue', { id: index.selectionId })
+        assert.match(selection.error, /不可访问/)
+        assert.ok(!JSON.stringify(selection).includes(run.selectionRationale!.reason))
         const revoked = await call('read_development_dialogue', { id: 'ex-2' })
         assert.ok(revoked.error)
         assert.equal((await call('read_development_dialogue')).count, 1)
@@ -583,6 +587,9 @@ test('isRootDevelopmentRevoked withholds reference, trial, protocol, and dailyRe
     trial: 'SECRET_REVOKED_TRIAL_TEXT',
     expected: 'SECRET_REVOKED_EXPECTED_TEXT',
     dailyRequest: 'SECRET_REVOKED_DAILY_REQUEST',
+    interpretationHistory: [{ version: 1, revision: 1, at: 1, reason: 'SECRET_REVOKED_READING' }],
+    interpretation: { version: 2, revision: 1, at: 2, reason: 'SECRET_REVOKED_CORRECTION' },
+    selectionRationale: { revision: 1, candidate: 0, reason: 'SECRET_REVOKED_SELECTION' },
     materialGroups: [
       {
         id: 'development-inputs',
@@ -611,11 +618,19 @@ test('isRootDevelopmentRevoked withholds reference, trial, protocol, and dailyRe
         assert.doesNotMatch(serialized, /SECRET_REVOKED_TRIAL_TEXT/)
         assert.doesNotMatch(serialized, /SECRET_REVOKED_EXPECTED_TEXT|trialMandatory/)
         assert.doesNotMatch(serialized, /SECRET_REVOKED_DAILY_REQUEST/)
+        assert.doesNotMatch(serialized, /SECRET_REVOKED_READING|SECRET_REVOKED_CORRECTION|SECRET_REVOKED_SELECTION/)
         const call = async (name: string, args: Record<string, unknown> = {}) => {
           session.onModelActivity?.('started')
           session.onModelActivity?.('completed')
           const reply = await dispatchTool(session, { kind: 'tool', name, args })
           return JSON.parse(reply.output)
+        }
+        const index = await call('read_development_dialogue')
+        assert.equal(index.interpretationsWithheld, true)
+        for (const query of [{ interpretationVersion: 1 }, { interpretationVersion: 2 }, { id: index.selectionId }]) {
+          const result = await call('read_development_dialogue', query)
+          assert.match(result.error, /未获授权/)
+          assert.doesNotMatch(JSON.stringify(result), /SECRET_REVOKED_/)
         }
         await call('submit_assessment', { findings: [], limitations: ['研发主输入已撤权。'], disputes: [] })
         assert.equal(session.isDone(), true)

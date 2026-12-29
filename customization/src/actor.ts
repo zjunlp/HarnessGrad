@@ -3,13 +3,14 @@ import { withThinking } from './thinking.ts'
 import { actorWire } from './harness.ts'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { dirname, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { json } from 'node:stream/consumers'
 import { requestProgress } from './actor-stream.ts'
 import { fileURLToPath } from 'node:url'
+import { temporaryDirectory } from './temporary.ts'
 import type { Answer, Skill } from '../contract.ts'
 import { commandEvidence, commandId, directReadPath } from './command-label.ts'
 import { bubblewrap, installations } from './codex.ts'
@@ -46,6 +47,7 @@ export type ActorInput = {
   launcher?: string
   signal: AbortSignal
   model: Model
+  postModel?: typeof postAnswer
   beforeSend?: () => void
   onActivity: import('./activity.ts').Progress
   onTrace?: (trace: import('./diagnosis-contract.ts').ExecutionTrace) => void
@@ -226,7 +228,21 @@ function observeWorkdirs(items: InputItem[], projectCommands: Map<string, boolea
 
 // Only the host knows the provider URL and credentials. The nested
 // command sandbox cannot open sockets. Never forward a guest header or redirect.
-function modelRelay({ model, signal, onActivity, prompt, beforeSend }: ActorInput, state: RelayState) {
+export function postAnswer(url: URL, body: string, model: Model, signal: AbortSignal) {
+  return fetch(url, {
+    method: 'POST',
+    signal,
+    redirect: 'error',
+    headers: {
+      Authorization: 'Bearer ' + model.apiKey,
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    },
+    body,
+  })
+}
+
+function modelRelay({ model, signal, onActivity, prompt, beforeSend, postModel = postAnswer }: ActorInput, state: RelayState) {
   const url = responsesUrl(model.baseUrl)
   const request = requestProgress(signal, onActivity, state.recorder.meter)
   return createServer(async (req, res) => {
@@ -282,17 +298,7 @@ function modelRelay({ model, signal, onActivity, prompt, beforeSend }: ActorInpu
         }
       }
       progress = request()
-      const response = await fetch(url, {
-        method: 'POST',
-        signal,
-        redirect: 'error',
-        headers: {
-          Authorization: 'Bearer ' + model.apiKey,
-          'Content-Type': 'application/json',
-          Accept: 'text/event-stream',
-        },
-        body: JSON.stringify(withThinking(body, model, 'openai-responses', 'codex')),
-      })
+      const response = await postModel(url, JSON.stringify(withThinking(body, model, 'openai-responses', 'codex')), model, signal)
       if (!response.ok || !response.body) {
         state.unavailable = [401, 403, 404].includes(response.status)
         state.failure = '答题模型接口返回 HTTP ' + response.status + '，请检查模型配置。'
@@ -566,7 +572,7 @@ export async function runActor(input: ActorInput): Promise<ActorResult> {
   const state: RelayState = { started: false, skills, recorder }
   let completed = false
   const relay = modelRelay({ ...input, signal }, state)
-  const root = await mkdtemp('/tmp/hg-actor-')
+  const root = await temporaryDirectory('hg-actor-', 'model.sock')
   try {
     await mkdir(join(root, 'empty'))
     if (!input[installedProject]) {

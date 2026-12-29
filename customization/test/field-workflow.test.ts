@@ -87,6 +87,48 @@ const regular: Script = async call => {
   await call('finish', { candidate: 1, reason: '核对候选' })
 }
 
+test('a reviewer can inspect and rebut the locked decision and trace the author’s changing requirements on demand', async t => {
+  const reason = '仅依据首张答卷建议保留起始版。'
+  const stopReason = '暂未取得第二批样例。'
+  const comparisons = ['只核验订单编号。', '同时核验编号和处理码。']
+  const correction = '补入遗漏的处理码。'
+  let executionId: string
+  const { start } = fixture(t, async (call, session) => {
+    for (const [index, comparison] of comparisons.entries()) {
+      const result = await call('record_requirements', {
+        requirements: [{ source: 'goal', quote: goal, comparison }],
+        ...(index && { reason: correction }),
+      })
+      assert.equal(result.interpretation?.version, index + 1, JSON.stringify(result))
+    }
+    const prepared = await call('prepare_trial', { baseline: true })
+    executionId = prepared.outcomes[0].execution
+    const selected = await call('finish', {
+      candidate: 0, reason, stopReason, recommendation: 'keep', evidenceRefs: [{ executionId }],
+    })
+    assert.ok(session.isDone(), JSON.stringify(selected))
+  }, async (call, session) => {
+    const index = await call('read_development_dialogue')
+    const initial = JSON.stringify([session.context, index])
+    for (const text of [reason, stopReason, comparisons[0]]) assert.ok(!initial.includes(text))
+    assert.deepEqual(index.interpretationVersions, [1, 2])
+    for (const version of index.interpretationVersions) {
+      const record = await call('read_development_dialogue', { interpretationVersion: version })
+      assert.equal(record.requirements[0].comparison, comparisons[version - 1])
+      if (version === 2) assert.equal(record.reason, correction)
+    }
+    const opinion = await call('read_development_dialogue', { id: index.selectionId })
+    assert.partialDeepStrictEqual(opinion, {
+      text: reason, authorNote: stopReason, decision: 'keep', evidenceRefs: [{ executionId }],
+    })
+    await call('submit_assessment', {
+      findings: [{ area: 'batch', text: '首份答卷未按要求返回处理码。', rebuts: opinion.id }],
+    })
+  })
+  const run = await start({ ...request, recommendationRequest: 'optional' })
+  assert.equal(run.acceptance?.field?.report?.findings[0].rebuts, 'lead-selection')
+})
+
 test('the independent reviewer can answer directly or dispute a score without an inspection or forced finding', async t => {
   const text = 'A missing date may affect reuse.'
   for (const dispute of [false, true]) {
@@ -294,6 +336,34 @@ test('a new reviewer-authored comparison alone cannot create an independent gain
   assert.equal(run.assessment?.fulfillment, 'notAssessed')
   assert.equal(run.selectionRationale?.decision, 'adopt')
   assert.doesNotMatch(run.conclusion!, /在独立任务中观察到改善|独立核对已达标/)
+})
+
+test('review, diagnostic controls and reinstallation use the same independent grader as development', async t => {
+  const evaluated: string[] = []
+  const { start, engines, flow, saved } = fixture(t, regular, async (call, session) => {
+    assert.equal(session.model.model, flow.runtime.planner.model)
+    const probe = await call('run_probe', { prompt: 'B', expected: 'B OK' })
+    assert.equal(probe.candidate, 'pass', JSON.stringify(probe))
+    const plan = saved().comparisons![0].grading!
+    const diagnostic = await call('check_evaluation_controls', {
+      comparison: 1, version: plan.version,
+      tests: [{ name: '反例', output: 'wrong', expected: { [plan.methods[0].id]: 'fail' } }],
+    })
+    assert.equal(diagnostic.status, 'validated', JSON.stringify(diagnostic))
+    await call('submit_assessment', finish)
+  })
+  flow.runtime.grader = { ...flow.runtime.planner, model: 'independent' }
+  const grade = engines.grade
+  engines.grade = async input => {
+    assert.equal(input.model.model, 'independent')
+    evaluated.push(...input.outputs)
+    return grade(input)
+  }
+  const run = await start({ ...request, exact: false, installationTrials: [{ samples: 1 }] })
+  assert.equal(run.stage, 'ready', run.error)
+  assert.ok(evaluated.includes('wrong') && evaluated.includes('B OK'))
+  assert.equal(evaluated.filter(answer => answer === request.expected).length, 2)
+  assert.equal(run.delivery?.trialLinks?.[0].status, 'pass')
 })
 
 test('public supplements retain the original roster and execute only missing answers', async t => {

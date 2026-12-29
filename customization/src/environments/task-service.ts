@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
 import { addAbortListener, once } from 'node:events'
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { rm } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { temporaryDirectory } from '../temporary.ts'
 import type { BrowserAction, ServiceEvent, ServiceCall, ServiceEvidence, TaskService } from '../../contract.ts'
 import { publicService, taskOperations } from '../service-contract.ts'
 import { ActorUnavailable } from '../trial-failure.ts'
@@ -206,7 +206,7 @@ export async function withTaskService<T>(
     }
   })
 
-  const directory = await mkdtemp(join(await realpath(tmpdir()), 'hg-task-'))
+  const directory = await temporaryDirectory('hg-task-', 'service.sock')
   const socket = join(directory, 'service.sock')
   const cancelled = Promise.withResolvers<never>()
   let listener: Disposable | undefined

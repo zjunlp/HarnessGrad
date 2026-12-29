@@ -278,7 +278,7 @@ export function normalizeMaterialGroups(input: StartRequest, previous?: Run) {
 export function buildMaterialReceipt(
   groups: MaterialGroupPolicy[],
   outbound: OutboundPolicy,
-  options: { remotePlanner?: boolean; remoteActor?: boolean; searchLabel?: string } = {},
+  options: { remotePlanner?: boolean; remoteActor?: boolean; remoteGrader?: boolean; searchLabel?: string } = {},
 ): MaterialReceipt {
   const effectiveAt = Date.now()
   return {
@@ -302,6 +302,7 @@ export function buildMaterialReceipt(
       if (outbound.remoteModel) {
         if (options.remotePlanner !== false) externalServices.push('定制/验收远端模型')
         if (options.remoteActor !== false) externalServices.push('答题远端模型')
+        if (options.remoteGrader) externalServices.push('评分远端模型')
       }
       if ((group.allowOutboundSearch || group.searchInputs?.length) && outbound.toolNetwork && outbound.research !== false) {
         externalServices.push('公开文献、按址下载和插件发现')

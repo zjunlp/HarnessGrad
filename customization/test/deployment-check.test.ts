@@ -167,6 +167,14 @@ test('deployment check catches an incompatible thinking level without a model re
   assert.equal(invalid.check('models').status, 'fail')
   assert.match(invalid.check('models').message, /思考强度/)
   assert.equal(run({ ...env, HG_CUSTOMIZATION_THINKING_LEVEL: 'medium' }).check('models').status, 'pass')
+  const grader = { ...env, HG_CUSTOMIZATION_GRADER_MODEL: 'glm-5.3-flash',
+    HG_CUSTOMIZATION_GRADER_BASE_URL: 'https://judge.example.invalid', HG_CUSTOMIZATION_GRADER_THINKING_LEVEL: 'low' }
+  assert.equal(run(grader).check('models').status, 'fail')
+  const separate = { ...grader, HG_CUSTOMIZATION_GRADER_API_KEY: 'private-grading-key' }
+  const checked = run(separate)
+  assert.equal(checked.check('models').status, 'pass')
+  assert.doesNotMatch(checked.text, /private-grading-key|judge\.example/)
+  assert.equal(run({ ...separate, HG_CUSTOMIZATION_GRADER_WIRE_API: 'responses' }).check('models').status, 'fail')
   const low = { ...env, HG_CUSTOMIZATION_ACTOR_THINKING_LEVEL: 'low' }
   for (const [key, value, expected] of [
     ['HG_CUSTOMIZATION_ACTOR_PI_WIRE_API', 'openai-responses', 'fail'],

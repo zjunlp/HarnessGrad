@@ -1,5 +1,4 @@
-import type { Delivery } from './delivery-contract.ts'
-import { recordedRows } from './delivery-observations.ts'
+import { recordedRows, type Delivery } from './delivery-contract.ts'
 import { effectiveStatus } from './assessment-score.ts'
 
 // History omits reused grades. Keep the sample position from the original

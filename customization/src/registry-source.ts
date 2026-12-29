@@ -18,7 +18,8 @@ import { requireHarness } from './component-selection.ts'
 import type { Skill, Origin } from '../contract.ts'
 import { projectFiles } from './delivery.ts'
 import { skillField, validateBundle, validateSkillPath } from './bundle-files.ts'
-import { checkMit, readRegular } from './catalog-files.ts'
+import { readRegular } from './catalog-files.ts'
+import { fileLicense, checkReceiptLicense } from './component-license.ts'
 
 import { nativePackages, nativeRequirements, ownerOf } from './registry-native.ts'
 import type { ImportInput, ReleasedSkill, RegistryInspection } from './registry-contract.ts'
@@ -266,24 +267,13 @@ async function assemble(files: FileMap, subdir: string, read: (path: string) => 
   checkPlan(plan, markdown)
   const { attachments, inventory, archive } = await collectFiles(plan, read)
   const skill: Skill = { name, markdown, summary, files: attachments }
-  const license = Object.keys(attachments).find((s) => /^licen[sc]e/i.test(s))
-  const declared = skillField(markdown, 'license')
-  let mit = false
-  if (license && (!declared || /^MIT(?: license)?$/i.test(declared))) {
-    try {
-      checkMit(attachments[license])
-      mit = true
-    } catch {
-      /* Preserve the actual text for review. */
-    }
-  }
   return {
     skill,
     inventory,
     ...(archive && { archive }),
     subdir: subdir || undefined,
     upstreamVersion,
-    license: mit ? 'MIT' : declared,
+    license: fileLicense(skill),
   }
 }
 
@@ -458,8 +448,9 @@ export async function importSkills(
     if (receipt?.sha256 !== undefined && componentSha256 !== receipt.sha256)
       throw new Error('组件摘要与交付清单不一致。')
     const attribution = upstream ?? item.skill.derivedFrom
-    const license = attribution?.license ?? parent?.license
-    if (item.license && license && item.license !== license) throw new Error('组件清单与所附许可不一致。')
+    // Check a pinned receipt against the files. Independent native manifests
+    // are declarations for review, not integrity checks on a child skill.
+    if (receipt && !attribution?.licensePending) checkReceiptLicense(item.license, attribution?.license)
     skills.push(item.skill)
     if (!selectedPaths.has(path)) continue
     items.push({
@@ -472,7 +463,7 @@ export async function importSkills(
       componentSha256,
       upstreamVersion: attribution?.version ?? item.upstreamVersion ?? parent?.plugin.version,
       upstreamSource: attribution?.source,
-      license: license ?? item.license,
+      license: attribution?.license ?? item.license ?? Object.values(parent?.plugin.licenses ?? {})[0],
       author: attribution?.author ?? parent?.author ?? origin.author,
     })
   }

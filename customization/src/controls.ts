@@ -1,7 +1,7 @@
 import { ifFilesAvailable } from './run-files.ts'
 import { hash } from 'node:crypto'
 import { declaredEntryKind, needsTerminal, packageRestriction, type PackageUse } from './delivery-report.ts'
-import { componentLicenseIssue } from './component-license.ts'
+import { componentLicenseIssue, currentOrigin, needsLicenseReview } from './component-license.ts'
 import { componentDigest, deployedComponentDigest } from './components.ts'
 import { rootInputs, searchInventory, sameInput, selectedText } from './search-inputs.ts'
 import { researchSecret } from './research-privacy.ts'
@@ -355,13 +355,15 @@ export function groupRestrictsSearch(run: AuthorityRun, group: MaterialGroupPoli
 
 // Only retain references for the same installed component. The primary
 // key is the deployed content, not a parent or human-readable skill name.
-export function componentSources(skills: Skill[], producer: Run) {
+export function componentSources(skills: Skill[], producer: Run, source: 'package' | 'draft' = 'package') {
   const selected = new Set(skills.map(componentDigest))
   const refs: NonNullable<Run['reusedComponentSources']> = []
   for (const skill of producer.skills ?? (producer.skill ? [producer.skill] : [])) {
     const componentSha256 = componentDigest(skill)
     if (!selected.has(componentSha256)) continue
-    refs.push({ sourceRunId: producer.id, componentSha256, archiveSha256: producer.delivery?.archiveSha256 })
+    // A failed installation may have an archive digest but no published ZIP.
+    refs.push({ sourceRunId: producer.id, componentSha256,
+      archiveSha256: source === 'package' ? producer.delivery?.archiveSha256 : undefined })
     for (const dep of producer.reusedComponentSources ?? []) {
       if ((dep.selectedSha256 ?? dep.componentSha256) === componentSha256) refs.push(dep)
     }
@@ -493,7 +495,7 @@ function directAuthority(
   if (exportIssue) addDist({ sourceRunId: runId, kind: 'distribution_restricted', reason: exportIssue })
   if (scope !== 'self') for (const skill of selected) {
     for (const source of [skill.origin, skill.derivedFrom]) {
-      if (!source || source.licensePending) continue
+      if (!source || needsLicenseReview(currentOrigin(source, run))) continue
       const reason = sourceSharingIssue(source, skill.name, scope)
       if (reason) addDist({ sourceRunId: runId, kind: 'distribution_restricted', reason })
     }

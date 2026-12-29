@@ -6,6 +6,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { temporaryDirectory } from './temporary.ts'
 import type { FastifyInstance } from 'fastify'
 import type { Run } from '../contract.ts'
 import type { Workflow } from './workflow.ts'
@@ -327,9 +328,7 @@ export class Workbenches {
         ready(url)
       })
     }
-    // Linux Unix-domain sockets have a small address space. Never use a
-    // potentially long project path for this short-lived relay.
-    const root = mkdtempSync('/tmp/hg-wb-')
+    const root = await temporaryDirectory('hg-wb-', 'model.sock')
     const home = join(root, 'home')
     const signal = session.abort.signal
     let sandbox: Awaited<ReturnType<typeof prepareWorkbenchSandbox>> | undefined

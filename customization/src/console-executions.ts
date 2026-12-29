@@ -4,6 +4,7 @@ import { researchSecret } from './research-privacy.ts'
 import { publicServiceEvidence, publicSubmissionFiles, publicTaskReport } from './task-environment-context.ts'
 import { publicActivityOperation, publicOperationIds } from './trial-control.ts'
 import { checkedRepositoryChange, publicTrialExecutions, publicTrialSubmission } from './trial-files.ts'
+import { installedEvidence } from './delivery-observations.ts'
 
 // Keep fingerprints and the existing download format alongside public measurements. Never
 // serialize an entire provider object, test definition or tool transcript.
@@ -99,6 +100,9 @@ export function consoleExecutions(run: Run, full: boolean, sealed: Set<string>) 
     observed.set(parent, calls)
     return { ...event, trace: { ...trace, tool, operation: projected } }
   })
+  const installed = installedEvidence(run)
+  const status = (entry: Execution, verified: boolean): Execution['trialSubmission'] =>
+    verified ? 'verified' : entry.status === 'completed' || entry.status === 'reused' ? 'unverified' : 'not_submitted'
   const executionHistory = visible?.map((entry): Execution => {
     const {
       unconfirmed: _files, late: _late, trialOperations: _calls, trialEvidence: _saved,
@@ -107,6 +111,7 @@ export function consoleExecutions(run: Run, full: boolean, sealed: Set<string>) 
     if (entry.scope === 'installation') {
       return {
         ...receipt,
+        trialSubmission: status(entry, !!installed?.verified(entry)),
         ...(trace && { trace }),
       }
     }
@@ -121,8 +126,7 @@ export function consoleExecutions(run: Run, full: boolean, sealed: Set<string>) 
       ...(receipt.retryOf && !ids.has(receipt.retryOf) && { retryOf: undefined }),
       ...(trace && { trace }),
       ...(calls && { trialOperations: calls }),
-      trialSubmission: submission ? 'verified'
-        : entry.status === 'completed' || entry.status === 'reused' ? 'unverified' : 'not_submitted',
+      trialSubmission: status(entry, !!submission),
       ...(submission && {
         trialEvidence: {
           ...(context && { context: {

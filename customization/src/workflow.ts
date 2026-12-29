@@ -2,6 +2,8 @@ import { selectSearchInputs } from './search-inputs.ts'
 import { inheritedRecommendation, needsDeliveryReview, recommendationAuthor } from './review-policy.ts'
 import { isFixedTrial } from './public-cases.ts'
 import { requestedInstallations } from './delivery-scope.ts'
+import { deliveryAttempt, isFailedDelivery } from './delivery-contract.ts'
+import { matchesDeliveryTarget } from './delivery-attempt.ts'
 import { actorRoute } from './deployment-comparison.ts'
 import { experimentScheduler } from './experiment-scheduler.ts'
 import { declareScenarios, sameFileAgreement } from './usage-scenarios.ts'
@@ -36,17 +38,17 @@ import { lockedReplay, makeVariant } from './contrast.ts'
 import { registryComponentSources } from './registry-store.ts'
 import { components } from './decision.ts'
 import { contrastRows } from './trials.ts'
-import { assembleComponents } from './components.ts'
+import { assembleComponents, validateStoredComponents } from './components.ts'
 import { checkPins } from './dependency-pins.ts'
 import { checkSelection, readSkill } from './catalog.ts'
 import { bindDependencyLock, localReplacement, resolveDependencies, skillPackages } from './dependency-runtime.ts'
 import { Records, terminal, caseKey, stopClock, StaleEpochError, StorageUnavailableError, isStorageError } from './records.ts'
 import { validateOpinionRevisionInput } from './opinions.ts'
-import { supportsThinking, type Runtime } from './config.ts'
+import { modelKeys, supportsThinking, type Runtime } from './config.ts'
 import { validateFileTask } from './file-task.ts'
 import { bindTaskEnvironment } from './commission-environment.ts'
 import { planEnvironment, type EnvironmentPlan } from './environments/catalog.ts'
-import { hasFileReference } from './file-contract.ts'
+import { hasScoringBasis } from './sample-operations.ts'
 import { binary } from './evidence-overlap.ts'
 import type { AcceptanceCase, Run, Skill, StartRequest, Harness, Status } from '../contract.ts'
 import { bindScoring, controlMethods, validateControls, validateScoringIntent } from './evaluation/plan.ts'
@@ -100,9 +102,19 @@ function versions(status: Status, harness: Harness) {
   return status.harnesses.find((h) => h.id === harness)?.versions ?? []
 }
 
-function thinkingSettings({ actor, planner, status }: Runtime) {
+function recipients({ planner, actor, grader, status }: Runtime) {
+  return {
+    remotePlanner: !isLoopbackUrl(planner.baseUrl),
+    remoteActor: !isLoopbackUrl(actor.baseUrl),
+    remoteGrader: !!grader && !isLoopbackUrl(grader.baseUrl),
+    searchLabel: status.search?.label,
+  }
+}
+
+function thinkingSettings({ actor, planner, grader, status }: Runtime) {
   return {
     plannerThinkingLevel: planner.thinkingLevel ?? status.plannerThinkingLevel ?? 'default',
+    ...(grader && { graderThinkingLevel: grader.thinkingLevel ?? status.graderThinkingLevel ?? 'default' }),
     actorThinkingLevel: actor.thinkingLevel ?? status.actorThinkingLevel ?? 'default',
   } as const
 }
@@ -117,6 +129,8 @@ function thinkingProblem(runtime: Runtime, harness: Harness, wire: ActorWire, lo
       (runtime.actor.wireApi !== undefined && runtime.actor.wireApi !== wire))
     return harnessName(harness) + ' 不支持所选答题协议，请核对模型和底座设置。'
   if (locked) {
+    if (locked.grader !== runtime.grader?.model)
+      return '本次使用的评分模型已变化，请恢复原评分设置。'
     if (locked.actorWireApi === undefined && actorWires(harness).length > 1)
       return '缺少原答题协议记录，请另开一次运行。'
     if ((locked.actorWireApi ?? actorWire(harness)) !== wire)
@@ -124,6 +138,7 @@ function thinkingProblem(runtime: Runtime, harness: Harness, wire: ActorWire, lo
   }
   for (const [field, label] of [
     ['plannerThinkingLevel', '定制模型'],
+    ['graderThinkingLevel', '评分模型'],
     ['actorThinkingLevel', '答题模型'],
   ] as const) {
     if (status[field] !== undefined && levels[field] !== status[field])
@@ -169,7 +184,7 @@ function concurrency() {
 function checkedPlan(scoring: ScoringPlan, fileTask: StartRequest['fileTask'], runtime: Runtime) {
   if (scoring && Object.hasOwn(scoring, 'scriptRefs'))
     throw new RequestError(400, 'scriptRefs 仅供系统记录，请在 scripts 提供评分脚本。')
-  if ([runtime.planner, runtime.actor].some(({ apiKey }) => privateContent(scoring, apiKey)))
+  if (modelKeys(runtime).some(key => privateContent(scoring, key)))
     throw new RequestError(400, '评分方案含有受保护内容。')
   try {
     // bindScoring reads the full plan and checks paths against this task's declared outputs.
@@ -197,10 +212,13 @@ function commission(
   if (request.parentId && !previous) throw new RequestError(404, '未找到原始定制记录')
   const contrast = !!request.variant
   const editing = previous?.stage === 'waiting'
+  // A clarification edits the pending commission, including its fixed target.
+  if (editing && previous.reuseSkill && request.reuseSkill === undefined)
+    request = { ...request, reuseSkill: true }
   const archived = isSnapshotArchived(previous)
-  const keep = editing || contrast
+  const keep = editing || contrast || request.reuseDraft
   if (request.answer !== undefined && (previous?.stage !== 'waiting' ||
-      !messageAllowed(request.answer, runtime.actor.apiKey, runtime.planner.apiKey)))
+      !messageAllowed(request.answer, ...modelKeys(runtime))))
     throw new RequestError(400, '仅能对等待答复的问题提交不含凭据的非空 answer。')
   if (contrast && request.materialGroups?.length)
     throw new RequestError(400, '组件对照沿用已有检查，请勿新增材料组。')
@@ -390,7 +408,7 @@ function resolveTask(
 ) {
   const repair = item.id === input.repairTargetCaseId
   const inherited = samePolicy && !repair ? prior : undefined
-  const direct = !!(item.expected?.trim() || item.scoring || hasFileReference(item.fileTask))
+  const direct = hasScoringBasis(item)
   const compare = input.reuseSkill && input.baselineId !== undefined
   const previousSide = inherited?.side ?? 'selected'
   const {
@@ -433,7 +451,7 @@ function validate(
   if (!status.available) throw new RequestError(503, status.problem || '模型服务未就绪')
   if (input.dailyRequest !== undefined && (typeof input.dailyRequest !== 'string' || !input.dailyRequest.trim() ||
       !input.dailyRequest.isWellFormed() || input.dailyRequest.includes('\0') ||
-      [runtime.planner, runtime.actor].some(m => privateContent(input.dailyRequest, m.apiKey))))
+      modelKeys(runtime).some(key => privateContent(input.dailyRequest, key))))
     throw new RequestError(400, '日常请求应为不含凭据的非空文字。')
   if (!input.goal.trim()) throw new RequestError(400, '请填写定制需求')
   if (input.parentId && !previous) throw new RequestError(404, '未找到原始定制记录')
@@ -477,14 +495,12 @@ function validate(
     throw new RequestError(400, input.variant
       ? '组件对照没有受托提供选版建议的 Agent。需要建议时，请改用固定整包复测并委托交付版独立复核。'
       : '固定整包复测没有主 Agent。需要选版建议时，请委托交付版独立复核，由复核 Agent 答复。')
-  const hasBasis = (item: AcceptanceCase | StartRequest) =>
-    !!(item.expected?.trim() || item.scoring || hasFileReference(item.fileTask))
   if (!input.variant &&
     [...(requiredTrial && input.trialMode !== 'observe' ? [input] : []),
-      ...required.filter(e => e.case.mode !== 'observe').map(e => e.case)].some(item => binary(item.fileTask) && !hasBasis(item)))
+      ...required.filter(e => e.case.mode !== 'observe').map(e => e.case)].some(item => binary(item.fileTask) && !hasScoringBasis(item)))
     throw new RequestError(400, '二进制文件不自动出题，请提供核对依据，或选择仅试用。')
   if (!input.variant && input.policy === 'specified') {
-    if (input.trialMode !== 'observe' && requiredTrial && input.trial?.trim() && !hasBasis(input))
+    if (input.trialMode !== 'observe' && requiredTrial && input.trial?.trim() && !hasScoringBasis(input))
       throw new RequestError(400, '主试用缺少核对依据，请填写正文期望、评分方案、文件参考、交付范围或操作要求。')
   }
   const ids = new Map<string, string>(input.trialId ? [[input.trialId, 'development-inputs']] : [])
@@ -495,7 +511,7 @@ function validate(
     ids.set(id, groupId)
     if (!item.prompt.trim()) throw new RequestError(400, '研发材料分组中的案例请提供非空任务输入')
     if (!mandatoryDevelopment(grouped, entry)) continue
-    if (item.mode !== 'observe' && input.policy === 'specified' && !hasBasis(item))
+    if (item.mode !== 'observe' && input.policy === 'specified' && !hasScoringBasis(item))
       throw new RequestError(400, '研发材料组 ' + groupId + ' 的指定案例缺少核对依据，请提供判据或明确只核交付清单。')
   }
   const origin = (groupId: string) => {
@@ -509,6 +525,8 @@ function validate(
     bindEnvironment(entry.case.fileTask, origin(entry.groupId))
   const contrast = !!input.variant
   const skills = components(previous)
+  if (input.reuseDraft && (input.reuseSkill || contrast || !previous || !isFailedDelivery(previous)))
+    throw new RequestError(400, '请为交付失败的委托另开普通定制，不能同时固定组件。')
   if (input.reuseSkill && !skills.length)
     throw new RequestError(400, '请指定已有组件的版本。')
   if (input.reuseSkill && !contrast && input.policy === 'trial' &&
@@ -517,11 +535,33 @@ function validate(
   if (input.reuseSkill && previous) {
     const prevGate = canRunIsolatedUse(previous, records)
     if (!prevGate.allowed) {
-      throw new RequestError(409, '来源版本存在生效撤权或必需入口损坏限制，无法复用其组件：' + prevGate.reason)
+      throw new RequestError(409, '无法复用来源版本的组件。' + prevGate.reason)
     }
   }
   const harness = input.harness ?? previous?.harness ?? status.harnesses?.[0]?.id ?? 'codex'
   if (!isHarness(harness)) throw new RequestError(400, '不支持所选答题底座')
+  const draftSource = input.reuseDraft && previous
+    ? { runId: previous.id, attempt: (previous.delivery?.history?.length ?? 0) + 1 }
+    : editing && !input.reuseSkill ? previous?.draftSource : undefined
+  let draft
+  if (draftSource) {
+    const source = records.get(draftSource.runId, project)
+    const failed = deliveryAttempt(source?.delivery, draftSource.attempt)
+    if (!source?.skills?.length || isSnapshotArchived(source) || failed?.status !== 'failed' ||
+        !matchesDeliveryTarget(source, failed))
+      throw new RequestError(409, '无法核实验装失败的候选组件及其交付记录。')
+    const permission = canRunIsolatedUse(source, records)
+    if (!permission.allowed) throw new RequestError(409, permission.reason)
+    try {
+      // The original runtime may need repair. Check the files and grants
+      // here, leaving executable dependency checks to trial and selection.
+      validateStoredComponents(source.skills, harness)
+      const checked = checkSelection(source.skills, project, id => readSkill(id, project, records))
+      draft = { source: draftSource, skills: checked, refs: componentSources(checked, source, 'draft') }
+    } catch (error) {
+      throw new RequestError(400, error instanceof Error ? error.message : '无法沿用原候选组件。')
+    }
+  }
   const choices = versions(status, harness)
   const version =
     input.harnessVersion ??
@@ -618,7 +658,7 @@ function validate(
   const base = variantSkills ? previous : resolvedBaselineId ? records.get(resolvedBaselineId) : undefined
   try {
     return {
-      version, project, harness, actorWireApi, variantSkills, lockedSkills,
+      version, project, harness, actorWireApi, variantSkills, lockedSkills, draft,
       baselineId: resolvedBaselineId, explicitBaseline,
       packages: reuseDependencies(lockedSkills, base, 'submit'),
       bindTasks(run: Run) {
@@ -751,7 +791,7 @@ export class Workflow {
     if (!initial) throw new RequestError(404, '运行不存在')
     assertNotSnapshotArchived(initial)
     const { operationId, text } = input
-    if (!messageAllowed(text, this.runtime.actor.apiKey, this.runtime.planner.apiKey))
+    if (!messageAllowed(text, ...modelKeys(this.runtime)))
       throw new RequestError(400, '请输入消息，勿包含凭据。')
     if (typeof operationId !== 'string' || !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(operationId))
       throw new RequestError(400, '请求编号必须是 UUID')
@@ -918,11 +958,9 @@ export class Workflow {
             throw new RequestError(409, '归档快照仅允许收紧外发许可。')
           run.outboundPolicy = nextPolicy
           if (run.materialGroups) {
-            run.materialReceipt = buildMaterialReceipt(run.materialGroups, effectiveOutboundPolicy(run, this.records), {
-              remotePlanner: !isLoopbackUrl(this.runtime.planner.baseUrl),
-              remoteActor: !isLoopbackUrl(this.runtime.actor.baseUrl),
-              searchLabel: this.runtime.status.search?.label,
-            })
+            run.materialReceipt = buildMaterialReceipt(
+              run.materialGroups, effectiveOutboundPolicy(run, this.records), recipients(this.runtime),
+            )
           }
           run.updatedAt = now
           run.activities.push({
@@ -983,11 +1021,7 @@ export class Workflow {
           run.materialReceipt = buildMaterialReceipt(
             run.materialGroups!,
             effectiveOutboundPolicy(run, this.records),
-            {
-              remotePlanner: !isLoopbackUrl(this.runtime.planner.baseUrl),
-              remoteActor: !isLoopbackUrl(this.runtime.actor.baseUrl),
-              searchLabel: this.runtime.status.search?.label,
-            },
+            recipients(this.runtime),
           )
           run.updatedAt = now
           run.activities.push({
@@ -1100,18 +1134,17 @@ export class Workflow {
     const { input, materials, editing } = operation
     const deliveryReview = needsDeliveryReview(input)
     const {
-      version, project, harness, actorWireApi, variantSkills, lockedSkills, baselineId, explicitBaseline, packages, bindTasks,
+      version, project, harness, actorWireApi, variantSkills, lockedSkills, draft,
+      baselineId, explicitBaseline, packages, bindTasks,
     } = validate(input, previous, this.runtime, this.records, materials, editing)
     const outboundPolicy = resolveOutboundPolicy(input.outboundPolicy, previous?.outboundPolicy)
     if (input.research === 'off') outboundPolicy.research = false
     if (previous?.outboundPolicy && !isTighteningOutbound(previous.outboundPolicy, outboundPolicy))
       throw new RequestError(400, '续作不能放宽父版本的委托外发限制。')
     const { groups: carriedGroups, developmentExtraCases } = materials
-    const materialReceipt = buildMaterialReceipt(carriedGroups, effectiveOutboundPolicy({ outboundPolicy }, this.records), {
-      remotePlanner: !isLoopbackUrl(this.runtime.planner.baseUrl),
-      remoteActor: !isLoopbackUrl(this.runtime.actor.baseUrl),
-      searchLabel: status.search?.label,
-    })
+    const materialReceipt = buildMaterialReceipt(
+      carriedGroups, effectiveOutboundPolicy({ outboundPolicy }, this.records), recipients(this.runtime),
+    )
     const now = Date.now(),
       id = randomUUID()
     const revision = project ? this.records.nextRevision(project) : 1
@@ -1170,6 +1203,7 @@ export class Workflow {
       reuseSkill: input.reuseSkill,
       mode: status.mode,
       planner: status.planner,
+      ...(this.runtime.grader && { grader: this.runtime.grader.model }),
       actor: status.actor,
       actorWireApi,
       ...thinkingSettings(this.runtime),
@@ -1183,6 +1217,15 @@ export class Workflow {
       attempts: [],
       comparisons: [],
       limitations: [],
+    }
+    if (draft) {
+      prepared.draftSource = draft.source
+      prepared.editingAttempt = 1
+      prepared.attempts = [{
+        id: randomUUID(), versionKind: 'bundle', skills: draft.skills,
+        reason: '沿用交付失败的组件作为可编辑草稿。', changes: [],
+      }]
+      prepared.reusedComponentSources = draft.refs
     }
     if (previous && lockedSkills?.length) {
       const replacements = new Set(input.variant?.replace?.map(item => item.name))
@@ -1204,10 +1247,10 @@ export class Workflow {
     // commission. No author is present to restate its reading on fixed runs.
     if (fixed && previous?.interpretation && prepared.conversation!.revision === previous.interpretation.revision &&
         !isSnapshotArchived(previous) && !isMaterialGroupRevokedLive(previous, 'development-inputs', this.records) &&
-        ![this.runtime.planner, this.runtime.actor].some(model => privateContent(previous.interpretation, model.apiKey))) {
+        !modelKeys(this.runtime).some(key => privateContent(previous.interpretation, key))) {
       prepared.interpretation = structuredClone(previous.interpretation)
     }
-    if (fixed && input.answer) throw new RequestError(400, '固定复测没有主 Agent，请在普通修订中答复。')
+    if (fixed && input.answer) throw new RequestError(400, '固定复测请直接修改对应案例的输入、期望答案或评分方案。')
     if (input.answer && previous) {
       prepared.conversation!.messages.push({
         id: randomUUID(), runId: id, revision: prepared.conversation!.revision, questionId: previous.questionId,
@@ -1285,6 +1328,7 @@ export class Workflow {
     const runtime = {
       ...this.runtime,
       planner: { ...this.runtime.planner, thinkingLevel: run.plannerThinkingLevel },
+      ...(this.runtime.grader && { grader: { ...this.runtime.grader, thinkingLevel: run.graderThinkingLevel } }),
       actor: { ...this.runtime.actor, thinkingLevel: run.actorThinkingLevel },
     }
     let storageFailed = false
@@ -1352,6 +1396,10 @@ export class Workflow {
       if (!baseGate.allowed) return '已选定的对照版本不可用：' + baseGate.reason
     }
     if (run.parentId && !previous) return '无法找到本次依赖的历史版本'
+    if (run.draftSource) {
+      const permission = canRunIsolatedUse(run, this.records)
+      if (!permission.allowed) return permission.reason
+    }
     if (run.reuseSkill && previous) {
       const prevGate = canRunIsolatedUse(previous, this.records)
       if (!prevGate.allowed) return '复用组件的来源版本不可用：' + prevGate.reason

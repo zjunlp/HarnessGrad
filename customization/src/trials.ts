@@ -1,4 +1,4 @@
-import { confirmed, outcome, refused, validationFailure, withToolValidation, type Gap } from './tool-operations.ts'
+import { confirmed, outcome, refused, unresolvedItem, validationFailure, withToolValidation, type Gap } from './tool-operations.ts'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { AcceptanceCase, Check, Comparison, FileTask, Run, TaskService } from '../contract.ts'
@@ -6,7 +6,7 @@ import { conditionTitle } from './acceptance-contract.ts'
 import { isUngradedTrial } from './assessment-score.ts'
 import { observe, type Progress } from './activity.ts'
 import { AuthoringQuestion, authoringFeedback } from './review-session.ts'
-import { checkBrowserMode, validateAuthoredCheck } from './checks.ts'
+import { checkBrowserMode, NeedsClarification, validateAuthoredCheck } from './checks.ts'
 import {
   canCallModelDestination,
   canReceiveHistoricalSource,
@@ -18,7 +18,7 @@ import {
   resolveComparisonSource,
 } from './controls.ts'
 import { taskBrowserStatus } from './environments/task-browser.ts'
-import { currentGrading, prepareGrading } from './evaluation/engine.ts'
+import { currentGrading, prepareGrading, type GradingContext } from './evaluation/engine.ts'
 import { scoringFileReferences } from './evaluation/file-references.ts'
 import { bindScoring, fileChecks, specifiedCheck, validateScoringIntent } from './evaluation/plan.ts'
 import { digest, taskInput } from './execution.ts'
@@ -43,7 +43,7 @@ import { needsDeliveryReview } from './review-policy.ts'
 import { developmentAssignment, type DevelopmentCommission } from './public-cases.ts'
 import { comparisonCaseId } from './opinions.ts'
 import { mandatoryDevelopment, requiredTrialTask, type DevelopmentCaseRecord } from './material-groups.ts'
-import { bindComparisonSample, trialScope } from './sample-operations.ts'
+import { bindComparisonSample, primaryTrialInput, suppliedComparison, trialScope } from './sample-operations.ts'
 import {
   hasServiceChecks,
   readServiceInput,
@@ -243,6 +243,8 @@ export interface BatchTrialResult<T> {
   authoring?: unknown
   failedItemDispatched?: false
   execution?: string
+  side?: 'original' | 'candidate'
+  relatedExecutions?: string[]
   error?: string
   results: T[]
 }
@@ -294,14 +296,19 @@ export async function runBatchTrials<T>(
       ...('authoring' in failure && { authoring: failure.authoring }),
       ...('execution' in failure && typeof failure.execution === 'string' && { execution: failure.execution }),
     }
+    if (stopped.execution && 'side' in failure && (failure.side === 'original' || failure.side === 'candidate'))
+      stopped.side = failure.side
+    if (stopped.execution && 'relatedExecutions' in failure && Array.isArray(failure.relatedExecutions))
+      stopped.relatedExecutions = failure.relatedExecutions
     const resolution = outcome(failure)
     const gap = resolution?.gap
+    const verified = results.every(value => options?.verified?.(value))
     if (!resolution?.confirmed) {
-      if (!gap) return stopped
+      if (!gap) return verified ? unresolvedItem(stopped, item as Record<string, unknown>) : stopped
       if (!results.length) return refused(stopped, gap.target, gap.missing)
       stopped.failedItemDispatched = false
     }
-    return results.every(value => options?.verified?.(value)) ? confirmed(stopped, gap) : stopped
+    return verified ? confirmed(stopped, gap) : stopped
   }
   return {
     batch: true,
@@ -592,6 +599,7 @@ export function trials(
   engines: Engines,
   source: Request,
   report: Progress,
+  gradingFor?: (row: Comparison) => GradingContext,
 ) {
   // One factory serves both authoring and independent review. Resolve the
   // signal inside the operation rather than when the session was created.
@@ -677,12 +685,12 @@ export function trials(
       if (error instanceof SubmissionIssue) throw new ScoringIssue(error.message)
       throw error
     }
-    const beforeModelCall = beforeModelCallFor(row)
     comparisonOutbound(run, row, records)
+    const beforeSend = beforeModelCallFor(row)
     const record = await observe(report, { work: 'grading' }, '用检查样例验证评分方案', () =>
       prepareGrading(
         row,
-        { ...request, grade: engines.grade, gradingProgress: report, beforeModelCall, beforeSend: beforeModelCall },
+        gradingFor?.(row) ?? { ...request, grade: engines.grade, gradingProgress: report, beforeModelCall: beforeSend, beforeSend },
         prior,
       ),
     )
@@ -733,23 +741,10 @@ export function trials(
     },
   ) => {
     validateScoringIntent(item)
-    const { prompt, fileTask, scoring, expected, exact } = item
-    const direct = !!(expected?.trim() || scoring || hasFileReference(fileTask))
-    const ungraded = item.mode === 'observe'
-    const protocol = scenarioProtocol(run)
-    const fixed = scenarioCheck(run, {
-      ...specifiedCheck(prompt, expected ?? '', exact, label, fileTask, scoring),
-      ...(ungraded && { purpose: '查看输出', expected: '', match: 'rubric' as const }),
-      inputSource: 'user',
-      ...(fileTask?.service && { serviceSource: 'user' }),
-      ...(protocol && { protocol }),
-    })
-    const sourceRunId = run.materialGroups?.find(group => group.id === groupId)?.sourceRunId
-    const row: Comparison = {
-      kind: 'development', source: 'user', check: fixed, materialGroupId: groupId,
-      ...(id && { caseId: id }), ...(sourceRunId && { sourceRunId }),
-    }
-    if (!direct && !ungraded) {
+    const { row, needsCriteria } = suppliedComparison(run, item, { id, groupId, label, phase: 'development' })
+    const fixed = row.check
+    const { prompt, protocol } = fixed
+    if (needsCriteria) {
       const files = fixed.fileTask
       comparisonOutbound(run, row, records)
       const resumeInput = {
@@ -791,12 +786,11 @@ export function trials(
       }
     }
     if (evidenceIds?.length) {
-      if (direct || ungraded) await researchReference(run, request.signal, false, evidenceIds, undefined, records)
+      if (!needsCriteria) await researchReference(run, request.signal, false, evidenceIds, undefined, records)
       row.check.trialMaterials = { ...row.check.trialMaterials, evidenceIds }
     }
-    if (!ungraded) await verifyPlan(row)
-    bindComparisonSample(row, { id, groupId, scored: !ungraded })
-    if (!direct && !ungraded) row.sample!.delegated = true
+    if (!isUngradedTrial(row)) await verifyPlan(row)
+    if (needsCriteria) row.sample!.delegated = true
     return row
   }
 
@@ -804,10 +798,11 @@ export function trials(
     const { trial, expected } = run
     if (trial && !expected?.trim() && !run.fileTask && !run.scoring) validateScoringIntent(run)
     const protocol = scenarioProtocol(run)
-    if (trial && (expected?.trim() || run.fileTask || run.scoring || run.trialMode === 'observe')) {
+    const primary = primaryTrialInput(run)
+    if (primary && (expected?.trim() || run.fileTask || run.scoring || run.trialMode === 'observe')) {
       if (protocol) run.protocol = protocol
       const row = await suppliedTrial(
-        { prompt: trial, mode: run.trialMode, expected, exact: run.exact, fileTask: run.fileTask, scoring: run.scoring },
+        primary,
         { id: run.trialId, groupId: 'development-inputs', evidenceIds, purpose },
       )
       const { check } = row
@@ -871,6 +866,14 @@ export function trials(
     return row
   }
 
+  // Only a fixed replay lacks a lead agent to resolve the writer's question.
+  // Keep it tied to the input the user can actually edit, even in a batch.
+  const caseIssue = (id?: string) => (error: unknown): never => {
+    if (run.reuseSkill && error instanceof AuthoringQuestion)
+      throw new NeedsClarification((id ? '案例「' + id + '」' : '主试用') + '：' + error.message)
+    throw error
+  }
+
   const developmentExtras = async (
     selected?: ReadonlySet<DevelopmentCaseRecord>,
   ): Promise<Comparison[]> => {
@@ -884,7 +887,7 @@ export function trials(
       const item = entry.case
       const row = await suppliedTrial(item, {
         label: '研发补充案例 ' + (idx + 1), id: entry.id, groupId: entry.groupId,
-      })
+      }).catch(caseIssue(entry.id))
       comparisonOutbound(run, row, records)
       rows.push(row)
     }
@@ -893,7 +896,7 @@ export function trials(
 
   const trial = async (evidenceIds?: string[], purpose?: string) => {
     try {
-      return await makeTrial(evidenceIds, purpose)
+      return await makeTrial(evidenceIds, purpose).catch(caseIssue(run.trialId))
     } catch (error) {
       if (error instanceof CheckIssue || error instanceof SubmissionIssue) {
         // The task writer ended without returning a trial to the executor.
@@ -1117,7 +1120,7 @@ export function trials(
         check,
         ...(review && { review }),
       }
-      if (draft.reviewed?.grading && currentGrading({ ...row, grading: draft.reviewed.grading }, request)) {
+      if (draft.reviewed?.grading && currentGrading({ ...row, grading: draft.reviewed.grading }, gradingFor?.(row) ?? request)) {
         row.grading = draft.reviewed.grading
       }
       const verified = await verifyPlan(row, draft.scoringFailure?.grading ?? draft.reviewed?.grading)

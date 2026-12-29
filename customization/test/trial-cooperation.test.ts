@@ -2081,6 +2081,62 @@ test('run_review_trial / runPeerTrial supports scoring, service checks (not obse
   assert.equal(obsRow.candidate?.output, 'peer-observe-only-output')
 })
 
+test('a failed peer comparison keeps its receipt and allows new work and explicit retry of the missing side', async t => {
+  const records = new Records(':memory:')
+  t.after(() => records.close())
+  await createOfflinePiSdkStub(t, records.environmentRoot)
+  const trials = ['0041', '0042', '0043'].map(expected =>
+    ({ prompt: '读取编号 ' + expected, expected, exact: true, side: 'both' }))
+  const steps = [{ cases: trials }, trials[2], trials[1]]
+  const replies: string[] = []
+  const baseUrl = await startFakeOpenAIServer(t, ({ isPeer, turn, lastToolResult }) => {
+    if (isPeer) {
+      if (lastToolResult) replies.push(lastToolResult.text)
+      const args = steps[turn - 1]
+      return args ? { tool: { name: 'run_review_trial', args } } : { text: '已完成核查。' }
+    }
+    if (turn === 1) return { tool: { name: 'propose_candidate', args: {
+      reason: '保留编号格式。', author: [{ name: 'codes', description: '编号', summary: '读取编号', body: '保留前导零。' }],
+    } } }
+    if (turn === 2) return { tool: { name: 'request_review', args: { candidate: 1, question: '核查各个编号。' } } }
+    return { tool: { name: 'finish', args: { candidate: 1, reason: '已核查。' } } }
+  })
+  const run = makeRun({
+    trial: undefined, expected: undefined, exact: undefined, deliveryReview: false,
+    phase: 'agent', attempts: [], skills: undefined, selectedAttempt: undefined, collaboration: { exchanges: [] },
+  })
+  records.put(run)
+  const calls: string[] = []
+  await runExperiment(run, undefined, makeRuntime({ ...offlineModel, baseUrl }), {
+    designTool, designChecks: unexpected, createTask: unexpected, reviewTask: unexpected, grade: offlineExactGrade,
+    session: runSession,
+    actors: { codex: {
+      verify: async () => {},
+      async answer({ prompt, skills }) {
+        const id = trials.find(item => prompt.includes(item.prompt))!.expected
+        const key = id + (skills?.length ? '-candidate' : '-original')
+        const first = !calls.includes(key)
+        calls.push(key)
+        if (key === '0042-candidate' && first) throw new Error('temporary execution failure')
+        return { output: id, skillRead: !!skills?.length }
+      },
+    } },
+  }, records, t.signal)
+  assert.equal(run.stage, 'ready', run.error)
+  const [batch, other, retry] = replies.map(text => JSON.parse(text))
+  assert.equal(batch.failedAt, 2)
+  assert.equal(batch.side, 'candidate')
+  assert.deepEqual(batch.relatedExecutions, [retry.executionIds.original])
+  assert.equal(batch.results[0].candidate.verdict.status, 'pass')
+  assert.ok(run.executionHistory?.some(e => e.id === batch.execution && e.status === 'failed'))
+  assert.ok(run.collaboration?.exchanges[0].trialExecutions?.includes(batch.execution))
+  assert.equal(other.prompt, trials[2].prompt)
+  assert.equal(retry.candidate.verdict.status, 'pass')
+  assert.equal(retry.original.verdict.status, 'pass')
+  assert.deepEqual(calls.sort(), ['0041-candidate', '0041-original', '0042-candidate', '0042-candidate',
+    '0042-original', '0043-candidate', '0043-original'])
+})
+
 test('locking another draft never dispatches a peer observation against that version', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'hg-peer-observation-'))
   const records = new Records(join(dir, 'runs.sqlite'))

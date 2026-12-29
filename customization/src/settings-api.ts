@@ -3,13 +3,13 @@ import { isHarness } from './harness.ts'
 import type { FastifyInstance } from 'fastify'
 import { actorWireSettings, configuration, configuredModels } from './config.ts'
 import { canCallModelDestination, effectiveOutboundPolicy } from './controls.ts'
-import { ModelProbeFailure, probeModel } from './model-probe.ts'
+import { ModelProbeFailure, probeHarness, probeModel } from './model-probe.ts'
 import { canRequestNative } from './native-search.ts'
 import { probeSearch } from './search-probe.ts'
 import { searchSelection } from './search-config.ts'
 import { SettingsError, type Settings } from './settings.ts'
 import { RequestError, type Workflow } from './workflow.ts'
-import type { SettingsTarget } from './settings-contract.ts'
+import type { HarnessProbe, SettingsTarget } from './settings-contract.ts'
 
 const path = '/api/customization/settings'
 
@@ -17,16 +17,26 @@ export function registerSettings(app: FastifyInstance, flow: Workflow, settings:
   function preview(body: unknown, testing = false) {
     if (!body || typeof body !== 'object' || Array.isArray(body))
       throw new RequestError(400, '请检查设置字段。')
-    const { revision, target, ...changes } = body as Record<string, unknown>
+    const { revision, target: choice, ...changes } = body as Record<string, unknown>
     if (revision !== settings.revision) throw new RequestError(412, '设置已在其他地方更新，请刷新后再试。')
+    let trial: HarnessProbe | undefined
+    if (testing && choice === 'harness') {
+      const { harness, harnessVersion } = changes
+      if (!isHarness(harness) || typeof harnessVersion !== 'string' || !harnessVersion)
+        throw new RequestError(400, '请选择有效的答题底座和版本。')
+      trial = { target: choice, harness, harnessVersion }
+      delete changes.harness
+      delete changes.harnessVersion
+    }
+    const target = trial?.harness ?? choice
     if (
       testing
-        ? target !== 'planner' && target !== 'search' && !isHarness(target)
+        ? target !== 'planner' && target !== 'grader' && target !== 'search' && !isHarness(target)
         : target !== undefined
     )
       throw new RequestError(400, '请选择测试对象。')
     try {
-      return { ...settings.preview(changes), target: target as SettingsTarget }
+      return { ...settings.preview(changes), target: target as SettingsTarget, trial }
     } catch (error) {
       if (error instanceof SettingsError) throw new RequestError(400, error.message)
       throw error
@@ -54,30 +64,48 @@ export function registerSettings(app: FastifyInstance, flow: Workflow, settings:
   })
   app.post(path + '/test', async (req, reply) => {
     reply.header('Cache-Control', 'no-store')
-    const { env, target } = preview(req.body, true)
-    const { planner, actor } = configuredModels(env)
+    const { env, target, trial } = preview(req.body, true)
+    const { planner, grader, actor } = configuredModels(env)
     const outboundPolicy = effectiveOutboundPolicy(undefined, flow.records, env)
     const client = new AbortController()
     const disconnect = () => client.abort()
     reply.raw.once('close', disconnect)
     const budget = flow.runtime.timeoutMs
     const signal = budget ? AbortSignal.any([client.signal, AbortSignal.timeout(budget)]) : client.signal
-    function probe(target: Parameters<typeof probeModel>[1]) {
+    function probeModelSettings(target: Parameters<typeof probeModel>[1]) {
       const { wireApis, invalidWireApis } = actorWireSettings(env)
       if (isHarness(target) && invalidWireApis.includes(target))
         throw new RequestError(400, '请选择当前底座支持的答题协议。')
-      const model = isHarness(target) ? { ...actor, wireApi: wireApis[target] } : planner
-      if (!isHarness(target) && !planner.wireApi)
-        throw new RequestError(400, '请选择定制模型的请求协议。')
+      const model = isHarness(target) ? { ...actor, wireApi: wireApis[target] } :
+        target === 'grader' ? grader ?? planner : planner
+      if (!isHarness(target) && !model.wireApi)
+        throw new RequestError(400, target === 'grader' ? '请选择评分模型的请求协议。' : '请选择定制模型的请求协议。')
       // configuredModels returns an explicit default for an unset level. Only
       // an invalid launch value is absent. probeModel checks the target wire.
       if (!model.thinkingLevel)
         throw new RequestError(400, '请选择当前模型和请求协议支持的思考强度。')
       const dest = canCallModelDestination(model.baseUrl, outboundPolicy)
       if (!dest.allowed) throw new RequestError(403, dest.reason)
-      return probeModel(model, target, signal)
+      return model
+    }
+    function probe(target: Parameters<typeof probeModel>[1]) {
+      return probeModel(probeModelSettings(target), target, signal)
     }
     try {
+      if (trial) {
+        const model = probeModelSettings(trial.harness)
+        const revision = settings.revision
+        const check = () => {
+          if (revision !== settings.revision) throw new RequestError(412, '设置已在其他地方更新，请刷新后再试。')
+          const dest = canCallModelDestination(model.baseUrl, effectiveOutboundPolicy(undefined, flow.records, env))
+          if (!dest.allowed) throw new RequestError(403, dest.reason)
+        }
+        try {
+          return { message: await probeHarness(flow.runtime, trial, model, signal, check) }
+        } finally {
+          check()
+        }
+      }
       if (target === 'search') {
         const { config, status } = searchSelection(env)
         if (config) {
@@ -109,7 +137,7 @@ export function registerSettings(app: FastifyInstance, flow: Workflow, settings:
       }
       return { message: await probe(target) }
     } catch (error) {
-      // Both probes return fixed diagnostics; never include a vendor response.
+      // Probes return fixed diagnostics; never include a vendor response.
       if (error instanceof RequestError) throw error
       throw new RequestError(400, error instanceof Error ? error.message : '测试未完成。')
     } finally {

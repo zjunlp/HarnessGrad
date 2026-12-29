@@ -8,7 +8,7 @@ import type { CatalogEntry, Skill, Origin } from '../contract.ts'
 import type { Imported } from './registry-source.ts'
 import { componentDigest, validateStoredComponent } from './components.ts'
 import { canExportEntry, componentSources, sourceSharingIssue, type AuthorityRecords } from './controls.ts'
-import { importLicense, licenseIssue } from './component-license.ts'
+import { importLicense, licenseIssue, needsLicenseReview } from './component-license.ts'
 import { mergeListings } from './discovery-listings.ts'
 import { packageSnapshot } from './dependency-runtime.ts'
 import { availability, originalZip, stagingStatus, verifyInventory } from './registry-inventory.ts'
@@ -73,25 +73,21 @@ export function checkEntrySourcePermission(
   ) {
     return { allowed: false, reason: '该组件或其派生来源仅限隔离试用，禁止下载、向项目成员共享或公开发布。' }
   }
-  if (entry.licensePending) {
-    if (!entry.componentSha256) return { allowed: false, reason: '请核对组件摘要。' }
-    const reason = licenseIssue(portable(entry), entry.componentSha256, records,
-      scope === 'private' ? 'trial' : scope === 'download' ? 'self' : scope)
-    if (reason) return { allowed: false, reason }
-  }
+  if (!entry.componentSha256) return { allowed: false, reason: '请核对组件摘要。' }
+  const reason = licenseIssue(portable(entry), entry.componentSha256, records,
+    scope === 'private' ? 'trial' : scope === 'download' ? 'self' : scope)
+  if (reason) return { allowed: false, reason }
   if (scope === 'public' || scope === 'project') {
     // Explicitly reviewed local work may supply its license on release.
     // Do not let a catalog wrapper replace restrictions from a third party.
     const source = entry.kind === 'github' || entry.kind === 'index' ? entry.source : undefined
-    const own = entry.licensePending ? undefined : { license: entry.license, source }
+    const own = { license: entry.license, licensePending: entry.licensePending, source }
     for (const grant of [own, entry.upstream, entry.component?.derivedFrom]) {
-      if (!grant || ('licensePending' in grant && grant.licensePending)) continue
+      if (!grant || needsLicenseReview(grant)) continue
       if (scope === 'project' && 'id' in grant && reviewedLocalSource(grant, entry.projectId)) continue
       const issue = sourceSharingIssue(grant, entry.name, scope)
       if (issue) return { allowed: false, reason: issue }
     }
-    if (entry.discovery?.signals?.license === 'CONFLICT')
-      return { allowed: false, reason: '该组件的来源许可存在冲突，暂不可分享或公开发布。' }
   }
   const runId = sourceRunIdOf(entry)
   if (!runId && entry.kind !== 'run') return { allowed: true }
@@ -146,7 +142,7 @@ function portable(entry: RegistryEntry): Origin {
   const { id, version, author, license } = entry
   const source =
     entry.kind === 'github'
-      ? entry.source +
+      ? entry.source.toLowerCase() +
         '/tree/' +
         entry.commit +
         (entry.subdir ? '/' + entry.subdir.split('/').map(encodeURIComponent).join('/') : '')
@@ -163,7 +159,8 @@ function portable(entry: RegistryEntry): Origin {
     ...(author !== undefined && { author }),
     ...(license !== undefined && { license }),
     ...(entry.upstream && { upstreamId: entry.upstream.id }),
-    ...(entry.licensePending && { licensePending: true, ...(upstreamVersion && { upstreamVersion }) }),
+    ...(entry.licensePending && { licensePending: true }),
+    ...(upstreamVersion && { upstreamVersion }),
     ...(trialOnly && { trialOnly: true }),
   }
 }

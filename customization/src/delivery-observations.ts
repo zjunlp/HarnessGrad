@@ -1,6 +1,8 @@
 import type { Comparison, Run } from '../contract.ts'
-import type { Delivery, DeliveryAttempt } from './delivery-contract.ts'
-import { digest, executionVersion, installationBinding } from './execution.ts'
+import { installedSubmissions, recordedRows, type Delivery, type DeliveryAttempt } from './delivery-contract.ts'
+import { digest, executionVersion, installationBinding, taskInput } from './execution.ts'
+import { deployedComponentDigest } from './components.ts'
+import { ifFilesAvailable } from './run-files.ts'
 import type { Execution } from './project-contract.ts'
 
 type Origin = {
@@ -8,18 +10,6 @@ type Origin = {
   fromAttempt?: number
 }
 const unknown: Origin = Object.freeze({ kind: 'unknown' })
-
-// Archived attempts omit rows whose grades came from another attempt.
-// Ticket bindings still use the one-based sample number before compaction.
-export function recordedRows(entry: DeliveryAttempt, archived: boolean) {
-  const omitted = new Set(archived ? entry.reused?.map(r => r.sample) : [])
-  let sample = 0
-  return (entry.trials ?? []).map(row => {
-    sample++
-    while (omitted.has(sample)) sample++
-    return { sample, row }
-  })
-}
 
 // The installed scripts and the managed project receipt are bound to the ZIP.
 export function sameInstallation(a: DeliveryAttempt | undefined, b: DeliveryAttempt | undefined) {
@@ -139,6 +129,27 @@ export function deliveryOrigins(run: Run, delivery: Delivery) {
 
 export function deliveryOrigin(run: Run, attempt: number, sample: number, delivery = run.delivery): Origin {
   return delivery ? deliveryOrigins(run, delivery)(attempt, sample) : unknown
+}
+
+// The Console and opinion citations use the same installed answer, even
+// when delivery stopped before the final business summary was written.
+export function installedEvidence(run: Run) {
+  const delivery = run.delivery
+  if (!delivery) return
+  const submissions = installedSubmissions(delivery)
+  let origin: ReturnType<typeof deliveryOrigins> | undefined
+  const verified = (ticket: Execution) => {
+    const entry = submissions.get(ticket.id)
+    if (!entry?.candidate || !entry.row.candidate) return false
+    const { candidate, attempt, sample, row } = entry
+    const skills = candidate === run.selectedAttempt ? run.skills : run.attempts?.[candidate - 1]?.skills
+    return !!skills && !!ifFilesAvailable(() => {
+      origin ??= deliveryOrigins(run, delivery)
+      return ticket.components === digest(skills.map(deployedComponentDigest)) &&
+        ticket.input === taskInput(row.check) && origin(attempt, sample).kind !== 'unknown'
+    })
+  }
+  return { submissions, verified }
 }
 
 export function deliveryReplay(run: Run, delivery = run.delivery) {

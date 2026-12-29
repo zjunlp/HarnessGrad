@@ -9,7 +9,7 @@ import type { FastifyInstance } from 'fastify'
 import type { Run } from '../contract.ts'
 import type { ActorInput } from './actor.ts'
 import { answerAdapters } from './answer-adapters.ts'
-import type { Runtime } from './config.ts'
+import { modelKeys, type Runtime } from './config.ts'
 import { deliveryProblem, launchErrors, LaunchError, preflight, prepareInstallation } from './delivery-launch.ts'
 import { DependencyEnvironmentError } from './dependency-runtime.ts'
 import { managedProject } from './deploy.ts'
@@ -148,7 +148,7 @@ export class Tryouts {
     if (this.active.has(projectId)) throw new RequestError(409, '已有试用在运行，请等待结束或先中断。')
     if ((data.compare || modelRevision !== undefined) && this.modelRevision(delivery) !== modelRevision)
       throw new LaunchError('model_changed')
-    const input = structuredClone(tryoutInput(data, [runtime.actor.apiKey, runtime.planner.apiKey]))
+    const input = structuredClone(tryoutInput(data, modelKeys(runtime)))
     const browser = !!input.service?.browser
     if (browser && !publicTaskBrowserStatus().available)
       throw new RequestError(409, '请先为定制服务部署离线 Chromium，或改用模拟接口。')

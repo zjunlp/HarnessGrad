@@ -25,6 +25,8 @@ import { NativeProbeState } from '../src/native-probe-state.ts'
 import { api } from '../src/api.ts'
 import { Records } from '../src/records.ts'
 import { Workflow, type Engines } from '../src/workflow.ts'
+import { nativeFixture } from './native-fixture.ts'
+import { reply } from './responses-fixture.ts'
 
 const start = {
   HG_CUSTOMIZATION_MODEL: 'first',
@@ -147,6 +149,51 @@ test('unspecified thinking levels leave both models on the vendor default', t =>
   const { flow } = service(t)
   assert.equal(flow.runtime.status.plannerThinkingLevel, 'default')
   assert.equal(flow.runtime.status.actorThinkingLevel, 'default')
+})
+
+test('grading follows the planner until independently configured, with its own key and route', async t => {
+  const { flow, home, post, settings } = service(t, levels)
+  const sharedRoute = flow.runtime.modelRoute
+  assert.equal(settings.view().grader.shared, true)
+  assert.equal(settings.view().grader.model, levels.HG_CUSTOMIZATION_MODEL)
+  const grader = { ...plannerWithLevels, thinkingLevel: 'low' }
+  // Even an identical URL does not supply the planner's key to an independent grader.
+  assert.equal((await post({ grader })).statusCode, 400)
+  const apiKey = 'only-for-independent-grading'
+  const saved = await post({ grader: { ...grader, apiKey } })
+  assert.equal(saved.statusCode, 200, saved.body)
+  assert.equal(saved.json().grader.shared, false)
+  assert.doesNotMatch(saved.body, /only-for-independent|from-launch|apiKey/)
+  const independent = flow.runtime.modelRoute
+  assert.notEqual(independent, sharedRoute)
+  assert.equal(flow.runtime.status.graderThinkingLevel, 'low')
+  assert.equal(new Settings(home, levels).current.HG_CUSTOMIZATION_GRADER_API_KEY, apiKey)
+  assert.equal((await post({ planner: { ...planner, model: apiKey } })).statusCode, 400)
+  assert.equal((await post({ grader: { ...grader, baseUrl: 'https://other.example.org' } })).statusCode, 400)
+  assert.equal((await post({ grader: { ...grader, apiKey: 'rotated-grader-key' } })).statusCode, 200)
+  assert.equal(flow.runtime.modelRoute, independent)
+  assert.equal(flow.runtime.planner.apiKey, levels.HG_CUSTOMIZATION_API_KEY)
+  assert.equal((await post({ grader: { shared: true, apiKey } })).statusCode, 400)
+  assert.equal((await post({ grader: { shared: true } })).statusCode, 200)
+  assert.equal(flow.runtime.modelRoute, sharedRoute)
+  assert.equal(process.env.HG_CUSTOMIZATION_GRADER_API_KEY, undefined)
+  assert.doesNotMatch(readFileSync(settings.path, 'utf8'), /apiKey|rotated-grader-key/)
+})
+
+test('sharing explicitly overrides a dedicated launch grader until reset, including after restart', async t => {
+  const env = { ...levels, HG_CUSTOMIZATION_GRADER_MODEL: 'judge', HG_CUSTOMIZATION_GRADER_API_KEY: 'launch-grader',
+    HG_CUSTOMIZATION_GRADER_BASE_URL: 'https://judge.example.org', HG_CUSTOMIZATION_GRADER_WIRE_API: 'responses' }
+  const { flow, home, post } = service(t, env)
+  assert.equal(flow.runtime.status.grader, 'judge')
+  assert.equal((await post({ grader: { shared: true } })).statusCode, 200)
+  const changed = await post({ planner })
+  assert.equal(changed.json().grader.model, planner.model)
+  assert.equal(new Settings(home, env).view().grader.shared, true)
+  const reset = await post({ grader: null })
+  assert.equal(reset.json().grader.shared, false)
+  assert.equal(reset.json().grader.wireApi, 'openai-responses')
+  assert.doesNotMatch(reset.body, /launch-grader/)
+  assert.equal(flow.runtime.grader?.apiKey, env.HG_CUSTOMIZATION_GRADER_API_KEY)
 })
 
 function assertInvalidLevel(result: { statusCode: number; body: string }) {
@@ -295,6 +342,58 @@ test('invalid edits, changed credential destinations, incomplete bodies and a bu
   assert.equal(process.env.HG_CUSTOMIZATION_MODEL, 'first')
 })
 
+test('a harness probe runs the selected CLI on synthetic data and never treats a claim as a file read',
+  nativeFixture('codex'), async t => {
+    const calls: unknown[] = []
+    let mode: 'read' | 'claim' | 'reject' = 'read'
+    const server = createServer(async (req, res) => {
+      const body = await json(req) as {
+        model: string; reasoning?: { effort?: string }; input: { type: string; output?: string }[]
+      }
+      calls.push([req.url, req.headers.authorization, body.model, body.reasoning?.effort])
+      if (mode === 'reject') return res.writeHead(401).end('private-provider-response')
+      const output = body.input.find(item => item.type === 'function_call_output')?.output
+      reply(res, body.model, calls.length, mode === 'claim' ? '已读测试文件 private-claim' :
+        calls.length > 1 ? '文件内容 ' + output?.trim().split('\n').at(-1) :
+          { name: 'exec_command', args: { cmd: 'cat probe.txt' } })
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    t.after(() => { server.close(); server.closeAllConnections() })
+    const address = server.address()
+    assert.ok(address && typeof address === 'object')
+    const { settings, flow, post } = service(t, { ...start, HG_CUSTOMIZATION_ACTOR_BASE_URL: 'http://127.0.0.1:1' })
+    const version = flow.runtime.status.harnesses.find(h => h.id === 'codex')?.versions[0]
+    assert.ok(version)
+    const actor = {
+      model: 'gpt-6.2-sol', thinkingLevel: 'high',
+      baseUrl: 'http://127.0.0.1:' + address.port + '/v1', apiKey: 'temporary-secret',
+    }
+    const draft = { actor, harness: 'codex', harnessVersion: version }
+    for (const fields of [{ harness: 'unknown' }, { harnessVersion: '' }, { harnessVersion: 'missing' },
+      { prompt: 'private task' }, { actor: { ...actor, thinkingLevel: 'unknown' } }]) {
+      assert.equal((await post({ ...draft, ...fields }, 'harness')).statusCode, 400)
+    }
+    assert.equal((await post(draft)).statusCode, 400)
+    assert.deepEqual(calls, [])
+    const success = await post(draft, 'harness')
+    assert.equal(success.statusCode, 200, success.body)
+    assert.match(success.json().message, /完成试答/)
+    const expected = ['/v1/responses', 'Bearer temporary-secret', actor.model, 'high']
+    assert.deepEqual(calls, [expected, expected])
+    mode = 'claim'
+    const claim = await post(draft, 'harness')
+    assert.equal(claim.statusCode, 400, claim.body)
+    assert.match(claim.json().message, /已返回答复.*未能确认/)
+    mode = 'reject'
+    const denied = await post(draft, 'harness')
+    assert.equal(denied.statusCode, 400, denied.body)
+    assert.match(denied.json().message, /认证失败/)
+    assert.doesNotMatch(success.body + claim.body + denied.body, /secret|private-|from-launch/)
+    assert.equal(existsSync(settings.path), false)
+    assert.equal(flow.runtime.actor.model, start.HG_CUSTOMIZATION_ACTOR_MODEL)
+  })
+
 test('testing an unsaved model sends only the requested probe and changes neither disk nor live settings', async (t) => {
   const { settings, post, flow } = service(t)
   const requests: unknown[] = []
@@ -325,6 +424,11 @@ test('testing an unsaved model sends only the requested probe and changes neithe
   const probe = await post({ planner: { ...draft, apiKey: 'temporary-secret' } }, 'planner')
   assert.equal(probe.statusCode, 200, probe.body)
   assert.doesNotMatch(probe.body, /secret|upstream|from-launch/)
+  const grade = await post({ grader: { ...draft, model: 'judge', apiKey: 'grading-secret' } }, 'grader')
+  assert.equal(grade.statusCode, 200, grade.body)
+  assert.match(grade.body, /未验证实际评分/)
+  const shared = await post({ planner: { ...draft, apiKey: 'shared-secret' }, grader: { shared: true } }, 'grader')
+  assert.equal(shared.statusCode, 200, shared.body)
   const actor = {
     ...actorWithLevels,
     baseUrl: draft.baseUrl,
@@ -341,6 +445,8 @@ test('testing an unsaved model sends only the requested probe and changes neithe
   assert.match(responses.body, /Responses/)
   assert.deepEqual(requests, [
     ['/v1/chat/completions', 'Bearer temporary-secret', 'new', undefined],
+    ['/v1/chat/completions', 'Bearer grading-secret', 'judge', undefined],
+    ['/v1/chat/completions', 'Bearer shared-secret', 'new', undefined],
     ['/v1/chat/completions', 'Bearer actor-secret', actor.model, 'low'],
     ['/v1/chat/completions', 'Bearer actor-secret', actor.model, 'low'],
     ['/v1/chat/completions', 'Bearer actor-secret', actor.model, 'low'],

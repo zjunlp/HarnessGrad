@@ -1,11 +1,11 @@
 import { createServer } from 'node:net'
 import { once } from 'node:events'
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, statSync, renameSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, rmSync, statSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
+import { temporaryDirectory } from './temporary.ts'
 import { privateDirectory } from './cli-client.ts'
 import { Settings } from './settings.ts'
 import { configuration } from './config.ts'
@@ -43,7 +43,7 @@ try {
   console.error('定制服务已在运行。请使用已有服务或另选 HG_CUSTOMIZATION_DIR。')
   process.exit(1)
 }
-const runtimeDir = mkdtempSync(join(tmpdir(), 'hg-customization-'))
+const runtimeDir = await temporaryDirectory('hg-customization-', 'service.sock')
 const socket = join(runtimeDir, 'service.sock')
 process.on('exit', () => rmSync(runtimeDir, { recursive: true, force: true }))
 const settings = new Settings(home)

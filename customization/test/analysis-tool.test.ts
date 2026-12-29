@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { analysisTool } from '../src/analysis-tool.ts'
 
@@ -49,17 +51,19 @@ test('accepts only code, stops before spawn on cancellation, and fails closed wi
 
 test('only public strings reach Python, each call gets fresh scratch, and activity is safe', native, async t => {
   setEnv(t, 'HG_PRIVATE_SENTINEL', 'private-host')
-  const host = await mkdtemp('/tmp/hg-private-analysis-')
+  const host = await mkdtemp(join(tmpdir(), 'hg-private-analysis-'))
   t.after(() => rm(host, { force: true, recursive: true }))
   const { tool, activities } = analysis()
   const code = `import csv, io, os, statistics, sys
 from pathlib import Path
-assert not any(Path(p).exists() for p in ('/home', '/proc', '/mnt', '/run', '/etc', '${host}'))
+host = Path(${JSON.stringify(host)})
+assert not any(Path(p).exists() for p in ('/home', '/proc', '/mnt', '/run', '/etc', host))
 assert 'HG_PRIVATE_SENTINEL' not in os.environ
 assert 'acceptance' not in globals() and 'apiKey' not in globals()
 assert not any('site-packages' in p or 'dist-packages' in p for p in sys.path)
-Path('${host}').mkdir()
-Path('${host}/sandbox-only').write_text('temporary')
+scratch = Path('/tmp') / host.name
+scratch.mkdir()
+(scratch / 'sandbox-only').write_text('temporary')
 values = [int(row['数值']) for row in csv.DictReader(io.StringIO(reference))]
 print(trial, statistics.mean(values))
 `
@@ -154,7 +158,7 @@ test(
   'operator-prepared imports are read-only, isolated and ignore site and .pth startup hooks',
   native,
   async (t) => {
-    const packages = await mkdtemp('/tmp/hg-science-packages-')
+    const packages = await mkdtemp(join(tmpdir(), 'hg-science-packages-'))
     t.after(() => rm(packages, { recursive: true, force: true }))
     await writeFile(packages + '/tide.py', 'def height(n): return n * 2\n')
     await writeFile(packages + '/activate.pth', 'import sys; sys.exit(23)\n')

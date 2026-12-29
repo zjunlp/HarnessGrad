@@ -7,14 +7,14 @@ import { runtimeManifest } from './environments/runtime-component.ts'
 import { recoverSubmission, verifySubmission } from './sealed-submission.ts'
 import type { Comparison, Run, Skill, Verdict } from '../contract.ts'
 import type { Runtime } from './config.ts'
-import type { Delivery, DeliveryAttempt, DeliverySummary } from './delivery-contract.ts'
+import { recordedRows, type Delivery, type DeliveryAttempt, type DeliverySummary } from './delivery-contract.ts'
 import { EnvironmentPending } from './environments/protocol.ts'
 import { readWorkspace } from './environments/workspace.ts'
 import { ActorUnavailable } from './trial-failure.ts'
 import { failedTrials } from './delivery-history.ts'
 import { effectiveStatus, isUngradedTrial } from './assessment-score.ts'
 import { installationScope, installationCase } from './delivery-scope.ts'
-import { deliveryOrigins, deliveryReplay, recordedRows, sameInstallation } from './delivery-observations.ts'
+import { deliveryOrigins, deliveryReplay, sameInstallation } from './delivery-observations.ts'
 import { deployedComponentDigest } from './components.ts'
 import type { InstalledProject } from './deploy-files.ts'
 import { deliverBundle, type DeliveryEnvironment, type Reinstall } from './delivery.ts'
@@ -142,6 +142,11 @@ export function failedSamples(delivery: Delivery) {
   })
 }
 
+export function matchesDeliveryTarget(run: Run, attempt: DeliveryAttempt) {
+  return !!run.skills?.length && attempt.candidate === run.selectedAttempt &&
+    attempt.configuration === digest(run.skills.map(deployedComponentDigest))
+}
+
 export function retryDeliverySummary(run: Run): DeliverySummary | undefined {
   const delivery = run.delivery
   const saved = delivery?.assessment
@@ -149,8 +154,7 @@ export function retryDeliverySummary(run: Run): DeliverySummary | undefined {
       !delivery?.status || !['running', 'interrupted', 'failed'].includes(delivery.status) ||
       !saved || !Number.isSafeInteger(saved.checked) ||
       !Number.isSafeInteger(saved.passed) || !Array.isArray(saved.limitations)) return
-  if (delivery.candidate !== run.selectedAttempt ||
-      delivery.configuration !== digest(run.skills.map(deployedComponentDigest))) return
+  if (!matchesDeliveryTarget(run, delivery)) return
   if (typeof saved.conclusion !== 'string' || !saved.limitations.every(item => typeof item === 'string') ||
       saved.passed < 0 || saved.checked < saved.passed) return
   return structuredClone(saved)
@@ -318,7 +322,10 @@ export function beginDelivery(run: Run, summary: DeliverySummary, runtime: Runti
     try {
       signal.throwIfAborted()
       reconcileInstallations(run, root)
-      delivery.environmentSha256 = digest([environmentDigest(run, runtime), run.modelRoute, run.planner, run.plannerThinkingLevel])
+      delivery.environmentSha256 = digest([
+        environmentDigest(run, runtime), run.modelRoute, run.planner, run.plannerThinkingLevel,
+        ...(run.grader ? [run.grader, run.graderThinkingLevel] : []),
+      ])
       const registered = run.deliveryProbes?.filter(b => b.candidate === run.selectedAttempt) ?? []
       const report = deliveryReport(run.harness ?? 'codex', run.harnessVersion, run.skills!, registered)
       delivery.report = report

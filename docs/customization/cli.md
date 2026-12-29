@@ -147,7 +147,7 @@ node customization/src/cli.ts show "$RUN" --json
 运行 `node customization/src/cli.ts show "$RUN" --json`，对照原话查看 `interpretation` 与 `commissionProgress`。主 Agent 可按需记录要求、数量与效率口径，修正理由与先前解释一并保留。没有解释时仍可查看用户指定任务与已有答卷。
 
 - `evidenceReport.commissioned` 列出用户指定的任务、版本、观察或判分要求、首答和额外复答。按任务编号核对。同一句题面可用于不同任务。
-- 数量要求按约定的范围、版本与单位计数。复答不增加不同输入数。只要求定版后测量时，定版前查看各候选进度。
+- 数量要求按约定的范围、版本与单位计数。复答不增加不同输入数。尚未定版时，`pendingSelection` 表示要等选定版本才能核对。明确要求测试候选或两版都有答卷时，若已有候选，按 `byCandidate` 标记到 `commissionProgress.candidates` 查看各版的实测和缺口。不同候选的答卷不能拼成一组。
 - 例如，两题各测两版，每版每题额外复答一次，共需八次作答。若一题仅观察，另一题判分，就有四次需要判分。作答完成后仍要核对实际失败与未判明项。
 
 需要补充说明时用 `message`。正式改变用户指定的判据则另行确认委托。原卷可由 Agent 追加评价，保留原判，不增加作答次数。详见[核对委托](process.md#check-the-commission)。
@@ -178,11 +178,13 @@ node customization/src/cli.ts add-opinion "$RUN" --audience shared --basis "空�
 
 - `download` 支持 `--format lightweight|environment|standalone|report`。服务端在响应头返回 `X-HarnessGrad-SHA256`、`X-HarnessGrad-Delivery-Format`、`X-HarnessGrad-Scope`、`X-HarnessGrad-View-Source`、`X-HarnessGrad-View-Seq` 和 `X-HarnessGrad-Auth-Generation`。下载 ZIP 时 CLI 流式计算 SHA-256 并强制核对 `X-HarnessGrad-SHA256`，摘要不符或缺失时放弃写入，同时展示当前适用范围、操作许可摘要与已知限制（`X-HarnessGrad-Scope`）。`--format report` 为只读 JSON 交付报告，适用于全部已完成的 `ready` 和 `unchanged` 运行（含裸底座、无包、历史快照归档和 `publicationBlocked`）。
 - 先用 `show "$RUN"` 查看选用目标、原选用、各方建议与限制。运行 `select "$RUN"` 时，如有与目标相关的建议或风险提示，或原选用将被覆盖，请核对后将选用摘要传给 `--expected-review`。可另用 `--expected-selection <原选用编号|none>` 和 `--expected-sha256 <包摘要>` 指定上次看到的版本与归档。
+- 读取后到提交前若发生选用冲突，CLI 显示服务返回的原因。服务提供最新核对内容时，CLI 标出可比较的变化项，并列出当前可见的详情和确认摘要。请重新核对后再提交，CLI 不会自动重试。
 - `restrict-outbound`、`withdraw-message`、`revoke-material`、`block-publish` 在运行时也可使用。单独关闭联网研究后，其他获准工作仍可继续。扩大许可须显式加 `--allow-widen`。撤回材料会阻止后续依赖它的读取、执行和外发。若受影响的运行暂停，恢复前请核对原件许可和已派发的请求。
 - `block-publish` 阻止 ZIP 导出（`selfDownload`）和项目或公开发布（`shareProject`、`releasePublic`）。隔离试用与工作台（`isolatedUse`）、项目选用（`selectForProject`）和只读报告（`reportDownload`）各自核对许可。`revoke-material` 与 `block-publish` 省略 `--reason` 时使用服务端默认说明。缺少必要参数（如 `outboundPolicy` 或 `groupId`）返回 HTTP 400。
 - `restrict-outbound`、`withdraw-message`、`revoke-material`、`block-publish` 是直接控制，运行时也可使用。外发许可默认只能收紧，扩大授权须显式加 `--allow-widen`。`block-publish` 阻止 ZIP 导出（`selfDownload`）和项目或公开发布（`shareProject`、`releasePublic`）。隔离试用与工作台（`isolatedUse`）、项目选用（`selectForProject`）和只读报告（`reportDownload`）各自核对许可。`revoke-material` 与 `block-publish` 省略 `--reason` 时使用服务端默认说明。缺少必要参数（如 `outboundPolicy` 或 `groupId`）返回 HTTP 400。`revoke-material` 与 `block-publish` 省略 `--reason` 时使用服务端默认说明。缺少必要参数（如 `outboundPolicy` 或 `groupId`）返回 HTTP 400。
 - `add-opinion` 登记你本人的更正、补充或反驳。请用 `--basis` 写明依据。对应接口为 `POST /api/customization/runs/:id/opinions`。服务按实际入口署名为 `user`，拒绝代主 Agent、验收 Agent 或服务署名。CLI 打印操作编号，重试时原样传入 `--operation-id <UUID>` 或 HTTP `operationId`。相同内容返回已登记的意见，同一编号改写内容会收到 HTTP 409。
   - 用 `--evidence-refs '[{"comparison":1,"side":"candidate","criterion":"terms"}]'` 引用候选版首答的术语判项。省略 `criterion` 表示整份答卷，加上 `"repeat":1` 指第一次复答。服务端核对 `evidenceRefs` 中的答卷、实际执行和判分版本，另核对 HTTP `originalRefs` 指向的原件是否存在。
+  - 用 `--evidence-refs '[{"executionId":"实际执行编号"}]'` 引用诊断试答或装后实测的答卷。诊断试答的编号见 `publicObservations[].executionIds`，装后实测的编号见 `delivery.trialLinks[].reinstallExecutionId`。引用仅观察的答卷不会追加评分。
   - 可用 `--condition` 说明适用条件，`--target candidate|baseline|comparison|run` 指定评论对象。引用特定候选时用 `--candidate` 指定本次实际存在的编号。
   - 用 `--supersedes <原意见编号>` 更正自己在同一可见范围内的当前意见。用 `--rebuts <目标意见编号>` 明确提出反驳。两种操作都保留原文。
   - 手动意见默认仅本人可见（`--audience private`）。用 `--audience shared` 明确允许研发和交付报告使用这条意见。更正共享意见时也要指定 `--audience shared`。
@@ -202,7 +204,9 @@ node customization/src/cli.ts add-opinion "$RUN" --audience shared --basis "空�
 - `events` 从已保存的最新快照开始，随后输出带事务序号（`seq`）的活动和阶段变化；SSE 帧带 `id: <viewSeq>` 并支持 `Last-Event-ID` 断线重连（每次连接先返回最新权威快照），按来源维护单调递增的 `(authGeneration, sequence)` 视图下界，遇到 `auth_changed` 或 `viewMeta.source` 切换时自动重新拉取完整权威快照并丢弃过期旧帧。Ctrl+C 只结束客户端跟踪。断线后可再次运行 `events`。创建、修改和恢复时可加 `--follow`。
 - `pause` 保存进度并递增 `execution_epoch` 隔离过期工作协程，`resume` 使用相同编号恢复可继续的任务。若[交付失败](delivery.md#交付失败后继续)且已保存完整验收结果，恢复时只重试交付。中断前未保存的调用可能再次计费。`stop` 终止这次运行。来自历史时点快照归档的运行（`archived: true`）保留原业务阶段并保持严格只读（禁止变更类命令），不恢复执行，但可通过新独立委托显式复用。
 - `continue` 用指定版本创建同一项目下的新运行。默认沿用需求、参考资料和公开试用条件。明确传入新试用输入时，需重新提供对应的期望答案和文件。
+- 交付失败后需要改插件时，用 `continue "$RUN" --reuse-draft --follow`（HTTP 传 `"reuseDraft": true`）。新委托将获准的候选文件作为可编辑草稿，带入失败报告和原用例，另选对照版本并重新验装。该选项不能与固定复测或组件对照同用。若只需排除环境故障后重试原包，用 `resume`。详见[交付失败后继续](delivery.md#交付失败后继续)。
 - 传 `reuseSkill: true` 固定已有组件，可更改本次需求、日常请求、参考资料和试用条件。固定版仅试用（`policy: "trial"`）需要可作答的输入，默认只派发给本版。需要对照时显式填写 `baselineId`，传 `null` 表示加测裸底座。对新题和沿用默认受测范围的旧题均生效。各题明确指定的单侧要求优先。只核对安装时可以不指定业务检查，未实测的效果不作结论。指定 `variant` 的组件对照须沿用同一委托和试验条件。
+- 固定复测因判分依据不明而等待时，先用 `show "$RUN"` 查看问题。主试用可用 `continue "$RUN" --expected '期望结果'` 或 `continue "$RUN" --scoring criteria.json` 补充。补充案例用 `continue "$RUN" --input revision.json` 提交修订后的 `materialGroups`，保留原组和案例编号。关联运行沿用固定组件和未改动的获准材料，原问题与已有结果仍可在原运行查看。
 - 普通 `continue` 默认以项目当前选用且底座、版本与权限均兼容的非归档交付为对照（CLI 与 HTTP 共用服务端默认基线解析）。可用 `--baseline 运行编号` 显式指定项目内另一份交付（包括经核实的快照归档交付），或用 `--baseline bare`（HTTP 传 `"baselineId": null`）明确测试无组件底座。澄清默认沿用原对照与未撤权分组。组件对照使用完整父版本。`show` 标明受测起始版，并提醒它与当前选用版的差异。
 - `waiting` 且 `replyMode` 为 `message` 时，用 `continue "$RUN" --answer "缺少信息时用 X"` 回答主 Agent，也可以通过 `--input` 传入带 `answer` 的 JSON。服务在同一运行内恢复进度，保留原试用与判据。`replyMode` 为 `revision` 时，先用 `show "$RUN" --json` 核对输入，再用 `continue "$RUN"` 配合 `--trial`、`--expected` 或 `--input` 提交修订。沿用原条件时加 `--confirm-criteria`。
 - `select` 选用通过必要技术检查的版本或裸底座，列表以星号标记。选用不修改本地项目文件。用户可以按权限下载包进行修复，即使业务复测未通过。下载目标文件必须不存在。

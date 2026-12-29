@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { text } from 'node:stream/consumers'
 import { test, type TestContext } from 'node:test'
 import { runActor, type ActorInput } from '../src/actor.ts'
@@ -260,8 +262,19 @@ test('empty bundle is a clean baseline and exact answer whitespace is preserved'
   assert.doesNotMatch(requests[0].payload, /SKILL\.md/)
 })
 
+test('a temporary path too long for a relay reports the setting before launch', async t => {
+  if (process.platform !== 'linux') return
+  const root = await mkdtemp(join(tmpdir(), '临时'.repeat(20)))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  setEnv(t, 'TMPDIR', root)
+  setEnv(t, 'HG_CODEX_BIN', '/missing/codex')
+  const { input } = await fixture(t, () => assert.fail())
+  await assert.rejects(runActor({ ...input, launcher: '/missing/launcher' }), /TMPDIR/)
+  assert.deepEqual(await readdir(root), [])
+})
+
 test('Codex uses the configured launcher outside and its own verified helper inside', native, async t => {
-  const root = await mkdtemp('/tmp/hg-actor-launcher-')
+  const root = await mkdtemp(join(tmpdir(), 'hg-actor-launcher-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const launcher = root + '/launch'
   await symlink(bubblewrap(process.env.HG_CODEX_BIN!), launcher + '.real')
@@ -283,7 +296,7 @@ test('selected native Codex reads multiple Skills and runs an isolated Python he
   assert.equal(new Set(choices.map(c => c.version)).size, choices.length)
   const chosen = choices[1] ?? choices[0]
   setEnv(t, 'HG_ACTOR_SENTINEL', 'host-only')
-  const host = await mkdtemp('/tmp/hg-private-fixture-')
+  const host = await mkdtemp(join(tmpdir(), 'hg-private-fixture-'))
   t.after(() => rm(host, { recursive: true, force: true }))
   const skills = [
     { ...skill, summary: '颜色' },
@@ -309,10 +322,11 @@ for family, address in [(socket.AF_UNIX, '/run/model.sock'), (socket.AF_INET, ('
         assert error.errno in [errno.EPERM, errno.EACCES, errno.ECONNREFUSED]
     else:
         raise RuntimeError('unexpected socket access')
-host = Path('${host}')
+host = Path(${JSON.stringify(host)})
 assert not host.exists()
-host.mkdir()
-(host / 'sandbox-only').write_text('isolated')
+scratch = Path('/tmp') / host.name
+scratch.mkdir()
+(scratch / 'sandbox-only').write_text('isolated')
 root = Path(__file__).parent.parent
 data = root / 'references/data/rows.csv'
 for file in (root / 'SKILL.md', data, root / 'scripts/rows.json', root / 'lib/rows.py', root / 'scripts/rows.mjs', Path(__file__)):

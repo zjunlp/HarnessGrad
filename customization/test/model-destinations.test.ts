@@ -4,6 +4,8 @@ import { test, type TestContext } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { Records, terminal } from '../src/records.ts'
 import { dispatchTool } from '../src/session-tools.ts'
+import { designChecks } from '../src/checks.ts'
+import { createTask } from '../src/task-review.ts'
 import { Workflow } from '../src/workflow.ts'
 import { makeEngines, makeRuntime, tempDir } from './workflow-fixture.ts'
 
@@ -127,21 +129,93 @@ test('a fixed trial and local exact check need no remote planner, including afte
   assert.ok(calls.every(call => call === 'actor/乙'))
 })
 
-test('remote grading pauses at the grade and reuses sealed local answers after access returns', async t => {
-  const { calls, flow, completed, fixedVersion } = fixture(t, 'planner')
+for (const independent of [false, true]) test((independent ? 'dedicated' : 'shared') +
+  ' remote grading pauses at the grade and reuses sealed local answers after access returns', async t => {
+  const { calls, flow, engines, completed, fixedVersion } = fixture(t, 'planner')
   const fixed = await fixedVersion()
+  if (independent) {
+    flow.runtime.grader = { ...flow.runtime.planner, model: 'remote-grader', thinkingLevel: 'high' }
+    flow.runtime.planner = makeRuntime().planner
+  }
+  const grade = engines.grade
+  engines.grade = async input => {
+    assert.deepEqual(input.model, flow.runtime.grader ?? flow.runtime.planner)
+    return grade(input)
+  }
+  const submitted = flow.start({ ...fixed, policy: 'specified', expected: '乙 OK' })
+  if (independent)
+    assert.ok(submitted.materialReceipt?.groups.some(g => g.recipients.externalServices.includes('评分远端模型')))
   flow.restrictServiceOutbound(deny)
-  const run = await completed(flow.start({ ...fixed, policy: 'specified', expected: '乙 OK' }))
+  const run = await completed(submitted)
   assert.equal(run.stage, 'paused', run.error)
   assert.match(run.error!, /远端模型/)
   assert.ok(calls.includes('actor/乙'))
   assert.ok(!calls.includes('grader'))
   calls.length = 0
+  if (independent) {
+    assert.equal(run.grader, 'remote-grader')
+    assert.equal(run.graderThinkingLevel, 'high')
+    const configured = flow.runtime.grader!
+    flow.runtime.grader = { ...configured, model: 'different-grader' }
+    assert.throws(() => flow.resume(run.id), /评分模型/)
+    flow.runtime.grader = configured
+  }
   flow.restrictServiceOutbound(allow)
   const resumed = await completed(flow.resume(run.id))
   assert.equal(resumed.stage, 'ready', resumed.error)
   assert.ok(calls.includes('grader'))
   assert.ok(!calls.some(call => call.startsWith('actor/')))
+})
+
+test('a local grader can check controls and answers while the remote author is disabled', async t => {
+  const { flow, engines, completed, fixedVersion } = fixture(t, 'planner')
+  const fixed = await fixedVersion()
+  flow.runtime.grader = { ...makeRuntime().planner, model: 'local-grader' }
+  flow.restrictServiceOutbound(deny)
+  const graded: string[] = []
+  const grade = engines.grade
+  engines.grade = async input => {
+    assert.equal(input.model.model, 'local-grader')
+    graded.push(...input.outputs)
+    return grade(input)
+  }
+  const run = await completed(flow.start({ ...fixed, policy: 'specified', scoring: {
+    criteria: [{ id: 'code', requirement: '正确编号', kind: 'model', expected: '乙 OK' }],
+    tests: [{ name: '反例', output: 'wrong', expected: { code: 'fail' } }],
+  } }))
+  assert.equal(run.stage, 'ready', run.error)
+  assert.ok(graded.includes('wrong'))
+  assert.ok(graded.includes('乙 OK'))
+  assert.equal(run.comparisons?.[0].candidateVerdict?.status, 'pass')
+})
+
+for (const extra of [false, true]) test('a question about a fixed ' + (extra ? 'additional' : 'primary') +
+  ' case keeps the bundle and the other inputs for revision', async t => {
+  const { flow, calls, engines, completed, fixedVersion } = fixture(t, 'planner')
+  const fixed = await fixedVersion()
+  const question = '以含税金额还是不含税金额为准？'
+  engines.designChecks = input => designChecks(input, async () => ({ question }))
+  engines.createTask = input => createTask(input, async () => ({ question }))
+  const other = { id: 'other', prompt: '丙', mode: 'grade' as const }
+  const group = { id: 'batch', purpose: 'development' as const, mandatory: true }
+  const primary = { expected: '乙 OK', exact: true }
+  const batch = { materialGroups: [{ ...group, cases: [{ ...other, expected: '丙 OK', exact: true }] }] }
+  const pending = await completed(flow.start({
+    ...fixed, trialMode: 'grade', trialId: 'main',
+    ...(extra ? { ...primary, materialGroups: [{ ...group, cases: [other] }] } : batch),
+  }))
+  assert.equal(pending.stage, 'waiting', pending.error)
+  assert.equal(pending.replyMode, 'revision')
+  assert.ok(pending.question?.includes(question))
+  assert.ok(pending.question?.includes(extra ? 'other' : 'main'))
+  assert.equal(calls.length, 0)
+  const revised = await completed(flow.start({ parentId: pending.id, ...(extra ? batch : primary) }))
+  assert.equal(revised.stage, 'ready', revised.error)
+  assert.equal(revised.reuseSkill, true)
+  assert.deepEqual(revised.skills, pending.skills)
+  assert.deepEqual(revised.comparisons?.map(row => [row.check.prompt, row.candidateVerdict?.status]),
+    [['乙', 'pass'], ['丙', 'pass']])
+  assert.ok(!calls.includes('author'))
 })
 
 test('resuming a local package retry does not reopen the remote actor', async t => {

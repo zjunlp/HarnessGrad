@@ -84,7 +84,7 @@ import type { createTask, reviewTask } from './task-review.ts'
 import type { Run, Activity, Answer, Comparison, Skill, Verdict } from '../contract.ts'
 import { evaluateAnswers, prepareGrading, currentGrading, rebindVerdict, type GradingContext } from './evaluation/engine.ts'
 import { publicFiles } from './file-task.ts'
-import type { Runtime } from './config.ts'
+import { modelKeys, type Runtime } from './config.ts'
 import type { AnswerAdapter } from './answer-adapters.ts'
 import { publicResult } from './diagnosis.ts'
 import { isPublicRowAuthorized } from './public-execution-evidence.ts'
@@ -155,7 +155,7 @@ function safeError(error: unknown, runtime: Runtime) {
     /[\u4e00-\u9fff]/.test(error.message) &&
     !('code' in error) &&
     !error.message.includes('\n') &&
-    ![runtime.planner.apiKey, runtime.actor.apiKey].some((key) => key && error.message.includes(key))
+    !modelKeys(runtime).some((key) => key && error.message.includes(key))
   )
     return error.message
   return '该步骤未完成，请检查模型和运行环境后重试'
@@ -447,17 +447,16 @@ export async function runExperiment(
     (text, trace) => {
       if (!terminal(run.stage) && !workerSignal.aborted) log(role, text, { trace })
     }
+  const beforeModel = (baseUrl: string) => () => {
+    assertActive()
+    const liveRun = records.get(run.id) ?? run
+    if (isSnapshotArchived(liveRun)) throw new Error('该记录来自历史快照归档，不自动发起模型调用。')
+    const perm = canCallModelDestination(baseUrl, effectiveOutboundPolicy(liveRun, records))
+    if (!perm.allowed) throw new OutboundBlockedError(perm.reason)
+  }
   const request = {
     model: runtime.planner,
-    beforeSend: () => {
-      assertActive()
-      const liveRun = records.get(run.id) ?? run
-      if (isSnapshotArchived(liveRun)) {
-        throw new Error('该记录来自历史快照归档，不自动发起模型调用。')
-      }
-      const perm = canCallModelDestination(runtime.planner.baseUrl, effectiveOutboundPolicy(liveRun, records))
-      if (!perm.allowed) throw new OutboundBlockedError(perm.reason)
-    },
+    beforeSend: beforeModel(runtime.planner.baseUrl),
     onWorkspaceActivity: (role: 'planner' | 'reviewer', text: string, trace: NonNullable<Activity['trace']>) =>
       log(role, text, { trace }),
     signal: workerSignal,
@@ -495,13 +494,14 @@ export async function runExperiment(
       if (row.repetitions?.length) hydrateReusedReceipts(row.repetitions)
     }
   }
-  const gradingRequest = {
-    ...request, ...usageCallbacks(run, 'grading'),
-    grade: engines.grade,
-    beforeModelCall: request.beforeSend,
-  }
+  const grader = runtime.grader ?? runtime.planner
+  const authorizeGrading = beforeModel(grader.baseUrl)
   const grading = {
-    ...gradingRequest,
+    model: grader,
+    ...usageCallbacks(run, 'grading'),
+    grade: engines.grade,
+    beforeSend: authorizeGrading,
+    beforeModelCall: authorizeGrading,
     gradingProgress: progress('reviewer'),
     get signal() { return trialSignal(request.signal) },
     get receipts() {
@@ -513,6 +513,10 @@ export async function runExperiment(
   }
   // Re-read the exact package before each use, including retries.
   const checkReuse = () => {
+    if (run.draftSource) {
+      const gate = canRunIsolatedUse(run, records)
+      if (!gate.allowed) throw new Error(gate.reason)
+    }
     if (!run.reuseSkill || !run.parentId) return
     const source = records.get(run.parentId, projectId)
     if (!source || (source.stage === 'ready' && !records.archive(source.id, source.delivery?.archiveSha256))) throw new Error('无法核实复用组件的来源版本。')
@@ -526,8 +530,8 @@ export async function runExperiment(
   const gradingFor = (row: Comparison) => {
     checkRowRevocation(row)
     const beforeSend = () => {
-      request.beforeSend()
-      const permission = canCallModelDestination(runtime.planner.baseUrl, checkRowRevocation(row))
+      authorizeGrading()
+      const permission = canCallModelDestination(grader.baseUrl, checkRowRevocation(row))
       if (!permission.allowed) throw new OutboundBlockedError(permission.reason)
     }
     return { ...grading, beforeSend, beforeModelCall: beforeSend }
@@ -574,7 +578,7 @@ export async function runExperiment(
       }
       if (side === 'candidate' && !run.reuseSkill) {
         const refs = registryComponentSources(skills, projectId, records)
-        if (refs.length) producer = { ...run, reusedComponentSources: refs }
+        if (refs.length) producer = { ...run, reusedComponentSources: [...(run.reusedComponentSources ?? []), ...refs] }
       }
       outbound.remoteModel &&= effectiveComponentOutbound(producer, records).remoteModel
       return outbound
@@ -928,11 +932,11 @@ export async function runExperiment(
         c[side === 'candidate' ? 'candidateVerdict' : 'originalVerdict'] = {
           status: 'uncertain',
           ungraded: true,
-          reason: '未提供判据，仅展示实际输出。',
+          reason: '本次仅观察，未判分。',
         }
       log('reviewer', c.check.fileTask
         ? '仅展示实际输出，跳过评分。未核对交付清单、文件内容或回答正文。' +
-          (c.check.fileTask.service ? '未设置服务操作判据。' : '')
+          (c.check.fileTask.service ? '未核对服务操作。' : '')
         : '仅展示实际输出，跳过评分')
       return
     }
@@ -975,17 +979,24 @@ export async function runExperiment(
     if (!c.candidateVerdict) pending.push({ side: 'candidate', promise: ask(c, 'candidate', skills) })
     const results = await Promise.allSettled(pending.map((p) => p.promise))
     workerSignal.throwIfAborted()
-    for (const result of results)
+    // A recoverable failure on one side cannot settle an unknown outcome
+    // or hide a host error on the other side of the comparison.
+    let failure: TrialFailure | undefined
+    for (const result of results) {
+      if (result.status !== 'rejected') continue
       if (
-        result.status === 'rejected' &&
-        (result.reason instanceof StaleEpochError ||
-          isPersistenceError(result.reason) ||
-          isAbortError(result.reason) ||
-          result.reason instanceof ActorUnavailable ||
-          result.reason instanceof TrialFailure ||
-          result.reason instanceof EnvironmentPending)
+        result.reason instanceof StaleEpochError ||
+        isPersistenceError(result.reason) ||
+        isAbortError(result.reason) ||
+        result.reason instanceof ActorUnavailable ||
+        result.reason instanceof OutboundBlockedError ||
+        result.reason instanceof EnvironmentIntegrityError ||
+        result.reason instanceof EnvironmentPending
       )
         throw result.reason
+      if (result.reason instanceof TrialFailure) failure ??= result.reason
+    }
+    if (failure && results.every(r => r.status === 'fulfilled' || r.reason instanceof TrialFailure)) throw failure
     const errors = results.flatMap((r, i) =>
       r.status === 'rejected'
         ? [(pending[i]!.side === 'candidate' ? '定制版' : '原版') + '试用失败。' + safeError(r.reason, runtime)]
@@ -1029,7 +1040,7 @@ export async function runExperiment(
       `公开案例中 ${answered.length} 项已有答卷，${rows.length - answered.length} 项尚无答卷。`,
     ]
     if (unprepared) limitations.push(`还有 ${unprepared} 项用户提供的研发案例未加载核实。`)
-    limitations.push(...commissionProgress(run).gaps)
+    limitations.push(...commissionProgress(run, rows, undefined, records).gaps)
     if (run.recommendationRequest === 'required') limitations.push('未给出约定的选版建议。')
     if (needsDeliveryReview(run)) limitations.push('未执行委托的交付版独立复核。')
     if (run.installationTrials?.length) limitations.push('未生成交付包，约定的装后业务实测未执行。')
@@ -1146,7 +1157,7 @@ export async function runExperiment(
         job.endedAt = Date.now()
       }
     run.stage = 'planning'
-    const tasks = trials(run, previous, records, engines, request, progress('reviewer'))
+    const tasks = trials(run, previous, records, engines, request, progress('reviewer'), gradingFor)
     const original = async (c: Comparison) => {
       await ask(c, 'original', baseline)
       await evaluate(c, ['original'])
@@ -1452,7 +1463,7 @@ export async function runExperiment(
         const acceptanceRunner: Runner & { environmentRoot: string; baseline: Skill[] } = {
           checkIndependent: tasks.checkIndependent,
           directProbe: tasks.directProbe,
-          grading: gradingRequest,
+          grading, gradingFor,
           execute: measure,
           environmentRoot: root,
           baseline,
@@ -1497,10 +1508,15 @@ export async function runExperiment(
       const refs = registryComponentSources(run.skills, projectId, records)
       // Only follow an explicitly retained component through earlier
       // candidates. A coincidentally identical authored file is independent.
+      const draftSkills: Skill[] = []
       const retained = run.skills.filter(skill => {
         const sha = componentDigest(skill)
         let candidate = run.selectedAttempt
         while (candidate) {
+          if (candidate === 1 && run.draftSource) {
+            draftSkills.push(skill)
+            return false
+          }
           const item = run.attempts?.[candidate - 1]?.lineage?.components.find(c => c.name === skill.name)
           if (!item || item.digest !== sha || item.sourceDigest !== sha || item.from === undefined ||
               item.from >= candidate) return false
@@ -1513,7 +1529,12 @@ export async function runExperiment(
         if (!base) throw new Error('无法核实沿用组件的起始版本。')
         refs.push(...componentSources(retained, base))
       }
-      if (refs.length) run.reusedComponentSources = refs
+      if (run.draftSource && draftSkills.length) {
+        const source = records.get(run.draftSource.runId, projectId)
+        if (!source) throw new Error('无法核实沿用组件的草稿来源。')
+        refs.push(...componentSources(draftSkills, source, 'draft'))
+      }
+      run.reusedComponentSources = refs.length ? refs : undefined
     }
     const checkDelivery = () => {
       checkReuse()
@@ -1619,6 +1640,7 @@ export async function runExperiment(
       run.replyMode = run.conversation?.closingCutoffSequence === undefined ? error.replyMode : 'revision'
       run.nextAction = { action: 'ask_user', owner: 'user', reason: run.replyMode === 'message'
         ? '请回复主 Agent 的问题，继续当前任务。'
+        : run.reuseSkill ? '请补充对应案例的输入、期望答案或评分方案，沿用本版插件复测。'
         : '请在后续委托中确认输入和判据。' }
       try {
         log('planner', run.question)

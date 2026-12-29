@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { text } from 'node:stream/consumers'
+import { temporaryDirectory } from './temporary.ts'
 import type { Skill } from '../contract.ts'
 import { nativeProject, type Reinstall } from './delivery.ts'
 import { mcpMounts, mcpPaths } from './mcp.ts'
@@ -38,7 +39,7 @@ async function probe({ project, signal, harnessBin, launcher }: Selected, mounts
 
 async function inspectMcp(input: Selected, skills: Skill[]) {
   const remaining = new Set(piMcpServers(skills))
-  const root = await mkdtemp('/tmp/hg-pi-mcp-')
+  const root = await temporaryDirectory('hg-pi-mcp-')
   const source = join('/work', mcpPaths('pi').project)
   try {
     const mounts = [...mcpMounts(skills, input.launcher), '--ro-bind', join(root, 'trust.json'), '/home/actor/.pi/agent/trust.json']

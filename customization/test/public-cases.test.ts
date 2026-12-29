@@ -12,7 +12,7 @@ import { evaluateAnswers, prepareGrading } from '../src/evaluation/engine.ts'
 import { digest, execution, matchingAnswer } from '../src/execution.ts'
 import { assemble } from '../src/field/observations.ts'
 import { publicCitations } from '../src/field/recompute.ts'
-import { reviewChannel } from '../src/cooperation-review.ts'
+import { reviewChannel, type CollaborationHost } from '../src/cooperation-review.ts'
 import { piThinking } from '../src/thinking.ts'
 import { publicScriptInputs } from '../src/field/script-input.ts'
 import { prepareProbe } from '../src/prepare-probe.ts'
@@ -68,22 +68,9 @@ async function fixture(t: TestContext, records?: Records) {
   return { root, run, rows, row, item }
 }
 
-test('peer reads and recomputation bind to the requested candidate and issued case as selection changes', async t => {
-  const records = new Records(':memory:')
-  t.after(() => records.close())
-  const { run, item } = await fixture(t, records)
-  const other = [{ name: 'demo', summary: 'different', markdown: 'This is a different version.' }]
-  run.attempts!.push({ reason: 'other', changes: [], skills: other, comparisons: [] })
-  run.selectedAttempt = 2
-  run.skills = other
-  records.put(run)
-  const calls: number[] = []
+function peerTools(t: TestContext, records: Records, run: Run, runTrial: CollaborationHost['runTrial']) {
   const channel = reviewChannel({
-    run, records, directory: records.cooperationRoot, log() {},
-    async runTrial(input) {
-      calls.push(input.candidate)
-      return { prompt: input.spec.prompt }
-    },
+    run, records, directory: records.cooperationRoot, log() {}, runTrial,
   }, model.apiKey, model.model, defineExtension({ name: 'meter' }), piThinking('default'), undefined, new Set(), t.signal)
   t.after(() => channel.close())
   let requestId = ''
@@ -105,6 +92,50 @@ test('peer reads and recomputation bind to the requested candidate and issued ca
   let index = 0
   const invoke = (name: string, args: object, callId = 'call-' + ++index) =>
     (channel.reviewer.tools!.find(tool => tool.name === name)!.execute as Function)(args, { ...api, callId }, {})
+  return { ask, invoke }
+}
+
+test('an unresolved peer request protects the same input and version without blocking other trials', async t => {
+  const records = new Records(':memory:')
+  t.after(() => records.close())
+  const { run } = await fixture(t, records)
+  records.put(run)
+  const calls: string[] = []
+  const { ask, invoke } = peerTools(t, records, run, async ({ spec, side }) => {
+    calls.push(side)
+    if (calls.length === 1) throw new Error('no confirmation')
+    return { prompt: spec.prompt }
+  })
+  assert.equal((await ask({ candidate: 1, question: '复核输入。' })).kind, 'sleep')
+  const trial = { prompt: '读数', side: 'candidate', inputs: { 'a.txt': '42' } }
+  const next = { ...trial, inputs: { 'a.txt': '43' } }
+  const batch = { cases: [trial, next] }
+  const failed = await invoke('run_review_trial', batch, 'read')
+  assert.equal(failed.isError, true)
+  assert.deepEqual(await invoke('run_review_trial', batch, 'read'), failed)
+  const overlap = await invoke('run_review_trial', {
+    cases: [{ prompt: trial.prompt, fileTask: { inputs: trial.inputs }, expected: '42', side: 'both' }],
+  })
+  assert.equal(JSON.parse(overlap.output[0].text).previous, 'unconfirmed')
+  assert.equal((await invoke('run_review_trial', { ...trial, side: 'original' })).isError, false)
+  assert.equal((await invoke('run_review_trial', next)).isError, false)
+  assert.deepEqual(calls, ['candidate', 'original', 'candidate'])
+})
+
+test('peer reads and recomputation bind to the requested candidate and issued case as selection changes', async t => {
+  const records = new Records(':memory:')
+  t.after(() => records.close())
+  const { run, item } = await fixture(t, records)
+  const other = [{ name: 'demo', summary: 'different', markdown: 'This is a different version.' }]
+  run.attempts!.push({ reason: 'other', changes: [], skills: other, comparisons: [] })
+  run.selectedAttempt = 2
+  run.skills = other
+  records.put(run)
+  const calls: number[] = []
+  const { ask, invoke } = peerTools(t, records, run, async input => {
+    calls.push(input.candidate)
+    return { prompt: input.spec.prompt }
+  })
   const request = { candidate: 1, examples: [3], question: '核查第三项。' }
   assert.equal((await ask({ ...request, examples: [2] })).isError, true)
   assert.equal((await ask(request)).kind, 'sleep')

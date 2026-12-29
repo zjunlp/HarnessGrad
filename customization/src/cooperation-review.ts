@@ -5,7 +5,7 @@ import type { trialScope } from './sample-operations.ts'
 import { CheckIssue, runBatchTrials } from './trials.ts'
 import { PlannerStalled, SubmissionIssue } from './planner.ts'
 import { dispatchTool, trackToolProgress, type AgentTool, type SessionInput } from './session-tools.ts'
-import { bindReceipt, plannerOperations, refused, validationFailure, withToolValidation } from './tool-operations.ts'
+import { bindReceipt, outcome, plannerOperations, refused, validationFailure, withToolValidation } from './tool-operations.ts'
 import {
   AgentDoc,
   AssistantEntry,
@@ -41,7 +41,10 @@ import type { AuthorEvidence } from './planner-evidence.ts'
 import { PlannerAccessChanged } from './planner-tools.ts'
 import { isStorageError, StaleEpochError, StorageUnavailableError, type Records } from './records.ts'
 import type { Comparison, Run, Skill } from '../contract.ts'
-import { publicTrialSelection, type PublicTrial } from './trial-execution.ts'
+import { failedExecution, probeTargets, publicTrialSelection, type PublicTrial } from './trial-execution.ts'
+import { ActorUnavailable, TrialFailure } from './trial-failure.ts'
+import { EnvironmentIntegrityError, EnvironmentPending } from './environments/index.ts'
+import { OutboundBlockedError } from './research-client.ts'
 import type { Exchange, ReviewFinding } from './cooperation-contract.ts'
 import { modelJSON, privateContent } from './planner-data.ts'
 import { digest as evidenceDigest } from './execution.ts'
@@ -76,6 +79,10 @@ export function isCriticalSessionError(error: unknown): boolean {
     error instanceof StaleEpochError ||
     error instanceof StorageUnavailableError ||
     isStorageError(error) ||
+    error instanceof ActorUnavailable ||
+    error instanceof EnvironmentPending ||
+    error instanceof EnvironmentIntegrityError ||
+    error instanceof OutboundBlockedError ||
     error instanceof PlannerAccessChanged ||
     error instanceof PlannerStalled ||
     isAbortError(error)
@@ -128,6 +135,11 @@ export type PeerTrialResult = {
   candidate?: { output?: string; verdict?: Comparison['candidateVerdict'] }
   repeats?: Pick<PeerTrialResult, 'executionIds' | 'original' | 'candidate'>[]
   error?: string
+}
+
+function peerTrialIds(result: PeerTrialResult) {
+  return [result, ...(result.repeats ?? [])]
+    .flatMap(entry => Object.values(entry.executionIds ?? {})).filter((v): v is string => Boolean(v))
 }
 
 export type CollaborationHost = {
@@ -629,18 +641,25 @@ function createPeerReviewCore(
       })
       if (prepared.mode === 'delegated') return reject('请直接提供核查输入。')
       if (item.reply !== undefined || !visible(item)) return reject('当前讨论已结束或失效。')
-      const outcome = await host.runTrial({
-        candidate, side: chosenSide, spec: prepared.spec, preview: prepared.preview,
-        ...(repeats !== undefined && { repeats }),
-      })
+      let trial: PeerTrialResult | ReturnType<typeof failedExecution>
+      try {
+        trial = await host.runTrial({
+          candidate, side: chosenSide, spec: prepared.spec, preview: prepared.preview,
+          ...(repeats !== undefined && { repeats }),
+        })
+      } catch (error) {
+        if (!(error instanceof TrialFailure) || effectiveSignal?.aborted) throw error
+        trial = failedExecution(run, error, apiKey)
+      }
       if (item.reply !== undefined) {
         return { ok: false as const, error: '该核查讨论已结束回复，不能再追加试验。' }
       }
       if (!visible(item)) {
         return { ok: false as const, error: '当前讨论已失效。' }
       }
-      const ids = [outcome, ...(outcome.repeats ?? [])]
-        .flatMap(entry => Object.values(entry.executionIds ?? {})).filter((v): v is string => Boolean(v))
+      if ('execution' in trial && !outcome(trial)?.confirmed)
+        return { ok: false as const, error: '验收试验结果未确认，请核对原执行记录。' }
+      const ids = 'execution' in trial ? [trial.execution, ...(trial.relatedExecutions ?? [])] : peerTrialIds(trial)
       if (ids.length) {
         const prevTrials = item.trialExecutions ? [...item.trialExecutions] : undefined
         const prevGroups = item.materialGroupIds
@@ -656,7 +675,8 @@ function createPeerReviewCore(
           return { ok: false as const, error: '当前讨论已失效。' }
         }
       }
-      return { ok: true as const, value: outcome }
+      if ('execution' in trial) return bindReceipt({ ok: false as const, ...trial }, trial)
+      return { ok: true as const, value: trial }
     } catch (error) {
       if (isCriticalSessionError(error) || effectiveSignal?.aborted) throw error
       if (error instanceof CheckIssue || error instanceof SubmissionIssue)
@@ -884,6 +904,8 @@ export function reviewChannel(
   const reviewTrialTool = host.runTrial
     ? defineTool({
         name: 'run_review_trial',
+        // Distinct inputs have separate retry guards, but share the case list.
+        executionMode: 'sequential',
         description: reviewTrialDescription,
         parameters: obj({
           exchangeId: opt(str()),
@@ -927,6 +949,7 @@ export function reviewChannel(
             if (protectedContent(args)) return result('试验参数含受保护凭据。', true)
             return dispatchPeer(active.item, api.callId, args, {
               name: 'run_review_trial',
+              operationKey: values => probeTargets(values, active.item.candidate, 'peer'),
               async execute() {
                 const runOne = async (item: Record<string, unknown>) => {
                   const out = await withToolValidation(() => core.runReviewTrial(active.item, item, peerResearch))
@@ -942,8 +965,11 @@ export function reviewChannel(
                   return runOne(item)
                 }, {
                   signal,
-                  verified: value => 'executionIds' in value && !!value.executionIds &&
-                    Object.values(value.executionIds).every(id => active.item.trialExecutions?.includes(id)),
+                  verified(value) {
+                    if (!('prompt' in value)) return false
+                    const ids = peerTrialIds(value)
+                    return ids.length > 0 && ids.every(id => active.item.trialExecutions?.includes(id))
+                  },
                   formatError: error => error instanceof CheckIssue ? error.message : undefined,
                 })
               },

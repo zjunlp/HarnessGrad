@@ -1,13 +1,14 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { json } from 'node:stream/consumers'
+import { temporaryDirectory } from './temporary.ts'
 import type { Answer, Skill } from '../contract.ts'
 import { requestProgress } from './actor-stream.ts'
-import { incompleteResponse, readTarget, responsesUrl, type ActorInput, type ReadCheck } from './actor.ts'
+import { incompleteResponse, postAnswer, readTarget, responsesUrl, type ActorInput, type ReadCheck } from './actor.ts'
 import { stageComponents } from './stage-components.ts'
 import { chatEndpoint } from './chat-endpoint.ts'
 import { validateComponents, validateStoredComponents } from './components.ts'
@@ -131,7 +132,7 @@ function responseMessages(items: ResponseItem[]) {
 // host endpoint, with the model, tools and credentials chosen by the host.
 function modelRelay<E>(input: ChatInput, state: State, target: ChatTarget<E>, endpoint: URL) {
   const name = harnessName(target.id)
-  const { signal, model, onActivity, beforeSend, [workbenchTurn]: workbench } = input
+  const { signal, model, onActivity, beforeSend, postModel = postAnswer, [workbenchTurn]: workbench } = input
   const wire = actorWire(target.id, model.wireApi)
   const responses = wire === 'openai-responses'
   const path = responses ? '/v1/responses' : '/v1/chat/completions'
@@ -187,17 +188,7 @@ function modelRelay<E>(input: ChatInput, state: State, target: ChatTarget<E>, en
         }
       }
       progress = request()
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        signal,
-        redirect: 'error',
-        headers: {
-          Authorization: 'Bearer ' + model.apiKey,
-          'Content-Type': 'application/json',
-          Accept: 'text/event-stream',
-        },
-        body: JSON.stringify(withThinking(body, model, wire, target.id)),
-      })
+      const response = await postModel(endpoint, JSON.stringify(withThinking(body, model, wire, target.id)), model, signal)
       if (!response.ok || !response.body) {
         state.unavailable = [401, 403, 404].includes(response.status)
         state.failure = '答题模型接口返回 HTTP ' + response.status + '，请检查模型配置。'
@@ -376,7 +367,7 @@ export async function runChatActor<E>(input: ChatInput, target: ChatTarget<E>): 
   const state: State = { started: false, skills, instructions: projectInstructions(skills), recorder }
   let completed = false
   const server = modelRelay({ ...input, signal }, state, target, endpoint)
-  const root = await mkdtemp('/tmp/hg-' + target.id + '-answer-')
+  const root = await temporaryDirectory('hg-' + target.id + '-answer-', 'model.sock')
   try {
     server.listen(join(root, 'model.sock'))
     await once(server, 'listening')

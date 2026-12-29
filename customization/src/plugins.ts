@@ -6,7 +6,7 @@ import { requireHarness } from './component-selection.ts'
 import { mcpPaths } from './harness.ts'
 import { privateContent } from './planner-data.ts'
 
-const fields = new Set(['id', 'name', 'version', 'format', 'manifest', 'revision', 'gaps'])
+const fields = new Set(['id', 'name', 'version', 'format', 'manifest', 'licenses', 'revision', 'gaps'])
 const manifests = new Set([
   '.codex-plugin/plugin.json',
   '.claude-plugin/plugin.json',
@@ -38,6 +38,8 @@ export function validatePlugin(value: unknown): asserts value is PluginSource {
     /[\\/]/.test(p.name + p.version) ||
     !['codex', 'claude', 'native', 'catalog', 'project'].includes(p.format) ||
     (p.manifest !== undefined && !manifests.has(p.manifest)) ||
+    (p.licenses !== undefined && (!p.licenses || typeof p.licenses !== 'object' || Array.isArray(p.licenses) ||
+      Object.entries(p.licenses).some(([file, value]) => !manifests.has(file) || !clean(value) || /[\\/]/.test(value)))) ||
     (p.revision !== undefined && (!clean(p.revision) || !/^[a-f0-9]{7,64}$/.test(p.revision))) ||
     (p.gaps !== undefined &&
       (!Array.isArray(p.gaps) ||

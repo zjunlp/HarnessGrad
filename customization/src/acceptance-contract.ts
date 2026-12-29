@@ -6,6 +6,7 @@ import type { trials } from './trials.ts'
 
 export interface Runner {
   grading?: GradingContext
+  gradingFor?: (row: Comparison) => GradingContext
   checkIndependent?: ReturnType<typeof trials>['checkIndependent']
   directProbe?: ReturnType<typeof trials>['directProbe']
   execute: (row: Comparison) => Promise<void>

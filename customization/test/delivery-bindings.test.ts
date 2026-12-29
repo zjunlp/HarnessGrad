@@ -548,3 +548,91 @@ test('a linked active run can retain an unverified parent, verify an installed c
     assert.deepEqual(unchanged.delivery, prior.delivery)
     assert.equal(unchanged.operationPermissions.selectForProject.allowed, false)
   })
+
+test('a failed required tool can be edited and reinstalled without treating the failed bundle as a baseline',
+  { ...nativeFixture('codex'), timeout: 90_000 }, async t => {
+    const native = { ...runtime, ...answerRuntimes() }
+    const [version] = native.binaries.codex.keys()
+    native.status = { ...native.status, harnesses: [{ id: 'codex', versions: [version] }] }
+    const records = new Records(':memory:')
+    const unexpected = (): never => assert.fail('Unexpected model call')
+    let sessions = 0
+    const broken = code.replace('.upper()', '.lower()')
+    const flow = new Workflow(native, records, {
+      designTool, designChecks: unexpected, createTask: unexpected, reviewTask: unexpected, grade: unexpected,
+      actors: { codex: { verify: verifyInstall, async answer() {
+        return { output: '', skillRead: null, artifacts: task.outputs }
+      } } },
+      async session(session) {
+        const call = async (name: string, args: Record<string, unknown>) => {
+          const result = await dispatchTool(session, { kind: 'tool', name, args })
+          const value = JSON.parse(result.output)
+          assert.ok(!value?.error, value?.error)
+          return value
+        }
+        const fresh = ++sessions === 1
+        if (!fresh) {
+          assert.partialDeepStrictEqual(session.context, {
+            goal: 'Uppercase files', trial: 'Convert file',
+            failedDelivery: { attempt: 1, report: { entries: [{ component: skill.name, required: true, tool: { status: 'fail' } }] } },
+          })
+          const list = await call('list_candidates', {})
+          assert.deepEqual(list.baseline, [])
+          assert.equal(list.editingCandidate, 1)
+          assert.equal((await call('read_candidate', { candidate: 1, name: skill.name, path })).content, broken)
+        }
+        await call('prepare_trial', {})
+        const { candidate } = await call('propose_candidate', fresh ? {
+          reason: 'Provide a converter', author: [
+            { name: skill.name, kind: 'tool', summary: 'Uppercase', description: 'Uppercase files', entry: path,
+              body: 'Run scripts/uppercase.py --upper INPUT OUTPUT.', files: { [path]: broken } },
+            { name: 'guide', summary: 'Usage', description: 'Use the converter', body: 'Follow the requested file format.' },
+          ],
+        } : {
+          reason: 'Fix the installed command', retain: ['guide'],
+          edit: [{ from: skill.name, summary: 'Uppercase the file', changes: [{ path, before: '.lower()', after: '.upper()' }] }],
+        })
+        assert.equal((await call('bind_delivery_probe', { ...args, candidate })).bound, true)
+        await call('finish', { candidate, reason: 'Check the installed converter.' })
+      },
+    })
+    const app = api(flow)
+    t.after(async () => { await flow.close(); await app.close(); records.close() })
+    async function start(payload: object) {
+      const response = await app.inject({ method: 'POST', url: '/api/customization/runs', payload })
+      assert.equal(response.statusCode, 202, response.body)
+      return complete(response.json().id)
+    }
+    async function complete(id: string) {
+      if (!terminal(records.get(id)!.stage)) await new Promise<void>(resolve => {
+        const off = records.watch(id, run => { if (terminal(run.stage)) { off(); resolve() } })
+      })
+      return records.get(id)!
+    }
+    const failed = await start({ goal: 'Uppercase files', trial: 'Convert file', fileTask: task, policy: 'specified',
+      materialGroups: [{ id: 'other', purpose: 'development', mandatory: false, cases: [{ prompt: 'Optional' }] }] })
+    assert.equal(failed.delivery?.report?.entries[0]?.tool.status, 'fail', failed.error)
+    assert.equal(failed.stage, 'failed')
+    assert.equal(records.archive(failed.id), undefined)
+    assert.throws(() => flow.start({ parentId: failed.id, baselineId: failed.id }), /对照/)
+    assert.throws(() => flow.start({ parentId: failed.id, reuseDraft: true, reuseSkill: true }), /固定组件/)
+    const fixed = await start({ parentId: failed.id, reuseDraft: true })
+    assert.equal(fixed.stage, 'ready', fixed.error)
+    assert.equal(fixed.baselineId, undefined)
+    assert.equal(fixed.developmentCases?.[0].case.prompt, 'Optional')
+    assert.equal(fixed.selectedAttempt, 2)
+    assert.equal(fixed.attempts?.[0]?.comparisons, undefined)
+    assert.equal(fixed.skills?.find(s => s.name === skill.name)?.files?.[path], code)
+    assert.equal(fixed.delivery?.report?.entries[0].tool.status, 'pass')
+    assert.ok(records.archive(fixed.id))
+    assert.equal(fixed.reusedComponentSources?.[0]?.sourceRunId, failed.id)
+    assert.equal(fixed.reusedComponentSources?.[0]?.archiveSha256, undefined)
+    assert.equal(canSelectForProject(fixed, records).allowed, true)
+    assert.deepEqual(records.get(failed.id)?.delivery, failed.delivery)
+    assert.equal(records.get(failed.id)?.resumable, true)
+    const retry = await complete(flow.resume(failed.id).id)
+    assert.equal(retry.stage, 'failed')
+    assert.equal(retry.delivery?.report?.entries[0].tool.status, 'fail')
+    assert.equal(retry.delivery?.archiveSha256, failed.delivery?.archiveSha256)
+    assert.equal(sessions, 2)
+  })

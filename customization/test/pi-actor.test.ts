@@ -4,6 +4,7 @@ import { nativeFixture, pinnedLauncher } from './native-fixture.ts'
 import { once } from 'node:events'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { text } from 'node:stream/consumers'
 import { test, type TestContext } from 'node:test'
@@ -240,7 +241,7 @@ test(
 )
 
 test('Pi verifies freshly installed project Skills without a provider or a task', native, async (t) => {
-  const project = await mkdtemp('/tmp/hg-pi-verify-')
+  const project = await mkdtemp(join(tmpdir(), 'hg-pi-verify-'))
   t.after(() => rm(project, { recursive: true, force: true }))
   const { version, bin } = piVersions()[0]
   const folder = join(project, '.agents/skills', skill.name)
@@ -531,7 +532,7 @@ test(
   native,
   async (t) => {
     const instruction = component('project-rule', 'instruction', '按白名单处理标记。')
-    const project = await mkdtemp('/tmp/hg-pi-instructions-')
+    const project = await mkdtemp(join(tmpdir(), 'hg-pi-instructions-'))
     t.after(() => rm(project, { recursive: true, force: true }))
     const folder = join(project, '.agents/skills', instruction.name)
     const path = join(project, 'AGENTS.md')

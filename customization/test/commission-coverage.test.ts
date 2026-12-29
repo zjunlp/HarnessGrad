@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import type { Run, StartRequest } from '../contract.ts'
+import { api } from '../src/api.ts'
+import { recallProject } from '../src/project-memory.ts'
 import { commissionSummary } from '../src/decision.ts'
 import { experimentSummary } from '../src/experiment-summary.ts'
 import { evidenceReport } from '../src/evidence-report.ts'
@@ -67,6 +69,36 @@ const draft = {
   author: [{ name: 'invoices', description: '核对编号', summary: '编号约定', body: '逐项核对。' }],
 }
 
+test('installed first runs respect observation requests even when references are provided', async t => {
+  const { complete, calls } = fixture(t, async call => {
+    await call('propose_candidate', { ...draft, test: false })
+    await call('finish', { candidate: 1, reason: '按委托查看装后输出。' })
+  })
+  const run = await complete({
+    goal: '查看交付后的实际输出。', policy: 'specified',
+    trialId: 'primary', trial: 'preview', trialMandatory: false, trialMode: 'observe', expected: 'EXAMPLE', exact: true,
+    materialGroups: [{ id: 'examples', purpose: 'development', mandatory: false, cases: [
+      { id: 'files', prompt: 'report', mode: 'observe', fileTask: {
+        inputs: { 'data.txt': 'ID' }, outputs: { 'report.txt': 'EXAMPLE' },
+        service: { routes: [{ method: 'GET', path: '/data', response: '42', expect: 'required' }] },
+      } },
+      { id: 'rubric', prompt: 'review', mode: 'observe', scoring: {
+        criteria: [{ id: 'Q1', kind: 'text', requirement: '编号', expected: 'EXAMPLE' }],
+      } },
+      { id: 'graded', prompt: 'check', mode: 'grade', expected: 'EXAMPLE', exact: true },
+    ] }],
+    installationTrials: [{}, { caseId: 'files' }, { caseId: 'rubric' }, { caseId: 'graded' }],
+  })
+  assert.deepEqual(calls, ['candidate/preview', 'candidate/report', 'candidate/review', 'candidate/check'])
+  assert.deepEqual(run.delivery?.trialLinks?.map(link => [link.caseId, link.status]), [
+    ['primary', 'observed'], ['files', 'observed'], ['rubric', 'observed'], ['graded', 'fail'],
+  ])
+  const task = run.delivery?.trials?.[1].check.fileTask
+  assert.equal(task?.inputs['data.txt'], 'ID')
+  assert.equal(task?.outputs['report.txt'], 'EXAMPLE')
+  assert.equal(task?.service?.routes[0].path, '/data')
+})
+
 test('delegated and direct probes keep their requested side through delivery', async t => {
   const { complete, calls } = fixture(t, async call => {
     await call('propose_candidate', { ...draft, test: false })
@@ -114,6 +146,44 @@ test('checking a different version preserves the edited draft and stopping keeps
   assert.deepEqual(developmentCoverage(run)[0].versions, [])
   assert.deepEqual(evidenceReport(run)?.publicAttempts?.map(item => [item.candidate, item.grade]),
     [[1, 'pass'], [2, 'pass']])
+})
+
+test('ending without a selection keeps completed pairs and candidate-only trials in the report', async t => {
+  const { complete, records, flow } = fixture(t, async call => {
+    await call('prepare_trial')
+    await call('propose_candidate', draft)
+    const { commissionProgress } = await call('list_candidates')
+    assert.partialDeepStrictEqual(commissionProgress, { gaps: [], candidates: [{ candidate: 1, requirements: [
+      { side: 'both', answered: 2, missing: 0 }, { side: 'candidate', answered: 2, missing: 0 },
+    ] }] })
+    await call('finish', { stop: true, reason: '本次只查看试验结果。' })
+  })
+  const run = await complete({
+    goal: '比较核对结果。', trial: 'number', trialId: 'paired', trialSide: 'both',
+    expected: 'OK', exact: true, installationTrials: [],
+    materialGroups: [{ purpose: 'development', mandatory: true, cases: [
+      { id: 'extra', prompt: 'other', side: 'candidate', repeats: 1, expected: 'OK', exact: true },
+    ] }],
+  })
+  const app = api(flow)
+  t.after(() => app.close())
+  for (const path of ['', '/download?format=report']) {
+    const response = await app.inject({ url: '/api/customization/runs/' + run.id + path })
+    assert.equal(response.statusCode, 200)
+    const report = response.json<Run>()
+    assert.equal(report.stoppedWithoutTarget, true)
+    assert.equal(report.selectedAttempt, undefined)
+    assert.deepEqual(report.commissionProgress?.gaps, [])
+    assert.ok(report.commissionProgress?.requirements.every(r => r.byCandidate && !r.missing))
+    assert.deepEqual(report.commissionProgress?.candidates?.[0].requirements.map(r => [r.answered, r.required]), [[2, 2], [2, 2]])
+    assert.deepEqual(report.evidenceReport?.commissioned?.map(task => [task.candidate, task.versions.map(v => [v.first, v.repeats])]),
+      [[1, [['pass', 0], ['pass', 0]]], [1, [['pass', 1]]]])
+    assert.doesNotMatch(JSON.stringify(report.assessment?.gaps), /尚缺/)
+  }
+  const next = { ...run, id: 'next', projectId: run.projectId ?? run.id }
+  const [memory] = recallProject(next, records, { runId: run.id }).records
+  assert.partialDeepStrictEqual(memory, { candidates: [{ candidate: 1, selected: false }] })
+  assert.doesNotMatch(JSON.stringify(memory), /尚缺/)
 })
 
 test('one commission binds distinct observations, version checks and repeats to their original IDs', async t => {

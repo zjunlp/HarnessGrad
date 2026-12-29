@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import type { Comparison, Run } from '../contract.ts'
+import type { AcceptanceCase, Comparison, Run } from '../contract.ts'
 import type { SampleProvenance } from './material-groups.ts'
-import { controlMethods } from './evaluation/plan.ts'
-import { fileCoverage, replyMode } from './file-contract.ts'
+import { controlMethods, specifiedCheck } from './evaluation/plan.ts'
+import { fileCoverage, hasFileReference, replyMode } from './file-contract.ts'
+import { scenarioCheck, scenarioProtocol } from './usage-scenarios.ts'
 import { hasServiceChecks } from './service-contract.ts'
 import { effectiveStatus, isUngradedTrial } from './assessment-score.ts'
 import { digest, taskInput } from './execution.ts'
@@ -48,6 +49,45 @@ export function bindComparisonSample(
   row.caseId = row.caseId ?? row.publicCase?.id ?? row.sample.id
   if (options.groupId && !row.materialGroupId) row.materialGroupId = options.groupId
   return row
+}
+
+export function primaryTrialInput(run: Run): AcceptanceCase | undefined {
+  if (!run.trial) return
+  return {
+    prompt: run.trial, mode: run.trialMode, expected: run.expected, exact: run.exact,
+    fileTask: run.fileTask, scoring: run.scoring,
+  }
+}
+
+export function hasScoringBasis(item: Pick<AcceptanceCase, 'expected' | 'scoring' | 'fileTask'>) {
+  return !!(item.expected?.trim() || item.scoring || hasFileReference(item.fileTask))
+}
+
+// A reference can supply a grader only when the user requested grading.
+// Development can derive missing criteria. An installed first run cannot.
+export function suppliedComparison(
+  run: Run, item: AcceptanceCase,
+  { id, groupId, label = '用户指定试用', phase }: {
+    id?: string; groupId: string; label?: string; phase: 'development' | 'installation'
+  },
+) {
+  const { prompt, expected, exact, fileTask, scoring } = item
+  const direct = hasScoringBasis(item)
+  const scored = item.mode !== 'observe' && (direct || phase === 'development')
+  const protocol = scenarioProtocol(run)
+  const check = scenarioCheck(run, {
+    ...(scored ? specifiedCheck(prompt, expected ?? '', exact, label, fileTask, scoring) : {
+      prompt, label, purpose: '查看输出', expected: '', match: 'rubric' as const, ...(fileTask && { fileTask }),
+    }),
+    inputSource: 'user',
+    ...(fileTask?.service && { serviceSource: 'user' }),
+    ...(protocol && { protocol }),
+  })
+  const sourceRunId = run.materialGroups?.find(group => group.id === groupId)?.sourceRunId
+  const row = bindComparisonSample({
+    kind: 'development', source: 'user', check, ...(sourceRunId && { sourceRunId }),
+  }, { id, groupId, scored })
+  return { row, needsCriteria: scored && !direct }
 }
 
 // Summarize planned targets without copying references, grader code or inputs.

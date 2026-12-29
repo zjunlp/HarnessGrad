@@ -3,10 +3,7 @@ import type { DeliveryAttempt } from './delivery-contract.ts'
 import type { DevelopmentCaseRecord } from './material-groups.ts'
 import { publicSlots } from './public-cases.ts'
 import { comparisonCaseId } from './opinions.ts'
-import { bindComparisonSample } from './sample-operations.ts'
-import { specifiedCheck } from './evaluation/plan.ts'
-import { hasFileReference } from './file-contract.ts'
-import { scenarioCheck, scenarioProtocol } from './usage-scenarios.ts'
+import { primaryTrialInput, suppliedComparison } from './sample-operations.ts'
 
 function selection(value: unknown, field: 'example' | 'caseId') {
   if (!Array.isArray(value)) throw new Error('装后实测需要案例清单。')
@@ -57,31 +54,6 @@ export function selectInstallations(run: Run, rows: Comparison[], candidate: num
   if (trials.length) return { candidate, trials }
 }
 
-// A user may want an installed observation without first measuring the
-// development build. In that case use only their own input and explicit checks.
-function supplied(run: Run, caseId: string): Comparison | undefined {
-  const extra = run.developmentCases?.find(c => c.id === caseId)
-  const item = extra?.case ?? (caseId === run.trialId && run.trial ? {
-    prompt: run.trial, expected: run.expected, exact: run.exact, fileTask: run.fileTask, scoring: run.scoring,
-  } : undefined)
-  if (!item) return
-  const groupId = extra?.groupId ?? 'development-inputs'
-  const group = run.materialGroups?.find(g => g.id === groupId)
-  if (group?.revokedAt !== undefined) return
-  const { prompt, expected, exact, fileTask, scoring } = item
-  const scored = !!(expected?.trim() || scoring || hasFileReference(fileTask))
-  const check = scenarioCheck(run, {
-    ...specifiedCheck(prompt, expected ?? '', exact, '用户指定装后实测', fileTask, scoring),
-    inputSource: 'user', protocol: scenarioProtocol(run),
-    ...(fileTask?.service && { serviceSource: 'user' }),
-    ...(!scored && { purpose: '查看输出', expected: '', match: 'rubric' as const }),
-  })
-  return bindComparisonSample({
-    kind: 'development', source: 'user', caseId, check, materialGroupId: groupId,
-    sourceRunId: group?.sourceRunId,
-  }, { id: caseId, groupId, scored })
-}
-
 export function installationScope(run: Run): DeliveryAttempt['business'] {
   // Submission already validated the user's IDs. Keep their request visible
   // even when the source disappears before installation.
@@ -104,10 +76,16 @@ export function installationCase(run: Run, caseId: string): Comparison | undefin
   const row = matches[0]
   if (run.installationTrials !== undefined) {
     const reference = run.developmentCases?.find(entry => entry.id === caseId)
-    if (!reference && caseId !== run.trialId) return
-    if (!row) return supplied(run, caseId)
-    const prompt = reference?.case.prompt ?? (caseId === run.trialId ? run.trial : undefined)
-    if (row.check.prompt !== prompt || row.materialGroupId !== (reference?.groupId ?? 'development-inputs')) return
+    const item = reference?.case ?? (caseId === run.trialId ? primaryTrialInput(run) : undefined)
+    if (!item) return
+    const groupId = reference?.groupId ?? 'development-inputs'
+    if (!row) {
+      if (run.materialGroups?.some(group => group.id === groupId && group.revokedAt !== undefined)) return
+      return suppliedComparison(run, item, {
+        id: caseId, groupId, label: '用户指定装后实测', phase: 'installation',
+      }).row
+    }
+    if (row.check.prompt !== item.prompt || row.materialGroupId !== groupId) return
   } else {
     const selected = run.installationSelection
     const bound = selected?.trials.find(entry => entry.caseId === caseId)

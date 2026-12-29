@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { access, lstat, readFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { text } from 'node:stream/consumers'
-import { parseArgs, stripVTControlCharacters } from 'node:util'
+import { isDeepStrictEqual, parseArgs, stripVTControlCharacters } from 'node:util'
 import { ACTOR_WIRES, HARNESSES, isHarness, supportsActorWire } from './harness.ts'
 import type { Run, RunSummary, StartRequest, Status } from '../contract.ts'
 import type { ObservationCounts } from './decision-contract.ts'
@@ -34,6 +34,7 @@ const help = `用法  node customization/src/cli.ts 命令 [选项]
   withdraw-message 编号 消息编号  撤回来信并停止后续使用
   continue 编号 [--answer 答复] [--baseline 版本编号|bare]  根据已有版本创建新版本，可使用 start 参数。省略对照由服务按本次操作确定，bare 仅指定无组件底座作为对照
   continue 编号 --baseline 同一编号 --goal "沿用本版获准组件，补齐入口样例并重新交付"  重新验装并保留原报告
+  continue 编号 --reuse-draft    从交付失败的组件草稿继续修改，对照版本另选
     --confirm-criteria          已核对待澄清版本的输入与判据，沿用未修改的项并开始
   show 编号                    查看运行详情（含材料用途回执与外发策略）
   component-license 编号 --catalog-id 标识 | --name 名称   查看运行导入或已选组件的原始条款与当前用途
@@ -87,6 +88,7 @@ function argumentsOf(args: string[]) {
         goal: string,
         answer: string,
         'confirm-criteria': boolean,
+        'reuse-draft': boolean,
         baseline: string,
         bare: boolean,
         trial: string,
@@ -192,12 +194,13 @@ function describeOpinion(op: NonNullable<Run['opinions']>[number]) {
     ref.criterion && '判项=' + ref.criterion, ref.executionId, ref.criteriaVersion, ref.evaluationVersion,
   ].filter(Boolean).join('/')).join('、')
   const basis = refs(op.links ?? op.evidenceRefs)
-  const support = refs(op.measurements?.filter(item => item.status === 'pass'))
+  const cited = op.measurements?.map(item =>
+    ({ pass: '通过', fail: '未通过', uncertain: '未核实' })[item.status] + ' ' + refs([item])).join('、')
   const examples = refs(op.counterexamples?.filter(item => item.status === 'fail'))
   const unresolved = refs(op.counterexamples?.filter(item => item.status === 'uncertain'))
   return [`意见  [${meta}]  ${op.text || op.withheld || ''}`, basis && '依据  ' + basis,
     ...(op.originalRefs ?? []).map(item => '原件  ' + [item.sourceRunId, item.kind, item.id, item.label].filter(Boolean).join('/')),
-    op.authorNote, support && '通过的实测  ' + support,
+    op.authorNote, cited && '引用的实测  ' + cited,
     examples && '反例  ' + examples, unresolved && '未定项  ' + unresolved, ...(op.limitations ?? []), ...(op.notices ?? [])].filter(Boolean).join('\n')
 }
 
@@ -230,14 +233,16 @@ function commissionDetails(run: Run) {
   if (!progress) return []
   const describe = (r: typeof progress.requirements[number]) => [
     '委托要求', r.quote || r.caseId || r.requirementId, r.side, r.candidate && '候选版 #' + r.candidate,
-    r.fresh && '仅新测', r.pendingSelection && '尚未定版',
-    (r.unit === 'files' ? '文件=' : '输入=') + r.inputs + '/' + r.count, '约定复答=' + r.repeats,
-    '答卷=' + r.answered + '/' + r.required, '通过=' + r.passed, '未通过=' + r.failed, '观察=' + r.observed,
-    '复用=' + r.reused, '未核实=' + r.unverified, '缺测=' + r.missing, '待确认=' + r.unresolved, '不可比=' + r.incomparable,
+    r.fresh && '仅新测',
+    ...(r.pendingSelection ? ['尚未定版'] : r.byCandidate ? ['按候选版分别统计'] : [
+      (r.unit === 'files' ? '文件=' : '输入=') + r.inputs + '/' + r.count, '约定复答=' + r.repeats,
+      '答卷=' + r.answered + '/' + r.required, '通过=' + r.passed, '未通过=' + r.failed, '观察=' + r.observed,
+      '复用=' + r.reused, '未核实=' + r.unverified, '缺测=' + r.missing, '待确认=' + r.unresolved, '不可比=' + r.incomparable,
+    ]),
   ].filter(Boolean).join('  ')
   return [
     ...progress.requirements.map(describe),
-    ...(progress.candidates ?? []).flatMap(c => c.requirements.map(describe)),
+    ...(progress.candidates ?? []).flatMap(c => c.requirements.filter(r => r.candidate).map(describe)),
     ...progress.gaps.map(gap => '委托缺口  ' + gap),
   ]
 }
@@ -409,6 +414,7 @@ function details(run: Run) {
         r.criteriaVersion && '判据=' + r.criteriaVersion, r.evaluationVersion && '评价=' + r.evaluationVersion,
       ].filter(Boolean).join('  '))
     }),
+    run.grader && '独立评分模型配置  ' + clean(run.grader) + '  思考强度=' + (run.graderThinkingLevel ?? '未记录'),
     grading && [
       '定制侧判分',
       '请求=' + (grading.requests ?? '未知'), '重试=' + (grading.retries ?? '未知'),
@@ -455,7 +461,9 @@ function details(run: Run) {
     ),
     run.question,
     run.stage === 'waiting' && run.replyMode === 'revision' &&
-      '请用 show ' + run.id + ' --json 核对输入和判据。用 continue ' + run.id + ' 传入修订或加 --confirm-criteria 确认沿用。',
+      (run.reuseSkill
+        ? '请用 continue ' + run.id + ' 补充对应案例的输入、期望答案或评分方案，沿用本版插件复测。'
+        : '请用 show ' + run.id + ' --json 核对输入和判据。用 continue ' + run.id + ' 传入修订或加 --confirm-criteria 确认沿用。'),
     run.deliveryReview && !run.acceptance?.field?.report && !run.stoppedWithoutTarget &&
       (run.stage === 'ready' || run.stage === 'unchanged') && '交付版独立复核  已委托，暂无可用意见',
     run.error,
@@ -571,6 +579,10 @@ async function submit(options: Options, parentId?: string) {
   if (options['installation-trials'] !== undefined)
     body.installationTrials = await readInput<NonNullable<StartRequest['installationTrials']>>(options['installation-trials'], true)
   if (options['trial-only']) body.trialOnly = true
+  if (options['reuse-draft']) {
+    if (!parentId) throw new CliError('请用 continue 指定交付失败的原委托。')
+    body.reuseDraft = true
+  }
   const goalOutbound = parseToggle(options['goal-allow-outbound-search'], 'goal-allow-outbound-search')
   if (goalOutbound !== undefined) body.goalAllowOutboundSearch = goalOutbound
   const selection = options.research ?? body.research ?? (options.clue && 'selected')
@@ -724,7 +736,43 @@ async function doctor(json?: boolean) {
   if (!available) process.exitCode = 1
 }
 
-const controls = { pause: 'pause', resume: 'resume', stop: 'cancel', select: 'activate' } as const
+async function select(id: string, values: Options) {
+  const expected = values['expected-selection']
+  const current = await query<Run>(runPath(id))
+  const review = current.selectionReview
+  if (review && values['expected-review'] && review.fingerprint !== values['expected-review'])
+    throw new CliError('选用核对内容已变化，请确认最新记录。\n' + selectionDetails(review))
+  if (review && !values['expected-review'] &&
+      (!review.fingerprint || review.limitations.length || review.advice.some(a => a.opinions.length) ||
+        (expected === undefined && review.previous && review.previous !== review.targetId)))
+    throw new CliError(selectionDetails(review) + '\n请核对上述内容后使用 --expected-review 确认选用。')
+  const expectedSelection = expected === undefined ? current.projectSelection?.id ?? null : expected === 'none' ? null : expected
+  const expectedArchiveSha256 = values['expected-sha256'] ?? review?.archiveSha256 ?? current.delivery?.archiveSha256
+  try {
+    return await query<Run>(runPath(id) + '/activate', {
+      bare: values.bare || undefined, expectedSelection, expectedArchiveSha256,
+      expectedReview: values['expected-review'] ?? review?.fingerprint,
+    })
+  } catch (error) {
+    if (!(error instanceof CliError) || !error.selectionReview) throw error
+    // Permissions can change during confirmation. Never print the old opinions or limitations.
+    const latest = error.selectionReview
+    const changes = review && [
+      expectedSelection !== latest.previous && '当前选用',
+      (review.targetId !== latest.targetId || review.bare !== latest.bare) && '选用目标',
+      (review.harness !== latest.harness || review.harnessVersion !== latest.harnessVersion) && '受测底座',
+      review.candidate !== latest.candidate && '候选编号',
+      expectedArchiveSha256 !== latest.archiveSha256 && '交付包',
+      !isDeepStrictEqual(review.technical, latest.technical) && '验装条件',
+      !isDeepStrictEqual(review.advice, latest.advice) && '署名意见',
+      !isDeepStrictEqual(review.limitations, latest.limitations) && '选用限制',
+    ].filter(Boolean).join('、')
+    throw new CliError([error.message, changes && '变化项  ' + changes, selectionDetails(latest),
+      '本次未选用，请核对最新内容后再确认。'].filter(Boolean).join('\n'))
+  }
+}
+
+const controls = { pause: 'pause', resume: 'resume', stop: 'cancel' } as const
 
 function parseToggle(value: string | undefined, name: string): boolean | undefined {
   if (value === undefined) return undefined
@@ -925,25 +973,9 @@ async function main() {
     describeMessage(await query<Run>(runPath(id)), !!payload.allowOutboundSearch)
     run = await query<Run>(runPath(id) + '/messages', payload)
   } else if (command === 'show') run = await query<Run>(runPath(id))
+  else if (command === 'select') run = await select(id, values)
   else if (Object.hasOwn(controls, command)) {
-    const body: Record<string, unknown> = {}
-    if (command === 'select') {
-      if (values.bare) body.bare = true
-      const expected = values['expected-selection']
-      const digest = values['expected-sha256']
-      const current = await query<Run>(runPath(id))
-      const review = current.selectionReview
-      if (review && values['expected-review'] && review.fingerprint !== values['expected-review'])
-        throw new CliError('选用核对内容已变化，请确认最新记录。\n' + selectionDetails(review))
-      if (review && !values['expected-review'] &&
-          (!review.fingerprint || review.limitations.length || review.advice.some(a => a.opinions.length) ||
-            (expected === undefined && review.previous && review.previous !== review.targetId)))
-        throw new CliError(selectionDetails(review) + '\n请核对上述内容后使用 --expected-review 确认选用。')
-      body.expectedReview = values['expected-review'] ?? review?.fingerprint
-      body.expectedSelection = expected === undefined ? current?.projectSelection?.id ?? null : expected === 'none' ? null : expected
-      body.expectedArchiveSha256 = digest ?? review?.archiveSha256 ?? current.delivery?.archiveSha256
-    }
-    run = await query<Run>(runPath(id) + '/' + controls[command as keyof typeof controls], body)
+    run = await query<Run>(runPath(id) + '/' + controls[command as keyof typeof controls], {})
   } else throw new CliError('未知命令，请用 --help 查看用法。')
   if (values.follow) {
     console.error('runId=' + clean(run.id))

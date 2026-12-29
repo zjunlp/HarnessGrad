@@ -79,7 +79,7 @@ Select a current activity or a timeline row. The detail view shows the actor, ti
 
 For a public file trial, the grading activity separates files with individual checks, paths marked **No separate content check** and paths still awaiting a content rule. Reading a file as context leaves its own contents unverified. Check the verdict to see which rules actually passed. The activity distinguishes requiring a reply from checking its text, and providing a service from checking its operations.
 
-Search by tool name, query, result text, item or URL. Filter by actor, tool or revision. **Issues only** includes interrupted work and requests for clarification. **Model requests** includes completed low-level requests that the default timeline collapses. Scroll up or select a row to pause automatic scrolling. Select **Follow latest** to return to the newest matching operation. The full activity list remains available under **Activity log**.
+Search by tool name, query, result text, item or URL. Filter by actor, tool or revision. **Issues only** includes interrupted work and requests for clarification. **Model requests** includes completed low-level requests that the default timeline collapses. Scroll up, select a row or turn off **Follow latest** to pause automatic scrolling. The counter shows new activities matching the current filters. Updates to an existing operation leave the count unchanged. Select **Follow latest** to return to the newest matching operation and clear the count. The full activity list remains available under **Activity log**.
 
 A search result establishes that the agent saw a listing. Look for subsequent reads, imports, citations or observed executions to determine how the agent used it. Tool details contain selected display fields. The timeline does not expose raw model conversations, private reasoning or unrestricted tool payloads.
 
@@ -139,7 +139,7 @@ Console sends the displayed `selectionReview.fingerprint` as `expectedReview`, a
 
 Add a note in your own words, attach evidence or identify the opinion you dispute. Only you can correct your current entries. A private comment is visible in your own report. Choose shared visibility to make it available to development and delivery readers. Your opinion leaves grades, permissions and the project selection unchanged.
 
-To install locally, open **Export package** or **Download ZIP** when offered. Console verifies the `X-HarnessGrad-SHA256` response header against the downloaded bytes before saving the file (for lightweight, environment, standalone, and report downloads) and displays the verified digest and `X-HarnessGrad-Scope` receipt. Review the package and follow the [project installation and removal guide](delivery.md).
+To install locally, open **Export package** or **Download ZIP** when offered. Expand **Unavailable formats and reasons** to check why a format is missing. Console verifies the `X-HarnessGrad-SHA256` response header against the downloaded bytes before saving the file (for lightweight, environment, standalone, and report downloads) and displays the verified digest and `X-HarnessGrad-Scope` receipt. Review the package and follow the [project installation and removal guide](delivery.md).
 
 ## What Console can show
 

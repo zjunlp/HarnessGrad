@@ -10,7 +10,13 @@ A fixed bundle has no main development agent. To require advice on that bundle, 
 
 A component contrast (`variant` or `omitSkill`) replays the specified scope. It accepts neither a commissioned independent review nor a requirement to provide advice. Use a fixed-bundle review to request a separate opinion.
 
-The development dialogue index includes counts of registered findings and execution references when available. If `replyMissing` is true, the reviewer can still use the exchange ID to retrieve those records. A reported risk may still need a test. When citing an original with `sourceRunId`, use a source run that contains the cited object.
+The reviewer starts with the current interpretation of the request when available. To check the lead’s reasoning, call `read_development_dialogue` without arguments and use the returned index.
+
+- Pass `selectionId` as `id` to read the lead’s reasons for locking the target, any advice, evidence references and the explanation for stopping further trials (`authorNote`). Use the opinion ID in `rebuts` to challenge a specific claim.
+- Pass an `interpretationVersion` from `interpretationVersions` to read that version of the requirements and any explanation for the change.
+- Pass an exchange ID as `id` to read a development discussion. If `replyMissing` is true, registered findings and execution references can still be available.
+
+Each lookup checks current permissions. When citing an original with `sourceRunId`, use a source run that contains the cited object.
 
 Use `acceptance_state` to see the commission, current evidence, comparisons, calculations and returned drafts. Check `commissionProgress` alongside the original request. A reviewer can answer directly, inspect existing submissions or gather more evidence.
 

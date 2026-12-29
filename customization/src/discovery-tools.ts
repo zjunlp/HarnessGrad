@@ -334,10 +334,11 @@ export function discoveryTools(options: Options): AgentTool[] {
             source: origin.source,
             ...(origin.license && { license: origin.license }),
             availability: status,
-            ...(origin.license === 'CONFLICT' && { note: '来源许可声明冲突，只能在获准范围内隔离试用，不能选用或交付。' }),
+            ...(origin.license === 'CONFLICT' && { note: '来源许可声明不一致。请按 allowedUses 使用，其他用途需用户核对该版本条款。' }),
             ...(declaredUseIssue(origin, 'trial') && { note: '来源明确禁止试用。' }),
             ...(origin.trialOnly && { trialOnly: true, note: '仅限隔离试用，不能选用或交付。' }),
-            ...(origin.licensePending && { licensePending: true, allowedUses: reviewedUses(skills[i], records) }),
+            ...(origin.licensePending && { licensePending: true }),
+            allowedUses: reviewedUses(skills[i], records),
           }
         })
         ctx.effect.uncertain = false
