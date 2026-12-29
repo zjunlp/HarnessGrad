@@ -166,14 +166,14 @@ function npmTree(root: string) {
   const rows: NpmEntry[] = []
   // Keep a stat record for every path, including directories. Replacing a
   // child, changing its mode or adding a new dependency invalidates the tree.
-  const observed: { file: string; dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint }[] = []
+  const observed: { file: string; mode: number; dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint }[] = []
   const hash = createHash('sha256')
   function scan(path: string) {
     const file = join(root, path)
     const stat = lstatSync(file, { bigint: true })
     const mode = Number(stat.mode)
     const { dev, ino, size, mtimeNs, ctimeNs } = stat
-    observed.push({ file, dev, ino, size, mtimeNs, ctimeNs })
+    observed.push({ file, mode, dev, ino, size, mtimeNs, ctimeNs })
     let kind: NpmEntry['kind']
     let value: string | null
     if (stat.isDirectory()) {
@@ -214,9 +214,9 @@ function npmTree(root: string) {
     }
   }
   scan('.')
-  const unchanged = () => observed.every(({ file, dev, ino, size, mtimeNs, ctimeNs }) => {
+  const unchanged = () => observed.every(({ file, mode, dev, ino, size, mtimeNs, ctimeNs }) => {
     const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false })
-    return stat && stat.dev === dev && stat.ino === ino && stat.size === size &&
+    return stat && Number(stat.mode) === mode && stat.dev === dev && stat.ino === ino && stat.size === size &&
       stat.mtimeNs === mtimeNs && stat.ctimeNs === ctimeNs
   })
   requireDsh(unchanged())
