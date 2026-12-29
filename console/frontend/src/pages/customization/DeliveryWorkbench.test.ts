@@ -8,14 +8,14 @@ import type { Run } from '../../../../../customization/contract';
 import type { DeliveryEvaluation } from '../../../../../customization/src/delivery-field';
 
 const trial: DeliveryEvaluation = {
-  version: 1, reuse: 'trial', replacement: 'undecided', passed: 1, failed: 0,
-  unverified: 2, missing: 0, ready: 1, reviewed: 2, hold: 0, open: 0, repeats: 0, original: 0,
+  version: 1, passed: 1, failed: 0,
+  unverified: 2, missing: 0, repeats: 0, original: 0,
 };
 
 const archiveSha256 = 'a'.repeat(64);
 const other = 'b'.repeat(64);
 const mixed: DeliveryEvaluation & { sha256: string } = {
-  ...trial, sha256: archiveSha256, replacement: 'split', reuse: 'undecided', failed: 1, missing: 3, hold: 1, open: 3,
+  ...trial, sha256: archiveSha256, failed: 1, missing: 3, excluded: 2,
   repeats: 15, repeatFailed: 4, repeatUnverified: 5, repeatMissing: 6,
   original: 25, originalFailed: 7, originalUnverified: 8, originalMissing: 9,
 };
@@ -34,31 +34,8 @@ const statuses = {
   unrelated: { state: 'stopped', evaluation: { ...trial, sha256: other } },
   legacy: { state: 'stopped' },
   mixed: { state: 'stopped', evaluation: mixed },
-  original: { state: 'stopped', evaluation: { ...mixed, originalReuse: 'use', replacement: 'undecided' } },
-  avoid: { state: 'stopped', evaluation: { ...mixed, originalReuse: 'avoid', replacement: 'undecided' } },
-  clean: { state: 'stopped', evaluation: { ...trial, sha256: archiveSha256, unverified: 0, reviewed: 0, repeats: 2 } },
-  paired: { state: 'stopped', evaluation: {
-    ...trial, sha256: archiveSha256, original: 2, replacement: 'replace', reviewedPairs: 1, reuse: 'undecided',
-  } },
   blocked: { state: 'unavailable', code: 'blocked' },
   outboundBlocked: { state: 'unavailable', code: 'outbound_blocked' },
-  multiScoped: { state: 'stopped', evaluation: {
-    ...trial,
-    sha256: archiveSha256,
-    reuse: 'multiple' as const,
-    originalReuse: 'multiple' as const,
-    replacement: 'multiple' as const,
-    reuseChoices: [
-      { findingId: 'F-1', side: 'candidate' as const, action: 'use' as const, condition: 'Short CSV files', validity: 'valid' as const },
-      { findingId: 'F-2', side: 'candidate' as const, action: 'avoid' as const, condition: 'Encrypted PDFs', validity: 'valid' as const },
-      { findingId: 'F-3', side: 'original' as const, action: 'use' as const, condition: 'Legacy sheets', validity: 'valid' as const },
-      { findingId: 'F-4', side: 'original' as const, action: 'trial' as const, condition: 'Mixed batches', validity: 'invalidated' as const },
-    ],
-    replacementChoices: [
-      { findingId: 'F-5', action: 'replace' as const, condition: 'Short CSV files', validity: 'valid' as const },
-      { findingId: 'F-6', action: 'retain' as const, condition: 'Encrypted PDFs', validity: 'valid' as const },
-    ],
-  } },
 };
 
 const importView = (language: 'en' | 'zh') => runnerImport<typeof import('./DeliveryWorkbench')>(
@@ -97,52 +74,39 @@ function render(id: keyof typeof statuses, View = DeliveryWorkbench, overrides: 
   return renderToStaticMarkup(createElement(View, { run }));
 }
 
-test('opening an installed trial distinguishes review from first-attempt passes and the replacement decision', () => {
+test('the workbench shows actual outcomes and distinguishes sides not tested', () => {
   const html = render('trial');
   assert.match(html, /aria-describedby="workbench-version"/);
-  assert.match(html, /Candidate version 1 · Limited trial only · Replacement undecided/);
-  assert.match(html, /Across 3 first attempts, 1 passed, 0 failed, 2 unverified/);
-  assert.match(html, /recommended 3 for use/);
-  assert.match(html, /2 unverified submissions cleared by the reviewer/);
-  assert.match(html, /original was not tested/);
-  assert.match(html, /acceptance report for conditions/);
+  assert.match(html, /Tested candidate 1/);
+  assert.match(html, /First scored answers · Total 3, 1 passed, 0 failed, 2 unverified, 0 missing/);
+  assert.match(html, /Starting version .all attempts. · Not tested/);
+  assert.doesNotMatch(html, /recommended|Switch to/);
 });
 
 test('current answer settings and unverified history are distinguished before opening a workbench', () => {
   const html = render('changed');
-  assert.match(html, /Answer settings changed.*Previous advice/);
+  assert.match(html, /Answer settings changed.*Previous results/);
   assert.match(html, /tested-model · Thinking high[^]*current-model · Thinking default[^]*Different endpoint/);
-  assert.match(html, /Limited trial only/);
+  assert.match(html, /First scored answers/);
   assert.match(render('unknown'), /could not be fully verified[^]*Endpoint unverified/);
 });
 
-test('review-assisted comparisons remain distinct from a recommendation for future tasks', () => {
-  const html = render('paired');
-  assert.match(html, /Future use undecided · Switch to candidate/);
-  assert.match(html, /1 comparison that required reviewer checks/);
-  assert.doesNotMatch(html, /not tested|Limited trial/);
-});
-
-test('legacy archives and mismatched receipts never inherit another package’s use advice', () => {
+test('legacy archives and mismatched receipts never inherit another package’s measurement counts', () => {
   for (const key of ['legacy', 'previous', 'unrelated'] as const) {
-    assert.doesNotMatch(render(key), /workbench-version|Limited trial|Replacement undecided|data-advice-risks/);
+    assert.doesNotMatch(render(key), /workbench-version/);
   }
   assert.match(render('previous'), /Stop previous workbench/);
 });
 
-test('the installed package flags only risks for versions recommended for future tasks', async () => {
+test('the installed package reports failures, missing and inapplicable results across all tested versions', async () => {
   const html = render('mixed');
-  assert.match(html, /Use by circumstance[^]*data-advice-risks[^]*Candidate first answers · 1 failed, 2 unverified, 3 missing/);
-  assert.match(html, /Candidate repeats · 4 failed, 5 unverified, 6 missing/);
-  assert.match(html, /Starting version \(all attempts\) · 7 failed, 8 unverified, 9 missing/);
-  const original = render('original');
-  assert.match(original, /Starting version · Conditional use[^]*data-advice-risks[^]*7 failed/);
-  assert.doesNotMatch(original, /Candidate repeats ·|Candidate first answers ·/);
-  for (const id of ['avoid', 'clean'] as const) assert.doesNotMatch(render(id), /data-advice-risks/);
-  assert.match(render('trial'), /Candidate first answers · 2 unverified<\/span>/);
+  assert.match(html, /First scored answers · Total 7, 1 passed, 1 failed, 2 unverified, 3 missing/);
+  assert.match(html, /Candidate repeats · Total 15, 0 passed, 4 failed, 5 unverified, 6 missing/);
+  assert.match(html, /Starting version .all attempts. · Total 25, 1 passed, 7 failed, 8 unverified, 9 missing/);
+  assert.match(html, /Not applicable 2/);
   const zh = render('mixed', (await importView('zh')).module.DeliveryWorkbench);
-  assert.match(zh, /候选版复测 · 未通过 4 项，未核实 5 项，缺测 6 项/);
-  assert.match(zh, /起始版合计 · 未通过 7 项，未核实 8 项，缺测 9 项/);
+  assert.match(zh, /候选版复测 · 共 15 项，通过 0 项，未通过 4 项，未核实 5 项，缺测 6 项/);
+  assert.match(zh, /起始版合计 · 共 25 项，通过 1 项，未通过 7 项，未核实 8 项，缺测 9 项/);
 });
 
 test('only installed sidebars may be opened and an active deployment locks the selection', () => {
@@ -155,7 +119,7 @@ test('only installed sidebars may be opened and an active deployment locks the s
 })
 
 test('the workbench distinguishes material restrictions from network restrictions', () => {
-  assert.match(render('blocked'), /Launch is blocked by an active material revocation or failed required supplemental check/);
+  assert.match(render('blocked'), /Launch is blocked by an active material revocation/);
   assert.match(render('outboundBlocked'), /Current outbound policy prohibits sending requests to the remote answer model/);
 });
 
@@ -177,10 +141,10 @@ test('verified downloads require matching bytes and preserve scope and format', 
   const payload = new TextEncoder().encode('PK-fake-standalone-zip');
   const digest = Array.from(sha256(payload)).map(b => b.toString(16).padStart(2, '0')).join('');
   const scope = {
-    decision: 'adopt',
+    verification: 'integrity-only', lightweightSha256: '1'.repeat(64),
     restricted: true,
     operationPermissions: { isolatedUse: true, selfDownload: true, reportDownload: true },
-    opinions: [{ id: 'F-1', author: 'reviewer', purpose: 'reuse', action: 'use', condition: 'Short CSV files' }],
+    opinions: [{ id: 'F-1', author: 'reviewer', purpose: 'reuse', notices: ['Limited references'], action: 'use', condition: 'Short CSV files' }],
     limitations: ['No remote access'],
   };
   const originalFetch = globalThis.fetch;
@@ -204,6 +168,8 @@ test('verified downloads require matching bytes and preserve scope and format', 
     assert.deepEqual(verified.scope, scope);
     assert.equal(verified.format, 'standalone');
     assert.equal(verified.filename, 'bundle-standalone.zip');
+    await assert.rejects(fetchVerifiedDownload('/download', 'environment', 'test.zip'), /交付格式/);
+    await assert.rejects(fetchVerifiedDownload('/download', 'standalone', 'test.zip', '2'.repeat(64)), /原包摘要/);
 
     // Mismatched SHA-256 must be rejected before download completes.
     globalThis.fetch = (async () => new Response(payload, {
@@ -211,6 +177,7 @@ test('verified downloads require matching bytes and preserve scope and format', 
       headers: {
         'Content-Type': 'application/zip',
         'X-HarnessGrad-SHA256': 'f'.repeat(64),
+        'X-HarnessGrad-Delivery-Format': 'environment',
       },
     })) as typeof fetch;
     await assert.rejects(
@@ -227,13 +194,14 @@ test('verified downloads require matching bytes and preserve scope and format', 
       fetchVerifiedDownload('/api/customization/runs/r1/download?format=lightweight', 'lightweight', 'fallback.zip'),
       /X-HarnessGrad-SHA256/,
     );
+    await assert.rejects(fetchVerifiedDownload('/download', 'report', 'test.json'), /X-HarnessGrad-SHA256/);
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
 
-test('the workbench shows conditional advice when publication is blocked', () => {
-  const blockedPub = render('multiScoped', DeliveryWorkbench, {
+test('the workbench shows the measured results when publication is blocked', () => {
+  const blockedPub = render('mixed', DeliveryWorkbench, {
     downloadUrl: undefined,
     publicationBlocked: { at: 10, reason: 'Blocked by user', by: 'user' },
     operationPermissions: {
@@ -243,19 +211,12 @@ test('the workbench shows conditional advice when publication is blocked', () =>
       selectForProject: { allowed: true },
       shareProject: { allowed: false, reason: 'Blocked by user', code: 'blocked' },
       releasePublic: { allowed: false, reason: 'Blocked by user', code: 'blocked' },
-      regrade: { allowed: true },
       useAsBaselineAuto: { allowed: true },
       useAsBaselineExplicit: { allowed: true },
     },
   });
   assert.match(blockedPub, /Open workbench/);
-  assert.match(blockedPub, /Multiple conditional recommendations · Multiple conditional replacement views/);
-  assert.match(blockedPub, /Candidate \(Short CSV files\) · Conditional use/);
-  assert.match(blockedPub, /Candidate \(Encrypted PDFs\) · Hold off on use/);
-  assert.match(blockedPub, /Starting version \(Legacy sheets\) · Conditional use/);
-  assert.match(blockedPub, /Replacement \(Short CSV files\) · Switch to candidate/);
-  assert.match(blockedPub, /Replacement \(Encrypted PDFs\) · Keep original/);
-  assert.doesNotMatch(blockedPub, /Mixed batches/);
+  assert.match(blockedPub, /Tested candidate 1[^]*?First scored answers/);
 });
 
 test('revocation disables isolated use even if a download URL remains', () => {
@@ -268,7 +229,6 @@ test('revocation disables isolated use even if a download URL remains', () => {
       selectForProject: { allowed: false, reason: 'Material revoked', code: 'blocked' },
       shareProject: { allowed: false, reason: 'Material revoked', code: 'blocked' },
       releasePublic: { allowed: false, reason: 'Material revoked', code: 'blocked' },
-      regrade: { allowed: false, reason: 'Material revoked', code: 'revoked' },
       useAsBaselineAuto: { allowed: false, reason: 'Material revoked', code: 'blocked' },
       useAsBaselineExplicit: { allowed: false, reason: 'Material revoked', code: 'blocked' },
     },

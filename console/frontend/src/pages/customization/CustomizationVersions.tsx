@@ -4,7 +4,7 @@ import Select from '../../components/primitives/Select';
 import { useI18n } from '../../core/preferences';
 import { components, componentLabel } from './componentTypes';
 import { Pair } from './CustomizationCases';
-import { reviewComplete } from './caseLinks';
+import { startingVersionOnly } from './caseLinks';
 import { comparableTrial, sameTrial } from './contrastView';
 import { selectedRevision } from './CustomizationSkills';
 import { runHref } from './service';
@@ -19,26 +19,26 @@ type Translate = ReturnType<typeof useI18n>['t'];
 
 function name(run: Run, revision: number, t: Translate) {
   if (revision) return t('Revision ' + revision, '第 ' + revision + ' 版');
-  if (run.omitSkill || run.variant) return t('Full set', '完整组合');
+  if (run.variant) return t('Full set', '完整组合');
   return run.baselineId ? t('Baseline', '对照版') : t('Original', '原版');
 }
 
 function current(run: Run) {
   const count = run.attempts?.length ?? 0;
-  return run.stage !== 'unchanged' && run.selectedAttempt && run.attempts?.[run.selectedAttempt - 1]
-    ? run.selectedAttempt : count;
+  const focus = run.selectedAttempt ?? run.editingAttempt;
+  return !run.stoppedWithoutTarget && !startingVersionOnly(run) && focus && run.attempts?.[focus - 1] ? focus : count;
 }
 
 function statusLabels(t: Translate): Record<CellStatus, string> {
   return {
     gain: t('Improved', '改善'), loss: t('Regressed', '退步'), pass: t('Pass', '通过'),
     fail: t('Fail', '未通过'), conflict: t('Grade conflict', '评分冲突'), unresolved: t('Unresolved', '未判定'),
-    error: t('Error', '出错'), missing: t('Not tested', '未测'),
+    error: t('Error', '出错'), missing: t('Not tested', '未测'), reused: t('Reused answer', '复用答卷'),
   };
 }
 
 function assessed(run: Run, revision: number) {
-  return revision === 0 ? run.stage === 'unchanged' : selectedRevision(run) === revision && !run.reuseSkill;
+  return revision === 0 ? startingVersionOnly(run) : selectedRevision(run) === revision && !run.reuseSkill;
 }
 
 function statuses(trials: Trial[], from: Version, to: Version) {
@@ -47,8 +47,8 @@ function statuses(trials: Trial[], from: Version, to: Version) {
   return trials.map(({ row }, i) => cellStatus(row, reference.results[i], to.results[i]));
 }
 
-function useVersionGrid({ attempts, comparisons, reuseSkill }: Run) {
-  return useMemo(() => versionGrid({ attempts, comparisons, reuseSkill }), [attempts, comparisons, reuseSkill]);
+function useVersionGrid(run: Run) {
+  return useMemo(() => versionGrid(run), [run]);
 }
 
 export function VersionSummary({ run, onOpen, onCase }: Props) {
@@ -61,23 +61,26 @@ export function VersionSummary({ run, onOpen, onCase }: Props) {
   const results = statuses(trials, versions[0], versions[revision]);
   const passed = results.filter(value => value === 'gain' || value === 'pass').length;
   const measured = passed + results.filter(value => value === 'loss' || value === 'fail').length;
+  const reused = results.filter(value => value === 'reused').length;
   const issue = results.findIndex(value => ['loss', 'fail', 'conflict', 'error'].includes(value));
   const focus = issue >= 0 ? issue : results.indexOf('gain');
   return <section id="customization-version-summary" className="grid min-w-0 gap-1.5 text-sm">
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
       <button type="button" className="font-medium text-accent-ink hover:underline" aria-haspopup="dialog"
         onClick={() => onOpen(revision)}>{assessed(run, revision) ? t('Selected for evaluation', '选定受测版本')
-          : run.stage === 'unchanged' ? t('Last candidate', '末次候选') : t('Candidate', '候选')}
+          : startingVersionOnly(run) || run.stoppedWithoutTarget ? t('Last candidate', '末次候选') : t('Candidate', '候选')}
         {' '}{name(run, revision, t)} / {versions.length - 1}</button>
       <span className="text-xs text-muted">{t('Components', '组件')} {attempt.skills.length}</span>
       {measured > 0 && <span className="text-xs text-muted">{t('Public trials passed', '公开试用通过')} {passed}/{measured}</span>}
-      {trials.length > measured && <span className="text-xs text-muted">
-        {t('Unresolved or untested', '未判定或未测')} {trials.length - measured}
+      {!!reused && <span className="text-xs text-muted">{t('Reused answers', '复用答卷')} {reused}</span>}
+      {trials.length > measured + reused && <span className="text-xs text-muted">
+        {t('Unresolved or untested', '未判定或未测')} {trials.length - measured - reused}
       </span>}
-      {focus >= 0 && run.stage !== 'unchanged' && revision === run.selectedAttempt &&
+      {focus >= 0 && !run.stoppedWithoutTarget && !startingVersionOnly(run) && revision === run.selectedAttempt &&
         <button type="button" className="version-jump text-xs hover:underline" data-result={results[focus]}
         onClick={() => onCase(trials[focus].number)}>{labels[results[focus]]} · {t('Case', '用例')} {trials[focus].number} ↗</button>}
     </div>
+    {attempt.preparationError && <p className="text-warn">{attempt.preparationError}</p>}
     <p className="line-clamp-2 text-muted">{attempt.changes.join(t(', ', '、')) || attempt.reason}</p>
   </section>;
 }
@@ -165,8 +168,6 @@ function RevisionNotes({ run, version, onOpen, onCase, trials }: Props & { versi
   const { revision, attempt } = version;
   if (!attempt) return null;
   const hypothesis = attempt.hypothesis;
-  const rounds = reviewComplete(run.stage, run.acceptance) ? run.rounds?.filter(round =>
-    round.candidate === revision && round.feedback && reviewComplete(run.stage, round.acceptance)) : undefined;
   const choice = run.steps?.slice().reverse().find(step =>
     step.tool === 'finish' && step.outcome === 'done' && step.candidate === revision)?.detail;
   return <section className="grid min-w-0 gap-3 text-sm">
@@ -217,9 +218,11 @@ function RevisionNotes({ run, version, onOpen, onCase, trials }: Props & { versi
       {attempt.reason && <><dt>{t('Rationale', '修改理由')}</dt><dd>{attempt.reason}</dd></>}
       {attempt.changes.length > 0 && <><dt>{t('Changes', '实际改动')}</dt>
         <dd>{attempt.changes.join('\n')}</dd></>}
+      {attempt.preparationError && <><dt>{t('Preparation failed', '准备未完成')}</dt>
+        <dd className="text-warn">{attempt.preparationError}</dd></>}
+      {!!attempt.prerequisites?.length && <><dt>{t('Environment requirements', '环境前提')}</dt>
+        <dd>{attempt.prerequisites.join('\n')}</dd></>}
       {choice && choice !== attempt.reason && <><dt>{t('Why selected', '选版理由')}</dt><dd>{choice}</dd></>}
-      {!!rounds?.length && <><dt>{t('Reviewer notes', '验收意见')}</dt>
-        <dd>{rounds.map(round => round.feedback).join('\n')}</dd></>}
     </dl>
     <Usage version={version} />
   </section>;
@@ -254,7 +257,7 @@ function Files({ run, from, to }: { run: Run; from: Version; to: Version }) {
   const { t } = useI18n();
   const [path, setPath] = useState<string>();
   const files = changedFiles(run, from, to);
-  const sourceId = run.omitSkill || run.variant ? run.parentId : run.baselineId;
+  const sourceId = run.variant ? run.parentId : run.baselineId;
   const pair = name(run, from.revision, t) + ' → ' + name(run, to.revision, t);
   return <section className="grid min-w-0 gap-2 text-sm">
     <h3 className="font-semibold">{t('File changes', '文件差异')} <span className="ms-2 text-xs font-normal text-muted">{pair}</span></h3>
@@ -338,7 +341,7 @@ export function CustomizationVersions({ run, onOpen, onCase }: Props) {
       </div> : to.revision > 0 && <span className="text-sm text-muted">{pair}</span>}
     </div>
     {!to.revision ? <div className="flex flex-wrap items-center gap-3 text-sm text-muted">
-      <p>{run.stage === 'unchanged' ? t('Only the starting version was assessed.', '本次仅评测起始版本。')
+      <p>{startingVersionOnly(run) ? t('Only the starting version was assessed.', '本次仅评测起始版本。')
         : t('No candidate revisions recorded.', '尚无候选版本记录。')}</p>
       {!!components(run).length && <button type="button" className="btn btn--sm" aria-haspopup="dialog" onClick={() => onOpen()}>
         {t('View components', '查看组件')}
@@ -366,7 +369,8 @@ export function CustomizationVersions({ run, onOpen, onCase }: Props) {
           </header>
           <Pair key={pair + '/' + selected.number} archived run={run} skills={to.attempt?.skills}
             row={versionPair(selected.row, from.results[index], to.results[index])}
-            revisions={{ before: name(run, from.revision, t), after: name(run, to.revision, t), beforeSkills: from.attempt?.skills }} />
+            revisions={{ before: name(run, from.revision, t), after: name(run, to.revision, t), beforeSkills: from.attempt?.skills,
+              paired: !!from.results[index].pairedWith?.has(to.results[index]) }} />
         </section>}
       </div> : <p className="text-sm text-muted">{t('No public trials to compare.', '暂无可对照的公开试用。')}</p>}
       <RevisionNotes {...props} version={to} trials={trials} />

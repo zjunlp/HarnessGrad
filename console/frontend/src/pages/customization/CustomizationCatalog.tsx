@@ -5,7 +5,7 @@ import { useI18n } from '../../core/preferences';
 import type { CatalogEntry, Harness, Origin } from '../../../../../customization/contract';
 import { componentKinds } from '../../../../../customization/src/component-contract';
 import { supportsHarness } from '../../../../../customization/src/component-selection';
-import { catalogPlugin, componentLabel, componentUsage, groupComponents, harnessLimit, matchesComponent, requiredHarness } from './componentTypes';
+import { catalogPlugin, componentLabel, componentUsage, groupComponents, harnessLimit, licenseLabel, matchesComponent, requiredHarness } from './componentTypes';
 import { Dependencies } from './ImportInventoryView';
 import PluginHeading from './PluginHeading';
 
@@ -85,7 +85,7 @@ export default function CustomizationCatalog({ entries, harness }: { entries: Ca
                 </p>}
                 <div className="flex flex-wrap gap-x-2 text-xs text-muted">
                   {entry.author && <span>{entry.author}</span>}
-                  {entry.license && <span>{entry.license}</span>}
+                  {entry.license && <span>{licenseLabel(entry.license, t)}</span>}
                 </div>
                 <p className="text-xs text-muted">{t('Source', '来源')} <SourcePath origin={entry} /></p>
                 {entry.componentSha256 && <details className="text-xs text-muted">

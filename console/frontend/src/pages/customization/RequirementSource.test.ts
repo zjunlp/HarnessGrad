@@ -30,6 +30,13 @@ function render(fields: Partial<Run>) {
     id: 'run', stage: 'ready', title: 'Fixture', goal: reference.authorityQuote, createdAt: 1, updatedAt: 2,
     activities: [], mode: 'offline', harnessVersion: 'test', planner: 'fake', actor: 'fake', ...fields,
   };
+  if (run.acceptance) {
+    run.fieldReview = true;
+    run.acceptance = { ...run.acceptance, field: { report: {
+      version: 2, revision: 'fixture', findings: [], limitations: [],
+      coverage: { cases: 0, inputs: 0, repeats: 0, pairs: 0, exceptions: [] },
+    } } };
+  }
   return renderToStaticMarkup(createElement(CustomizationCoverage, { run }));
 }
 
@@ -54,6 +61,18 @@ test('the protocol preserves local numbers and distinguishes cited authorization
   assert.match(html, /R3 需求/);
   assert.equal(html.match(/用户授权原文/g)?.length, 1);
   assert.match(html, /核对顺序/);
+});
+
+test('an interpreted supplement retains its message source, version and uncertainty', () => {
+  const protocol: EvaluationProtocol = {
+    interpretationVersion: 3, scenario: 'unknown', basis: 'inferred', information: '来源待核对',
+    requirements: [{ id: 'R1', source: 'goal', messageId: 'm-1', quote: '核对退款', comparison: '大写分组' }],
+  };
+  const html = renderToStaticMarkup(createElement(ProtocolDetails, { protocol }));
+  assert.match(html, /来信 m-1/);
+  assert.match(html, /委托解释.*3/);
+  assert.match(html, /规则来源未定/);
+  assert.doesNotMatch(html, /规则由组件保留/);
 });
 
 test('coverage leaves legacy authorization unverified and withholds the sources until release', () => {

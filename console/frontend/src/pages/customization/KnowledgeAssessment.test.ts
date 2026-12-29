@@ -18,20 +18,28 @@ const { module: { KnowledgeAssessment } } = await runnerImport<typeof import('./
   },
 );
 
-test('method evidence separates first answers from repeats on each side', () => {
+test('method evidence links to project runs, distinguishes actual receipts and retains feedback revisions', () => {
   const item: KnowledgeItem = {
     id: 'method', version: 1, kind: 'method', title: 'Count', body: 'Count rows', basis: 'Example',
     projectId: 'project', runId: 'run', scopeRunId: 'run', author: 'user', shared: false,
-    createdAt: 1, updatedAt: 2, applications: 1, state: 'active',
+    createdAt: 1, updatedAt: 2, applications: 1, state: 'active', script: 'print(len(trial))', authorized: true,
+    lastTest: { runId: 'test-b', result: 'mismatch', at: 10, receipt: { observationId: 'result-1' } },
     effectiveness: {
-      reasons: [], findings: ['repeat_issue'], related: [], feedback: { effective: 0, notApplicable: 0 },
-      tests: { pass: 0, mismatch: 0, error: 0 }, uses: { referenced: 1, completed: 0, error: 0 },
-      tasks: { runs: 1, total: 1, original: 0, candidate: 1, improved: 1, regressed: 0,
-        repeats: { original: { pass: 3, fail: 0, uncertain: 0, invalid: 0 },
-          candidate: { pass: 0, fail: 2, uncertain: 1, invalid: 1 } } },
+      reasons: [], findings: ['failure'], related: [], feedback: { effective: 0, notApplicable: 0 },
+      tests: { pass: 0, mismatch: 1, error: 0 }, uses: { referenced: 0, completed: 1, error: 0 },
+      references: ['source-a'],
+      observations: [{ operation: 'test', runId: 'test-b', result: 'mismatch', at: 10, receipt: { observationId: 'result-1' } }],
+      feedbackHistory: [{ runId: 'test-b', result: 'clear', at: 20, reason: 'New evidence' },
+        { runId: 'test-b', result: 'effective', at: 10 }],
     },
   };
   const html = renderToStaticMarkup(createElement(KnowledgeAssessment, { item }));
-  assert.match(html, /Check repeat results.*Candidate first answers passed 1\/1.*Improved 1/);
-  assert.match(html, /Baseline repeats.*Passed 3.*Candidate repeats.*Failed 2.*Unverified 1.*Invalid 1/);
+  assert.match(html, /Runs using this version.*source-a.*Script observations.*test-b.*Mismatch.*result-1/);
+  assert.match(html, /Feedback and corrections.*Withdrawn.*New evidence.*Effective/);
+  assert.doesNotMatch(html, /Baseline|Candidate|Improved|Regressed|Testing is optional/);
+  const untested = { ...item, lastTest: undefined, effectiveness: {
+    ...item.effectiveness!, tests: { pass: 0, mismatch: 0, error: 0 }, observations: [],
+  } };
+  const before = renderToStaticMarkup(createElement(KnowledgeAssessment, { item: untested }));
+  assert.match(before, /No tests in this project. Testing is optional/);
 });

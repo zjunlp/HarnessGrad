@@ -11,7 +11,6 @@ export type ProcessItem = {
   work?: Work;
   tool?: string;
   candidate?: number;
-  round?: number;
   caseNo?: number;
   step?: AgentStep;
   job?: ResearchJob;
@@ -62,7 +61,6 @@ export function processItems(run: Run) {
     const { at, role, model, trace } = event;
     const key = 'event-' + index;
     const owner = trace?.stepId ? ids.get(trace.stepId) : undefined;
-    if (owner) owner.round ??= trace?.round;
     if (role === 'service' && pending && (!trace || trace.work === 'recovery' || trace.stage === 'failed')) {
       pending.state = 'interrupted';
       pending = undefined;
@@ -71,7 +69,7 @@ export function processItems(run: Run) {
       if (model.phase === 'started' && pending) pending.state = 'interrupted';
       const item = model.phase !== 'started' && pending ? pending :
         add({ id: key, at, role, work: 'planner', tool: 'model', lowLevel: true, events: [],
-          state: live(at) ? 'live' : 'interrupted', round: trace?.round });
+          state: live(at) ? 'live' : 'interrupted' });
       item.events.push(event);
       if (model.phase === 'started') pending = item;
       else {
@@ -83,7 +81,7 @@ export function processItems(run: Run) {
       last = undefined;
       continue;
     }
-    const base = { at, role, work: trace?.work, tool: trace?.tool, round: trace?.round,
+    const base = { at, role, work: trace?.work, tool: trace?.tool,
       candidate: trace?.candidate ?? owner?.candidate, caseNo: trace?.caseNo };
     if (trace?.operationId) {
       const item = ids.get(trace.operationId) ?? add({

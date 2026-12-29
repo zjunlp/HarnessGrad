@@ -1,6 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
-import type { Inputs } from '../../../../../customization/contract';
+import type { StartRequest } from '../../../../../customization/contract';
 
 export type Submission = { id: string; digest: string; parentId?: string };
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
@@ -41,7 +41,7 @@ export function receipts(store = submissionStore(), namespace = key): Submission
 
 // LAN deployments over HTTP expose getRandomValues but may have neither
 // randomUUID nor SubtleCrypto. Construct a UUIDv4 from the same random source.
-function operationId() {
+export function operationId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   bytes[6] = (bytes[6] & 0x0f) | 0x40;
   bytes[8] = (bytes[8] & 0x3f) | 0x80;
@@ -59,44 +59,30 @@ function fingerprint(input: unknown) {
   return bytesToHex(sha256(utf8ToBytes(payload)));
 }
 
-export function beginSubmission(input: Inputs, store = submissionStore()): Submission {
+export function beginSubmission(input: StartRequest, store = submissionStore()): Submission {
   return remember(input, store, key);
 }
 
 export function beginMessage(
   parentId: string,
   text: string,
-  options?: { allowOutboundSearch?: boolean; resolvesClarification?: boolean },
+  options?: { allowOutboundSearch?: boolean; allowPackageLookup?: boolean; resolvesClarification?: boolean; questionId?: string },
   store = submissionStore(),
 ): Submission {
   return remember({
     parentId,
     text,
     ...(options?.allowOutboundSearch && { allowOutboundSearch: true }),
-    ...(options?.resolvesClarification === false && { resolvesClarification: false }),
+    ...(options?.allowPackageLookup && { allowPackageLookup: true }),
+    ...(options?.resolvesClarification !== undefined && { resolvesClarification: options.resolvesClarification }),
+    ...(options?.questionId && { questionId: options.questionId }),
   }, store, messageKey);
 }
 
-const regradeKey = (parentId: string, comparison: number) =>
-  'hg.customization.regrades.v1.' + encodeURIComponent(parentId) + '.' + comparison;
-
-export function pendingRegrades(parentId: string, comparison: number, store = submissionStore()) {
-  return receipts(store, regradeKey(parentId, comparison)).map(row => row.id);
-}
-
-export function beginRegrade(parentId: string, comparison: number, reason: string, scoring: NonNullable<Inputs['scoring']>,
-  startAnother: boolean, store = submissionStore()) {
-  return remember({ parentId, comparison, reason: reason.trim(), scoring }, store, regradeKey(parentId, comparison), startAnother).id;
-}
-
-export function completeRegrade(parentId: string, comparison: number, id: string, store = submissionStore()) {
-  forget(id, store, regradeKey(parentId, comparison));
-}
-
-function remember<T extends { parentId?: string }>(input: T, store: Store, namespace: string, startAnother = false): Submission {
+function remember<T extends { parentId?: string }>(input: T, store: Store, namespace: string): Submission {
   const digest = fingerprint(input);
   const prior = receipts(store, namespace);
-  const entry = (!startAnother ? prior.find(row => row.digest === digest) : undefined)
+  const entry = prior.find(row => row.digest === digest)
     ?? { id: operationId(), digest, parentId: input.parentId };
   // Save before the POST. Keep other unconfirmed requests if this draft changed.
   store.setItem(namespace, JSON.stringify([entry, ...prior.filter(row => row.id !== entry.id)]));

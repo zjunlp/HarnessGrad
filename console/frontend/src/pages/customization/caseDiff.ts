@@ -1,18 +1,17 @@
 import type { Answer, FileTask } from '../../../../../customization/contract';
+import { openCollection, submittedPaths } from '../../../../../customization/src/file-contract.ts';
 import { caseFields } from './caseFields.ts';
 
-// Older runs sometimes include extra files or omit the encoding of an output.
-// Keep their counts, but expose only the files requested by this particular case.
+// Only legacy fixed manifests may need to recover the encoding from the task.
 export function caseAnswer(answer?: Answer, task?: FileTask): Answer | undefined {
   if (!answer || !task || !answer.artifacts) return answer;
   const { artifacts, extraArtifactCount = 0 } = answer;
   const names = Object.keys(artifacts);
-  const allowed = new Set(task.deliverables ?? Object.keys(task.outputs));
-  const requested = names.filter(name => allowed.has(name));
+  const requested = submittedPaths(task, answer);
   return {
     ...answer,
     artifacts: Object.fromEntries(requested.map(name => [name, artifacts[name]])),
-    artifactEncodings: { ...task.encodings, ...answer.artifactEncodings },
+    artifactEncodings: answer.artifactEncodings ?? (!openCollection(task) ? task.encodings : undefined),
     extraArtifactCount: extraArtifactCount + names.length - requested.length,
   };
 }

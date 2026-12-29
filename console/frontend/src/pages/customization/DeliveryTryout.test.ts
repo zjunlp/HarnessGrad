@@ -33,7 +33,7 @@ test('new simulations begin with a blank operation and explain file retention an
     assert.ok(html.includes('id="tryout-' + suffix + '"'), suffix);
   assert.match(html, /id="tryout-service-0-path"[^>]*value=""/);
   assert.doesNotMatch(html, /-expect|-remove|Remove operation|grading|\/items|draft|role="alert"/);
-  assert.match(html, /Only listed files are saved[^]*?current answer model[^]*?current[^]*?incur charges/);
+  assert.match(html, /Leave blank to collect newly created files[^]*?keep only those files[^]*?current answer model[^]*?current[^]*?incur charges/);
   assert.match(render(false), /id="tryout-start"[^>]*disabled/);
 });
 
@@ -53,9 +53,23 @@ test('simulation history shows safe text, explicit download targets, missing fil
   assert.match(html, /data-state="completed"[^]*?Finished[^]*?not graded/);
   assert.match(html, /&lt;b&gt;request&lt;\/b&gt;[^]*?&lt;img src=x&gt;/);
   assert.match(html, /download="" href="\/api\/customization\/runs\/run\/tryout\/download\?attempt=test%261&amp;path=data%2Fa%26b%2B.txt"/);
-  assert.match(html, /Missing file missing.txt[^]*?Unlisted files discarded[^]*?&lt;click&gt;[^]*?POST \/change[^]*?409/);
+  assert.match(html, /Missing file missing.txt[^]*?Items not collected 1[^]*?&lt;click&gt;[^]*?POST \/change[^]*?409/);
   assert.match(html, /Final state unconfirmed[^]*?Page views 0/);
   assert.doesNotMatch(html, /<img |<click>|<b>request/);
+});
+
+test('empty open tryout and absent collection report have distinct messages', () => {
+  const summary = { id: 'trial', prompt: 'Test', state: 'completed' as const, startedAt: 1 };
+  const render = (collectionUnavailable?: true) => renderToStaticMarkup(createElement(TryoutHistory, {
+    path: '/tryout', busy: false, select() {},
+    data: {
+      state: 'unavailable', archiveSha256: 'a'.repeat(64), browserAvailable: false, attempts: [summary],
+      selected: { ...summary, open: true, browser: false, files: [], collectionUnavailable },
+    },
+  }));
+  assert.match(render(), /No files collected/);
+  assert.match(render(true), /File collection unavailable/);
+  assert.doesNotMatch(render(true), /No files collected/);
 });
 
 test('unfinished, interrupted and failed simulations keep their own status and diagnostics', () => {

@@ -12,7 +12,7 @@ export default function RegistryInspectionView({ inspection, picked, onPick, bus
   const available = importablePaths(inspection.components);
   const count = available.length;
   return <section id="customization-import-inspection" className="grid min-w-0 gap-3 rounded-lg border border-line p-3">
-    <div className="flex flex-wrap items-baseline gap-2 text-xs">
+    {!!inspection.components.length && <div className="flex flex-wrap items-baseline gap-2 text-xs">
       <strong>{t('Selected components', '已选组件')} {picked.size}/{count}</strong>
       {count < inspection.components.length && <span className="text-warn">
         {t('Cannot import', '无法导入')} {inspection.components.length - count}
@@ -21,12 +21,25 @@ export default function RegistryInspectionView({ inspection, picked, onPick, bus
         onClick={() => onPick(new Set(picked.size === count ? [] : available))}>
         {picked.size === count ? t('Clear all', '取消全选') : t('Select all', '全选')}
       </button>}
-    </div>
+    </div>}
     {inspection.commit && <p className="text-xs text-muted">{t('Commit', '提交号')} <code>{inspection.commit}</code></p>}
+    {inspection.problem && <p role="status" className="text-xs text-warn">{inspection.problem}</p>}
+    {inspection.incomplete && !inspection.sourceFiles && <p className="text-xs text-warn">
+      {t('The list of source files is incomplete.', '来源文件清单不完整。')}
+    </p>}
+    {inspection.sourceFiles && <details className="min-w-0 text-xs">
+      <summary className="cursor-pointer text-accent-ink">
+        {t('Source files', '来源文件')} {inspection.sourceFiles.length}
+        {inspection.incomplete && <span className="ms-2 text-warn">{t('Partial list', '清单不完整')}</span>}
+      </summary>
+      {!!inspection.sourceFiles.length && <pre className="mt-2 max-h-60 overflow-auto rounded-lg bg-inset p-2 whitespace-pre-wrap [overflow-wrap:anywhere]">
+        {inspection.sourceFiles.join('\n')}
+      </pre>}
+    </details>}
     {inspection.components.some(item => item.inventory?.phase === 'preview') &&
       <p className="text-xs text-muted">{t('The preview uses file names and declarations. Import to check file contents and dependencies.',
         '预览依据文件名和声明，导入后会检查文件内容和运行依赖。')}</p>}
-    {!groups.length && <p className="text-sm text-muted">{t('No components found here.', '当前目录下未找到组件。')}</p>}
+    {!groups.length && !inspection.problem && <p className="text-sm text-muted">{t('No components found here.', '当前目录下未找到组件。')}</p>}
     <div className="grid max-h-[38vh] min-w-0 gap-3 overflow-y-auto">
       {groups.map(({ plugin, items }) => {
         const paths = importablePaths(items);

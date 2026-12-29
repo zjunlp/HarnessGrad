@@ -47,7 +47,6 @@ test('same-source viewMeta ordering discards stale late responses even after rev
     ...snapshot,
     stage: 'ready',
     updatedAt: 50,
-    decision: 'adopt',
     downloadUrl: '/api/customization/runs/run/download',
     viewMeta: { source: 'src-a', sequence: 10, authGeneration: 1 },
   };
@@ -55,7 +54,6 @@ test('same-source viewMeta ordering discards stale late responses even after rev
     ...snapshot,
     stage: 'ready',
     updatedAt: 50,
-    decision: 'no_selection',
     downloadUrl: undefined,
     viewMeta: { source: 'src-a', sequence: 11, authGeneration: 2 },
   };

@@ -5,6 +5,10 @@ import type { RegistryEntry } from '../../../../../customization/src/registry-co
 type Translate = (en: string, zh: string) => string;
 type Availability = RegistryEntry['availability'];
 
+export function canStage({ availability }: Pick<RegistryEntry, 'availability'>) {
+  return availability?.status !== 'blocked';
+}
+
 export function canDistribute({ availability }: Pick<RegistryEntry, 'availability'>) {
   return !availability || availability.status === 'ready';
 }

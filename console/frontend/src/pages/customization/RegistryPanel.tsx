@@ -1,15 +1,18 @@
-import { useEffect, useState } from 'react';
+import { attachmentPreview } from './fileTransport.ts';
+import { useEffect, useRef, useState } from 'react';
 import { ApiError, getJson, postJson } from '../../core/http';
 import { useI18n } from '../../core/preferences';
 import Select from '../../components/primitives/Select';
 import type { ImportInput, RegistryDetail, RegistryInspection, RegistryList, ReleaseSelection, ReleaseIndex, RegistryEntry } from '../../../../../customization/src/registry-contract';
+import { isLicenseConflict } from '../../../../../customization/src/registry-contract';
 import { componentKinds, type ComponentFields } from '../../../../../customization/src/component-contract';
 import { HARNESSES, harnessName, mcpPaths, supportsMcp, type Harness } from '../../../../../customization/src/harness';
 import { ComponentFilters, SourcePath } from './CustomizationCatalog';
-import { catalogPlugin, componentLabel, componentUsage, groupComponents, harnessLimit, matchesComponent, requiredHarness } from './componentTypes';
+import { catalogPlugin, componentLabel, componentUsage, groupComponents, harnessLimit, licenseLabel, matchesComponent, requiredHarness } from './componentTypes';
 import ImportInventoryView, { AvailabilityBadge, AvailabilityReasons, Dependencies } from './ImportInventoryView';
-import { availabilityLabel, canDistribute, importSummary } from './importInventory';
+import { availabilityLabel, canDistribute, canStage, importSummary } from './importInventory';
 import DiscoverySource from './DiscoverySource';
+import LicensePanel from './ComponentLicense';
 import PluginHeading from './PluginHeading';
 import RegistryInspectionView from './RegistryInspectionView';
 import { selectedImport } from './registryInspection';
@@ -49,6 +52,10 @@ export function ComponentDownload({ href, component, harness }: {
   </>;
 }
 
+export function releaseLicenseName(license?: string) {
+  return isLicenseConflict(license) ? '' : license ?? '';
+}
+
 export default function RegistryPanel({ runId, projectId, harness }: LibraryContext) {
   // Drop pending reviews and publication selections when the active project changes.
   const params = new URLSearchParams();
@@ -79,14 +86,17 @@ function ScopedRegistry({ query, runId, harness }: { query: string; runId?: stri
   const [filter, setFilter] = useState('');
   const [filterKind, setFilterKind] = useState('');
   const [detail, setDetail] = useState<RegistryDetail>();
-  const [reviewed, setReviewed] = useState(false);
+  const openKey = useRef(detail?.entry.key);
+  openKey.current = detail?.entry.key;
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const state = {
     published: t('Published', '已发布'), draft: t('Draft', '草稿'), withdrawn: t('Withdrawn', '已撤回'),
   };
-  const scopes = { private: t('Private to this service', '本服务私人目录'), project: t('Current project', '本项目共享目录') };
+  const localProject = list?.projectUse === 'self';
+  const scopes = { private: t('All my projects', '本人所有项目'), project: localProject
+    ? t('This project only', '仅本人当前项目') : t('Shared project library', '项目共享目录') };
   const sources = { github: 'GitHub', zip: 'ZIP', index: t('Public index', '公开索引'),
     local: t('Local folder', '本机文件夹'), run: t('Delivery', '运行交付包') };
   const loading = busy || !list;
@@ -115,7 +125,7 @@ function ScopedRegistry({ query, runId, harness }: { query: string; runId?: stri
       if (!update) delete next[entry.key];
       else next[entry.key] = {
         ...(current[entry.key] ?? {
-          key: entry.key, author: entry.author ?? '', license: entry.license ?? '',
+          key: entry.key, author: entry.author ?? '', license: releaseLicenseName(entry.license),
           source: entry.upstreamSource?.startsWith('https://') ? entry.upstreamSource
             : entry.kind === 'github' ? entry.source + '/tree/' + entry.commit +
               (entry.subdir ? '/' + entry.subdir.split('/').map(encodeURIComponent).join('/') : '') : '',
@@ -159,10 +169,10 @@ function ScopedRegistry({ query, runId, harness }: { query: string; runId?: stri
         setList(current => current && {
           ...current, entries: current.entries.map(item => item.key === next.entry.key ? next.entry : item),
         });
-        if (selected[next.entry.key] && (next.entry.state !== 'published' || !canDistribute(next.entry))) {
+        if (selected[next.entry.key] &&
+          (next.entry.state !== 'published' || !canDistribute(next.entry) || !next.allowedUses?.includes('public'))) {
           editRelease(next.entry);
         }
-        setReviewed(false);
         setDetail(next);
         return;
       }
@@ -191,14 +201,12 @@ function ScopedRegistry({ query, runId, harness }: { query: string; runId?: stri
         result = await postJson<RegistryList>(endpoint('/import'), body);
         clearInspection();
       } else {
-        result = await postJson<RegistryList>(endpoint('/' + key + '/' + action),
-          action === 'publish' ? { reviewed } : {});
+        result = await postJson<RegistryList>(endpoint('/' + key + '/' + action), {});
       }
       setList(result);
       setSelected({});
       setConfirmedPublic(false);
       setDetail(undefined);
-      setReviewed(false);
       setFilter('');
       setFilterKind('');
       if (result.created) setMessage(importSummary(result.created, result.entries, t));
@@ -217,7 +225,10 @@ function ScopedRegistry({ query, runId, harness }: { query: string; runId?: stri
     const path = skill.entry ?? entry.component?.entry;
     const plugin = catalogPlugin(entry) ?? skill.plugin;
     const distribute = canDistribute(entry);
-    const pendingReview = distribute && entry.state === 'draft';
+    const project = entry.scope === 'project' && !localProject;
+    const permitted = detail.allowedUses?.includes('self');
+    const publishUse = entry.scope === 'private' ? 'trial' : project ? 'project' : 'self';
+    const pendingReview = canStage(entry) && entry.state === 'draft' && detail.allowedUses?.includes(publishUse);
     return <section className="grid min-w-0 gap-4 text-sm [overflow-wrap:anywhere]">
       <button className="btn btn--sm justify-self-start" type="button" disabled={busy}
         onClick={() => { setDetail(undefined); setError(''); }}>← {t('All versions', '全部版本')}</button>
@@ -231,14 +242,16 @@ function ScopedRegistry({ query, runId, harness }: { query: string; runId?: stri
         </h3>
         <p>{entry.description}</p>
         {!distribute ? <div className="grid gap-1 rounded-lg bg-inset p-3">
-          <p className="text-xs font-medium">{t('Unavailable for runs or distribution. Refresh the library to recheck dependencies.',
-            '暂不能用于定制或发版。刷新插件库可重新检查依赖。')}</p>
+          <p className="text-xs font-medium">{canStage(entry)
+            ? t('After review, you can use this component in customization. Check dependencies before a trial. Direct download and public release are unavailable.',
+              '审核发布后可在定制中选用。试用前需核对依赖，暂不能直接下载或公开发版。')
+            : t('Unavailable for customization or distribution.', '暂不能用于定制或发版。')}</p>
           <AvailabilityReasons availability={entry.availability} />
         </div> : <p>{componentUsage(type, t)}</p>}
         {path && <p>{t('Entry file', '入口文件')} <code>{path}</code></p>}
         <p className="flex flex-wrap gap-x-3 text-xs text-muted">
           <span>{scopes[entry.scope]}</span><span>{state[entry.state]}</span>
-          <span>{entry.license ?? t('Verify usage rights', '需核实使用授权')}</span>
+          <span>{licenseLabel(entry.license, t) ?? t('No license declaration', '未注明许可')}</span>
         </p>
         <dl className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-xs text-muted">
           <dt>{t('Component ID', '组件标识')}</dt><dd><code>{entry.id}</code></dd>
@@ -255,8 +268,19 @@ function ScopedRegistry({ query, runId, harness }: { query: string; runId?: stri
           {entry.sha256 && <><dt>SHA-256</dt><dd><code>{entry.sha256}</code></dd></>}
         </dl>
       </div>
+      <LicensePanel selector={{ key: entry.key, ...(entry.projectId && { projectId: entry.projectId }) }}
+        onRefresh={() => {
+          // A save can finish after the user has already opened a different version.
+          if (openKey.current !== entry.key) return;
+          setDetail({ ...detail, allowedUses: [] });
+          void act('inspect', entry.key);
+        }} />
+      {project && !detail.allowedUses?.includes('project') &&
+        <p className="text-xs text-warn">{t('Check the license for project sharing.', '请核对项目共享所需的许可依据。')}</p>}
+      {!permitted && (entry.hasOriginals || entry.state === 'published' || localProject && entry.scope === 'project') &&
+        <p className="text-xs text-warn">{t('Check the license for personal use.', '请核对本人自用所需的许可依据。')}</p>}
       <ImportInventoryView component={skill} inventory={entry.inventory}
-        originals={entry.hasOriginals ? endpoint('/' + entry.key + '/originals') : undefined} />
+        originals={permitted && entry.hasOriginals ? endpoint('/' + entry.key + '/originals') : undefined} />
       {(entry.componentSha256 || entry.upstream || skill.derivedFrom || skill.entry || skill.runtime || skill.requires?.length || skill.history?.length) &&
         <details className="min-w-0 rounded-lg border border-line p-3">
           <summary className="cursor-pointer font-medium">{t('Provenance and requirements', '上游来源、派生历史和依赖')}</summary>
@@ -268,18 +292,15 @@ function ScopedRegistry({ query, runId, harness }: { query: string; runId?: stri
       {Object.entries({ 'SKILL.md': skill.markdown, ...skill.files }).map(([file, content]) =>
         <details key={file} open={file === 'SKILL.md' || file === path} className="min-w-0 rounded-lg border border-line p-3">
           <summary className="cursor-pointer font-mono font-medium">{file}</summary>
-          <pre className="mt-3 max-h-80 overflow-auto rounded-lg bg-inset p-3 text-xs/5 whitespace-pre-wrap">{content}</pre>
+          <pre className="mt-3 max-h-80 overflow-auto rounded-lg bg-inset p-3 text-xs/5 whitespace-pre-wrap break-all">
+            {attachmentPreview(content, skill.fileEncodings?.[file])}
+          </pre>
         </details>)}
-      {pendingReview && <label className="flex items-start gap-2">
-        <input type="checkbox" className="mt-1" checked={reviewed} onChange={e => setReviewed(e.currentTarget.checked)} />
-        {t('I reviewed all files and the license. I have permission to use and distribute this version in the selected scope.',
-          '我已检查全部文件及许可，有权在所选范围内使用和分发此版本。')}
-      </label>}
       {error && <p role="alert" className="error">{error}</p>}
       <div className="flex flex-wrap gap-2">
-        {pendingReview && <button type="button" className="btn btn--primary" disabled={!reviewed || busy}
+        {pendingReview && <button type="button" className="btn btn--primary" disabled={busy}
           onClick={() => act('publish', entry.key)}>{t('Publish to ', '发布至') + scopes[entry.scope]}</button>}
-        {distribute && entry.state === 'published' && <ComponentDownload href={endpoint('/' + entry.key + '/download')}
+        {permitted && distribute && entry.state === 'published' && <ComponentDownload href={endpoint('/' + entry.key + '/download')}
           component={{ kind: type, runtime: skill.runtime ?? entry.component?.runtime }} harness={harness} />}
         {(entry.kind === 'github' || entry.kind === 'local' || entry.kind === 'index') &&
           <button type="button" className="btn" disabled={busy} onClick={() => act('update', entry.key)}>
@@ -340,7 +361,7 @@ function ScopedRegistry({ query, runId, harness }: { query: string; runId?: stri
                 <strong>{row.name} {row.version} {row.component && <span className="badge">{componentLabel(row.component.kind, t)}</span>}</strong>
                 <span>{row.description}</span>
                 {row.component?.entry && <span>{harnessLimit(row.component, t)} <code>{row.component.entry}</code></span>}
-                <span>{row.author} {row.license} {row.source}</span>
+                <span>{row.author} {licenseLabel(row.license, t)} {row.source}</span>
                 <span className="font-mono text-muted">SHA-256 {row.sha256}</span>
               </span>
             </label>
@@ -373,6 +394,8 @@ function ScopedRegistry({ query, runId, harness }: { query: string; runId?: stri
           <code className="my-2 block rounded-lg bg-inset p-2">{'{"kind":"template","entry":"assets/form.csv"}'}</code>
           <p className="mb-2">{t('Use references/ for references, assets/ for templates and scripts/*.py for tools and MCP servers. Mention the entry path in SKILL.md for references, templates and tools.',
             '资料放在 references/，模板放在 assets/，工具和 MCP 服务使用 scripts/ 下的 .py 文件。资料、模板和工具的入口路径还需写进 SKILL.md 正文。')}</p>
+          <p className="mb-2">{t('Keep relative paths for text templates and data files. Check the file list to see what will be installed. Binary files show their size and SHA-256.',
+            '文本模板和数据文件可以保留相对路径。请在清单中核对哪些文件会安装。二进制附件显示大小和 SHA-256。')}</p>
           <p className="mb-2">{t('Imported Skills can include offline Node.js helpers (.mjs or .cjs) in scripts/, lib/, src/ or helpers/.',
             '导入的技能可以在 scripts/、lib/、src/ 或 helpers/ 下附带离线 Node.js 辅助脚本（.mjs 或 .cjs）。')}</p>
           <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5">
@@ -384,8 +407,8 @@ function ScopedRegistry({ query, runId, harness }: { query: string; runId?: stri
         </details>
       </>}
       <p className="text-xs text-muted">{scope === 'project'
-        ? t('Only this project can use published versions that pass the checks.',
-          '通过检查并发布的版本仅本项目可以选用。')
+        ? localProject ? t('Only your sessions in this project can use this version.', '仅本人在当前项目中的会话可用。')
+          : t('Other operators can access published files through the shared library.', '其他使用者可以通过共享库访问已发布的文件。')
         : t('All projects on this service can use published versions that pass the checks. No public upload.',
           '通过检查并发布的私人版本可供本服务的所有项目使用，不会上传到公开平台。')}</p>
       <button className="btn btn--primary justify-self-start" disabled={loading || (kind === 'zip' && !file) ||
@@ -447,8 +470,11 @@ function ScopedRegistry({ query, runId, harness }: { query: string; runId?: stri
           <label key={field} className="grid gap-1 text-xs text-muted">
             {{ author: t('Author', '作者'), license: t('License', '许可'), source: t('Public HTTPS source', '公开 HTTPS 来源') }[field]}
             <input required type={field === 'source' ? 'url' : 'text'} className="input w-full"
-              value={selected[entry.key][field]} readOnly={field === 'license' && !!entry.license}
+              value={selected[entry.key][field]} readOnly={field === 'license' && !!releaseLicenseName(entry.license)}
               onChange={e => editRelease(entry, { [field]: e.currentTarget.value })} />
+            {field === 'license' && isLicenseConflict(selected[entry.key].license || entry.license) &&
+              <span className="text-warn">{t('License declarations conflict. Enter the license that permits public release.',
+                '许可声明不一致。请填写允许公开发布此版本的实际许可名称。')}</span>}
           </label>)}
       </fieldset>)}
       <label className="flex items-start gap-2">
@@ -457,7 +483,8 @@ function ScopedRegistry({ query, runId, harness }: { query: string; runId?: stri
         {t('I reviewed all selected files and have permission to publish them publicly under these licenses.',
           '我已检查每个选中版本的全部文件，确认有权按所列许可公开发布。')}
       </label>
-      <button className="btn btn--primary justify-self-start" type="submit" disabled={busy || !confirmedPublic}>
+      <button className="btn btn--primary justify-self-start" type="submit"
+        disabled={busy || !confirmedPublic || Object.values(selected).some(item => !releaseLicenseName(item.license).trim())}>
         {t('Download release ZIP', '下载公开发版包')}</button>
       <p className="text-xs text-muted">{t('Hosting is manual. Unpack and upload index.json and its ZIP files together.',
         '只下载到本机。解压后可将 index.json 与各 ZIP 一起托管。')}</p>

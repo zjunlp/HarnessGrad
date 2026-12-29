@@ -73,7 +73,7 @@ export function Diagnosis({ run, onTab, onCase, onOpen }: Inspect) {
                   <code>{call.component ? [call.component, call.entry].filter(Boolean).join('/') : call.command ?? call.kind}</code>
                   {call.issue && ' · ' + call.issue}{call.exitCode != null && t(' · Exit ', ' · 退出码 ') + call.exitCode}
                 </p>)}
-                <ExecutionDetails entry={attempt} />
+                <ExecutionDetails entry={attempt} runId={run.id} />
               </section>;
             })}
           </li>;

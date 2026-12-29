@@ -57,6 +57,7 @@ function render(activities: Activity[], stage: Stage = 'planning', firstTurn = f
   };
   return renderToStaticMarkup(createElement(View, {
     run, initialTab, onCreated() {}, control() {}, activate() {}, async sendMessage() {}, activating: false,
+    ...(changes.conversation && { applyDirectControl() {} }),
   }));
 }
 
@@ -76,9 +77,6 @@ test('the measured baseline remains separate from the project selection', () => 
   const matched = render([], 'ready', true, { baselineId: 'chosen',
     projectSelection: { id: 'chosen', bare: false, harness: 'codex', harnessVersion: 'test' } });
   assert.doesNotMatch(matched, /current project selection as its baseline/);
-  assert.match(render([], 'validating', true, { nextAction: {
-    action: 'decide', owner: 'author', reason: 'Check remaining questions.',
-  } }), /Decide what to do after review/);
 });
 
 test('history retains the actual target on process, overview and delivery screens', () => {
@@ -114,6 +112,15 @@ test('planner details distinguish requests, corrections, local compaction and mi
   assert.doesNotMatch(render([], 'ready', true, {}, 'overview'), /Customization model requests/);
 });
 
+test('unreported grading tokens stay unknown even when request and retry counts are available', () => {
+  const usage = { calls: 0, requests: 3, retries: 1, missingUsage: 2 };
+  const plannerMetrics = { requests: 3, requestBytes: 120, retries: 1, failures: 1, missingUsage: 2, corrections: 0, compactions: 0, compactionFailures: 0 };
+  const html = render([], 'ready', true, { usageByWork: { grading: usage }, usage, plannerMetrics }, 'overview');
+  assert.match(html, /Cache read tokens —[^]*?Cache write tokens —/);
+  assert.match(html, /Customization total<\/th><td>—<\/td><td>0<\/td><td>—<\/td><td>—<\/td><td>3<\/td><td>1<\/td><td[^>]*>2/);
+  assert.match(html, /Requests include retries/);
+});
+
 test('answer usage is separate from the customization total and identifies incomplete request coverage', () => {
   const changes: Partial<Run> = { harness: 'opencode', usage: { calls: 1, input: 10, output: 13 } };
   const actorUsage = { input: 117, output: 25, attempts: 3, reportedAttempts: 2, requests: 5, reportedRequests: 4 };
@@ -121,16 +128,17 @@ test('answer usage is separate from the customization total and identifies incom
   assert.match(html, /Customization total<\/th><td>—<\/td><td>1<\/td><td>10<\/td><td>13/);
   assert.match(html, /Answer model · OpenCode/);
   for (const value of ['Input tokens 117', 'Output tokens 25', 'Attempts reporting usage 2/3',
-    'Requests reporting usage 4/5', 'Partial usage', 'including failures', 'Reused answers are excluded']) {
+    'Requests reporting usage 4/5', 'Partial usage']) {
     assert.ok(html.includes(value), value);
   }
   const full = render([], 'ready', true, { ...changes,
     actorUsage: { ...actorUsage, reportedAttempts: 3, reportedRequests: 5, output: 0 } }, 'overview');
   assert.doesNotMatch(full, /Partial usage/);
   assert.match(full, /Output tokens 0/);
-  for (const usage of [undefined, { ...actorUsage, reportedAttempts: 0, reportedRequests: 0, input: 0, output: 0 }]) {
+  for (const usage of [undefined, { attempts: 3, requests: 5, reportedAttempts: 0, reportedRequests: 0 }]) {
     const unknown = render([], 'ready', true, { ...changes, actorUsage: usage }, 'overview');
     assert.match(unknown, /Token usage not reported/);
+    if (usage) assert.match(unknown, /Requests reporting usage 0\/5/);
     assert.doesNotMatch(unknown, /Input tokens 0|Output tokens 0/);
   }
 });
@@ -140,14 +148,14 @@ test('messages are available during work and waiting, while prior versions keep 
     revision: 2, previousRunId: 'v1+a', messages: [
       { id: '1', runId: 'v1+a', text: '<em>change</em>', state: 'applied', createdAt: 1, revision: 2 },
       { id: '2', runId: 'fixture', text: 'why?', state: 'answered', createdAt: 2, reply: 'Answer details' },
-      { id: '3', runId: 'fixture', text: 'update', state: 'read', createdAt: 3 },
+      { id: '3', runId: 'fixture', text: 'update', state: 'read', delivery: 'delivered', createdAt: 3 },
       { id: '4', runId: 'fixture', text: 'new', state: 'received', createdAt: 4 },
     ],
   };
   for (const stage of ['planning', 'queued', 'paused', 'waiting'] as const) {
-    const html = render([], stage, true, { conversation, resumable: stage === 'paused' });
+    const html = render([], stage, true, { conversation, resumable: stage === 'paused', replyMode: 'message', questionId: 'question-1' });
     for (const label of ['Requirements v2', 'Delivered to lead agent', 'Received', 'Applied', 'Answered', 'Answer details',
-      'href="/domain.html?run=v1%2Ba"', '&lt;em&gt;change&lt;/em&gt;', 'id="customization-send"', 'Append text file'])
+      'href="/domain.html?run=v1%2Ba"', '&lt;em&gt;change&lt;/em&gt;', 'id="customization-send"', 'Visible to the lead and review agents', 'Withdraw message'])
       assert.ok(html.includes(label), label);
     if (stage === 'paused') assert.match(html, /Processed after resume/);
     if (stage === 'waiting') assert.match(html, /Reply and continue/);
@@ -156,17 +164,20 @@ test('messages are available during work and waiting, while prior versions keep 
   assert.match(completed, /Refine requirements/);
   assert.doesNotMatch(completed, /id="customization-send"/);
   const continued = render([], 'waiting', true, {
-    question: 'Original question', decision: 'clarify', conversation: { ...conversation, nextRunId: 'v3/b' },
+    question: 'Original question', conversation: { ...conversation, nextRunId: 'v3/b' },
   });
   assert.match(continued, /Continued in a new version/);
   assert.match(continued, /href="\/domain.html\?run=v3%2Fb"/);
   assert.match(continued, /Original question/);
   assert.doesNotMatch(continued, /customization-clarify|customization-send|Clarification needed|Needs your input/);
-  conversation.messages[0].checkCriteria = true;
-  assert.match(render([], 'waiting', true, { conversation, replyMode: 'message' }), /Reply and continue/);
+  assert.match(render([], 'waiting', true, { conversation, replyMode: 'message', questionId: 'question-1' }), /Reply and continue/);
   const review = render([], 'waiting', true, { conversation, replyMode: 'revision' });
   assert.match(review, /Review requirements and cases/);
-  assert.doesNotMatch(review, /customization-send/);
+  assert.match(review, /customization-send/);
+  assert.doesNotMatch(review, /Reply and continue/);
+  const fixed = render([], 'ready', true, { conversation: { ...conversation, closingCutoffSequence: 2 } });
+  assert.match(fixed, /Message cutoff.*#2/);
+  assert.match(fixed, /follow-up only/);
 });
 
 test('completed packages link to the customization API', () => {
@@ -223,7 +234,7 @@ test('the workbench accompanies each downloadable delivery with a matching harne
   assert.doesNotMatch(page({ id: 'stopped-unknown' }), /workbench-scope/);
   const active = page({ id: 'running-tools-verified' });
   assert.match(active, /Refresh status[^]*?Reopen workbench[^]*?Version at launch[^]*?1\.2\.3[^]*?SHA-256 a{12}…[^]*?Last disk check Verified/);
-  assert.match(active, /read-only copy of the components verified at launch/);
+  assert.match(active, /mounted read-only and checked before every model request/);
   assert.match(active, /aria-describedby="workbench-installation workbench-scope"/);
   assert.doesNotMatch(active, /Restore the verified installation|stop the previous workbench/i);
   for (const [disk, issue] of [
@@ -232,11 +243,11 @@ test('the workbench accompanies each downloadable delivery with a matching harne
   ]) {
     const html = page({ id: 'running-both-' + disk });
     assert.ok(html.includes('Last disk check ' + issue));
-    assert.match(html, /Reopen workbench[^]*?read-only copy[^]*?view conversations and download files[^]*?Restore the verified installation/);
+    assert.match(html, /Reopen workbench[^]*?mounted read-only[^]*?view conversations and download files[^]*?Restore the verified installation/);
     assert.doesNotMatch(html, /disabled=""[^>]*aria-describedby="workbench-installation|badge badge--ok">Running/);
   }
   const changed = page({ id: 'running-external-changed', harness: 'pi', delivery: { report: pi, archiveSha256 } });
-  assert.match(changed, /installation is checked before each message[^]*?blocks the next task/);
+  assert.match(changed, /checked before every model request[^]*?blocks the next request/);
   assert.doesNotMatch(changed, /Codex|read-only copy/);
   for (const state of ['starting', 'running']) {
     const other = page({ id: state + '-tools-verified-old' });
@@ -252,7 +263,7 @@ test('the workbench accompanies each downloadable delivery with a matching harne
     ['no_disable_userns', /Bubblewrap lacks --disable-userns\./],
     ['no_bwrap_features', /Bubblewrap lacks --size and --disable-userns\./],
     ['failed_checks', /failed build, installation, terminal or permission checks in the delivery report/],
-    ['no_dependencies', /local interpreter and component dependencies[^]*?delivery lock[^]*?Python packages[^]*?HG_CUSTOMIZATION_SKILL_PACKAGES/],
+    ['no_dependencies', /Node\.js or Python versions[^]*?delivery lock[^]*?package cache or local wheel directory/],
   ] as const) {
     const html = page({ id, harness: 'pi', delivery: { report: pi, archiveSha256 } });
     assert.match(html, diagnostic);
@@ -268,91 +279,15 @@ test('the workbench accompanies each downloadable delivery with a matching harne
   ] satisfies Partial<Run>[]) assert.doesNotMatch(page(changes), /Open workbench|tryout-open/);
 });
 
-const trialPlan: NonNullable<Run['trialPlan']> = {
-  rationale: 'Check ordering and preserve IDs',
-  items: [
-    { id: 'a', capability: 'Sort', purpose: 'Match sort order', evidence: 'Check adjacent pairs',
-      category: 'routine', method: 'paired', count: 3 },
-    { id: 'b', capability: 'IDs', purpose: 'Keep prefixes', evidence: 'Compare leading zeros',
-      category: 'targeted', method: 'selected', count: 2, repeats: 2, reason: 'One ID was truncated' },
-  ],
-  progress: { planned: 5, measured: 2, remaining: 3, plannedCalls: 12, plannedRepeats: 4, measuredRepeats: 1,
-    items: [
-      { id: 'b', measured: 1, remaining: 1, measuredRepeats: 1, comparisons: [1] },
-      { id: 'a', measured: 1, remaining: 2, measuredRepeats: 0, comparisons: [4] },
-    ] },
-};
-
-const acceptancePlan: NonNullable<Run['acceptance']> = {
+const reviewField: NonNullable<Run['acceptance']>['field'] = { report: {
+  version: 2, revision: 'fixture', findings: [], limitations: [],
+  coverage: { cases: 0, inputs: 0, repeats: 0, pairs: 0, exceptions: [] },
+} };
+const reviewWorkspace: NonNullable<Run['acceptance']> = {
+  field: reviewField,
   id: 'review', candidate: 1, startedAt: 1, updatedAt: 2, status: 'completed',
   notes: [], cases: [], proofs: [], conditions: [],
-  casePlan: {
-    rationale: 'Withheld rationale', stopReason: 'Withheld stopping reason',
-    items: [{ id: 'hidden', capability: 'Withheld capability', purpose: 'Withheld purpose',
-      evidence: 'Withheld evidence', category: 'trigger', method: 'selected', count: 4, reason: 'Withheld reason' }],
-    progress: { planned: 4, measured: 0, remaining: 4, plannedCalls: 4, plannedRepeats: 0, measuredRepeats: 0,
-      items: [{ id: 'hidden', measured: 0, remaining: 4, measuredRepeats: 0, comparisons: [2] }] },
-  },
 };
-
-test('evaluation progress distinguishes groups, different inputs, repeat runs and estimated answer calls', () => {
-  const html = render([], 'planning', true, { trialPlan });
-  for (const label of ['Evaluation plan', 'Public trials', '2 groups', '2/5', 'Remaining in plan 3', 'Repeats counted 1/4',
-    'Est. answer calls 12', 'Routine 3', 'Targeted 2', 'Paired comparison', 'Selected version only',
-    'Check adjacent pairs', 'Compare leading zeros', 'Why added', 'One ID was truncated', 'Adjust tests in chat'])
-    assert.ok(html.includes(label), label);
-  assert.match(html, /Sort<[^]*?Inputs counted 1\/3[^]*?IDs<[^]*?Inputs counted 1\/2/);
-  assert.equal(html.match(/id="customization-message"/g)?.length, 1);
-  assert.doesNotMatch(render([], 'ready', true, { trialPlan }), /Adjust tests in chat/);
-  assert.doesNotMatch(render([], 'planning', true), /customization-case-plans/);
-  const noProgress = render([], 'ready', true, { trialPlan: { ...trialPlan, progress: undefined } });
-  assert.match(noProgress, /No progress recorded/);
-  assert.doesNotMatch(noProgress, /Remaining in plan 0|Conditions passed|text-ok/);
-});
-
-test('a revised plan keeps retired groups and commitments distinct without exposing their private scope', () => {
-  const before = { ...acceptancePlan.casePlan!.items[0], id: 'V1', planVersion: 1,
-    committed: false, capability: '', category: undefined, evidence: '', purpose: 'Original purpose' };
-  const acceptance = { ...acceptancePlan, casePlan: {
-    version: 3, rationale: '', items: [{ ...before, count: 0 },
-      { ...before, id: 'V2', committed: true, count: 1, commitmentQuote: 'Mandatory user case', purpose: 'Preserve coverage' },
-      { ...before, id: 'V3', count: 1, planVersion: 3, reason: 'Change scope', purpose: 'Replacement case' }],
-    revisions: [{ version: 3, before, reason: 'Change scope', impact: 'Limited generalization', replacementId: 'V3' }],
-  } };
-  const html = render([], 'ready', true, { acceptance });
-  for (const text of ['2 groups', 'Working plan', 'Committed check', 'Mandatory user case', 'Retired group', 'Plan v3',
-    'Added in v1', 'Plan adjustment v3', '4 → 0', 'Replacement V3', 'Limited generalization']) assert.ok(html.includes(text), text);
-  assert.equal(html.match(/Change scope/g)?.length, 1);
-  assert.doesNotMatch(html, /0\/0|undefined|Planned inputs by type|What to check/);
-  assert.doesNotMatch(render([], 'validating', true, { acceptance }), /Plan v3|Mandatory user case|Change scope|Limited generalization|Retired group/);
-});
-
-test('live and archived independent plans withhold all group data until release, even inside closed details', () => {
-  const acceptance = acceptancePlan;
-  const rounds = [{ at: 2, feedback: '', candidate: 1, acceptance, comparisons: [] }];
-  for (const stage of ['validating', 'waiting', 'paused', 'cancelled', 'failed'] as const) {
-    const html = render([], stage, true, { trialPlan, acceptance, rounds }, 'acceptance');
-    assert.match(html, /Independent validation[^]*?0\/4[^]*?Remaining in plan 4[^]*?Shown after review completes/);
-    assert.doesNotMatch(html, /Withheld|Trigger 4|Conditions passed/);
-  }
-  assert.doesNotMatch(render([], 'ready', true, { acceptance: { ...acceptance, status: 'running' },
-    rounds: [{ ...rounds[0], feedback: 'Withheld feedback', comparisons: [reassessed] }] }, 'acceptance'), /Withheld|Private/);
-  const released = render([], 'unchanged', true, { acceptance, rounds }, 'acceptance');
-  assert.match(released, /Withheld rationale[^]*?Trigger 4[^]*?Withheld stopping reason[^]*?Withheld capability/);
-  assert.equal(released.match(/Withheld evidence/g)?.length, 2);
-  assert.doesNotMatch(released, /Shown after review completes|Conditions passed/);
-});
-
-test('an empty independent plan records its stopping reason once and does not imply success', () => {
-  const reason = 'All permitted inputs were used in public trials';
-  const acceptance = { ...acceptancePlan, casePlan: { rationale: reason, stopReason: reason, items: [],
-    progress: { planned: 0, measured: 0, remaining: 0, plannedCalls: 0, plannedRepeats: 0, measuredRepeats: 0 } } };
-  const html = render([], 'ready', true, { acceptance });
-  assert.match(html, /No inputs planned/);
-  assert.doesNotMatch(html, /0\/0|Conditions passed|text-ok/);
-  assert.equal(html.split(reason).length, 2);
-  assert.ok(!render([], 'planning', true, { acceptance }).includes(reason));
-});
 
 test('selected-only cases skip the baseline and count extra repeats separately from case outcomes', () => {
   const row: Comparison = {
@@ -415,9 +350,21 @@ test('agent actions and saved imports preserve the upstream link and the exact c
     }],
   });
   for (const label of ['Search public plugins', 'Inspect a public plugin', 'Import plugin components',
-    'Imported components', 'Demo 1.0.0', 'test/demo@1', 'plugins/demo', 'href="https://github.com/team/repo"']) {
+    'Imported components', 'Demo 1.0.0', 'test/demo@1', 'plugins/demo', 'href="https://github.com/team/repo"', 'License and permitted uses']) {
     assert.ok(html.includes(label));
   }
+});
+
+test('selected components can be reviewed without a discovery and without mislabeling a local component', () => {
+  const editable = { name: 'local', markdown: 'body', summary: 'example' };
+  const html = render([], 'ready', true, {
+    trialOnly: true,
+    skills: [editable, { ...editable, name: 'derived', derivedFrom: { id: 'upstream', version: 'fixed' } }],
+  });
+  assert.match(html, /Internal trial only. Package download and sharing are disabled/);
+  assert.match(html, /Selected component · derived/);
+  assert.doesNotMatch(html, /Selected component · local/);
+  assert.equal(html.match(/License and permitted uses/g)?.length, 1);
 });
 
 test('the run shows provider activity even if no plugin was imported', () => {
@@ -442,24 +389,7 @@ test('answer evidence distinguishes Node.js and Python scripts, including failed
   assert.match(html, /report\/lib\/convert\.cjs/);
 });
 
-test('an early review separates deferred conditions from other missing evidence', () => {
-  const item = { requirement: 'Order', method: 'Observe', description: 'Order', status: 'missing' as const };
-  const html = render([], 'ready', true, {
-    rounds: [{
-      at: 2000, candidate: 1, feedback: 'Revise', comparisons: [],
-      acceptance: {
-        id: 'review', startedAt: 1200, updatedAt: 2000, status: 'completed', candidate: 1,
-        notes: [], cases: [], proofs: [], deferred: ['C2'],
-        conditions: [{ ...item, id: 'C1', status: 'failed' }, { ...item, id: 'C2' }, { ...item, id: 'C3' }],
-      },
-    }],
-  }, 'acceptance');
-  assert.match(html, /Conditions left to check: 1/);
-  assert.equal(html.match(/>Deferred</g)?.length, 1);
-  assert.equal(html.match(/>Not checked</g)?.length, 1);
-});
-
-test('case labels and answer evidence use each review round’s own coverage', () => {
+test('case labels and citations agree with independent coverage for the current review', () => {
   const comparisons: Run['comparisons'] = [{
     kind: 'validation', source: 'agent',
     check: { label: 'Parcel', prompt: 'Private task', expected: 'B', match: 'exact', purpose: 'Route' },
@@ -467,7 +397,7 @@ test('case labels and answer evidence use each review round’s own coverage', (
     originalVerdict: { status: 'pass', reason: 'OK' },
   }];
   const acceptance: Run['acceptance'] = {
-    id: 'review', startedAt: 1200, updatedAt: 2000, status: 'completed', candidate: 1, notes: [], cases: [],
+    field: reviewField, id: 'review', startedAt: 1200, updatedAt: 2000, status: 'completed', candidate: 1, notes: [], cases: [],
     conditions: [{ id: 'C1', requirement: 'Order', description: 'Keep order', method: 'Compare rows',
       kind: 'behavior', status: 'passed', proofIds: ['P1'] }],
     proofs: [{ id: 'P1', at: 1900, kind: 'recompute_records', status: 'pass', summary: 'Private answer',
@@ -475,18 +405,18 @@ test('case labels and answer evidence use each review round’s own coverage', (
   };
   const item = { requirement: 'Order', source: 'goal' as const, checks: [1] };
   const run: Partial<Run> = {
-    policy: 'independent', comparisons,
-    coverage: [{ ...item, status: 'unverified', independent: [] }],
-    rounds: [{ at: 2000, candidate: 1, feedback: 'Revise', comparisons, acceptance,
-      coverage: [{ ...item, status: 'passed', independent: [1] }] }],
+    fieldReview: true, comparisons, acceptance,
+    coverage: [{ ...item, status: 'passed', independent: [1] }],
   };
   const html = render([], 'ready', true, run, 'acceptance') + render([], 'ready', true, run, 'experiments');
-  assert.match(html, /aria-controls="customization-round-1-case-1"[^>]*>Independent case 1/);
+  assert.match(html, /aria-controls="customization-case-1"[^>]*>Independent case 1/);
   assert.match(html, /1\. Independent validation/);
-  assert.match(html, /1\. Validation case/);
-  assert.match(html, /No independent case/);
   assert.match(html, /Conditions checked by this task/);
   assert.match(html, /New branches 0/);
+  const other: Partial<Run> = { ...run, coverage: [{ ...item, status: 'unverified', independent: [] }] };
+  const unverified = render([], 'ready', true, other, 'acceptance') + render([], 'ready', true, other, 'experiments');
+  assert.match(unverified, /1\. Validation case/);
+  assert.doesNotMatch(unverified, /Independent case 1/);
   for (const tab of ['acceptance', 'experiments', 'versions', 'process', 'overview'] as const)
     assert.doesNotMatch(render([], 'paused', true, run, tab), /Private|Route（Cold）|New branches/);
 });
@@ -536,7 +466,7 @@ test('case grades and the reviewer’s assessment remain separate on the overvie
     candidateVerdict: { status: 'pass', reason: 'B' },
   }));
   const acceptance: Run['acceptance'] = {
-    id: 'review', startedAt: 1200, updatedAt: 2000, status: 'completed', candidate: 1, notes: [], cases: [],
+    field: reviewField, id: 'review', startedAt: 1200, updatedAt: 2000, status: 'completed', candidate: 1, notes: [], cases: [],
     conditions: Array.from({ length: 14 }, (_, i) => ({
       id: 'C' + i, requirement: 'Sort', description: 'Rule ' + i, method: 'Review',
       status: i < 12 ? 'passed' : 'unverified', reason: i < 12 ? 'OK' : 'Missing evidence',
@@ -546,7 +476,7 @@ test('case grades and the reviewer’s assessment remain separate on the overvie
   const coverage: Run['coverage'] = [{ requirement: 'Sort', source: 'goal', checks: [3, 4, 5],
     independent: [3, 4, 5], status: 'unverified' }];
   comparisons[5].kind = 'regression';
-  const html = render([], 'ready', true, { comparisons, acceptance, coverage });
+  const html = render([], 'ready', true, { comparisons, acceptance, coverage, fieldReview: true });
   for (const label of ['Requirement groups passed<b>0 / 1', 'Conditions passed<b>12 / 14', 'Conditions failed<b>0', 'Conditions unresolved<b>2',
     'Public trials 2', 'Independent validation 3', 'Regression 1', 'Failures, regressions or evidence gaps 2', 'Missing evidence'])
     assert.ok(html.includes(label), label);
@@ -653,14 +583,14 @@ test('an acceptance operation only exposes its own proof after completion', () =
   const activity: Activity = { role: 'reviewer', at: 1600, text: 'Checking',
     trace: { operationId: 'review', work: 'acceptance', tool: 'recompute_records', state: 'started' } };
   const acceptance: Run['acceptance'] = {
-    id: 'review', startedAt: 1200, updatedAt: 1900, status: 'completed', candidate: 1, notes: [], cases: [], conditions: [],
+    field: reviewField, id: 'review', startedAt: 1200, updatedAt: 1900, status: 'completed', candidate: 1, notes: [], cases: [], conditions: [],
     proofs: ['review', 'other'].map(operationId => ({
       id: operationId, at: 1700, operationId, kind: 'recompute_records', status: 'pass',
       summary: 'Calculation for ' + operationId, conditionIds: [],
     })),
   };
   const events: Activity[] = [activity, { ...activity, at: 2000, trace: { ...activity.trace, state: 'completed' } }];
-  const html = render(events, 'ready', true, { acceptance }, 'process');
+  const html = render(events, 'ready', true, { acceptance, fieldReview: true }, 'process');
   assert.match(html, /Calculation for review/);
   assert.match(html, /Offline calculation/);
   assert.doesNotMatch(html, /Calculation for other/);
@@ -673,49 +603,67 @@ const protocol: Run['protocol'] = {
 };
 const rule = 'Private rule（Order）';
 const format = 'Private rule（Whitespace）';
-const reassessed: Comparison = {
+const validationCase: Comparison = {
   kind: 'validation', source: 'agent',
   check: { label: 'Private check', purpose: 'Private purpose', prompt: 'Private input', expected: 'AB\n',
-    match: 'rubric', requestedMatch: 'exact', protocol, inputSource: 'user', requirements: [rule, format] },
+    match: 'rubric', protocol, inputSource: 'user', requirements: [rule, format] },
   review: { status: 'accept', reason: 'Private review', covers: [rule, format],
     independentCoverage: [rule], novelCoverage: [format] },
   original: { output: 'BA', durationMs: 10, skillRead: false },
   candidate: { output: 'AB', durationMs: 20, skillRead: true },
   originalVerdict: { status: 'fail', reason: 'Private order error', findings: [
     { requirement: rule, status: 'fail', reason: 'Private order error' },
-    { requirement: format, status: 'uncertain', reason: 'Private withdrawal' },
+    { requirement: format, status: 'uncertain', reason: 'Private formatting concern' },
   ] },
-  candidateVerdict: { status: 'uncertain', reason: 'Private withdrawal', findings: [
+  candidateVerdict: { status: 'uncertain', reason: 'Private formatting concern',
+    difference: { position: 3, actual: 'EOF', expected: 'LF' }, findings: [
     { requirement: rule, status: 'pass', reason: 'Private order verified', evidence: { source: 'answer', lines: [1] } },
-    { requirement: format, status: 'uncertain', reason: 'Private withdrawal', invalidCriterion: 'Private issue' },
+    { requirement: format, status: 'uncertain', reason: 'Private formatting concern', invalidCriterion: 'Private issue' },
   ] },
-  reassessment: {
-    original: { status: 'fail', reason: 'Private original grade' },
-    candidate: { status: 'fail', reason: 'Private initial grade', difference: { position: 3, actual: 'EOF', expected: 'LF' } },
-    outcome: 'invalid', affected: [format], reason: 'Private ruling',
-  },
 };
 
-test('the report separates the proposed comparison, original grades and remaining scored requirements', () => {
-  const snapshot = { protocol, comparisons: [reassessed] };
-  const html = render([], 'ready', true, snapshot, 'experiments');
-  for (const label of ['Shared evaluation protocol', 'Rules retained by the component', 'Inferred', 'Private quote',
-    'Private comparison', 'Your input', 'Model-generated criteria', 'Graded by criteria', 'Independent coverage 1',
-    'New branches 1', 'View original grades', 'Private initial grade', 'Private original grade',
-    'First difference at character 3', 'EOF', 'LF', 'Invalid criterion', 'Affected requirements',
-    'Private ruling', 'Effective grade', 'Grades by requirement', 'Private order verified', 'Private withdrawal',
-    'Excluded from scoring', 'Improved']) assert.ok(html.includes(label), label);
-  assert.match(html, /data-verdict="pass"/);
-  assert.match(html, /Private rule（Order）<span[^>]*>Independent coverage/);
-  assert.match(html, /Private rule（Whitespace）<span[^>]*>New branch/);
-  assert.match(render([], 'ready', true, snapshot), /Failed 1[^]*?Passed 1/);
-  const invalid = { ...reassessed, reassessment: { ...reassessed.reassessment!, affected: [] } };
-  const overview = render([], 'ready', true, { comparisons: [invalid] });
-  assert.equal(overview.match(/Excluded 1/g)?.length, 2);
-  assert.doesNotMatch(overview, /Failed 1|Passed 1/);
+test('the original request and current interpretation remain visible with the earlier reading and correction', () => {
+  const html = render([], 'planning', true, {
+    goal: 'Group refunds by status.',
+    interpretation: {
+      version: 2, at: 3000, revision: 1, reason: 'Include combined states.',
+      measurements: [{
+        quote: 'Repeat each twice.', scope: 'review', unit: 'inputs', count: 5, repeats: 2, side: 'both',
+        requirementVersion: 'v', requirementId: 'count',
+      }],
+      efficiency: [{
+        quote: 'The P95 should be below 2s.', scope: 'review', unit: 'inputs', metric: 'durationMs', window: 'answer',
+        statistic: 'percentile', percentile: 95, side: 'selected', comparison: 'selected', role: 'objective',
+        normalized: { value: '2', unit: 'seconds' }, includeFailures: true, rationale: 'Measure elapsed time.',
+        requirementVersion: 'v', requirementId: 'time',
+      }],
+      requirements: [{ id: 'R1', source: 'goal', messageId: 'm-1', quote: 'Include returns.', comparison: 'Group with returns.' }],
+    },
+    interpretationHistory: [{
+      version: 1, at: 2000, revision: 1,
+      requirements: [{ id: 'R1', source: 'goal', quote: 'Group refunds by status.', comparison: 'Only single states.' }],
+    }],
+  });
+  assert.match(html, /Group refunds by status\.[^]*?Lead agent interpretation[^]*?v2[^]*?Include combined states\./);
+  assert.match(html, /Repeat each twice\.[^]*?5 distinct inputs[^]*?Both versions[^]*?Extra answers per input 2/);
+  assert.match(html, /The P95 should be below 2s\.[^]*?First answers P95[^]*?At most 2 s[^]*?Includes failed answers/);
+  assert.match(html, /Message m-1[^]*?Include returns\.[^]*?Group with returns\.[^]*?v1[^]*?Only single states\./);
 });
 
-test('validation details remain out of current and archived panels until both run and review are released', () => {
+test('the report separates the proposed comparison, grades and disputed criteria', () => {
+  const snapshot = { protocol, comparisons: [validationCase] };
+  const html = render([], 'ready', true, snapshot, 'experiments');
+  for (const label of ['Shared evaluation protocol', 'Rules retained by the component', 'Inferred', 'Private quote',
+    'Private comparison', 'Your input', 'Model-generated criteria', 'Evaluation criteria', 'Independent coverage 1',
+    'New branches 1', 'First difference at character 3', 'EOF', 'LF', 'Criterion disputed', 'Private issue',
+    'Grades by requirement', 'Private order verified', 'Private formatting concern']) assert.ok(html.includes(label), label);
+  assert.match(html, /data-verdict="uncertain"/);
+  assert.match(html, /Private rule（Order）<span[^>]*>Independent coverage/);
+  assert.match(html, /Private rule（Whitespace）<span[^>]*>New branch/);
+  assert.match(render([], 'ready', true, snapshot), /Failed 1[^]*?Unverified 1/);
+});
+
+test('validation details remain out of all panels until both run and review are released', () => {
   const acceptance: Run['acceptance'] = {
     id: 'review', startedAt: 1, updatedAt: 2, status: 'completed', candidate: 1, notes: [], proofs: [], cases: [],
     conditions: [{ id: 'C1', requirement: 'Private requirement', description: 'Private condition',
@@ -724,74 +672,83 @@ test('validation details remain out of current and archived panels until both ru
   for (const stage of ['validating', 'improving', 'packaging', 'paused', 'cancelled', 'waiting', 'failed', 'ready'] as const) {
     const space = stage === 'ready' ? { ...acceptance, status: 'running' as const } : acceptance;
     const data: Partial<Run> = {
-      protocol, acceptance: space, comparisons: [reassessed],
+      protocol, acceptance: space, comparisons: [validationCase],
       coverage: [{ requirement: 'Private requirement', source: 'goal', checks: [1], independent: [1], status: 'unverified' }],
-      attempts: [{ skills: [], reason: 'Candidate', changes: [], comparisons: [reassessed] }],
-      rounds: [{ at: 2, candidate: 1, feedback: 'Private feedback', acceptance: space, comparisons: [reassessed] }],
-      delivery: { trials: [reassessed] }, conclusion: 'Private conclusion', limitations: ['Private limitation'],
+      attempts: [{ skills: [], reason: 'Candidate', changes: [], comparisons: [validationCase] }],
+      delivery: { trials: [validationCase] }, conclusion: 'Private conclusion', limitations: ['Private limitation'],
     };
     for (const tab of ['overview', 'experiments', 'acceptance', 'delivery', 'versions', 'process'] as const)
-      assert.doesNotMatch(render([], stage, true, data, tab), /Private|data-reassessment|First difference|Independent coverage|data-line-source/);
+      assert.doesNotMatch(render([], stage, true, data, tab), /Private|First difference|Independent coverage|data-line-source/);
   }
 });
 
-test('only the released assessment determines the recommendation, next action and owner', () => {
+function advice(decision: 'adopt' | 'keep' | 'alternatives' | 'no_selection'): Run['opinions'] {
+  return [{ id: 'planner-1', author: 'planner', purpose: 'selection', decision,
+    text: 'Lead agent rationale', source: 'selection_rationale' }];
+}
+
+const bareReview: NonNullable<Run['selectionReview']> = {
+  previous: null, targetId: 'bare', harness: 'codex', harnessVersion: '1.0.0',
+  candidate: 0, bare: true, fingerprint: 'a'.repeat(64), limitations: [], advice: [],
+};
+
+test('the released run distinguishes the signed recommendation, next action and owner', () => {
   const assessment: NonNullable<Run['assessment']> = {
     baseline: 'met', fulfillment: 'met', comparison: 'gain', contribution: 'observed',
-    gains: 2, independentGains: 1, losses: 0,
-    next: { action: 'ask_user', owner: 'user', reason: 'Choose based on throughput.' },
+    gains: 2, losses: 0,
   };
   const data: Partial<Run> = {
-    assessment, decision: 'alternatives', conclusion: 'Both meet the target.',
-    nextAction: { action: 'collect_evidence', owner: 'evaluator', reason: 'More independent checks needed.' },
+    assessment, opinions: advice('alternatives'), conclusion: 'Both meet the target.',
+    nextAction: { action: 'collect_evidence', owner: 'evaluator', reason: 'Check the selected version.' },
   };
   const live = render([], 'validating', true, data, 'overview');
-  assert.match(live, /Collect missing evidence[^]*?Responsible Acceptance agent[^]*?More independent checks needed/);
-  assert.doesNotMatch(live, /Both meet|Both versions qualify|Choose a version|throughput|Gains observed/);
-  const ready = render([], 'ready', true, { ...data, delivery: { status: 'unverified' } }, 'overview');
-  for (const label of ['Both versions qualify', 'Both meet the target.', 'Choose a version', 'Responsible You',
-    'Choose based on throughput.', 'Some checks failed or remain unverified', 'Gains observed'])
+  assert.match(live, /Review the delivery independently[^]*?Responsible Acceptance agent[^]*?Check the selected version/);
+  assert.doesNotMatch(live, /Both meet|Choose by use case|Choose a version|throughput|Gains observed/);
+  const ready = render([], 'ready', true, { ...data,
+    nextAction: { action: 'finish', owner: 'service', reason: 'Delivery checks have ended.' },
+    delivery: { status: 'unverified' },
+  }, 'overview');
+  for (const label of ['Choose by use case', 'Both meet the target.', 'Delivery checks have ended.', 'Installation checks incomplete', 'Gains observed'])
     assert.ok(ready.includes(label), label);
-  assert.doesNotMatch(ready, /Review before adopting|More independent|Reinstall and task replay passed/);
+  assert.doesNotMatch(ready, /Review before adopting|Check the selected version|Installation checks passed/);
   for (const [decision, label] of [['adopt', 'Adopt the candidate'], ['keep', 'Keep the original'],
-    ['no_selection', 'No version recommended']] as const) {
-    const completed = render([], 'ready', true, { decision, delivery: { status: 'ready' } }, 'delivery');
+    ['no_selection', 'Declines to recommend a version']] as const) {
+    const completed = render([], 'ready', true, { opinions: advice(decision), delivery: { status: 'ready' } }, 'delivery');
     assert.ok(completed.includes(label));
-    assert.match(completed, /Reinstall and task replay passed/);
+    assert.match(completed, /Installation checks passed/);
     assert.doesNotMatch(completed, /Review before adopting/);
   }
-  const original = render([], 'unchanged', true, { decision: 'no_selection' }, 'delivery');
-  assert.match(original, /Starting version assessed/);
-  assert.doesNotMatch(original, /retained|Keep the original/);
+  const original = render([], 'unchanged', true, { opinions: advice('no_selection') }, 'delivery');
+  assert.match(original, /Starting version retained/);
+  assert.doesNotMatch(original, /Keep the original/);
 });
 
-test('recommendations distinguish no submission, abstention and an outdated proposal from fulfillment and delivery', () => {
-  const assessment: NonNullable<Run['assessment']> = {
-    fulfillment: 'met', comparison: 'notCompared', contribution: 'notCompared', gains: 0, losses: 0, independentGains: 0,
-  };
-  for (const [recommendation, message] of [['pending', 'No recommendation submitted'],
-    ['abstained', 'Reviewer declined to recommend a version'], ['stale', 'Previous recommendation needs reassessment']] as const) {
-    const data: Partial<Run> = { assessment: { ...assessment, recommendation }, decision: 'no_selection', delivery: { status: 'ready' } };
-    const html = render([], 'ready', true, data);
-    assert.match(html, /Reinstall and task replay passed[^]*?Met/);
-    assert.ok(html.includes(message));
-    assert.doesNotMatch(html, /No version recommended|Adopt the candidate/);
-    assert.doesNotMatch(render([], 'validating', true, data), /data-recommendation|Reinstall and task replay passed/);
-  }
-  const acceptance: Run['acceptance'] = { ...acceptancePlan, proposal: {
-    selection: 'alternatives', proofIds: [], reason: 'Both meet the target', tradeoff: 'Time versus cost',
-  } };
-  const data: Partial<Run> = { acceptance, decision: 'alternatives', assessment: { ...assessment, recommendation: 'proposed' } };
-  assert.match(render([], 'ready', true, data, 'acceptance'), /Both versions qualify[^]*?Trade-off[^]*?Time versus cost/);
-  assert.doesNotMatch(render([], 'waiting', true, data, 'acceptance'), /Both versions qualify|Time versus cost/);
-  const stale = render([], 'ready', true, { ...data, decision: 'no_selection', assessment: { ...assessment,
-    recommendation: 'stale' } }, 'acceptance');
-  assert.match(stale, /Previous recommendation needs reassessment[^]*?<details><summary[^>]*>Earlier proposal[^]*?Time versus cost/);
+test('optional advice may be absent and an unrequested review adds no empty panel', () => {
+  const optional = render([], 'ready', true, { recommendationRequest: 'optional', conclusion: 'Summary of actual output' }, 'acceptance');
+  assert.match(optional, /Summary of actual output/);
+  assert.doesNotMatch(optional, /Adopt the candidate|Keep the original|Declines|recommendation is missing|hg-tab-acceptance|No acceptance evidence/);
+  const required = render([], 'ready', true, {
+    recommendationRequest: 'required', limitations: ['Lead recommendation was not supplied.'],
+  });
+  assert.match(required, /Version recommendation requested · lead agent/);
+  assert.match(required, /Lead recommendation was not supplied/);
+  const review = render([], 'ready', true, {
+    reuseSkill: true, deliveryReview: true, recommendationRequest: 'required',
+    opinions: [{ id: 'F-1', author: 'reviewer', source: 'field_finding', purpose: 'reuse', action: 'defer',
+      text: 'One answer is insufficient to recommend daily reuse.' }],
+  });
+  assert.match(review, /Version recommendation requested · independent reviewer/);
+  assert.match(review, /One answer is insufficient/);
+  assert.doesNotMatch(review, /recommendation is missing|Lead agent rationale/);
+  const outdated = render([], 'ready', true, { opinions: [{
+    ...advice('adopt')![0], notices: ['A cited answer is unavailable'],
+  }] });
+  assert.match(outdated, /Adopt the candidate[^]*?Lead agent rationale[^]*?A cited answer is unavailable/);
 });
 
-test('restarting delivery keeps aggregate results but never releases proposals and private checks', () => {
+test('restarting delivery keeps aggregate results but keeps signed opinions and private checks sealed', () => {
   const acceptance: Run['acceptance'] = {
-    ...acceptancePlan, proposal: { selection: 'adopt', reason: 'Private choice', proofIds: ['proof'] },
+    ...reviewWorkspace,
     considerations: [
       { scope: 'preference', source: 'goal', requirement: 'Private preference', description: 'Lower latency' },
       { scope: 'context', source: 'goal', requirement: 'Internal context', description: 'Background' },
@@ -805,41 +762,61 @@ test('restarting delivery keeps aggregate results but never releases proposals a
     proofs: [{ id: 'proof', at: 1, kind: 'recompute_records', status: 'pass', summary: 'Private proposal evidence', conditionIds: ['C1'] }],
   };
   const data: Partial<Run> = {
-    phase: 'packaging', decision: 'adopt', resumable: true, acceptance,
+    phase: 'packaging', opinions: advice('adopt'), resumable: true, acceptance,
     nextAction: { action: 'repair_execution', owner: 'service', reason: 'Retry packaging only.' },
     assessment: { fulfillment: 'met', comparison: 'gain', contribution: 'observed',
-      baseline: 'unmet', gains: 1, independentGains: 1, losses: 0 },
+      baseline: 'unmet', gains: 1, losses: 0 },
   };
   for (const [stage, status, label] of [['failed', 'failed', 'Delivery failed'],
     ['paused', 'interrupted', 'Delivery interrupted']] as const) {
     const paused = { ...data, delivery: { status, error: 'Package unavailable' } };
     const html = render([], stage, true, paused, 'delivery');
-    for (const text of [label, 'Package unavailable', 'Retry delivery', 'Adopt the candidate', 'Gains observed',
+    for (const text of [label, 'Package unavailable', 'Retry delivery', 'Gains observed',
       'Responsible HarnessGrad', 'Retry packaging only.']) assert.ok(html.includes(text), text);
-    assert.doesNotMatch(html, /Private|Retry comparison|Download ZIP|Reinstall and task replay passed/);
+    assert.doesNotMatch(html, /Private|Adopt the candidate|Retry comparison|Download ZIP|Installation checks passed/);
     assert.doesNotMatch(render([], stage, true, paused, 'acceptance'), /Private|Lower latency|If shipping a tool/);
   }
-  const replay = { ...data, decision: 'no_selection' as const, restored: true,
+  const replay = { ...data, fieldReview: true as const, nextAction: undefined, opinions: advice('no_selection'), restored: true,
     delivery: { status: 'ready' as const, counterevidence: [{ attempt: 1, sample: 2 }] } };
   const final = render([], 'ready', true, replay, 'overview');
   assert.match(final, /A task failed after reinstall[^]*?Delivery attempt 1, sample 2/);
-  assert.match(final, /No version recommended/);
+  assert.match(final, /Declines to recommend a version/);
   assert.doesNotMatch(final, /Adopt the candidate|Private choice|Retry packaging only/);
   const review = render([], 'ready', true, replay, 'acceptance');
-  for (const text of ['No version recommended', 'Acceptance agent proposal', 'Adopt the candidate', 'Private choice', 'Private proposal evidence',
+  for (const text of ['Private proposal evidence',
     'Preferences (optional) 1', 'Private preference', 'Lower latency', 'Packaged components only', 'If shipping a tool',
     'Harness internals or temporary runtime code', 'No access to internals', 'Conditions passed 1/2'])
     assert.ok(review.includes(text), text);
   assert.doesNotMatch(review, /Internal context/);
 });
 
-test('successful reinstall and trial replays never promote a review decision to a recommendation', () => {
-  const data: Partial<Run> = { decision: 'review', restored: true, downloadUrl: '/api/customization/runs/fixture/download',
+test('failed delivery offers both retrying the same package and continuing with an editable draft', () => {
+  const unavailable = { allowed: false, code: 'no_bundle' };
+  const failed: Partial<Run> = {
+    phase: 'packaging', resumable: true, delivery: { status: 'failed', error: 'Required tool failed' },
+    skills: [{ name: 'sort', summary: 'Sort input', markdown: 'Sort.' }],
+    operationPermissions: {
+      isolatedUse: unavailable, selfDownload: unavailable, reportDownload: unavailable, selectForProject: unavailable,
+      shareProject: unavailable, releasePublic: unavailable, useAsBaselineAuto: unavailable, useAsBaselineExplicit: unavailable,
+    },
+  };
+  const html = render([], 'failed', true, failed);
+  for (const label of ['Retry delivery', 'Continue from draft', 'Refine requirements']) assert.ok(html.includes(label), label);
+  assert.doesNotMatch(html, /Retry comparison|Download ZIP|Continue and reverify/);
+  assert.doesNotMatch(render([], 'failed', true, { ...failed, skills: [] }), /Continue from draft/);
+  assert.doesNotMatch(render([], 'failed', true, { ...failed, restoreContinuity: {
+    mode: 'snapshot', archived: true, backupId: 'snapshot', backupCreatedAt: 1, restoredAt: 2,
+  } }), /Continue from draft/);
+  assert.doesNotMatch(render([], 'paused', true, { ...failed, delivery: { status: 'interrupted' } }), /Continue from draft/);
+});
+
+test('reinstall and trial replays do not generate a recommendation', () => {
+  const data: Partial<Run> = { restored: true, downloadUrl: '/api/customization/runs/fixture/download',
     delivery: { install: 'pass', smoke: 'pass', remove: 'pass' } };
   for (const tab of ['overview', 'delivery'] as const) {
     const html = render([], 'ready', true, data, tab);
     assert.match(html, /Reinstall verified/);
-    assert.match(html, /Review before adopting/);
+    assert.doesNotMatch(html, /Adopt the candidate|Keep the original/);
     assert.doesNotMatch(html, /Recommended for trial/);
   }
   const trial: Comparison = { kind: 'development', source: 'user', check: {
@@ -858,21 +835,21 @@ test('a passing reinstall retains earlier failures and identifies reused samples
     candidateVerdict: { status: 'fail', reason: 'First install was out of order' },
   };
   const delivery: Run['delivery'] = {
-    install: 'pass', smoke: 'pass', remove: 'pass', packageSha256: 'new-content', environmentSha256: 'new-environment',
-    assessment: { decision: 'recommend', conclusion: 'Before reinstall' },
+    install: 'pass', smoke: 'pass', remove: 'pass', archiveSha256: 'new-archive', environmentSha256: 'new-environment',
+    assessment: { conclusion: 'Before reinstall', checked: 1, passed: 1, limitations: [] },
     history: [
       { install: 'pass', smoke: 'uncertain', archiveSha256: 'old-archive' },
       { install: 'pass', smoke: 'fail', trials: [trial], reused: [{ sample: 1, from: 1 }], startedAt: 3, endedAt: 4 },
     ],
     reused: [{ sample: 1, from: 1 }],
   };
-  const html = render([], 'ready', true, { delivery, decision: 'review', restored: true }, 'delivery');
-  assert.match(html, /Review before adopting/);
+  const html = render([], 'ready', true, { delivery, restored: true }, 'delivery');
+  assert.doesNotMatch(html, /Adopt the candidate|Keep the original/);
   assert.match(html, /Latest attempt #3/);
   assert.match(html, /Earlier attempt #2[^]*?Failed[^]*?Replay 2/);
-  assert.match(html, /Sample 1 reused the pass from attempt 1/);
+  assert.match(html, /Sample 1 reused the result from attempt 1/);
   assert.match(html, /First install was out of order/);
-  assert.match(html, /new-content[^]*?new-environment[^]*?old-archive/);
+  assert.match(html, /new-archive[^]*?new-environment[^]*?old-archive/);
   assert.match(html, /Assessment before delivery checks[^]*?Before reinstall/);
   const pending = render([], 'paused', true, { delivery: {
     ...delivery, history: [{ trials: [{ ...trial, kind: 'validation' }] }],
@@ -882,10 +859,10 @@ test('a passing reinstall retains earlier failures and identifies reused samples
 
 test('a shared requirement links independent evidence only to the condition it actually tested', () => {
   const data: Partial<Run> = {
-    comparisons: [reassessed], selectedAttempt: 1,
+    fieldReview: true, comparisons: [validationCase], selectedAttempt: 1,
     coverage: [{ source: 'goal', requirement: 'Private rule', checks: [1], independent: [1], status: 'unverified' }],
     acceptance: {
-      id: 'review', startedAt: 1, updatedAt: 2, status: 'completed', candidate: 1, notes: [], cases: [],
+      field: reviewField, id: 'review', startedAt: 1, updatedAt: 2, status: 'completed', candidate: 1, notes: [], cases: [],
       conditions: ['Order', 'Whitespace'].map((description, i) => ({
         id: 'C' + i, requirement: 'Private rule', description, method: 'Observe', status: i ? 'unverified' : 'passed',
         proofIds: ['P1'],
@@ -896,13 +873,15 @@ test('a shared requirement links independent evidence only to the condition it a
   };
   const html = render([], 'ready', true, data, 'acceptance');
   assert.equal(html.match(/Independent case 1/g)?.length, 1);
+  assert.equal(html.match(/Linked to this condition/g)?.length, 2);
+  assert.doesNotMatch(html, /Cited by reviewer|Inspected by reviewer/);
   assert.match(html, /This condition · Passed<\/strong>Private order verified/);
   assert.match(html, /data-line-source="answer"[^]*?>AB<\/code>/);
-  assert.match(html, /Criterion withdrawn from scoring/);
-  assert.match(html, /Original case summary/);
+  assert.match(html, /This condition · Inconclusive<\/strong>Private formatting concern/);
+  assert.match(html, /Initial result/);
 });
 
-test('unmeasured diagnostics stay outside the counts, recommendation and regrading actions', () => {
+test('unmeasured diagnostics stay outside the counts and recommendation', () => {
   const row: Comparison = {
     kind: 'development', source: 'agent',
     check: { label: 'Check the edge', prompt: 'Sort an empty list', expected: '[]', purpose: 'Empty input', match: 'exact' },
@@ -912,42 +891,24 @@ test('unmeasured diagnostics stay outside the counts, recommendation and regradi
   const unmeasuredProbes: Comparison[] = [row, { ...hidden, kind: 'validation' }];
   const html = render([], 'ready', true, { unmeasuredProbes }, 'experiments');
   assert.match(html, /Supplementary diagnostics not measured 1[^]*?excluded from totals[^]*?Check the edge[^]*?Sort an empty list/);
-  assert.doesNotMatch(html, /Hidden probe|customization-case-1|Regrade saved answers/);
+  assert.doesNotMatch(html, /Hidden probe|customization-case-1/);
   assert.doesNotMatch(render([], 'ready', true, { unmeasuredProbes }), /Check the edge|Passed 1|Hidden probe/);
 });
 
-test('an unresolved criterion preserves both original grades without counting them as confirmed failures', () => {
+test('line citations preserve the source, side and original numbering for both answers', () => {
   const row: Comparison = {
-    ...reassessed, reassessment: { ...reassessed.reassessment!, outcome: 'unresolved', affected: undefined },
-    originalVerdict: reassessed.reassessment!.original, candidateVerdict: reassessed.reassessment!.candidate,
-  };
-  const html = render([], 'ready', true, { comparisons: [row] });
-  assert.equal(html.match(/Unverified 1/g)?.length, 2);
-  assert.doesNotMatch(html, /Failed 1/);
-  const grades = render([], 'ready', true, { comparisons: [row] }, 'experiments');
-  assert.match(grades, /Criterion unverified/);
-  assert.match(grades, /Private initial grade/);
-  assert.doesNotMatch(grades, /Effective grade|Both fail|data-verdict="fail"/);
-});
-
-test('line citations preserve the source, side and original numbering for current and prior grades', () => {
-  const row: Comparison = {
-    ...reassessed,
-    check: { ...reassessed.check, expected: 'not cited\n  <expected>  \n' },
-    original: { ...reassessed.original!, output: 'original first\noriginal second\noriginal third' },
-    candidate: { ...reassessed.candidate!, output: 'candidate first\n\n  candidate third\n' },
-    originalVerdict: { status: 'fail', reason: 'Wrong', evidence: { source: 'answer', lines: [2] } },
+    ...validationCase,
+    check: { ...validationCase.check, expected: 'not cited\n  <expected>  \n' },
+    original: { ...validationCase.original!, output: 'original first\noriginal second\noriginal third' },
+    candidate: { ...validationCase.candidate!, output: 'candidate first\n\n  candidate third\n' },
+    originalVerdict: { status: 'fail', reason: 'Wrong', evidence: { source: 'answer', lines: [1, 3] }, findings: [
+      { requirement: rule, status: 'uncertain', reason: 'Check criterion', evidence: { source: 'expected', lines: [2] } },
+      { requirement: format, status: 'fail', reason: 'Wrong format', evidence: { source: 'answer', lines: [2] } },
+    ] },
     candidateVerdict: { status: 'pass', reason: 'Verified', findings: [
       { requirement: rule, status: 'pass', reason: 'Ordered', evidence: { source: 'answer', lines: [1, 3] } },
       { requirement: format, status: 'pass', reason: 'Complete', evidence: { source: 'answer', lines: [3, 4] } },
     ] },
-    reassessment: {
-      outcome: 'confirmed', reason: 'Criterion checked',
-      original: { status: 'fail', reason: 'Wrong', evidence: { source: 'answer', lines: [1, 3] } },
-      candidate: { status: 'uncertain', reason: 'Disputed', findings: [
-        { requirement: rule, status: 'uncertain', reason: 'Check criterion', evidence: { source: 'expected', lines: [2] } },
-      ] },
-    },
   };
   const html = render([], 'ready', true, { comparisons: [row] }, 'experiments');
   const excerpts = html.match(/<details[^>]+data-line-source="[^"]+"[^>]*>[^]*?<\/details>/g) ?? [];
@@ -965,11 +926,15 @@ test('line citations preserve the source, side and original numbering for curren
   assert.equal(invalid.match(/Line unavailable/g)?.length, 2);
 });
 
-test('run metadata shows the two recorded thinking levels and leaves older records unspecified', () => {
+test('run metadata names the grading source and shows only recorded thinking levels', () => {
   const models = { planner: 'customizer', actor: 'answerer', mode: 'live' as const };
   const html = render([], 'ready', true, { ...models, plannerThinkingLevel: 'max', actorThinkingLevel: 'off' });
   assert.match(html, /Customization customizer \(Thinking Maximum/);
   assert.match(html, /Answers answerer \(Thinking Off/);
+  assert.match(html, /Grading uses the customization model/);
+  const independent = render([], 'ready', true, { ...models, grader: 'examiner', graderThinkingLevel: 'high' });
+  assert.match(independent, /Grading examiner \(Thinking High/);
+  assert.doesNotMatch(independent, /Grading uses the customization model/);
   assert.doesNotMatch(render([], 'ready', true, models), /Thinking/);
   const partial = render([], 'ready', true, { ...models, actorThinkingLevel: 'default' });
   assert.match(partial, /Answers answerer \(Thinking Default/);
@@ -991,62 +956,31 @@ const graded: Comparison = {
   candidateVerdict: { status: 'pass', reason: 'Short', findings: [
     { ...criterion, status: 'pass', reason: 'Two characters', metric: { ...metric, value: 2 } },
   ], initialFindings: [{ ...criterion, status: 'uncertain', reason: 'Recheck limit' }] },
-  revisions: [{ at: 2, status: 'applied', reason: 'Threshold corrected' }],
 };
 
-test('the selected public case links validation, observed deltas, regrading and repeat uncertainty', () => {
+test('the selected public case links validation and observed deltas without historical statistics', () => {
   const contrasts: Run['contrasts'] = [{ candidate: 1, report: { control: 0, changes: [], checks: [{
     example: 1, before: [], after: [], outcome: 'gain',
-    repeats: { bothPass: 1, bothFail: 0, gain: 1, loss: 0, unresolved: 1, varied: true, scoringConflict: false, metrics: [
-      { ...metric, id: 'size', count: 2, unresolved: 1, meanDelta: -1, minDelta: -2, maxDelta: 0, sdDelta: 1.41421356 },
-      { ...metric, id: 'sparse', count: 1, unresolved: 2, meanDelta: 0 },
-    ] },
   }] } }];
   const html = render([], 'ready', true, { comparisons: [graded], contrasts }, 'experiments');
   for (const label of ['Scoring methods 1', 'Validation checks passed 1/1', 'Short sample', 'Initial findings',
-    'Recheck limit', 'Regrading history 1', 'Threshold corrected', '4 → 2 characters', 'Change -2 characters',
-    'Regrade saved answers', 'The original run and recommendation stay unchanged', 'Valid pairs 2', 'Mean -1',
-    'Range -2 – 0', 'Sample SD 1.41421', 'Too few pairs to estimate variation.', 'Lower is better'])
+    'Recheck limit', '4 → 2 characters', 'Change -2 characters',
+    'Lower is better'])
     assert.ok(html.includes(label), label);
-  assert.equal(html.match(/Sample SD/g)?.length, 1);
-  for (const kind of ['validation', 'ablation', 'regression'] as const)
-    assert.doesNotMatch(render([], 'ready', true, { comparisons: [{ ...graded, kind }] }, 'experiments'), /Regrade saved answers/);
+  assert.doesNotMatch(html, /Sample SD|Valid pairs|Too few pairs/);
   const withheld = { comparisons: [{ ...graded, kind: 'validation' as const }], contrasts };
   for (const stage of ['paused', 'validating', 'cancelled', 'failed'] as const)
     assert.doesNotMatch(render([], stage, true, withheld, 'experiments'),
-      /Short sample|Answer length|Short answer|Threshold corrected|Repeat.*differences|Regrade saved answers/);
+      /Short sample|Answer length|Short answer|Repeat.*differences/);
 });
 
-test('an unresolved grading dispute or failed control does not display a measured improvement', () => {
-  const unverified: Comparison[] = [
-    { ...graded, revisions: [{ at: 2, status: 'unresolved', reason: 'Outstanding issue' }] },
-    { ...graded, grading: { ...graded.grading!, status: 'invalid', reason: 'Control failed' } },
-  ];
-  for (const row of unverified) {
-    const html = render([], 'ready', true, { comparisons: [row] }, 'experiments');
-    assert.match(html, /Unverified/);
-    assert.doesNotMatch(html, /data-metric=|>Improved</);
-  }
-  const failed = render([], 'failed', true, { comparisons: [unverified[1]] }, 'experiments');
+test('a failed control does not display a measured improvement', () => {
+  const row: Comparison = { ...graded, grading: { ...graded.grading!, status: 'invalid', reason: 'Control failed' } };
+  const html = render([], 'ready', true, { comparisons: [row] }, 'experiments');
+  assert.match(html, /Unverified/);
+  assert.doesNotMatch(html, /data-metric=|>Improved</);
+  const failed = render([], 'failed', true, { comparisons: [row] }, 'experiments');
   assert.match(failed, /Invalid method[^]*?Control failed/);
-  assert.doesNotMatch(failed, /Regrade saved answers|Threshold corrected/);
-});
-
-test('separate manual reports survive a reload without replacing the historical grade or leaking to other cases', () => {
-  const history = {
-    id: 1, at: 1, comparison: 1, priorVersion: 'g1', reason: 'Changed length rule',
-    grading: { ...graded.grading!, version: 'g2' },
-    candidateVerdict: { ...graded.originalVerdict!, reason: 'Saved comparison failed' },
-  };
-  const data = { comparisons: [graded], manualRegrades: [history, { ...history, id: 2, comparison: 2, reason: 'Unrelated plan' }] };
-  const html = render([], 'ready', true, data, 'experiments');
-  assert.match(html, /Manual regrade #1[^]*?Changed length rule[^]*?Original scoring version[^]*?g1[^]*?g2/);
-  assert.match(html, /Two characters[^]*?Saved comparison failed/);
-  assert.doesNotMatch(html, /Unrelated plan/);
-  assert.match(render([], 'ready', true, data), /Failed 1[^]*?Passed 1/);
-  for (const stage of ['paused', 'failed', 'validating'] as const)
-    assert.doesNotMatch(render([], stage, true, data, 'experiments'), /Changed length rule|Saved comparison failed/);
-  assert.doesNotMatch(render([], 'ready', true, { ...data, comparisons: [reassessed] }, 'experiments'), /Changed length rule/);
 });
 
 test('each answer shows ordered service calls and final state without rendering the private route table', () => {
@@ -1167,7 +1101,7 @@ test('public observations link only the observed candidate and count explicit re
   assert.match(html, /Public observations 1[^]*Ungraded[^]*do not count toward the trial plan/);
   assert.match(html, /Candidate 3[^]*Ran[^]*Reused ×1[^]*Original runtime 34 ms[^]*Order of ties/);
   assert.match(html, /Answer execution history 1[^]*Public observation · Ungraded/);
-  assert.doesNotMatch(html, /customization-case-1|Regrade saved answers|data-verdict=|Passed 1|Improved 1/);
+  assert.doesNotMatch(html, /customization-case-1|data-verdict=|Passed 1|Improved 1/);
   const beforeTrial = render([], 'waiting', true, { ...changes, trial: 'Pending formal task', comparisons: [] }, 'experiments');
   assert.doesNotMatch(beforeTrial, /<\/div>0<|customization-case-1|No visible case results/);
   const overview = render([], 'ready', true, changes, 'overview');
@@ -1178,6 +1112,47 @@ test('public observations link only the observed candidate and count explicit re
   assert.match(process, /View public observation 1 · Ungraded/);
   const zh = (await importView('zh')).module.default;
   assert.match(render([], 'ready', true, changes, 'experiments', zh), /公开观察 1[^]*未评分[^]*候选 3[^]*已执行[^]*复用 ×1[^]*原次用时 34 毫秒/);
+});
+
+test('later judgments stay with the observed execution even when a formal answer passes', () => {
+  const diagnostic = { executionId: execution.id, candidate: 3, side: execution.side, status: execution.status,
+    at: execution.at, firstAttempt: execution.id, firstScored: 'scored', observation: 1,
+    postHoc: [{ request: 'later', status: 'fail' as const }] };
+  const changes: Partial<Run> = {
+    selectedAttempt: 3, publicObservations: [observation], executionHistory: [{ ...execution, trialSubmission: 'verified' }],
+    comparisons: [{ ...graded, executionIds: { candidate: 'scored' } }], diagnosticObservations: [diagnostic],
+    postHocAssessments: [{ execution: execution.id, candidate: 3, side: 'candidate', sourceRunId: 'run',
+      author: 'planner', request: 'later', criteriaVersion: 'v2', at: 2, status: 'fail' }],
+  };
+  const overview = render([], 'ready', true, changes);
+  assert.match(overview, /Later checks, outside formal scores 1[^]*?Candidate 3 · Observation 1[^]*?Post-hoc grade · Fail/);
+  const html = render([], 'ready', true, changes, 'experiments');
+  assert.match(html, /Public observations 1[^]*?Includes later checks[^]*?Post-hoc grade · Fail/);
+  const observed = html.slice(html.indexOf('data-observation="1"')).split('</details>')[0];
+  assert.doesNotMatch(observed, /data-verdict=/);
+});
+
+test('a later assessment on a public trial links the actual attempt, later score and review history', () => {
+  const row: Comparison = { ...graded, grading: undefined, candidateVerdict: undefined,
+    executionIds: { candidate: execution.id } };
+  const data: Partial<Run> = {
+    policy: 'trial', selectedAttempt: 1, executionHistory: [{ ...execution, trialSubmission: 'verified' }],
+    comparisons: [row, { ...graded, executionIds: { candidate: 'scored' } }],
+    diagnosticObservations: [{ executionId: execution.id, candidate: 1, side: 'candidate', status: 'completed',
+      at: 1, firstAttempt: execution.id, firstScored: 'scored', postHoc: [{ request: 'later', status: 'fail' }] }],
+    postHocAssessments: [{ execution: execution.id, candidate: 1, side: 'candidate', sourceRunId: 'run',
+      author: 'planner', request: 'later', criteriaVersion: 'v2', at: 2, status: 'fail' },
+    { execution: 'scored', candidate: 1, side: 'candidate', sourceRunId: 'previous',
+      author: 'reviewer', request: 'again', criteriaVersion: 'v3', at: 3, status: 'pass' }],
+    observationAssessments: [{ execution: execution.id, request: 'later', criteria: { expected: 'XYZ', match: 'exact' },
+      candidate: 1, side: 'candidate', sourceRunId: 'run',
+      postHocEvaluation: { attachedAt: 2, reason: 'Afterwards', priorBlind: false },
+      grading: graded.grading!, verdict: { status: 'fail', reason: 'Answered differently' } }],
+  };
+  assert.match(render([], 'ready', true, data), /Candidate 1 · Case 1[^]*?Post-hoc grade · Fail[^]*?Case 2[^]*?Reviewer[^]*?Post-hoc grade · Pass[^]*?previous\/scored/);
+  const html = render([], 'ready', true, data, 'experiments');
+  assert.match(html, /First attempt on this input and version[^]*?answer-1[^]*?First answer scored against predefined criteria[^]*?scored[^]*?Case 2/);
+  assert.match(html, /Post-hoc grade, excluded from formal scores[^]*?Criteria added later · XYZ[^]*?Answered differently/);
 });
 
 test('observation recovery uses the original runtime and never reports the replay as another run', () => {
@@ -1256,8 +1231,8 @@ test('background trial monitoring shows public attempts and the verified manifes
     ],
     trialJobs: [trial],
     executionHistory: [
-      { ...execution, trialEvidence: {
-        missing: ['report.csv'], extraArtifactCount: 2,
+      { ...execution, trialSubmission: 'verified', trialEvidence: {
+        missing: ['report.csv'], extraArtifactCount: 2, artifactOmissions: { type: 1, private: 1 },
         service: {
           calls: [{ method: 'POST', path: '/cart', status: 409 }],
           browser: { actions: [{ action: 'click', button: 4, label: 'Apply', call: 1 }] },
@@ -1281,7 +1256,9 @@ test('background trial monitoring shows public attempts and the verified manifes
   for (const html of [process, render([], 'ready', true, changes, 'experiments')]) {
     assert.match(html, /Trial file manifest 3[^]*?Missing 1[^]*?artifacts\/map.png[^]*?Binary[^]*?41 bytes[^]*?file-digest/);
     assert.match(html, /Modified[^]*?repo\/app.js[^]*?0 bytes[^]*?Deleted[^]*?repo\/old.js[^]*?Missing[^]*?report.csv/);
-    assert.match(html, /Extra files 2[^]*?Browser actions 1[^]*?Clicked button 4[^]*?POST \/cart[^]*?409 State conflict/);
+    assert.match(html, /Items not collected 2 Unsupported file type 1, Protected content 1[^]*?Browser actions 1[^]*?Clicked button 4[^]*?POST \/cart[^]*?409 State conflict/);
+    assert.match(html, /\/api\/customization\/runs\/fixture\/executions\/answer-1\/file\?path=artifacts%2Fmap.png/);
+    assert.doesNotMatch(html, /file\?path=repo|held-out\/file/);
     assert.doesNotMatch(html, /Chromium|Page digests/);
     assert.match(html, /Checks run 6\/7 · Failed 1/);
     assert.doesNotMatch(html, /Environment fingerprint|Private path/);
@@ -1317,13 +1294,11 @@ test('a candidate answer is visible before its baseline and before grading acros
     executionIds: { candidate: execution.id, original: 'baseline' },
   };
   const changes: Partial<Run> = {
-    trialPlan: { ...trialPlan, progress: { planned: 2, plannedCalls: 5, plannedRepeats: 1, measuredRepeats: 0, measured: 0, remaining: 2 } },
     selectedAttempt: 1, comparisons: [row], executionHistory: [execution,
       { ...execution, side: 'original', id: 'baseline', status: 'running' }],
   };
   for (const tab of ['overview', 'process', 'experiments', 'diagnosis', 'acceptance', 'versions', 'delivery'] as const) {
     const html = render([], 'comparing', true, changes, tab);
-    assert.match(html, /Est. answer calls 5/);
     assert.match(html, /Starting version 0\/1[^]*?Running 1[^]*?Revision 1 1\/1/);
     assert.doesNotMatch(html, /Not tested 1|No answer recorded|Missing file|No matching public answer|[0-9]+ missing|Passed among graded/);
     if (tab === 'experiments') assert.match(html, /Candidate answered · awaiting baseline/);
@@ -1384,11 +1359,10 @@ test('request failures are grouped by their own answer attempt, independently of
 
 test('controls and per-condition changes retain their own scope, including a passing but non-discriminating case', () => {
   const acceptance: Run['acceptance'] = {
-    ...acceptancePlan, casePlan: undefined,
-    basis: { at: 1100, purpose: 'final', conditions: ['C1'], improvementIds: ['C1'], objectives: ['Sort stations'], tradeoffs: [] },
+    ...reviewWorkspace,
     conditions: [{ id: 'C1', method: 'Compare IDs', requirement: 'Sort', description: 'Station order', status: 'passed',
       comparison: { fixed: [1], regressed: [2], unchanged: [], unknown: [] },
-      contrasts: [{ comparison: 1, status: 'indistinguishable' }, { comparison: 2, status: 'joint' }] }],
+      contrasts: [{ comparison: 1, status: 'indistinguishable', criterion: 'C' }, { comparison: 2, status: 'joint', criterion: 'D' }] }],
   };
   const comparisons: Comparison[] = [
     { ...graded, kind: 'validation', grading: { ...graded.grading!,
@@ -1396,162 +1370,64 @@ test('controls and per-condition changes retain their own scope, including a pas
       checks: [{ ...graded.grading!.checks[0], source: 'reviewer', triggered: ['order', 'scale'], joint: true }] } },
     { ...graded, kind: 'validation' },
   ];
-  const changes = { comparisons, acceptance };
+  const changes = { comparisons, acceptance, fieldReview: true as const };
   const html = render([], 'ready', true, changes, 'acceptance');
-  assert.match(html, /Delivery review · independent context[^]*?Sort stations[^]*?Improvement required/);
   assert.match(html, /Fixed[^]*?Case 1[^]*?Regressed[^]*?Case 2/);
   assert.match(html, /Controls produced the same result[^]*?Joint check rejected the control/);
   assert.match(render([], 'ready', true, changes), /Failures, regressions or evidence gaps 1[^]*?Station order/);
   const results = render([], 'ready', true, changes, 'experiments');
-  assert.match(results, /Accessible evidence[^]*?artifacts:table.csv[^]*?Reviewer control[^]*?order, scale[^]*?Joint check/);
+  assert.match(results, /Planned access[^]*?artifacts:table.csv[^]*?Reviewer control[^]*?order, scale[^]*?Joint check/);
   for (const tab of ['overview', 'experiments', 'acceptance', 'diagnosis'] as const)
     assert.doesNotMatch(render([], 'paused', true, changes, tab), /Station order|Sort stations|Joint check|artifacts:table.csv/);
 });
 
-test('a failed repeat stays visible when its input did not satisfy the plan, without exposing private grades during revision', () => {
-  const row: Comparison = { ...reassessed, planId: 'V1', repetitions: [
-    { ...reassessed, reassessment: undefined, candidateVerdict: { status: 'fail', reason: 'Repeat grade' } },
-    { ...reassessed, reassessment: undefined, candidateVerdict: { status: 'pass', reason: 'Withdrawn' } },
+test('a failed repeat stays visible alongside a passing first answer, without exposing private grades during revision', () => {
+  const row: Comparison = { ...validationCase, repetitions: [
+    { ...validationCase, candidateVerdict: { status: 'fail', reason: 'Repeat grade' } },
+    { ...validationCase, candidateVerdict: { status: 'uncertain', reason: 'Missing detail' } },
   ] };
   const acceptance: Run['acceptance'] = {
-    ...acceptancePlan, casePlan: {
-      rationale: 'Private scope', items: [{ ...acceptancePlan.casePlan!.items[0], id: 'V1',
-        conditionIds: ['C1', 'C2'], count: 2, together: true, repeats: 1 }],
-      progress: {
-        planned: 2, plannedCalls: 4, measured: 1, remaining: 1, plannedRepeats: 2, measuredRepeats: 0,
-        observedInputs: 3, observedRepeats: 2, failedRepeats: 1, invalidRepeats: 1, passedRepeats: 0,
-        items: [{ id: 'V1', measured: 1, remaining: 1, measuredRepeats: 0, comparisons: [2], missingConditionIds: ['C2'] }],
-        readings: [
-          { comparison: 1, repeat: 1, status: 'fail', failedFor: ['C1'], unresolvedFor: [], measuredFor: ['C1'] },
-          { comparison: 1, repeat: 2, status: 'invalid', failedFor: [], unresolvedFor: [], measuredFor: [] },
-        ],
-      },
-    },
+    ...reviewWorkspace,
     conditions: [
       { id: 'C1', verification: 'stability', kind: 'behavior', requirement: 'Private rule', description: 'Order', method: 'Check', status: 'failed' },
       { id: 'C2', verification: 'fixed', kind: 'behavior', requirement: 'Private rule', description: 'Whitespace', method: 'Check', status: 'unverified' },
     ],
     proofs: [{ id: 'p', kind: 'comparison', at: 1, status: 'pass', summary: 'Private summary', comparison: 1, conditionIds: ['C1'] }],
   };
-  const run: Partial<Run> = { acceptance, comparisons: [row, { ...row, repetitions: undefined }],
+  const run: Partial<Run> = { fieldReview: true, acceptance, comparisons: [row, { ...row, repetitions: undefined }],
+    repeatReadings: [
+      { comparison: 1, repeat: 1, status: 'fail', failedFor: ['C1'], unresolvedFor: [], measuredFor: ['C1'] },
+      { comparison: 1, repeat: 2, status: 'uncertain', failedFor: [], unresolvedFor: ['C2'], measuredFor: [] },
+    ],
     coverage: [{ source: 'goal', requirement: 'Private rule', checks: [1], independent: [1], status: 'failed' }] };
   const html = render([], 'ready', true, run, 'acceptance');
-  assert.match(html, /Distinct inputs answered 3[^]*?Same-input repeats 2[^]*?Failed 1[^]*?Invalid 1[^]*?Plan slots filled[^]*?1\/2[^]*?Repeats counted 0\/2/);
-  assert.match(html, /Planned on the same input[^]*?Plan gaps[^]*?C2[^]*?Case 1 · Not counted[^]*?Repeat failed[^]*?Case 2/);
   assert.match(html, /Stability across runs[^]*?Independent inputs 1[^]*?Graded repeats 1[^]*?Case 1[^]*?Repeat 1[^]*?Failed/);
-  assert.match(html, /Required on each delivery[^]*?Plan gaps V1/);
   const cases = render([], 'ready', true, run, 'experiments');
-  assert.match(cases, /Repeat 1 · Failed[^]*?Repeat 2 · Invalid/);
-  const progress = acceptance.casePlan!.progress!;
-  const partial = { ...run, acceptance: { ...acceptance, casePlan: {
-    ...acceptance.casePlan!, progress: { ...progress, observedRepeats: 1, invalidRepeats: 0, readings: progress.readings!.slice(0, 1) },
-  } } };
+  assert.match(cases, /Repeat 1 · Failed[^]*?Repeat 2 · Unverified/);
+  const partial = { ...run, repeatReadings: run.repeatReadings!.slice(0, 1) };
   const attempts = render([], 'ready', true, partial, 'experiments');
   assert.match(attempts, /Repeat 1 · Failed[^]*?Repeat 2 · No separate result recorded/);
   for (const stage of ['paused', 'validating', 'waiting'] as const) {
     const hidden = render([], stage, true, run, 'acceptance');
-    assert.match(hidden, /Distinct inputs answered 3[^]*?Same-input repeats 2[^]*?Shown after review completes/);
-    assert.doesNotMatch(hidden, /Failed 1|Invalid 1|Stability across runs|Private|C2|Plan gaps|Independent inputs/);
+    assert.doesNotMatch(hidden, /Failed 1|Unverified 1|Stability across runs|Private|C2|Plan gaps|Independent inputs/);
   }
 });
 
-test('a partial plan reports per-condition observations without changing the verdict or revealing live results', () => {
-  const planned = { ...acceptancePlan.casePlan!.items[0], count: 1, conditionIds: ['C1'], repeats: 1, repeatConditionIds: ['C1'] };
-  const checked = { id: 'C1', required: true, comparisons: [1], passed: [1], failed: [], unresolved: [],
-    measured: 1, plannedRepeats: 1, measuredRepeats: 1 };
-  const condition = { requirement: 'Private goal', description: 'Keep order', method: 'Inspect' };
+test('observed control results link to the checked criterion without overriding the business verdict', () => {
   const acceptance: Run['acceptance'] = {
-    ...acceptancePlan,
-    casePlan: {
-      rationale: 'Private scope',
-      items: [
-        { ...planned, id: 'V1', capability: 'Private reserved batch', observeIds: ['C2'] },
-        { ...planned, id: 'V2', capability: 'Private new batch' },
-      ],
-      progress: {
-        planned: 2, plannedCalls: 4, measured: 1, remaining: 1, plannedRepeats: 2, measuredRepeats: 1,
-        observedInputs: 1, observedRepeats: 1,
-        items: [
-          { id: 'V1', measured: 1, remaining: 0, measuredRepeats: 1, comparisons: [1], conditions: [
-            checked, { ...checked, id: 'C2', required: false, passed: [], unresolved: [1], plannedRepeats: 0, measuredRepeats: 0 },
-          ] },
-          { id: 'V2', measured: 0, remaining: 1, measuredRepeats: 0, comparisons: [], missingConditionIds: ['C1'],
-            conditions: [{ ...checked, measured: 0, measuredRepeats: 0, comparisons: [], passed: [] }] },
-        ],
-        readings: [{ comparison: 1, repeat: 1, status: 'pass', passedFor: ['C1'], measuredFor: ['C1'],
-          unresolvedFor: ['C2'], failedFor: [] }],
-      },
-    },
-    conditions: [
-      { ...condition, id: 'C1', kind: 'behavior', verification: 'stability', status: 'unverified' },
-      { ...condition, id: 'C2', kind: 'behavior', description: 'Duplicates', status: 'passed' },
-      { ...condition, id: 'C3', kind: 'artifact', artifactScope: 'new', description: 'New code', status: 'not_applicable' },
-    ],
-    risks: [{ id: 'H1', conditionId: 'C1', hypothesis: 'Private error', purpose: 'required', scope: 'isolated', open: true,
-      coverage: 'witness', planIds: ['V1', 'V2'], checks: [{ comparison: 1, criterion: 'Private criterion', status: 'verified', source: 'blind' }] }],
-  };
-  const changes = { acceptance, comparisons: [reassessed] };
-  const html = render([], 'unchanged', true, changes, 'acceptance');
-  assert.match(html, /Conditions passed 1\/2[^]*?Not applicable 1[^]*?Unresolved 1/);
-  assert.match(html, /Additional observations[^]*?C2[^]*?Repeat checks[^]*?C1/);
-  assert.match(html, /Stability across runs[^]*?Private reserved batch[^]*?First answers passed 1[^]*?Repeats passed 1[^]*?customization-case-1/);
-  assert.match(html, /Private new batch[^]*?Checks outstanding 1[^]*?Repeat checks outstanding 1/);
-  assert.match(html, /Check in each group Private reserved batch, Private new batch[^]*?Supplemental check/);
-  assert.match(html, /Duplicates[^]*?Additional observation[^]*?First answers unverified 1/);
-  assert.equal(html.match(/Repeats passed 1/g)?.length, 1);
-  assert.doesNotMatch(html, /Plan gaps V2|First answers failed|Private criterion/);
-  const overview = render([], 'unchanged', true, changes, 'overview');
-  assert.match(overview, /Conditions passed<b>1 \/ 2[^]*?Excluded as not applicable 1[^]*?Conditions unresolved<b>1/);
-  assert.match(overview, /Failures, regressions or evidence gaps 1/);
-  assert.doesNotMatch(overview, /New code/);
-  for (const stage of ['validating', 'waiting', 'paused', 'failed'] as const) {
-    for (const tab of ['acceptance', 'overview'] as const)
-      assert.doesNotMatch(render([], stage, true, changes, tab),
-        /Private|Supplemental check|Repeats passed|First answers passed|Keep order|Duplicates|Checks outstanding|Not applicable|Additional observation/);
-  }
-});
-
-test('two inputs can fill a single planned slot when separate observations are allowed', () => {
-  const item = { ...acceptancePlan.casePlan!.items[0], id: 'V1', count: 1, conditionIds: ['C1', 'C2'] };
-  const acceptance = { ...acceptancePlan, casePlan: { rationale: 'Combined coverage', items: [item], progress: {
-    planned: 1, plannedCalls: 1, measured: 1, remaining: 0, plannedRepeats: 0, measuredRepeats: 0, observedInputs: 2,
-    items: [{ id: 'V1', measured: 1, remaining: 0, measuredRepeats: 0, comparisons: [1, 2] }],
-  } } };
-  const html = render([], 'ready', true, { acceptance, comparisons: [reassessed, reassessed] });
-  assert.match(html, /Distinct inputs answered 2[^]*?Plan slots filled[^]*?1\/1[^]*?Separate inputs allowed[^]*?Case 1[^]*?Case 2/);
-  assert.doesNotMatch(html, /Not counted toward a slot|Planned on the same input|Same-input repeats 0/);
-});
-
-test('the grader can reject a control without addressing the risk or overriding a business verdict', () => {
-  const acceptance: Run['acceptance'] = {
-    ...acceptancePlan, casePlan: undefined,
+    ...reviewWorkspace,
     conditions: [{ id: 'C1', verification: 'scenario', requirement: 'Order', description: 'Cold chain', method: 'Observe',
-      status: 'passed', contrasts: [{ comparison: 1, status: 'joint', riskId: 'H1' },
-        { comparison: 1, status: 'joint', exploratory: true }] }],
-    risks: [{ id: 'H1', conditionId: 'C1', hypothesis: 'Private risk', scope: 'joint', purpose: 'required', status: 'joint', open: false,
-      change: 'missing', hypothesisStatus: 'unsupported',
-      checks: [{ comparison: 1, status: 'joint', source: 'review', criterion: 'Secret test', version: 'Secret version',
-        supportsHypothesis: false, changes: [{ path: 'report.json', kind: 'empty' }] }] },
-      { id: 'H2', conditionId: 'C1', hypothesis: 'Extra check', scope: 'isolated', purpose: 'exploratory',
-        status: 'not_applicable', open: false }],
+      status: 'passed', contrasts: [{ comparison: 1, status: 'joint', criterion: 'PrivateCheck' },
+        { comparison: 1, status: 'unverified', criterion: 'OtherCheck' }] }],
   };
-  const run = { acceptance, comparisons: [reassessed] };
+  const run = { fieldReview: true as const, acceptance, comparisons: [validationCase] };
   const html = render([], 'ready', true, run, 'acceptance');
-  assert.match(html, /Independent scenario[^]*?Reviewer control H1[^]*?Joint check rejected the control[^]*?Control does not establish the hypothesis/);
-  assert.match(html, /Private risk[^]*?Joint check allowed[^]*?Planned change Missing file[^]*?Case 1[^]*?Zero-byte file <code>report.json/);
-  assert.match(html, /Reviewer control H2[^]*?Not applicable[^]*?Exploratory[^]*?Isolation required/);
-  assert.doesNotMatch(html, /Secret|Evidence gap/);
-  assert.equal(html.match(/Reviewer control H1/g)?.length, 1);
-  assert.match(html, /Exploratory control[^]*?Joint check rejected the control/);
-  assert.doesNotMatch(render([], 'ready', true, run), /Incomplete controls/);
-  acceptance.risks![0].scope = 'isolated';
-  acceptance.risks![0].open = true;
+  assert.match(html, /Independent scenario[^]*?PrivateCheck[^]*?Case 1[^]*?Joint check rejected the control/);
+  assert.match(html, /OtherCheck[^]*?Discriminating power unknown/);
   const overview = render([], 'ready', true, run);
   assert.match(overview, /Conditions passed<b>1 \/ 1[^]*?Conditions unresolved<b>0/);
-  assert.match(overview, /Reviewer risk hypotheses 2[^]*?Incomplete controls 1[^]*?Hypothesis unsupported by controls 1/);
   assert.doesNotMatch(overview, /Failures, regressions or evidence gaps/);
-  assert.match(render([], 'ready', true, run, 'acceptance'), /Control incomplete[^]*?Isolation required/);
-  assert.doesNotMatch(render([], 'paused', true, run, 'acceptance'), /Private|Secret|H1|Joint check|Extra check|report.json|Reviewer risk/);
+  assert.doesNotMatch(render([], 'paused', true, run, 'acceptance'), /PrivateCheck|OtherCheck|Joint check/);
 });
 
 test('business replay and actual tool verification are separate, with explicit export choices and no silent fallback', () => {
@@ -1560,11 +1436,11 @@ test('business replay and actual tool verification are separate, with explicit e
   const tools = { status: 'fail' as const, detail: 'Tool returned wrong file' };
   const report: DeliveryReport = {
     format: 'lightweight', target: { harness: 'codex', version: '1.0.0', platform: 'linux', arch: 'x64' },
-    formats: [{ format: 'lightweight', available: true, reason: 'External Python' },
-      { format: 'environment', available: false, reason: 'No runtime rights' },
+    formats: [{ format: 'environment', available: false, reason: 'No runtime rights' },
+      { format: 'lightweight', available: true, reason: 'External Python' },
       { format: 'standalone', available: false, reason: 'No redistribution rights' }],
     build: pass, install: pass, remove: pass, permissions, tools, task: pass, terminal: pass,
-    entries: [{ component: 'ids', entry: 'scripts/main.py', kind: 'python', tool: tools, permissions }],
+    entries: [{ component: 'ids', entry: 'scripts/main.py', kind: 'python', required: true, tool: tools, permissions }],
   };
   const failure = render([], 'failed', true, { delivery: { report } }, 'delivery');
   assert.match(failure, /Delivery check failed/);
@@ -1572,13 +1448,21 @@ test('business replay and actual tool verification are separate, with explicit e
   assert.match(failure, /Tool returned wrong file[^]*?ids\/scripts\/main.py/);
   assert.match(failure, /download\?format=report/);
   assert.doesNotMatch(failure, /format=lightweight|Reinstall verified/);
+  const optional = render([], 'ready', true, { delivery: { status: 'ready',
+    report: { ...report, entries: [{ ...report.entries[0], required: false }] },
+  } }, 'delivery');
+  assert.doesNotMatch(optional, /Delivery check failed/);
+  assert.match(optional, /Optional[^]*?Tool returned wrong file/);
   const prepared = render([], 'ready', true, {
     downloadUrl: '/api/customization/runs/fixture/download?projectId=a%2Bb',
     delivery: { report: { ...report, tools: pass, entries: [] } },
   }, 'delivery');
   assert.match(prepared, /projectId=a%2Bb&amp;format=lightweight/);
   assert.match(prepared, /projectId=a%2Bb&amp;format=report/);
-  assert.match(prepared, /No runtime rights[^]*?No redistribution rights/);
+  const collapsed = prepared.match(/<details(?![^>]*\bopen\b)[^>]*><summary>Unavailable formats[^]*?<\/details>/)?.[0];
+  assert.ok(collapsed);
+  assert.match(collapsed, /No runtime rights[^]*?No redistribution rights/);
+  assert.ok(prepared.indexOf('format=lightweight') < prepared.indexOf(collapsed));
   assert.doesNotMatch(prepared, /format=environment|format=standalone|Reinstall verified/);
 });
 
@@ -1591,58 +1475,93 @@ test('a verified reinstall distinguishes replay calls from independent output ch
     entries: [{ component: 'ids', entry: 'scripts/main.py', kind: 'python', required: false,
       replay: { succeeded: 0, failed: 0, unknown: 0 }, tool: optional, permissions: pass },
     { component: 'service', entry: 'scripts/server.py', kind: 'mcp', required: true,
-      replay: { succeeded: 2, failed: 0, unknown: 1 }, tool: pass, permissions: pass }],
+      replay: { succeeded: 2, failed: 0, unknown: 1 }, invocation: pass, tool: pass, permissions: pass }],
     attachments: [{ component: 'ids', entry: 'lib/util.py', kind: 'python' }],
   };
   const data: Partial<Run> = { delivery: { status: 'ready', report } };
   const overview = render([], 'ready', true, data);
-  assert.match(overview, /Reinstall and task replay passed[^]*?Tool checks[^]*?Unverified/);
+  assert.match(overview, /Installation checks passed[^]*?Tool checks[^]*?Unverified/);
   const detail = render([], 'ready', true, data, 'delivery');
   assert.match(detail, /Optional[^]*?No call to this entry was confirmed[^]*?Independent output check[^]*?Unverified/);
   assert.match(detail, /Required[^]*?2 succeeded, 0 failed, 1 unknown[^]*?Independent output check[^]*?Passed/);
+  assert.match(overview, /Required entries called after installation 1\/1/);
+  assert.match(detail, /Terminal isolation[^]*?Passed[^]*?Invocation after installation[^]*?Unverified[^]*?Independent output check[^]*?Unverified/);
+  assert.match(detail, /Required[^]*?Invocation after installation[^]*?Passed/);
   assert.match(detail, /Other bundled scripts[^]*?ids\/lib\/util.py/);
+  const mixed = { delivery: { status: 'unverified' as const, report: { ...report, entries: [
+    { ...report.entries[1], replay: { succeeded: 2, failed: 1, unknown: 0, unrecovered: 1 } },
+  ] } } };
+  assert.match(render([], 'ready', true, mixed), /Required entries called after installation 1\/1[^]*?Entry failures without recovery, counted per answer 1/);
+  assert.match(render([], 'ready', true, mixed, 'delivery'), /Answers with a failed call and no later success 1/);
 });
 
-const emptyChecks = { passed: 0, failed: 0, invalid: 0, unmeasured: 0, unverified: 0, notApplicable: 0 };
+const emptyChecks = { passed: 0, failed: 0, unmeasured: 0, unverified: 0, notApplicable: 0 };
 const controls = { verified: 0, joint: 0, indistinguishable: 1, unverified: 0, not_applicable: 0 };
 const scenario = { id: 'request', version: 'v1', revision: 1, source: 'user' as const,
   request: 'Reply briefly', materials: 'Return note', capabilities: 'Terminal', retained: 'Private reviewer observations' };
 const evidenceReport: NonNullable<Run['evidenceReport']> = {
-  pairedCases: [1], development: { ...emptyChecks, passed: 1 }, independent: { ...emptyChecks, unverified: 1 },
+  pairedCases: [1], development: { ...emptyChecks, passed: 1 }, validation: { ...emptyChecks, unverified: 1 },
   specified: { ...emptyChecks, failed: 1 }, regression: emptyChecks, controls,
   gaps: { selected: ['Missing short request'], baseline: ['No baseline package'], comparison: ['Check not paired'] },
   scenarios: [
-    { scenario, tested: [1], independent: [] },
-    { scenario: { ...scenario, id: 'additional', request: 'Reply briefly with attachment', source: 'goal' }, tested: [], independent: [] },
+    { scenario, tested: [1], scored: [] },
+    { scenario: { ...scenario, id: 'additional', request: 'Reply briefly with attachment', source: 'goal' }, tested: [], scored: [] },
   ],
-  claims: [{ conditionId: 'C1', subject: 'behavior', status: 'unverified', cases: [1], independent: [], proofIds: [], controls }],
+  claims: [{ conditionId: 'C1', subject: 'behavior', status: 'unverified', cases: [1], proofIds: [], controls }],
 };
 const assessment: NonNullable<Run['assessment']> = {
   baseline: 'unmet', fulfillment: 'unverified', comparison: 'gain', contribution: 'observed',
-  gains: 1, losses: 0, independentGains: 0, publicGains: 1, paired: 1, independentPairs: 0, publicPairs: 1,
+  gains: 1, losses: 0, publicGains: 1, paired: 1, publicPairs: 1,
   checks: { fixed: 1, regressed: 0, unknown: 0, unchanged: 0 }, unpaired: 1,
 };
 
 test('released evidence keeps tested wording, business verdicts, grader controls and paired checks distinct', () => {
   const data: Partial<Run> = {
-    assessment, evidenceReport, decision: 'no_selection', comparisons: [graded],
-    acceptance: { ...acceptancePlan, conditions: [{ id: 'C1', kind: 'behavior', requirement: 'Concise replies',
+    assessment, evidenceReport, deliveryReview: true, comparisons: [graded],
+    acceptance: { ...reviewWorkspace, conditions: [{ id: 'C1', kind: 'behavior', requirement: 'Concise replies',
       description: 'Short replies on demand', method: 'Count characters', status: 'passed', reason: 'Private reviewer opinion' }] },
   };
   const overview = render([], 'ready', true, data, 'overview');
   for (const text of ['Version under test', '0/1 passed', '1 / 1 passed', 'Inconclusive 1',
-    '0 / 1 passed', 'Tested without independent validation', 'Exact request not tested', 'Reply briefly with attachment',
-    'Missing short request', 'No independent case compared both versions.', 'Short replies on demand'])
+    '0 / 1 passed', 'Tested without conclusive grades', 'Exact request not tested', 'Reply briefly with attachment',
+    'Missing short request'])
     assert.ok(overview.includes(text), text);
   assert.doesNotMatch(overview, /Private reviewer opinion|No baseline package|Grader checks|Withheld rationale|0 \/ 0/);
   const experiments = render([], 'ready', true, data, 'experiments');
-  assert.match(experiments, /No independent comparison[^]*?Single-version tasks[^]*?No baseline package/);
+  assert.match(experiments, /Single-version tasks[^]*?No baseline package/);
   assert.match(experiments, /Individual checks[^]*?Paired checks[^]*?data-change="fixed"[^]*?Short answer[^]*?View both answers/);
   assert.doesNotMatch(experiments, /Business requirements|Independent cases with gains 0/);
-  const acceptance = render([], 'ready', true, data, 'acceptance');
+  const reviewed = { ...data, fieldReview: true as const };
+  const summary = render([], 'ready', true, reviewed, 'overview');
+  assert.match(summary, /Short replies on demand/);
+  assert.doesNotMatch(summary, /Private reviewer opinion/);
+  const acceptance = render([], 'ready', true, reviewed, 'acceptance');
   assert.match(acceptance, /Grader checks[^]*?No observable difference[^]*?data-condition="unverified"[^]*?Private reviewer opinion/);
   for (const tab of ['overview', 'experiments', 'acceptance', 'delivery'] as const)
-    assert.doesNotMatch(render([], 'paused', true, data, tab), /Private reviewer|No baseline package|Missing short request|Grader checks|Paired checks/);
+    assert.doesNotMatch(render([], 'paused', true, reviewed, tab), /Private reviewer|No baseline package|Missing short request|Grader checks|Paired checks/);
+});
+
+test('the origin of an input does not decide whether its result is required', () => {
+  const data: Partial<Run> = { assessment: { ...assessment, fulfillment: 'unmet' },
+    opinions: advice('adopt'), comparisons: [graded, graded, graded], evidenceReport: { ...evidenceReport, items: [
+      { comparison: 1, scope: 'specified', bucket: 'development', status: 'fail', paired: false, readings: [] },
+      { comparison: 2, scope: 'registered', bucket: 'validation', status: 'uncertain', paired: false, readings: [] },
+      { comparison: 3, scope: 'exploration', bucket: 'development', status: 'pass', paired: true, readings: [] },
+    ] } };
+  const html = render([], 'ready', true, data);
+  assert.match(html, /Lead agent[^]*?Adopt the candidate/);
+  assert.match(html, /Specified and registered checks[^]*?Unmet[^]*?Exploratory trials do not add requirements/);
+  assert.match(html, /Case 1 · Public trial[^]*?User-specified check[^]*?Fail[^]*?Registered check[^]*?Exploratory trial[^]*?Pass/);
+  assert.doesNotMatch(render([], 'validating', true, data), /Which checks count|User-specified check/);
+});
+
+test('only comparable results contribute to the number of pairs in the assessment', () => {
+  const html = render([], 'ready', true, {
+    assessment, evidenceReport: { ...evidenceReport, pairedCases: [1, 2] },
+    comparisons: [graded, { ...graded, candidateVerdict: undefined }],
+  }, 'overview');
+  assert.match(html, /Pairs with known results 1/);
+  assert.doesNotMatch(html, /Pairs with known results 2/);
 });
 
 test('single-sided results do not imply a measured gain or a tie', () => {
@@ -1657,65 +1576,33 @@ test('single-sided results do not imply a measured gain or a tie', () => {
   }
 });
 
-test('user test obligations retain the quoted wording separately from the agent’s adjustable groups', () => {
-  const data: Partial<Run> = {
-    goal: 'Keep replies short.\nCheck two inputs twice.',
-    acceptance: {
-      ...acceptancePlan, conditions: [
-        { id: 'C1', requirement: 'A', description: 'Short reply', method: 'Length', status: 'passed', sameInputAs: ['C2'] },
-        { id: 'C2', requirement: 'B', description: 'Original language', method: 'Language', status: 'passed' },
-      ],
-      casePlan: { ...acceptancePlan.casePlan!, progress: { ...acceptancePlan.casePlan!.progress!,
-        obligations: { missingReserved: [1], results: [
-          { obligation: 1, witnesses: [], remaining: 1, missingRepeats: 2 },
-          { claim: 'C1', witnesses: [{ comparison: 1, repeats: [] }], remaining: 0, missingRepeats: 0 },
-        ] } }, obligations: { reservedInputs: [1], tests: [
-        { first: 2, last: 2, count: 2, repeats: 1, requirementId: 'a', requirementVersion: 'b', conditionIds: ['C1', 'C2'] },
-      ] } },
-    },
-  };
-  const html = render([], 'ready', true, data, 'acceptance');
-  assert.match(html, /Required on the same input as Original language/);
-  assert.match(html, /Tests required by the user[^]*?>Check two inputs twice\.<[^]*?Distinct inputs 2[^]*?Extra answers per input 1/);
-  assert.match(html, /Reserved inputs still to test 1[^]*?Missing inputs 1[^]*?Missing repeats 2[^]*?Measurements complete/);
-  assert.match(html, /Checks on each input Short reply, Original language[^]*?Agent’s test plan[^]*?Withheld rationale/);
-  assert.doesNotMatch(render([], 'validating', true, data, 'acceptance'), /Tests required by the user|Original language|Withheld rationale/);
-});
-
-test('supplemental receipts verify the original ZIP separately from delivery and business outcomes', () => {
+test('delivery distinguishes a checked invocation from an untested output', () => {
   const archiveSha256 = 'a'.repeat(64);
   const pass = { status: 'pass' as const, detail: 'Verified' };
-  const fail = { status: 'fail' as const, detail: 'Public example failed' };
+  const skipped = { status: 'not-applicable' as const, detail: 'No output comparison requested' };
   const report: DeliveryReport = {
     archiveSha256, format: 'lightweight', target: { harness: 'codex', version: '1.0.0', platform: 'linux', arch: 'x64' },
-    formats: [], build: pass, install: pass, remove: pass, permissions: pass, tools: pass, task: pass, terminal: pass,
-    entries: [{ component: 'ids', entry: 'main.py', kind: 'python', tool: pass, permissions: pass,
-      executionId: 'original-execution', source: 'public' }],
+    formats: [], build: pass, install: pass, remove: pass, permissions: pass, tools: skipped, task: pass, terminal: pass,
+    entries: [{ component: 'ids', entry: 'main.py', kind: 'python', tool: skipped, permissions: pass,
+      invocation: pass, source: 'agent', required: true, registered: true, probeSha256: '1'.repeat(64) }],
   };
-  const data: Partial<Run> = { decision: 'adopt', delivery: {
-    archiveSha256, report, status: 'ready', supplements: [
-      { at: 2, archiveSha256, status: 'fail', report: { ...report, entries: [{ ...report.entries[0], source: 'operator', tool: fail }] } },
-      { at: 3, archiveSha256: 'b'.repeat(64), status: 'pass', report: { ...report, task: { ...pass, detail: 'Another ZIP' } } },
-      { at: 1, archiveSha256, status: 'pass', report: { ...report, entries: [{ ...report.entries[0], source: 'agent' }] } },
-    ],
-  } };
+  const data: Partial<Run> = { delivery: { archiveSha256, report, status: 'ready' } };
   const overview = render([], 'ready', true, data);
-  assert.match(overview, /Adopt the candidate[^]*?Reinstall and task replay passed[^]*?Latest component recheck[^]*?Failed/);
+  assert.match(overview, /Required entries called after installation 1\/1/);
   const delivery = render([], 'ready', true, data, 'delivery');
-  assert.match(delivery, /original-execution[^]*?Supplemental component checks[^]*?Public examples \(JSON\)[^]*?Verify components/);
-  assert.match(delivery, /User-supplied example[^]*?Public example failed[^]*?Agent-authored example/);
-  assert.doesNotMatch(delivery, /Another ZIP/);
-  assert.doesNotMatch(render([], 'paused', true, data, 'delivery'), /Supplemental component checks|Public example failed/);
+  assert.match(delivery, /Invocation after installation[^]*?Passed[^]*?Output of registered check[^]*?No output comparison requested/);
+  assert.match(delivery, /Example SHA-256/);
+  assert.doesNotMatch(delivery, /Verify components/);
 });
 
 const fieldSpace: NonNullable<Run['acceptance']> = {
-  ...acceptancePlan, candidate: 3, casePlan: undefined,
+  ...reviewWorkspace, candidate: 3,
   cases: [{ id: 'hidden-probe', conditionIds: [], purpose: 'Check brevity', comparison: 1,
     draft: { input: { prompt: 'hidden-draft' } } }],
   field: {
     access: [{ at: 2, sections: ['hidden-section'], revision: 'internal-id', links: [] }],
     report: {
-      version: 2, revision: 'internal-id', recommendation: 'Use for short replies only.', selection: 'adopt',
+      version: 2, revision: 'internal-id',
       findings: [
         { area: 'batch', text: 'Brevity varied on the same input', links: [
           { comparison: 1, side: 'candidate', observation: 'hidden-id' },
@@ -1724,8 +1611,8 @@ const fieldSpace: NonNullable<Run['acceptance']> = {
         { area: 'replacement', text: 'One matched gain', links: [{ comparison: 1, side: 'original', observation: 'hidden-id' }] },
       ],
       limitations: ['Longer replies untested'],
-      coverage: { cases: 2, inputs: 1, unseen: 1, repeats: 1, pairs: 1, pairedCases: [1], reserved: 1, reservedTotal: 2,
-        missing: [1], exceptions: [
+      coverage: { cases: 2, inputs: 1, repeats: 1, pairs: 1, pairedCases: [1],
+        exceptions: [
           { comparison: 1, side: 'original', state: 'fail' }, { comparison: 1, side: 'candidate', repeat: 1, state: 'unknown' },
         ] },
     },
@@ -1736,7 +1623,7 @@ const fieldSample: Comparison = { ...graded, kind: 'validation', repetitions: [
     candidateVerdict: { status: 'uncertain', reason: 'Needs review' } },
 ] };
 const fieldRun: Partial<Run> = {
-  fieldReview: true, acceptance: fieldSpace, decision: 'adopt', conclusion: 'Old selection text',
+  fieldReview: true, acceptance: fieldSpace,
   comparisons: [fieldSample],
   evidenceReport,
   assessment: { ...assessment, fulfillment: 'notAssessed', observations: {
@@ -1745,26 +1632,52 @@ const fieldRun: Partial<Run> = {
   } },
 };
 
-test('file reuse preserves the pair but explains its exclusion from new inputs', () => {
+test('file reuse identifies the source without changing measured pairs or independent checks', () => {
   const acceptance = structuredClone(fieldSpace);
   const coverage = acceptance.field!.report!.coverage;
-  coverage.unseen = 0;
-  coverage.reusedFiles = [{ comparison: 1, from: 'development' }];
-  const html = render([], 'ready', true, { ...fieldRun, acceptance }, 'acceptance');
-  assert.match(html, /Unseen inputs 0[^]*?Matched pairs 1[^]*?Cases reusing the same files 1[^]*?Case 1[^]*?Used in development/);
-  assert.doesNotMatch(html, /hidden-|internal-id/);
+  coverage.measured = { original: [], candidate: [] };
+  for (const [from, label] of [
+    ['development', 'Used in development'], ['review', 'Used in a prior review'], ['reserved', 'Used by another case in this review'],
+  ] as const) {
+    coverage.reusedFiles = [{ comparison: 1, from }];
+    const html = render([], 'ready', true, { ...fieldRun, acceptance }, 'acceptance');
+    assert.match(html, /Matched pairs 1[^]*?Graded 0[^]*?Cases reusing the same files 1[^]*?Case 1/);
+    assert.ok(html.includes(label));
+    assert.doesNotMatch(html, /hidden-|internal-id/);
+  }
 });
 
-test('an independent recommendation keeps bounded advice distinct from recorded outcomes and permissions', () => {
+test('independent findings stay distinct from recorded outcomes and omit empty categories', () => {
   for (const tab of ['overview', 'acceptance'] as const) {
     const html = render([], 'ready', true, fieldRun, tab);
-    assert.match(html, /Independent recommendation[^]*?Tested Revision 3[^]*?Use for short replies only\.[^]*?Longer replies untested/);
-    assert.match(html, /Cases 2[^]*?Distinct inputs 1[^]*?Reserved cases answered 1\/2[^]*?Unseen inputs 1[^]*?Same-input repeats 1[^]*?Matched pairs 1/);
-    assert.match(html, /Missing answers for reserved cases #1[^]*?Failed 1[^]*?Case 1 \/ Starting version \/ First answer[^]*?Unknown 1/);
-    assert.match(html, /This batch[^]*?Brevity varied[^]*?Future use[^]*?No finding reported[^]*?Replacement[^]*?Permissions[^]*?This review grants no permissions/);
-    assert.doesNotMatch(html, /Old selection text|No conditions recorded|Planned conditions|Not assessed|No progress recorded|hidden-|internal-id|Missing short request/);
-    if (tab === 'overview') assert.match(html, /Pairs with known results 1[^]*?Candidate first answers[^]*?1 \/ 1 passed[^]*?Candidate repeats[^]*?Inconclusive 1[^]*?Starting version first answers/);
+    assert.match(html, /Independent review[^]*?Tested revision 3[^]*?Longer replies untested/);
+    assert.match(html, /Cases 2[^]*?Distinct inputs 1[^]*?Same-input repeats 1[^]*?Matched pairs 1/);
+    assert.match(html, /Counterexamples and unresolved results[^]*?Failed 1[^]*?Case 1 \/ Starting version \/ First answer[^]*?Unknown 1/);
+    assert.match(html, /This batch[^]*?Brevity varied[^]*?Replacement[^]*?One matched gain/);
+    assert.doesNotMatch(html, /Old selection text|No conditions recorded|Planned conditions|No progress recorded|hidden-|internal-id/);
+    if (tab === 'overview') assert.match(html, /Specified and registered checks[^]*?Candidate[^]*?Not assessed[^]*?Starting version[^]*?Unmet[^]*?Missing short request/);
+    if (tab === 'overview') assert.match(html, /Pairs with known results 1[^]*?Candidate first scored answers[^]*?1 \/ 1 passed[^]*?Candidate repeats[^]*?Inconclusive 1[^]*?Starting version first scored answers/);
   }
+});
+
+test('one delivery review links its criteria and answer evidence while preserving access restrictions', () => {
+  const acceptance: NonNullable<Run['acceptance']> = {
+    ...fieldSpace,
+    conditions: [{ id: 'C1', requirement: 'Keep rows', description: 'Retain empty rows', method: 'Compare the outputs',
+      status: 'unverified', reason: 'Row count differs', proofIds: ['P1'] }],
+    proofs: [{ id: 'P1', at: 2, kind: 'comparison', comparison: 1, conditionIds: ['C1'], status: 'uncertain',
+      summary: 'Row check needs confirmation' }],
+  };
+  const show = (space: typeof acceptance) => render([], 'ready', true, { ...fieldRun, acceptance: space }, 'acceptance');
+  const html = show(acceptance);
+  assert.match(html, /Independent review by the acceptance agent[^]*?Longer replies untested/);
+  assert.match(html, /Retain empty rows[^]*?Compare the outputs[^]*?aria-controls="customization-case-1"[^]*?Row check needs confirmation/);
+  assert.equal(html.match(/Row check needs confirmation/g)?.length, 1);
+  const absent = show({ ...acceptance, field: {} });
+  assert.doesNotMatch(absent, /Retain empty rows|Row count differs|Row check needs confirmation/);
+  const withheld = show({ ...acceptance, field: { withheld: true } });
+  assert.match(withheld, /Some text was omitted due to access boundaries/);
+  assert.doesNotMatch(withheld, /Retain empty rows|Row count differs|Row check needs confirmation|Longer replies untested/);
 });
 
 test('field references resolve only the cited answer or exact repeat and use the matched trial list', () => {
@@ -1783,218 +1696,48 @@ test('field references resolve only the cited answer or exact repeat and use the
   assert.doesNotMatch(mismatched, /Paired checks|data-change="fixed"|4 → 2 characters/);
 });
 
-test('the current batch, future use and changing versions can have separate outcomes', () => {
-  const base = fieldSpace.field!.report!;
-  const report: typeof base = { ...base, version: 2, selection: 'no_selection', recommendation: 'legacy product summary',
-    coverage: { ...base.coverage, pairedCases: [], pairs: 0 },
-    choices: { batch: { ready: 1, reviewed: 1, hold: 1, open: 1 }, reuse: [{ side: 'candidate', action: 'trial' }], replacement: [] },
-    findings: [{ area: 'reuse', action: 'trial', text: 'Only for small imports', links: [base.findings[0].links[0]] }] };
-  const acceptance = { ...fieldSpace, field: { report } };
-  const view = () => render([], 'ready', true, { ...fieldRun, acceptance, decision: 'no_selection' });
-  const overview = view();
-  assert.match(overview, /2 of 4 usable/);
-  assert.match(overview, /1 on hold/);
-  assert.match(overview, /1 unresolved/);
-  assert.match(overview, /contents of 1 usable/);
-  assert.match(overview, /Try on a limited basis/);
-  assert.match(overview, /No paired trial to support a switch/);
-  assert.doesNotMatch(overview, /No version recommended|legacy product summary|Use the candidate within scope/);
-  report.coverage.bothVersions = 1;
-  report.coverage.reviewablePairs = [2];
-  assert.match(view(), /Both versions ran/);
-  assert.doesNotMatch(view(), /No paired trial/);
-  report.choices!.replacement = [{ action: 'replace', reviewedPairs: 1 }];
-  report.choices!.reviewedPairs = 1;
-  assert.match(view(), /These do not count as automatic gains/);
-  assert.doesNotMatch(view(), /No paired trial/);
-  report.findings[0].text = '';
-  assert.match(view(), /Conditions omitted by access boundary/);
-  assert.doesNotMatch(view(), /Try on a limited basis/);
-  report.withdrawn = 'Superseded';
-  const withdrawn = view();
-  const current = withdrawn.split('id="customization-decision"')[1].split('</section>')[0];
-  assert.match(current, /Withdrawn/);
-  assert.doesNotMatch(current, /data-use-advice/);
-  assert.match(withdrawn, /Earlier recommendation \(no longer valid\)[\s\S]+data-use-advice/);
+test('contradictory signed advice without citations does not become a service verdict', () => {
+  const html = render([], 'ready', true, { ...fieldRun, opinions: [
+    ...advice('keep')!,
+    { id: 'reviewer-2', author: 'reviewer', purpose: 'replacement', source: 'field_finding', action: 'replace',
+      condition: 'Short replies', text: 'Reviewer favors candidate.' },
+  ] });
+  assert.match(html, /Lead agent[^]*?Keep the original[^]*?Acceptance agent[^]*?Switch to the candidate[^]*?Short replies[^]*?Reviewer favors candidate/);
+  assert.doesNotMatch(html, /Replacement undecided|Conflicting replacement views|No finding reported/);
 });
 
-test('recommendations include uncited failures and gaps for each proposed version without double counting missing inputs', async () => {
-  const acceptance = structuredClone(fieldSpace);
-  const report = acceptance.field!.report!;
-  report.version = 2;
-  report.selection = 'alternatives';
-  report.choices = { batch: { ready: 1, reviewed: 0, hold: 1, open: 5 }, reuse: [], replacement: [{ action: 'split' }] };
-  report.findings = [{ area: 'replacement', action: 'split', text: 'Use according to the input format.',
-    links: [report.findings[0].links[0], report.findings[1].links[0]] }];
-  report.coverage.missing = [1, 2];
-  const observations = {
-    selected: {
-      first: { ...emptyChecks, passed: 1, failed: 1, unverified: 2, unmeasured: 2 },
-      repeats: { ...emptyChecks, failed: 4, unverified: 5, unmeasured: 6 },
-    },
-    baseline: {
-      first: { ...emptyChecks, failed: 6, unverified: 7, unmeasured: 8 },
-      repeats: { ...emptyChecks, failed: 1, unverified: 1, unmeasured: 1 },
-    },
-  };
-  const changes: Partial<Run> = {
-    ...fieldRun, acceptance, comparisons: [{ ...fieldSample, reservedIndex: 1 }],
-    assessment: { ...fieldRun.assessment!, observations },
-  };
-  const decision = (View = CustomizationRun) => render([], 'ready', true, changes, 'delivery', View)
-    .split('id="customization-decision"')[1].split('</section>')[0];
-  const mixed = decision();
-  assert.match(mixed, /Choose by use case[^]*data-advice-risks[^]*Candidate first answers · 1 failed, 2 unverified, 3 missing/);
-  assert.match(mixed, /Candidate repeats · 4 failed, 5 unverified, 6 missing/);
-  assert.match(mixed, /Starting version \(all attempts\) · 7 failed, 8 unverified, 9 missing/);
-  delete changes.comparisons;
-  assert.equal(decision(), mixed);
-  const zh = decision((await importView('zh')).module.default);
-  assert.match(zh, /候选版首答 · 未通过 1 项，未核实 2 项，缺测 3 项/);
-  assert.match(zh, /候选版复测 · 未通过 4 项，未核实 5 项，缺测 6 项/);
-  assert.match(zh, /起始版合计 · 未通过 7 项，未核实 8 项，缺测 9 项/);
-  report.findings[0].action = 'retain';
-  report.choices.replacement = [{ action: 'retain' }];
-  assert.doesNotMatch(decision(), /Candidate repeats|Candidate first answers/);
-  report.findings[0].action = 'replace';
-  report.choices.replacement = [{ action: 'replace' }];
-  assert.doesNotMatch(decision(), /Starting version \(all attempts\)/);
-  report.findings[0].text = '';
-  acceptance.field!.withheld = true;
-  assert.match(decision(), /Conditions omitted by access boundary/);
-  assert.doesNotMatch(decision(), /data-advice-risks|Switch to the candidate/);
-  report.findings.push({ area: 'reuse', action: 'trial', text: 'Check with supervision.', links: [report.findings[0].links[1]] });
-  report.choices.reuse = [{ side: 'original', action: 'trial' }];
-  assert.match(decision(), /Starting version \(all attempts\) · 7 failed/);
-  assert.doesNotMatch(decision(), /Candidate repeats|Candidate first answers/);
-  report.choices.replacement = [];
-  report.choices.reuse = [{ side: 'original', action: 'avoid' }];
-  report.findings[1].action = 'avoid';
-  assert.doesNotMatch(decision(), /data-advice-risks/);
-});
-
-test('advice for the starting version alone uses its selected answers and never follows a superseded review', () => {
-  const acceptance = structuredClone(fieldSpace);
-  acceptance.candidate = 0;
-  const report = acceptance.field!.report!;
-  report.version = 2;
-  report.selection = 'no_selection';
-  report.choices = { batch: { ready: 1, reviewed: 0, hold: 0, open: 0 }, reuse: [{ side: 'original', action: 'use' }], replacement: [] };
-  report.findings = [{ area: 'reuse', action: 'use', text: 'Only for short replies.', links: report.findings[1].links }];
-  report.coverage.missing = [];
-  const selected = { first: { ...emptyChecks, passed: 1 }, repeats: { ...emptyChecks, failed: 2 } };
-  const current = { ...fieldRun.assessment!, observations: { selected } };
-  const view = () => render([], 'unchanged', true, { ...fieldRun, acceptance, assessment: current });
-  assert.match(view(), /Starting version \(all attempts\) · 2 failed<\/span>/);
-  selected.repeats.failed = 0;
-  assert.doesNotMatch(view(), /data-advice-risks/);
-  selected.repeats.failed = 2;
-  current.recommendation = 'stale';
-  assert.doesNotMatch(view(), /data-advice-risks/);
-  current.recommendation = 'proposed';
-  report.withdrawn = 'Installation changed';
-  assert.doesNotMatch(view(), /data-advice-risks/);
-});
-
-test('a partial public recommendation marks omissions due to access boundaries', () => {
-  const report = { ...fieldSpace.field!.report!, recommendation: 'Only for short replies.[…]Check new requests.' };
-  const acceptance = { ...fieldSpace, field: { report, withheld: true as const } };
-  const overview = render([], 'ready', true, { ...fieldRun, acceptance });
-  assert.match(overview, /Only for short replies\.\[…\]Check new requests\.[^]*?Some text was omitted due to access boundaries or redaction/);
-  const rounds = [{ at: 2, feedback: '', candidate: 3, acceptance, comparisons: fieldRun.comparisons! }];
-  const archived = render([], 'ready', true, { ...fieldRun, rounds }, 'acceptance');
-  assert.match(archived, /Earlier recommendation[^]*?Some text was omitted due to access boundaries or redaction/);
-  assert.doesNotMatch(render([], 'paused', true, { ...fieldRun, acceptance, rounds }, 'acceptance'), /access boundaries|Check new requests/);
-});
-
-test('a reviewer can report observations without recommending either version', () => {
-  const report = { ...fieldSpace.field!.report!, selection: 'no_selection' as const, recommendation: 'No replacement evidence.' };
-  const acceptance = { ...fieldSpace, field: { report } };
-  const html = render([], 'ready', true, { ...fieldRun, acceptance, decision: 'no_selection' });
-  assert.match(html, /No version recommended[^]*?No replacement evidence[^]*?Brevity varied/);
-  assert.doesNotMatch(html, /Withdrawn|Earlier recommendation|Use the candidate/);
-});
-
-test('withdrawn and returned reviews retain only historical advice and resolve links in their own round', () => {
-  for (const withdrawn of ['Replay failed', '']) {
-    const acceptance = { ...fieldSpace, field: { report: { ...fieldSpace.field!.report!, withdrawn } } };
-    const html = render([], 'ready', true, { ...fieldRun, acceptance, decision: 'no_selection' });
-    assert.match(html, /Withdrawn[^]*?Trial coverage[^]*?Earlier recommendation \(no longer valid\)[^]*?Use for short replies only/);
-    assert.doesNotMatch(html.split('Earlier recommendation')[0], /Use the candidate|Use for short replies only|Old selection text/);
-  }
-  const stale = render([], 'ready', true, { ...fieldRun, assessment: { ...assessment, recommendation: 'stale' } });
-  assert.match(stale, /No longer valid[^]*?Earlier recommendation \(no longer valid\)[^]*?Use for short replies only/);
-  const rounds = [{ at: 2, feedback: '', candidate: 3, acceptance: fieldSpace, comparisons: fieldRun.comparisons! }];
-  const data = { fieldReview: true as const, acceptance: { ...fieldSpace, candidate: 0, field: {} }, rounds };
-  const html = render([], 'unchanged', true, data, 'acceptance');
-  assert.match(html, /Tested Original[^]*?No recommendation available/);
-  assert.match(html, /Earlier recommendation \(no longer valid\)[^]*?Use for short replies only/);
-  assert.match(html, /aria-controls="customization-round-1-case-1-candidate-repeat-1"/);
-  assert.doesNotMatch(html, /No conditions recorded|Revision 0/);
-  assert.doesNotMatch(render([], 'unchanged', true, data), /Use for short replies only|Trial coverage/);
-});
-
-test('earlier recommendations link only to visible answers and show the limits of their own trial', () => {
-  const limited = (kind: 'input' | 'prompted', line: number) => {
+test('trial scope notes link to the corresponding input and goal lines', () => {
+  for (const [kind, line, label] of [
+    ['input', 2, 'did not trigger the relevant condition'],
+    ['prompted', 1, 'Some steps were suggested'],
+  ] as const) {
     const review = { status: 'accept' as const, reason: '', scopeLimits: [{ kind, goalLines: [line] }] };
-    return { ...graded, kind: 'development' as const, review };
-  };
-  const current = limited('input', 2);
-  const archived = limited('prompted', 1);
-  const previous: Comparison = { ...archived, repetitions: [
-    { ...archived, candidateOnly: true, original: undefined, originalVerdict: undefined },
-  ] };
-  const withheld = { ...graded };
-  void withheld;
-  const run: Partial<Run> = {
-    ...fieldRun, goal: 'First\nSecond', comparisons: [current],
-    rounds: [{ at: 2, feedback: '', candidate: 3, acceptance: fieldSpace, comparisons: [previous] }],
-  };
-  const view = () => render([], 'ready', true, run, 'acceptance');
-  const html = view();
-  assert.match(html, /aria-controls="customization-round-1-case-1-candidate"/);
-  assert.match(html, /aria-controls="customization-round-1-case-1-candidate-repeat-1"/);
-  assert.match(html, /Some steps were suggested[^]*?Goal line 1/);
-  assert.doesNotMatch(html, /did not trigger the relevant condition|Goal line 2/);
-  const active = render([], 'ready', true, run, 'experiments');
-  assert.match(active, /did not trigger the relevant condition[^]*?Goal line 2/);
-  assert.doesNotMatch(active, /Some steps were suggested/);
+    const run: Partial<Run> = { ...fieldRun, goal: 'First\nSecond', comparisons: [{ ...graded, review }] };
+    const html = render([], 'ready', true, run, 'experiments');
+    assert.ok(html.includes(label));
+    assert.ok(html.includes('Goal line ' + line));
+    assert.ok(!html.includes('Goal line ' + (3 - line)));
+  }
 });
 
-test('resumable or incomplete field reviews keep the design and all rounds out of the DOM', () => {
-  const rounds = [{ at: 2, feedback: 'Withheld', candidate: 3, acceptance: fieldSpace, comparisons: fieldRun.comparisons! }];
+test('resumable or incomplete field reviews keep the design and findings out of the DOM', () => {
   for (const stage of ['validating', 'waiting', 'paused', 'failed', 'cancelled', 'ready'] as const) {
     const acceptance = stage === 'ready' ? { ...fieldSpace, status: 'running' as const } : fieldSpace;
     for (const tab of ['overview', 'acceptance', 'experiments'] as const) {
-      const html = render([], stage, true, { ...fieldRun, acceptance, rounds }, tab);
+      const html = render([], stage, true, { ...fieldRun, acceptance }, tab);
       assert.doesNotMatch(html, /Withheld|Check quiet replies|Extra characters|Use for short replies|Trial coverage|Brevity varied|Longer replies|hidden-|internal-id/);
     }
   }
 });
 
-const programCheck = {
-  comparison: 1, side: 'candidate', receipt: 'hidden-reference', outcome: 'corrected', before: 'pass', after: 'fail',
-  method: 'predicate',
-} as const;
 const fieldGrades = {
   ...fieldSpace.field!.report!,
   recordedTools: { requestedAnswers: 4, computations: 3, currentResults: 1, includedAnswers: 2 },
-  initialChecks: [
-    { comparison: 1, side: 'original', initial: 'pass', recorded: 'fail' },
-    { comparison: 1, side: 'candidate', initial: 'fail', recorded: 'pass' },
-    { comparison: 1, repeat: 1, side: 'candidate', initial: 'uncertain', recorded: 'conflict' },
-    { comparison: 2, side: 'candidate', initial: 'pass', recorded: 'unknown' },
-  ],
-  coverage: { ...fieldSpace.field!.report!.coverage, referenceReviews: [
-    { comparison: 1, side: 'original', receipt: 'hidden-reference', outcome: 'corrected', before: 'fail', after: 'pass' },
-    programCheck,
-    { comparison: 1, side: 'candidate', receipt: 'hidden-reference-2', outcome: 'corrected', before: 'pass', after: 'pass' },
-    { comparison: 1, side: 'candidate', repeat: 1, receipt: 'hidden-reference', outcome: 'unresolved', before: 'uncertain', after: 'uncertain' },
-  ], exceptions: [
+  coverage: { ...fieldSpace.field!.report!.coverage, exceptions: [
     { comparison: 1, side: 'candidate', state: 'fail' },
     { comparison: 1, side: 'candidate', repeat: 1, state: 'unknown' },
   ] },
-  disputes: [{ link: { comparison: 1, side: 'candidate', observation: 'hidden-observation' }, receipt: 'hidden-reference' }],
+  disputes: [{ link: { comparison: 1, side: 'candidate', observation: 'hidden-observation' } }],
 } satisfies NonNullable<NonNullable<typeof fieldSpace.field>['report']>;
 const reviewedRun = {
   ...fieldRun,
@@ -2005,48 +1748,28 @@ const reviewedRun = {
   } },
 } satisfies Partial<Run>;
 
-test('field review separates initial differences, changed checks and outstanding objections', () => {
+test('field review shows outstanding objections and recorded calculations', () => {
   for (const tab of ['overview', 'acceptance'] as const) {
     const html = render([], 'ready', true, reviewedRun, tab);
-    assert.match(html, /Independent trial enabled[^]*?Results cover the tested inputs[^]*?Overall requirements were not assessed/);
-    assert.match(html, /Check grades changed 2[^]*?Unresolved checks 1[^]*?Outstanding grading objections 1[^]*?Initial reviews 4[^]*?Initial differences 2/);
-    assert.match(html, /Case 2 \/ Candidate \/ First answer \(Unavailable\)[^]*?System grade at the time Unknown/);
-    assert.match(html, /Reviewer’s initial view Failed[^]*?System grade at the time Passed[^]*?Check before review Passed → After review Failed/);
-    assert.match(html, /Check before review Failed → After review Passed/);
-    assert.match(html, /Reviewer’s initial view Uncertain[^]*?System grade at the time Conflicting evidence[^]*?Reference unresolved/);
-    assert.match(html, /Programmatic check/);
-    assert.match(html, /Offline Python calculations 3[^]*?Complete results for current submissions 1[^]*?Distinct answers supplied to those calculations 2/);
+    assert.match(html, /Independent trial enabled[^]*?Results cover the tested inputs[^]*?No assessment of the agreed checks/);
+    assert.match(html, /Outstanding grading objections 1/);
+    assert.match(html, /Records requested 4[^]*?Offline Python calculations 3[^]*?Complete results for current submissions 1[^]*?Distinct answers supplied to those calculations 2/);
     assert.doesNotMatch(html, /hidden-|internal-id|aria-controls="customization-case-2-/);
   }
 });
 
-test('experiment details identify original pair and answer grades, including a reviewed repeat', () => {
+test('an objection flags the disputed answer while preserving the recorded grade', () => {
   const html = render([], 'ready', true, reviewedRun, 'experiments');
-  assert.match(html, /Before reference review[^]*?This table shows the original grades/);
-  assert.match(html, /Grade disputed[^]*?data-verdict="reviewed"[^]*?Check before review Failed → After review Passed/);
-  assert.match(html, /Check before review Passed → After review Failed[^]*?Outstanding grading objections 1[^]*?System grade before reference review/);
-  assert.match(html, /Repeat 1 \/ [^]*?Review inconclusive/);
-  assert.doesNotMatch(html, /Effective grade|hidden-|internal-id|data-verdict="pass"/);
+  assert.match(html, /Grade disputed[^]*?data-verdict="uncertain"[^]*?Outstanding grading objections 1[^]*?Recorded grade/);
+  assert.doesNotMatch(html, /hidden-|internal-id/);
 });
 
-test('a reference correction need not change a grade and initial differences do not imply an objection', () => {
-  const report = { ...fieldGrades, disputes: [], coverage: {
-    ...fieldGrades.coverage, referenceReviews: [fieldGrades.coverage.referenceReviews[2]],
-  } };
-  const html = render([], 'ready', true, { ...fieldRun, acceptance: { ...fieldSpace, field: { report } } });
-  assert.match(html, /Reference corrected[^]*?Initial differences 2[^]*?Check before review Passed → After review Passed/);
-  assert.doesNotMatch(html, /Outstanding grading objections|Check grades changed|Unresolved checks/);
-  const old = render([], 'ready', true, fieldRun);
-  assert.doesNotMatch(old, /Grading review|Offline Python calculations|Initial differences/);
-});
-
-test('reviewed grades respect release, version, round and field mode boundaries', () => {
-  const rounds = [{ at: 1, candidate: 3, feedback: '', acceptance: reviewedRun.acceptance, comparisons: fieldRun.comparisons! }];
-  const data = { ...reviewedRun, rounds };
-  const historical = render([], 'ready', true, { ...fieldRun, rounds }, 'acceptance');
-  assert.match(historical, /Historical report[^]*?Grading review[^]*?aria-controls="customization-round-1-case-1-candidate-repeat-1"/);
+test('reviewed grades respect release and field mode boundaries', () => {
+  const data = reviewedRun;
+  const html = render([], 'ready', true, data, 'acceptance');
+  assert.match(html, /Grading review[^]*?aria-controls="customization-case-1-candidate-repeat-1"/);
   for (const tab of ['experiments', 'overview', 'acceptance'] as const) {
-    const secret = /Check grades changed|Reviewer’s initial view|Grade disputed|Reference unresolved|System grade before reference review|Offline Python calculations|hidden-reference/;
+    const secret = /Outstanding grading objections|Grade disputed|Offline Python calculations|hidden-observation/;
     for (const stage of ['validating', 'paused', 'failed', 'cancelled'] as const)
       assert.doesNotMatch(render([], stage, true, data, tab), secret);
     const off = render([], 'ready', true, { ...reviewedRun, fieldReview: undefined }, tab);
@@ -2058,14 +1781,14 @@ test('reviewed grades respect release, version, round and field mode boundaries'
 const observedReport: FieldReport = {
   ...fieldSpace.field!.report!,
   observations: [
-    { comparison: 1, side: 'candidate', repeat: 1, recorded: 'unknown', delivered: ['answer', 'actions'],
+    { comparison: 1, side: 'candidate', repeat: 1, recorded: 'unknown',
       calculationIds: [3, 7], files: { declared: 2, withCriteria: 0, inventory: 'uncertain' } },
-    { comparison: 1, side: 'candidate', recorded: 'pass', delivered: ['input', 'check', 'reference'], calculationIds: [3] },
-    { comparison: 1, side: 'original', recorded: 'fail', delivered: [], calculationIds: [],
+    { comparison: 1, side: 'candidate', recorded: 'pass', calculationIds: [3] },
+    { comparison: 1, side: 'original', recorded: 'fail', calculationIds: [],
       files: { declared: 2, withCriteria: 1, inventory: 'absent' } },
   ],
   disputes: [{ link: { comparison: 1, side: 'candidate', repeat: 1, observation: 'hidden-note' },
-    receipt: 'hidden-receipt', ungraded: true }],
+    ungraded: true }],
   findings: [
     { ...fieldSpace.field!.report!.findings[0], assessment: 'meets', text: 'Fits the short format.' },
     { area: 'batch', text: 'Other formats are untested.', links: [], assessment: 'undetermined' },
@@ -2080,10 +1803,34 @@ function observedRun(report: FieldReport = observedReport) {
   } } };
 }
 
+test('current restrictions stay attached to the cited side, attempt and criterion', () => {
+  const link = observedReport.disputes![0].link;
+  const first = { ...link, repeat: undefined, criterion: 'currency' };
+  const data = observedRun({
+    ...observedReport,
+    disputes: [
+      { link, scope: 'criterion', state: 'current', reason: 'Repeat only' },
+      { link: first, scope: 'answer', state: 'historical', reason: 'Earlier submission' },
+      { link: first, scope: 'criterion', state: 'pending_review' },
+    ],
+    findings: [{ ...observedReport.findings[0], links: [first, link], notices: ['Affected criterion'] }],
+  });
+  const html = render([], 'ready', true, { ...data, evidenceReport: { ...evidenceReport, items: [
+    { comparison: 1, bucket: 'specified', paired: false, readings: [], status: 'uncertain', disputed: true,
+      recorded: 'pass', postHoc: 'observation', reused: true },
+  ] } }, 'overview');
+  assert.match(html, /Outstanding grading objections 1/);
+  assert.match(html, /Answers pending review 1/);
+  assert.match(html, /Different execution[^]*?Whole answer[^]*?Earlier submission/);
+  assert.match(html, /Criterion ID withheld[^]*?Repeat only/);
+  assert.match(html, /Affected criterion[^]*?First answer \/ Criterion currency[^]*?Repeat 1/);
+  assert.match(html, /Recorded grade Pass[^]*?Reused evidence[^]*?Post-answer observation[^]*?Outside comparison/);
+  assert.doesNotMatch(html, /hidden-|internal-id/);
+});
+
 test('each observation is tied to its answer, including a shared calculation and a repeat without content criteria', () => {
   const html = render([], 'ready', true, observedRun(), 'acceptance');
-  assert.match(html, /Evidence by answer[^]*?Verified answers 3[^]*?Notes on ungraded checks 1/);
-  assert.match(html, /The recommendation does not change any grade/);
+  assert.match(html, /Evidence by answer[^]*?Verified submissions 3[^]*?Notes on ungraded checks 1/);
   assert.match(html, /Reviewer’s view on this statement only[^]*?Meets the stated requirements[^]*?Fits the short format/);
   assert.match(html, /Reviewer’s view on this statement only[^]*?Undetermined[^]*?Other formats are untested/);
   assert.doesNotMatch(html, /Grade disputed|Outstanding grading objections|still disputes|Falls short|hidden-|internal-id/);
@@ -2091,13 +1838,14 @@ test('each observation is tied to its answer, including a shared calculation and
   assert.equal(items.length, 3);
   assert.match(items[0], /Case 1 \/ Starting version \/ First answer[^]*?System result in this report Failed/);
   assert.match(items[0], /Files with a reference or explicit criterion 1\/2[^]*?Original delivery check No record/);
-  assert.match(items[0], /Sections returned in full by the tool None recorded[^]*?Offline calculation IDs None recorded/);
+  assert.doesNotMatch(html, /Sections returned in full by the tool|what the reviewer read/);
+  assert.match(items[0], /Offline calculation IDs None recorded/);
   assert.match(items[1], /Case 1 \/ Candidate \/ First answer[^]*?System result in this report Passed/);
-  assert.match(items[1], /Sections returned in full by the tool Input, Checks, Reference[^]*?Offline calculation IDs #3/);
+  assert.match(items[1], /Offline calculation IDs #3/);
   assert.doesNotMatch(items[1], /Original delivery check|explicit criterion|#7|Reviewer notes/);
   assert.match(items[2], /Case 1 \/ Candidate \/ Repeat 1[^]*?System result in this report Undetermined/);
   assert.match(items[2], /Files with a reference or explicit criterion 0\/2[^]*?Original delivery check Uncertain/);
-  assert.match(items[2], /Sections returned in full by the tool Answer, Actions[^]*?Offline calculation IDs #3, #7/);
+  assert.match(items[2], /Offline calculation IDs #3, #7/);
   assert.match(items[2], /Reviewer notes on ungraded checks 1/);
 });
 
@@ -2107,24 +1855,24 @@ test('Chinese review copy distinguishes file coverage, blind spots and the limit
     ...observedReport.findings, { area: 'batch', text: '长度超限', assessment: 'violates', links: [] },
   ] };
   const html = render([], 'ready', true, observedRun(report), 'overview', View);
-  assert.match(html, /建议不会改变系统判分/);
-  assert.match(html, /逐份核对材料[^]*?已核实答卷 3[^]*?未判定项的补充意见 1/);
+  assert.match(html, /逐份核对材料[^]*?已核实提交记录 3[^]*?未判定项的补充意见 1/);
   assert.match(html, /不能据此确认文件已交齐/);
-  assert.match(html, /无法证明验收者读过材料、程序用过答卷或核算结果正确/);
+  assert.match(html, /记录无法证明程序实际使用了答卷，也不能保证核算结果正确/);
   assert.match(html, /本次系统检查 未判定[^]*?有参考或明确判项的文件 0\/2[^]*?交付判项原结果 不确定/);
-  assert.match(html, /完整返回的区段 答卷、操作记录[^]*?离线核算编号 #3、#7/);
+  assert.match(html, /离线核算编号 #3、#7/);
+  assert.doesNotMatch(html, /完整返回的区段|验收者读过材料/);
   assert.match(html, /验收者对本条的判断[^]*?未达标[^]*?长度超限/);
-  assert.doesNotMatch(html, /仍有判分异议|有异议|判分依据已确认|hidden-|internal-id/);
+  assert.doesNotMatch(html, /仍有判分异议|有异议|hidden-|internal-id/);
 });
 
-test('reviewer notes never replace case grades or turn the original paired checks into historical grades', () => {
+test('reviewer notes preserve case grades and paired checks', () => {
   for (const disputes of [undefined, observedReport.disputes]) {
     const data = observedRun({ ...observedReport, disputes });
     const html = render([], 'ready', true, data, 'experiments');
     assert.match(html, /Paired checks[^]*?data-change="fixed"/);
     assert.match(html, /System result in this report Failed[^]*?System result in this report Passed/);
     assert.match(html, /How to interpret this evidence/);
-    assert.doesNotMatch(html, /Grade disputed|Reference confirmed|Before reference review|System grade before reference review|data-verdict="reviewed"|hidden-/);
+    assert.doesNotMatch(html, /Grade disputed|hidden-/);
   }
   const link = observedReport.disputes![0].link;
   const mixed = observedRun({ ...observedReport, disputes: [...observedReport.disputes!, { link }] });
@@ -2134,34 +1882,33 @@ test('reviewer notes never replace case grades or turn the original paired check
   assert.doesNotMatch(html, /Outstanding grading objections 2/);
 });
 
-test('per-answer evidence separates current results from the original delivery check, initial view and reference review', () => {
+test('per-answer evidence separates current results from the original delivery check and grading objections', () => {
   const data = observedRun({
     ...fieldGrades, observations: [
-      { comparison: 1, side: 'candidate', recorded: 'fail', delivered: ['answer'], calculationIds: [],
+      { comparison: 1, side: 'candidate', recorded: 'fail', calculationIds: [],
         files: { declared: 1, withCriteria: 1, inventory: 'pass' } },
-      { comparison: 1, side: 'candidate', repeat: 1, recorded: 'conflict', delivered: [], calculationIds: [],
+      { comparison: 1, side: 'candidate', repeat: 1, recorded: 'conflict', calculationIds: [],
         files: { declared: 0, withCriteria: 0, inventory: 'fail' } },
     ],
   });
   const html = render([], 'ready', true, data);
-  assert.match(html, /System result in this report Failed[^]*?Original delivery check Passed[^]*?Reviewer’s initial view Failed[^]*?System grade at the time Passed/);
+  assert.match(html, /System result in this report Failed[^]*?Original delivery check Passed/);
   assert.match(html, /System result in this report Conflicting evidence[^]*?No files declared[^]*?Original delivery check Failed/);
-  assert.match(html, /Check grades changed 2/);
+  assert.match(html, /Outstanding grading objections 1/);
   assert.doesNotMatch(html, /0\/0|hidden-/);
 });
 
-test('answer evidence stays in its own round and requires a completed, released review', () => {
+test('answer evidence links to the current repeat and requires a completed, released review', () => {
   const data = observedRun();
-  const rounds = [{ at: 2, feedback: '', candidate: 3, acceptance: data.acceptance, comparisons: fieldRun.comparisons! }];
-  const history = render([], 'ready', true, { ...fieldRun, rounds }, 'acceptance');
-  assert.match(history, /Historical report[^]*?Evidence by answer[^]*?aria-controls="customization-round-1-case-1-candidate-repeat-1"[^]*?#3, #7/);
-  assert.equal(history.match(/Evidence by answer/g)?.length, 1);
+  const html = render([], 'ready', true, data, 'acceptance');
+  assert.match(html, /Evidence by answer[^]*?aria-controls="customization-case-1-candidate-repeat-1"[^]*?#3, #7/);
+  assert.equal(html.match(/Evidence by answer/g)?.length, 1);
   const hidden = /Evidence by answer|System result in this report|Reviewer notes|#3, #7|Reviewer’s view on this statement only|hidden-note/;
   for (const tab of ['overview', 'acceptance', 'experiments'] as const) {
     assert.doesNotMatch(render([], 'ready', true, fieldRun, tab), hidden);
-    assert.doesNotMatch(render([], 'paused', true, { ...data, rounds }, tab), hidden);
-    assert.doesNotMatch(render([], 'ready', true, { ...data, rounds, fieldReview: undefined }, tab), hidden);
-    assert.doesNotMatch(render([], 'ready', true, { ...data, rounds,
+    assert.doesNotMatch(render([], 'paused', true, data, tab), hidden);
+    assert.doesNotMatch(render([], 'ready', true, { ...data, fieldReview: undefined }, tab), hidden);
+    assert.doesNotMatch(render([], 'ready', true, { ...data,
       acceptance: { ...data.acceptance, status: 'running' } }, tab), hidden);
   }
 });
@@ -2173,16 +1920,15 @@ test('read-only snapshots identify the archived version', () => {
       backupId: 'snap-1',
       backupCreatedAt: 90,
       restoredAt: 100,
-      unverifiedIndependence: true,
       archived: true,
     },
     outboundPolicy: { remoteModel: true, toolNetwork: false, hostedSearch: false },
     versionKind: 'bare',
     skill: undefined,
     skills: [],
-    decision: 'adopt',
+    selectionReview: bareReview,
   }, 'overview');
-  assert.match(html, /Read-only snapshot archive/);
+  assert.match(html, /Read-only snapshot archive[^]*?Explicit reuse requires current permission/);
   assert.match(html, /Use bare harness/);
 });
 
@@ -2222,6 +1968,7 @@ test('blocking publication restricts ZIP downloads independently of local use', 
     build: pass, install: pass, remove: pass, permissions: pass, tools: pass, task: pass, terminal: pass,
   };
   const blockedRun: Partial<Run> = {
+    selectionReview: { ...bareReview, bare: false, targetId: 'fixture', archiveSha256, candidate: 1 },
     harness: 'codex',
     downloadUrl: undefined,
     publicationBlocked: { at: 100, reason: 'User blocked public release', by: 'user' },
@@ -2237,7 +1984,6 @@ test('blocking publication restricts ZIP downloads independently of local use', 
       selectForProject: { allowed: true },
       shareProject: { allowed: false, reason: 'Blocked by publication control', code: 'blocked' },
       releasePublic: { allowed: false, reason: 'Blocked by publication control', code: 'blocked' },
-      regrade: { allowed: true },
       useAsBaselineAuto: { allowed: true },
       useAsBaselineExplicit: { allowed: true },
     },
@@ -2250,13 +1996,12 @@ test('blocking publication restricts ZIP downloads independently of local use', 
   assert.doesNotMatch(deliveryHtml, /id="customization-download"|Download ZIP/);
   assert.match(deliveryHtml, /User blocked public release/);
 
-  const denied = { allowed: false, reason: 'Supplement entry failed', code: 'blocked' } as const;
+  const denied = { allowed: false, reason: 'Material permission revoked', code: 'blocked' } as const;
   const failed = render([], 'ready', true, {
     ...blockedRun,
     publicationBlocked: undefined,
     delivery: {
       ...blockedRun.delivery!,
-      supplementRestriction: { at: 101, archiveSha256, failedEntries: ['scripts/run.py'], reason: 'Supplement entry failed' },
       distributionRestricted: { reason: 'Third-party trial-only component' },
     },
     operationPermissions: {
@@ -2265,13 +2010,34 @@ test('blocking publication restricts ZIP downloads independently of local use', 
       releasePublic: denied, useAsBaselineExplicit: denied, useAsBaselineAuto: denied,
     },
   }, 'delivery');
-  assert.match(failed, /Supplement entry failed/);
+  assert.match(failed, /Project selection · Restricted[^]*?Project sharing · Restricted/);
   assert.match(failed, /Third-party trial-only component/);
   assert.doesNotMatch(failed, /Open workbench|id="tryout-open"|id="customization-activate"|id="customization-download"/);
   assert.match(failed, /format=report/);
+
+  const unverified = { status: 'uncertain' as const, detail: 'No invocation recorded' };
+  const needsCall = { allowed: false, reason: 'Call required for selection', code: 'unverified' };
+  const incomplete: Partial<Run> = {
+    ...blockedRun, publicationBlocked: undefined,
+    delivery: { archiveSha256, status: 'unverified', report: {
+      ...report, tools: unverified, task: { status: 'not-applicable', detail: 'No business check requested' },
+      entries: [{ component: 'test', kind: 'python', entry: 'tool.py', required: true, permissions: pass, tool: unverified }],
+    } },
+    operationPermissions: {
+      ...blockedRun.operationPermissions!, selfDownload: { allowed: true }, selectForProject: needsCall,
+      shareProject: needsCall, releasePublic: needsCall,
+    },
+  };
+  const summary = render([], 'ready', true, incomplete);
+  assert.match(summary, /id="customization-redeliver"/);
+  assert.match(summary, /Installation checks incomplete[^]*?Business checks after installation Not tested[^]*?Required entries called after installation 0\/1/);
+  const details = render([], 'ready', true, incomplete, 'delivery');
+  assert.match(details, /Call required for selection[^]*?Open workbench[^]*?Personal download · Allowed[^]*?Project selection · Restricted/);
+  assert.match(details, /Download ZIP[^]*?Invocation after installation[^]*?Unverified/);
+  assert.doesNotMatch(details, /id="customization-activate"/);
 });
 
-test('an archived run without a bundle still has a report and cannot be regraded', () => {
+test('an archived run without a bundle still has a report', () => {
   const archived: Partial<Run> = {
     downloadUrl: undefined,
     operationPermissions: {
@@ -2281,7 +2047,6 @@ test('an archived run without a bundle still has a report and cannot be regraded
       selectForProject: { allowed: false, reason: 'Target baseline missing', code: 'missing_target' },
       shareProject: { allowed: false, reason: 'No bundle', code: 'no_bundle' },
       releasePublic: { allowed: false, reason: 'No bundle', code: 'no_bundle' },
-      regrade: { allowed: false, reason: 'Snapshot archived (read-only)', code: 'archived' },
       useAsBaselineAuto: { allowed: false, reason: 'Snapshot archived', code: 'blocked' },
       useAsBaselineExplicit: { allowed: true },
     },
@@ -2290,12 +2055,39 @@ test('an archived run without a bundle still has a report and cannot be regraded
   assert.match(unchangedDelivery, /format=report/);
   assert.match(unchangedDelivery, /Target baseline missing/);
   assert.doesNotMatch(unchangedDelivery, /id="customization-activate"|id="customization-download"/);
-  const archivedExperiments = render([], 'unchanged', true, {
-    ...archived,
-    comparisons: [{ ...graded, kind: 'development' }],
-  }, 'experiments');
-  assert.match(archivedExperiments, /data-regrade-blocked[^>]*>Snapshot archived \(read-only\)/);
-  assert.doesNotMatch(archivedExperiments, /Regrade saved answers/);
+});
+
+test('selection displays the actual target, both opinions and limitations separately from installation', () => {
+  const selectionReview: NonNullable<Run['selectionReview']> = {
+    previous: 'old-choice', targetId: 'tested-package', harness: 'codex', harnessVersion: '1.0.0',
+    candidate: 3, bare: false, fingerprint: 'a'.repeat(64), archiveSha256: 'b'.repeat(64),
+    technical: {
+      target: { harness: 'codex', version: '1.0.0', arch: 'x64', platform: 'linux' },
+      checks: { build: 'pass', install: 'pass', remove: 'pass', terminal: 'pass', permissions: 'pass' },
+      usageUnknown: ['extras'],
+      entries: [
+        { component: 'draw', entry: 'draw.py', kind: 'python', required: true, invocation: 'uncertain', permissions: 'pass', tool: 'uncertain' },
+        { component: 'send', entry: 'send.py', kind: 'python', required: false, invocation: 'pass', permissions: 'pass', tool: 'fail' },
+      ],
+    },
+    limitations: ['Unmeasured edge case'], advice: [{ runId: 'fixture', opinions: advice('keep')! }, {
+      runId: 'other', opinions: [{ id: 'reviewer-1', purpose: 'replacement', author: 'reviewer', source: 'field_finding',
+        text: 'Prefer the candidate', action: 'replace' }],
+    }],
+  };
+  const html = render([], 'ready', true, {
+    restored: true, selectionReview, baselineLimitations: ['Baseline invocation missing'], selectionReceipts: [
+      { id: 1, at: 100, requested: 'fixture', previous: null, selected: 'historical-package', bare: false },
+    ],
+  });
+  assert.match(html, /Lead agent[^]*?Keep the original[^]*?old-choice[^]*?tested-package[^]*?Tested revision #3/);
+  assert.match(html, /SHA-256 b{64}[^]*?View source run[^]*?Acceptance agent[^]*?Switch to the candidate/);
+  assert.match(html, /Script usage unspecified · extras/);
+  assert.match(html, /Required entry draw\/draw.py[^]*?Invocation uncertain[^]*?Other entry send\/send.py[^]*?Output fail/);
+  assert.match(html, /Baseline delivery limitation · Baseline invocation missing/);
+  assert.match(html, /Unmeasured edge case[^]*?default baseline[^]*?verification results stay unchanged[^]*?id="customization-activate"[^]*?Confirm selection/);
+  assert.match(html, /Project selection history[^]*?historical-package/);
+  assert.match(html, /id="customization-opinion-editor"[^]*?Add evidence, object or correct your own opinion/);
 });
 
 test('the overview retains conditional advice, attributed corrections and withheld states', () => {
@@ -2303,81 +2095,53 @@ test('the overview retains conditional advice, attributed corrections and withhe
   const report: typeof base = {
     ...base,
     version: 2,
-    selection: 'alternatives',
-    choices: {
-      batch: { ready: 2, reviewed: 0, hold: 1, open: 0 },
-      reuse: [
-        { findingId: 'F-1', side: 'candidate', action: 'use', condition: 'Short invoices', validity: 'valid' },
-        { findingId: 'F-2', side: 'candidate', action: 'trial', condition: 'Long ledgers', validity: 'invalidated', validityReason: 'Overturned by formal regrade on case #1' },
-        { findingId: 'F-3', side: 'original', action: 'use', condition: 'Legacy exports', validity: 'superseded', validityReason: 'Superseded by rev-1' },
-        { findingId: 'F-4', side: 'candidate', action: 'avoid', condition: 'Secret token path', validity: 'withheld_access' },
-      ],
-      replacement: [
-        { findingId: 'F-5', action: 'replace', condition: 'Short invoices', validity: 'valid', reviewedPairs: 1 },
-        { findingId: 'F-6', action: 'split', condition: 'Mixed batches', validity: 'pending_review', validityReason: 'Pending scoped regrade' },
-      ],
-    },
     findings: [
-      { id: 'F-1', area: 'reuse', action: 'use', condition: 'Short invoices', text: 'Candidate handles short invoices cleanly.', links: [base.findings[0].links[0]], validity: 'valid' },
-      { id: 'F-2', area: 'reuse', action: 'trial', condition: 'Long ledgers', text: 'Original finding text on long ledgers preserved.', links: [base.findings[0].links[0]], validity: 'invalidated', validityReason: 'Overturned by formal regrade on case #1' },
-      { id: 'F-3', area: 'reuse', action: 'use', condition: 'Legacy exports', text: 'Original finding text on legacy exports preserved.', links: [base.findings[1].links[0]], validity: 'superseded', supersededBy: 'rev-1', validityReason: 'Superseded by rev-1' },
-      { id: 'F-4', area: 'reuse', action: 'avoid', text: '', links: [base.findings[0].links[0]], validity: 'withheld_access', validityReason: 'Redacted by access boundary' },
-      { id: 'F-5', area: 'replacement', action: 'replace', condition: 'Short invoices', text: 'Switch for short invoices.', links: [base.findings[0].links[0], base.findings[1].links[0]], validity: 'valid' },
-      { id: 'F-6', area: 'replacement', action: 'split', condition: 'Mixed batches', text: 'Original split advice text preserved.', links: [base.findings[0].links[0], base.findings[1].links[0]], validity: 'pending_review', validityReason: 'Pending scoped regrade' },
+      { id: 'F-1', area: 'reuse', action: 'use', condition: 'Short invoices', text: 'Candidate handles short invoices cleanly.', links: [base.findings[0].links[0]] },
+      { id: 'F-2', area: 'reuse', action: 'trial', condition: 'Long ledgers', text: 'Original finding text on long ledgers preserved.', links: [base.findings[0].links[0]], notices: ['Cited answer missing on case #1'] },
+      { id: 'F-3', area: 'reuse', action: 'use', condition: 'Legacy exports', text: 'Original finding text on legacy exports preserved.', links: [base.findings[1].links[0]], supersededBy: 'rev-1' },
+      { id: 'F-4', area: 'reuse', action: 'avoid', text: 'Secret token path', links: [base.findings[0].links[0]], withheld: 'Redacted by access boundary' },
+      { id: 'F-5', area: 'replacement', action: 'replace', condition: 'Short invoices', text: 'Switch for short invoices.', links: [base.findings[0].links[0], base.findings[1].links[0]] },
+      { id: 'F-6', area: 'replacement', action: 'split', condition: 'Mixed batches', text: 'Original split advice text preserved.', links: [base.findings[0].links[0], base.findings[1].links[0]], notices: ['Cited criterion unavailable'] },
     ],
   };
   const html = render([], 'ready', true, {
     ...fieldRun,
     acceptance: { ...fieldSpace, field: { report } },
-    developmentOpinion: { decision: 'adopt', conclusion: 'Pre-constraint development conclusion.' },
-    userVerification: {
-      runId: 'fixture', targetKind: 'candidate', completedAt: 50, status: 'failed',
-      mandatoryPassed: 0, mandatoryFailed: 1, mandatoryUnmeasured: 0,
-      recommendationConstrained: true, constraintReason: 'Mandatory user check failed.',
-      results: [],
-    },
-    opinionRevisions: [
-      { id: 'rev-1', at: 60, author: 'reviewer', area: 'reuse', supersedes: 'F-3', action: 'avoid', target: { kind: 'baseline', side: 'original' }, condition: 'Legacy exports', basis: 'Reviewer corrected legacy export scope.', limitations: ['Legacy format only'] },
-      { id: 'rev-2', at: 65, author: 'planner', area: 'note', rebuts: 'rev-1', basis: 'Planner notes remaining edge cases.', limitations: [] },
-    ],
     opinions: [
-      { id: 'F-2', author: 'reviewer', purpose: 'reuse', action: 'trial', condition: 'Long ledgers', text: 'Original finding text on long ledgers preserved.', validity: 'invalidated', validityReason: 'Overturned by formal regrade on case #1', source: 'field_finding' },
-      { id: 'F-4', author: 'reviewer', purpose: 'reuse', action: 'avoid', condition: 'Secret token path', text: '', validity: 'withheld_access', validityReason: 'Redacted by access boundary', source: 'field_finding' },
-      { id: 'rev-1', author: 'reviewer', purpose: 'reuse', supersedes: 'F-3', action: 'avoid', condition: 'Legacy exports', text: 'Reviewer corrected legacy export scope.', validity: 'valid', source: 'opinion_revision' },
+      ...report.findings.map(item => ({
+        ...item, id: item.id!, author: 'reviewer' as const, purpose: item.area, source: 'field_finding' as const,
+      })),
+      { id: 'rev-2', author: 'planner', purpose: 'note', rebuts: 'rev-1', text: 'Planner notes remaining edge cases.', source: 'opinion_revision' },
+      { id: 'rev-1', author: 'reviewer', purpose: 'reuse', supersedes: 'F-3', action: 'avoid', condition: 'Legacy exports', text: 'Reviewer corrected legacy export scope.', source: 'opinion_revision' },
     ],
   }, 'overview');
 
-  assert.match(html, /Post-completion updates apply/);
-  assert.match(html, /Mandatory user check failed/);
   assert.match(html, /Short invoices/);
-  assert.match(html, /Long ledgers[^]*?Invalidated[^]*?Overturned by formal regrade on case #1/);
-  assert.match(html, /Legacy exports[^]*?Superseded[^]*?Superseded by rev-1/);
-  assert.match(html, /Mixed batches[^]*?Pending review[^]*?Pending scoped regrade/);
+  assert.match(html, /Long ledgers[^]*?Cited answer missing on case #1/);
+  assert.match(html, /Corrected by author[^]*?rev-1[^]*?Legacy exports/);
+  assert.match(html, /Mixed batches[^]*?Cited criterion unavailable/);
   assert.match(html, /Original finding text on long ledgers preserved/);
   assert.match(html, /Original finding text on legacy exports preserved/);
   assert.match(html, /Original split advice text preserved/);
-  assert.match(html, /Conditions omitted by access boundary/);
+  assert.match(html, /Redacted by access boundary/);
   assert.doesNotMatch(html, /Secret token path/);
-  assert.match(html, /id="customization-development-opinion"[^]*?Pre-constraint development conclusion/);
-  assert.match(html, /id="customization-opinion-revisions"[^]*?Reviewer[^]*?Supersedes[^]*?F-3[^]*?Do not use for now[^]*?Reviewer corrected legacy export scope/);
-  assert.match(html, /id="customization-opinion-revisions"[^]*?Lead agent \(planner\)[^]*?Rebuts[^]*?rev-1[^]*?Planner notes remaining edge cases/);
-  assert.match(html, /id="customization-opinions"[^]*?data-opinion-validity="invalidated"/);
+  assert.match(html, /Acceptance agent[^]*?Supersedes[^]*?F-3[^]*?Do not use for now[^]*?Reviewer corrected legacy export scope/);
+  assert.match(html, /Lead agent[^]*?Rebuts[^]*?rev-1[^]*?Planner notes remaining edge cases/);
+  assert.match(html, /id="customization-outcome"[^]*?data-opinion="F-2"/);
 });
 
-test('FieldChecks renders dispute cite, criterion, and reason on released field reports while hiding internal observation and receipt IDs', async () => {
+test('FieldChecks renders dispute cite, criterion, and reason on released field reports while hiding internal observation IDs', async () => {
   const report: FieldReport = {
     ...observedReport,
     disputes: [
       {
         link: { comparison: 1, side: 'candidate', observation: 'hidden-obs-dispute-1' },
-        receipt: 'hidden-receipt-dispute-1',
         cite: 'E1C',
         criterion: 'Q2',
         reason: 'Output preserves exact currency rounding despite trailing whitespace.',
       },
       {
         link: { comparison: 1, side: 'candidate', repeat: 1, observation: 'hidden-obs-ungraded-1' },
-        receipt: 'hidden-receipt-ungraded-1',
         ungraded: true,
         cite: 'E1CR1',
         criterion: '@delivery',
@@ -2390,17 +2154,139 @@ test('FieldChecks renders dispute cite, criterion, and reason on released field 
     const html = render([], 'ready', true, data, tab);
     assert.match(html, /Grading dispute \(E1C\)[^]*?Criterion Q2[^]*?Output preserves exact currency rounding despite trailing whitespace\./);
     assert.match(html, /Ungraded note \(E1CR1\)[^]*?Criterion @delivery[^]*?Delivered files cover the checklist even without a content rubric\./);
-    assert.doesNotMatch(html, /hidden-obs-dispute-1|hidden-receipt-dispute-1|hidden-obs-ungraded-1|hidden-receipt-ungraded-1/);
+    assert.doesNotMatch(html, /hidden-obs-dispute-1|hidden-obs-ungraded-1/);
   }
   const experimentsHtml = render([], 'ready', true, data, 'experiments');
   assert.match(experimentsHtml, /Grading dispute \(E1C\)[^]*?Criterion Q2[^]*?Output preserves exact currency rounding despite trailing whitespace\./);
-  assert.doesNotMatch(experimentsHtml, /hidden-obs-dispute-1|hidden-receipt-dispute-1|hidden-obs-ungraded-1|hidden-receipt-ungraded-1/);
+  assert.doesNotMatch(experimentsHtml, /hidden-obs-dispute-1|hidden-obs-ungraded-1/);
   const { module: { default: ZhView } } = await importView('zh');
   const zhHtml = render([], 'ready', true, data, 'acceptance', ZhView);
   assert.match(zhHtml, /判分分歧 \(E1C\)[^]*?判项 Q2[^]*?Output preserves exact currency rounding despite trailing whitespace\./);
   assert.match(zhHtml, /未判定补充 \(E1CR1\)[^]*?判项 @delivery[^]*?Delivered files cover the checklist even without a content rubric\./);
-  assert.doesNotMatch(zhHtml, /hidden-obs-|hidden-receipt-/);
+  assert.doesNotMatch(zhHtml, /hidden-obs-/);
 
   const unreleased = render([], 'paused', true, data, 'acceptance');
-  assert.doesNotMatch(unreleased, /Output preserves exact currency rounding|Delivered files cover the checklist|hidden-obs-|hidden-receipt-/);
+  assert.doesNotMatch(unreleased, /Output preserves exact currency rounding|Delivered files cover the checklist|hidden-obs-/);
+});
+
+test('stopping without a target, a starting harness and a bare candidate have distinct controls', () => {
+  const stopped = render([], 'unchanged', true, { stoppedWithoutTarget: true, baselineId: 'old' }, 'delivery');
+  assert.match(stopped, /Run ended without a selected version/);
+  assert.doesNotMatch(stopped, /Starting version retained|customization-activate|Baseline assessed/);
+  const starting = render([], 'unchanged', true, {}, 'delivery');
+  assert.match(starting, /Starting version retained/);
+  assert.doesNotMatch(starting, /customization-activate/);
+  const candidate = render([], 'unchanged', true, { versionKind: 'bare', skills: [], selectionReview: bareReview }, 'delivery');
+  assert.match(candidate, /Use bare harness/);
+  assert.match(candidate, /bare harness was tested as a candidate/);
+  assert.doesNotMatch(candidate, /Starting version retained/);
+});
+
+test('trial decisions remain separate from delivery advice and evidence links check execution IDs', () => {
+  const html = render([], 'ready', true, {
+    ...fieldRun, policy: 'trial', recommendationRequest: 'none',
+    comparisons: [{ ...fieldSample, executionIds: { candidate: 'current' } }],
+    opinions: [{
+      id: 'op-1', author: 'reviewer', text: 'Short tasks', purpose: 'reuse', source: 'field_finding',
+      measurements: [{ side: 'original', executionId: 'before', status: 'fail' }],
+      limitations: ['Only cited conditions'], counterexamples: [
+        { comparison: 1, side: 'candidate', executionId: 'current', status: 'fail' },
+        { comparison: 1, side: 'candidate', executionId: 'older', status: 'uncertain' },
+      ],
+    }],
+  });
+  assert.match(html, /Acceptance agent[^]*?Short tasks[^]*?No recommendation requested/);
+  assert.match(html, /Cited measurements 1[^]*?Failed[^]*?before \/ Starting version[^]*?Failed measurement/);
+  assert.match(html, /Only cited conditions[^]*?Failed measurement[^]*?aria-controls="customization-case-1-candidate"[^]*?Unresolved evidence[^]*?Unavailable/);
+  assert.doesNotMatch(html, /Old selection text/);
+});
+
+test('opinion citations open the authorized observation or installed submission by execution', () => {
+  const trial: Comparison = { ...graded, caseId: 'brief', executionIds: { candidate: 'installed' } };
+  const link = { sample: 2, repetition: 2, caseId: 'brief', reinstallExecutionId: 'installed', status: 'pass' as const };
+  const run: Partial<Run> = {
+    selectedAttempt: 3,
+    publicObservations: [{ ...observation, caseId: 'list', repeatOf: { execution: 'first', ordinal: 1 } }],
+    executionHistory: [{ ...execution, trialSubmission: 'verified' },
+      { ...execution, id: 'installed', scope: 'installation', trialSubmission: 'verified' }],
+    delivery: {
+      history: [{ candidate: 3 }, {
+        candidate: 3, reused: [{ sample: 1, from: 1 }], trials: [trial], trialLinks: [{ ...link, origin: 'fresh' }],
+      }],
+      candidate: 3, trials: [graded, trial], reused: [{ sample: 2, from: 2 }],
+      trialLinks: [{ ...link, origin: 'reusedGrade' }],
+    },
+    opinions: [{
+      id: 'op', author: 'user', purpose: 'note', source: 'opinion_revision', text: 'Check both',
+      evidenceRefs: [{ executionId: execution.id, candidate: 3, caseId: 'list' }, { executionId: 'installed', caseId: 'brief' }],
+    }],
+  };
+  const html = render([], 'ready', true, run);
+  assert.match(html, /<option value="answer-1">Observation 1[^<]*list[^<]*Candidate #3[^<]*Repeat 1/);
+  assert.equal(html.match(/<option value="installed">/g)?.length, 1);
+  assert.match(html, /aria-controls="customization-observation-1"/);
+  assert.match(html, /aria-controls="customization-installation-2-2">Reinstall #2[^<]*brief[^<]*Answer 2/);
+  assert.match(render([], 'ready', true, run, 'experiments'), /id="customization-observation-1"/);
+  assert.match(render([], 'ready', true, run, 'delivery'), /id="customization-installation-2-2"/);
+  const withdrawn = render([], 'ready', true, { ...run, executionHistory: [execution] });
+  assert.doesNotMatch(withdrawn, /<option value="(installed|answer-1)"|aria-controls="customization-(observation|installation)-/);
+});
+
+test('a shared closing reply appears with every addressed message and leaves later messages separate', () => {
+  const html = render([], 'ready', true, { conversation: {
+    revision: 1, closingCutoffSequence: 2, messages: [
+      ...['Use A', 'Keep B'].map((text, i) => ({
+        runId: 'fixture', id: 'm' + i, text, createdAt: i + 1, sequence: i + 1, state: 'answered' as const,
+        reply: 'A and B confirmed', influencedDecision: 'Both included',
+      })),
+      { runId: 'fixture', id: 'm3', text: 'Also C', createdAt: 3, sequence: 3, state: 'received', afterClosingCutoff: true },
+    ],
+  } });
+  assert.match(html, /Use A[^]*?Both included[^]*?A and B confirmed[^]*?Keep B[^]*?Both included[^]*?A and B confirmed/);
+  assert.match(html, /Follow-up only, excluded from this version[^]*?Also C/);
+  assert.equal(html.match(/A and B confirmed/g)?.length, 2);
+});
+
+test('requested trials, missing repeats and failed executions remain distinct from observations and scores', () => {
+  const data: Partial<Run> = {
+    commissionProgress: { gaps: ['The extra answer is missing'], requirements: [{
+      quote: 'Try two examples', scope: 'all', side: 'selected', unit: 'inputs', inputs: 1, count: 2, repeats: 0,
+      answered: 1, required: 2, observed: 1, passed: 0, failed: 0, unverified: 0, missing: 1,
+      reused: 0, unresolved: 0, incomparable: 0, executions: [
+        { caseId: 'first', sourceRunId: 'trial', executionId: 'e1', repeat: 0, side: 'original', reused: false, status: 'observed' },
+      ],
+    }] },
+    comparisons: [graded], repairTargetCaseId: 'fault', evidenceReport: {
+      ...evidenceReport, commissioned: [
+        { groupId: 'main', caseId: 'observe', comparison: 1, side: 'selected', mode: 'observe', mandatory: true, repeats: 2,
+          versions: [{ side: 'candidate', first: 'observed', repeats: 1, missingRepeats: 1 }] },
+        { groupId: 'extra', caseId: 'fault', side: 'both', mode: 'grade', mandatory: true, repeats: 0, incomparable: true,
+          versions: [{ side: 'original', first: 'error', repeats: 0, missingRepeats: 0 },
+            { side: 'candidate', first: 'missing', repeats: 0, missingRepeats: 0 }] },
+      ], publicAttempts: [{ example: 1, candidate: 0, sourceRunId: 'source', caseId: 'fault', executionId: 'request-1', status: 'failed', side: 'original' }],
+    },
+  };
+  const html = render([], 'ready', true, data);
+  assert.match(html, /Try two examples[^]*?Inputs 1\/2[^]*?Answers 1\/2[^]*?Observed 1[^]*?Missing 1[^]*?trial\/e1[^]*?The extra answer is missing/);
+  assert.match(html, /Observe only[^]*?First answer Observed[^]*?Recorded repeats 1[^]*?Missing repeats 1/);
+  assert.match(html, /Reported failure[^]*?Both versions[^]*?Execution failed[^]*?First answer Missing[^]*?No comparable pair/);
+  assert.match(html, /Public trial executions 1[^]*?Failed[^]*?request-1/);
+  assert.doesNotMatch(render([], 'paused', true, data, 'overview'), /Public trial executions|request-1/);
+});
+
+test('a comparison without a locked version shows the actual totals of each draft', () => {
+  const request: NonNullable<Run['commissionProgress']>['requirements'][number] = {
+    quote: 'Compare versions', scope: 'all', side: 'both', unit: 'inputs', inputs: 0, count: 1, repeats: 0,
+    answered: 0, required: 0, observed: 0, passed: 0, failed: 0, unverified: 0, missing: 0,
+    reused: 0, unresolved: 0, incomparable: 0, executions: [],
+  };
+  const html = render([], 'unchanged', true, {
+    stoppedWithoutTarget: true,
+    commissionProgress: { gaps: [], requirements: [{ ...request, byCandidate: true }],
+      candidates: [{ candidate: 1, requirements: [
+        { ...request, candidate: 1, inputs: 1, answered: 2, required: 2, observed: 2 },
+      ] }] },
+  });
+  assert.match(html, /Compare versions[^]*?Reported per candidate[^]*?Candidate #1[^]*?Answers 2\/2/);
+  assert.doesNotMatch(html, /Answers 0\/0|Missing 1/);
 });

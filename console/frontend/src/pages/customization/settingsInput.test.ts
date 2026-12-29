@@ -11,12 +11,51 @@ function provider(id: string, ...engines: string[]) {
 const saved: CustomizationSettings = {
   revision: 'r1',
   planner: { overridden: true, model: 'planner', baseUrl: 'https://planner.example/v1', hasKey: true, wireApi: 'openai-responses' },
+  grader: { shared: true, overridden: false, model: 'planner', baseUrl: 'https://planner.example/v1', hasKey: true, wireApi: 'openai-responses' },
   actor: { overridden: false, model: '', baseUrl: '', hasKey: false },
   network: { overridden: false, enabled: false, proxy: '' },
   search: { overridden: true, provider: 'kimi', url: '', workspace: '', engine: 'basic', hasKey: true,
     status: { provider: 'disabled', state: 'off', label: 'Off' } },
   services: [provider('kimi', 'basic', 'pro'), provider('minimax', 'cn', 'global'), provider('aliyun'), provider('searxng')],
 };
+
+test('sharing follows unsaved planner edits while a separate grader requires its own credential', () => {
+  const draft = settingsDraft(saved);
+  draft.planner.apiKey = 'synthetic-planner';
+  draft.planner.model = 'new-planner';
+  const shared = prepareSettings(saved, draft, en, 'grader');
+  assert.equal(shared.issue, undefined);
+  assert.equal(shared.patch.planner?.model, 'new-planner');
+  assert.deepEqual(shared.patch.grader, { shared: true });
+  assert.equal(prepareSettings(saved, draft, en).patch.grader, undefined);
+  draft.grader.shared = false;
+  assert.equal(prepareSettings(saved, draft, en).issue?.section, 'grader');
+  assert.equal(prepareSettings(saved, draft, en, 'grader').issue?.section, 'grader');
+  draft.grader.apiKey = 'synthetic-grader';
+  const independent = prepareSettings(saved, draft, en, 'grader');
+  assert.equal(independent.issue, undefined);
+  assert.deepEqual(independent.patch, {
+    revision: 'r1',
+    grader: { model: 'planner', baseUrl: saved.planner.baseUrl, wireApi: 'openai-responses', apiKey: 'synthetic-grader' },
+  });
+  draft.grader.wireApi = '';
+  assert.equal(prepareSettings(saved, draft, en, 'grader').issue?.section, 'grader');
+  assert.equal(prepareSettings(saved, draft, en, 'planner').issue, undefined);
+});
+
+test('a dedicated grader can return to sharing independently of the service defaults', () => {
+  const settings = { ...saved, grader: { ...saved.grader, shared: false, model: 'judge', overridden: true } };
+  const draft = settingsDraft(settings);
+  draft.grader.model = 'new-judge';
+  assert.equal(prepareSettings(settings, draft, en).issue, undefined);
+  draft.grader.baseUrl = 'https://other.example/v1';
+  assert.equal(prepareSettings(settings, draft, en).issue?.section, 'grader');
+  draft.grader.apiKey = 'synthetic-judge';
+  draft.grader.shared = true;
+  assert.deepEqual(prepareSettings(settings, draft, en).patch, { revision: 'r1', grader: { shared: true } });
+  draft.reset.grader = true;
+  assert.deepEqual(prepareSettings(settings, draft, en).patch, { revision: 'r1', grader: null });
+});
 
 test('an unknown protocol is never silently tested as Chat Completions', () => {
   const invalid: CustomizationSettings = { ...saved, planner: { ...saved.planner, wireApi: '' } };

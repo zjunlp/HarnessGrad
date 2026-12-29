@@ -70,16 +70,10 @@ export function scoringInput(source: string, outputs: string[] = []) {
       const { id } = item;
       if (!['pass', 'fail'].every(status => tests.some(test => test.expected[id] === status)))
         return { issue: 'controls' } as const;
-    } else if (typeof item.expected !== 'string' || (item.kind === 'model' && !item.expected.trim()))
+    } else if (item.kind === 'json' && typeof item.expected !== 'string')
+      return { issue: 'jsonExpected' } as const;
+    else if (typeof item.expected !== 'string' || (item.kind === 'model' && !item.expected.trim()))
       return { issue: 'expected' } as const;
   }
   return { plan: value as unknown as ScoringPlan } as const;
-}
-
-export function scoringFields(source: string, reuse: boolean, outputs?: string[]) {
-  if (reuse && !source.trim()) return { reuseScoring: true };
-  if (!source.trim()) return {};
-  const { plan } = scoringInput(source, outputs);
-  if (!plan) throw new Error('Invalid scoring plan');
-  return { scoring: plan };
 }

@@ -31,8 +31,7 @@ export function defaultHarness(options: Status['harnesses']) {
   return options.find(row => row.versions.length)?.id ?? legacyHarness;
 }
 
-// A model test only checks the request protocol. The run selector separately
-// uses the versions that the service has actually found on this machine.
+// A protocol test does not require a local installation. A harness trial does.
 export const actorTests = HARNESSES.map(value => ({
   value,
   label: harnessName(value) + (actorWires(value).length === 1 ? ' (' + wireLabel(actorWire(value)) + ')' : ''),

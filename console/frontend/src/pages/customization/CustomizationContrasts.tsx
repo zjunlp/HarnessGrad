@@ -22,6 +22,7 @@ function NewContrast({ run, onCreated }: Props) {
   const status = useResource<Status>(projectStatusPath(run.id) + '&includeHistory=1', { timeoutMs: 12000 });
   const [edits, setEdits] = useState(new Map<string, string | null>());
   const [prune, setPrune] = useState(false);
+  const [bare, setBare] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const request = useRef<AbortController | null>(null);
@@ -41,23 +42,21 @@ function NewContrast({ run, onCreated }: Props) {
     return { item, options, unavailable };
   });
   const loading = status.loading || status.refreshing;
-  const unavailable = rows.find(row => row.unavailable)?.unavailable;
+  const unavailable = !bare && rows.find(row => row.unavailable)?.unavailable;
   const plan = contrastPlan(items, edits, prune, status.data?.catalog);
   const harness = run.harness ?? legacyHarness;
   const missing = status.data?.harnesses && !status.data.harnesses.some(
     row => row.id === harness && row.versions.includes(run.harnessVersion));
   const issue = status.error ? problem(status.error, t('Could not load the component catalog.', '无法读取组件目录。'))
     : unavailable ? t(`${unavailable} is no longer available. Choose another action.`, `${unavailable} 已不可用，请重新选择。`)
-    : plan.empty ? t('Keep at least one component.', '请保留至少一个组件。')
-    : plan.conflict ? t(`Pruning would also remove ${plan.conflict}. Choose one action.`, `清理会移除待替换的 ${plan.conflict}，请保留一种操作。`)
-    : plan.dependent ? t(`${plan.dependent} requires ${plan.dependency}.`, `${plan.dependent} 依赖 ${plan.dependency}，请一并移除或保留依赖。`)
+    : !bare && plan.empty ? t('Keep at least one component.', '请保留至少一个组件。')
+    : !bare && plan.conflict ? t(`Pruning would also remove ${plan.conflict}. Choose one action.`, `清理会移除待替换的 ${plan.conflict}，请保留一种操作。`)
+    : !bare && plan.dependent ? t(`${plan.dependent} requires ${plan.dependency}.`, `${plan.dependent} 依赖 ${plan.dependency}，请一并移除或保留依赖。`)
     : status.data && !status.data.available ? status.data.problem || t('Service unavailable.', '定制服务不可用。')
     : missing ? t(`Restore ${runHarnessLabel(run)} to compare components.`, `请先恢复 ${runHarnessLabel(run)}，再对照组件。`)
-    : status.data && status.data.actor !== run.actor ? t('Restore the original answering model.', '请先恢复原来的答题模型。')
     : status.data && thinkingIssue(status.data, harness, t, run);
-  const input = contrastInput(run, plan.variant);
-  const preview = useContrastPreview(input, !loading && !issue && edits.size ? status.data : undefined);
-  if (items.length < 2 && !rows[0]?.options.length && !edits.size && !status.error && !loading) return null;
+  const input = contrastInput(run, bare ? { bare: true } : plan.variant);
+  const preview = useContrastPreview(input, !loading && !issue && (bare || edits.size) ? status.data : undefined);
   const disabled = pending || !preview.components;
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -91,7 +90,13 @@ function NewContrast({ run, onCreated }: Props) {
     <form className="mt-3 grid min-w-0 gap-3 rounded-lg border border-line p-3 [overflow-wrap:anywhere]" onSubmit={submit}>
       <p className="text-xs text-muted">{t('Rerun the same cases on the same harness and model. Changes apply only to the new run.',
         '用相同底座、模型和用例重新对照，改动仅用于新运行。')}</p>
-      {rows.map(({ item, options, unavailable }) => <div key={item.name} data-contrast-component={item.name} className="flex min-w-0 flex-wrap items-center gap-2">
+      <label className="flex items-start gap-2">
+        <input className="mt-1" type="checkbox" checked={bare} disabled={pending}
+          onChange={event => { setBare(event.currentTarget.checked); setError(''); }} />
+        {t('Test the bare harness as a candidate. Disable all components for this run. Project selection stays unchanged.',
+          '把裸底座作为候选实测。本次停用所有组件，项目选用保持不变。')}
+      </label>
+      {!bare && rows.map(({ item, options, unavailable }) => <div key={item.name} data-contrast-component={item.name} className="flex min-w-0 flex-wrap items-center gap-2">
         <span className="min-w-0 flex-[1_1_14rem]">
           <span className="font-medium">{item.name}</span>
           <span className="ms-2 text-xs text-muted">{componentLabel(item.kind, t)}</span>
@@ -123,7 +128,7 @@ function NewContrast({ run, onCreated }: Props) {
             }),
           ]} />
       </div>)}
-      {!!plan.orphans.length && <label className="flex items-start gap-2">
+      {!bare && !!plan.orphans.length && <label className="flex items-start gap-2">
         <input className="mt-1" type="checkbox" checked={prune} disabled={pending}
           onChange={event => { setPrune(event.currentTarget.checked); setError(''); }} />
         {t('Remove newly unused tools and services', '同时移除不再被引用的工具和服务')} {plan.orphans.join(t(', ', '、'))}
@@ -144,7 +149,7 @@ function NewContrast({ run, onCreated }: Props) {
 export function CustomizationContrasts({ run, onCreated }: Props) {
   return <>
     {!!run.contrasts?.length && <ContrastResults key={run.id} run={run} contrasts={run.contrasts} />}
-    {run.stage === 'ready' && !!run.trial?.trim() && !!run.comparisons?.length && !!components(run).length &&
+    {run.stage === 'ready' && !!run.comparisons?.some(row => !row.observeOnly) && !!components(run).length &&
       <NewContrast key={run.id} run={run} onCreated={onCreated} />}
   </>;
 }

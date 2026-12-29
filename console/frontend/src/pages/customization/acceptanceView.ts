@@ -1,6 +1,5 @@
 import type { Comparison, Run } from '../../../../../customization/contract';
 import type { AcceptanceCondition, AcceptanceProof, AcceptanceSpace } from '../../../../../customization/src/acceptance-contract';
-import { invalidFor } from '../../../../../customization/src/assessment-score.ts';
 
 // The same words may appear in both the goal and a reference, or under
 // different revisions. A check for one must not certify the other.
@@ -18,11 +17,9 @@ export function evidenceScope(row: Comparison, number: number, coverage: Run['co
   if (row.kind !== 'validation') return 'other';
   if (row.review?.status === 'overlap') return 'replay';
   if (row.review && row.review.status !== 'accept') return 'other';
-  if (invalidFor(row, title)) return 'other';
   // Several conditions can share one requirement. A case may be independent
   // for only one of them, even when the requirement links to this case.
-  if (row.review?.independentCoverage && !row.review.independentCoverage.some(item =>
-    (!title || item === title) && !invalidFor(row, item))) return 'other';
+  if (row.review?.independentCoverage && !row.review.independentCoverage.some(item => !title || item === title)) return 'other';
   const independent = coverage?.some(r => {
     if (!r.independent.includes(number)) return false;
     if (requirement === undefined) return true;
@@ -32,11 +29,11 @@ export function evidenceScope(row: Comparison, number: number, coverage: Run['co
   return independent ? 'independent' : 'other';
 }
 
-export function caseGroup(row: Comparison, number: number, policy: Run['policy'], coverage: Run['coverage']) {
+export function caseGroup(row: Comparison, number: number, coverage: Run['coverage']) {
   if (row.kind !== 'validation') return row.kind;
   const scope = evidenceScope(row, number, coverage);
   if (scope === 'replay') return 'replay';
-  if (policy === 'specified') return 'specified';
+  if (row.source === 'user') return 'specified';
   return scope === 'independent' ? 'independent' : 'validation';
 }
 
@@ -46,13 +43,8 @@ export function groupDecision(coverage: Run['coverage'], condition: AcceptanceCo
   return coverage?.find(item => requirementKey(item) === requirementKey(condition))?.status;
 }
 
-export function missingGroups(space: AcceptanceSpace, condition: AcceptanceCondition) {
-  return space.casePlan?.progress?.items?.filter(item => item.missingConditionIds?.includes(condition.id))
-    .map(item => item.id) ?? [];
-}
-
 // The reviewer may have judged a condition before the latest evidence was
-// reconciled. Historical rounds retain their own observations.
+// reconciled.
 export function assessedConditions(conditions: AcceptanceCondition[], report?: Run['evidenceReport']) {
   if (!report) return conditions;
   const statuses = new Map(report.claims.map(claim => [claim.conditionId, claim.status]));

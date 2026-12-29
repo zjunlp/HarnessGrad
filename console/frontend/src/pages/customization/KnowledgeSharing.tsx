@@ -45,8 +45,8 @@ export function KnowledgeSharing({ item, url, busy, save, cancel }: {
           {available.map(([id, title]) => <option key={id} value={id}>{title} #{id}</option>)}
         </select>
       </label>
-      <p className="text-xs text-muted">{t('Check the text, evidence and script for sensitive data. Execution requires separate approval and a passing test in the receiving project.',
-        '请检查正文、依据和脚本，确保已去除敏感信息。接收项目需要单独授权脚本并通过试用。')}</p>
+      <p className="text-xs text-muted">{t('Review the text, evidence and script. Only compatible sessions can read this version. The receiving project grants script execution separately.',
+        '请检查正文、依据和脚本。接收项目中仅授权范围相容的会话可读取，脚本执行需单独授权。')}</p>
     </>}
     {runs.data && !available.length && !shared.length && <p className="text-muted">
       {t('There is no other project to share with.', '当前没有其他项目可接收此版本。')}

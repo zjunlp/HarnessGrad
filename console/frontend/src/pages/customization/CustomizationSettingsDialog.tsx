@@ -7,10 +7,10 @@ import { useNavigationGuard } from '../../core/navigation';
 import { useI18n } from '../../core/preferences';
 import { useResource } from '../../core/resources';
 import { closeOnBackdrop, useDialog } from '../../shell/useDialog';
-import type { Harness } from '../../../../../customization/contract';
-import type { CustomizationSettings } from '../../../../../customization/src/settings-contract';
-import { ModelSettingsFields, NetworkSettingsFields, SearchSettingsFields } from './CustomizationSettingsFields';
-import { nativeSearchTested, problem, settingsPath, settingsSaved } from './service';
+import type { Harness, Status } from '../../../../../customization/contract';
+import type { CustomizationSettings, SettingsProbe } from '../../../../../customization/src/settings-contract';
+import { HarnessTrialFields, ModelSettingsFields, NetworkSettingsFields, SearchSettingsFields } from './CustomizationSettingsFields';
+import { nativeSearchTested, problem, settingsPath, settingsSaved, statusPath } from './service';
 import { draftSearchStatus, editSettings, prepareSettings, recordNativeTest, sections, settingsDraft, validProxy,
   type Section, type SettingsDraft } from './settingsInput';
 import { settingsMessage } from './settingsMessages';
@@ -20,7 +20,15 @@ import { legacyHarness } from './answerHarness';
 
 type Props = { harness?: Harness; onClose: () => void; onSaved?: () => void };
 type Notice = { ok: boolean; message: string; stale?: boolean };
-type Action = 'save' | 'test' | 'reload';
+type Action = 'save' | 'test' | 'trial' | 'reload';
+
+function ProbeResult({ result }: { result?: Notice }) {
+  const { t } = useI18n();
+  return <p role={result && !result.ok ? 'alert' : 'status'}
+    className={'mt-2 text-xs ' + (!result ? 'text-muted' : result.ok ? 'text-ok' : 'error')}>
+    {result?.message ?? t('No test result for these settings yet.', '当前设置尚无测试结果。')}
+  </p>;
+}
 
 export default function CustomizationSettingsDialog({ harness = legacyHarness, onClose, onSaved }: Props) {
   const { t } = useI18n();
@@ -32,10 +40,16 @@ export default function CustomizationSettingsDialog({ harness = legacyHarness, o
   const [edits, setEdits] = useState<SettingsDraft>();
   const draft = edits ?? (saved && settingsDraft(saved));
   const [section, setSection] = useState<Section>('planner');
+  const model = section === 'planner' || section === 'actor' || section === 'grader';
   const [testHarness, setTestHarness] = useState<Harness>();
   const selectedHarness = testHarness ?? saved?.actor.invalidWireApis?.[0] ?? harness;
+  const installed = useResource<Status>(statusPath, { enabled: section === 'actor', timeoutMs: 12000 });
+  const versions = installed.data?.harnesses.find(entry => entry.id === selectedHarness)?.versions ?? [];
+  const [version, setVersion] = useState('');
+  const selectedVersion = versions.includes(version) ? version : '';
   const [pending, setPending] = useState<Action>();
   const [notice, setNotice] = useState<Notice>();
+  const [results, setResults] = useState<Partial<Record<Section | 'trial', Notice>>>({});
   const [discovery, setDiscovery] = useState(false);
   const active = useRef<AbortController | null>(null);
   const leaving = useRef(false);
@@ -45,6 +59,7 @@ export default function CustomizationSettingsDialog({ harness = legacyHarness, o
   const busy = Boolean(pending);
   const discard = t('Discard changes to Harness customization settings?', '放弃未保存的 Harness 定制设置吗？');
   const titles = { planner: t('Customization model', '定制模型'), actor: t('Answer model', '答题模型'),
+    grader: t('Grading model', '评分模型'),
     search: t('Web search', '联网搜索'), network: t('Network & proxy', '联网与代理') };
   useNavigationGuard(dirty || busy ? () => leaving.current ? null : discard : null);
   useEffect(() => () => active.current?.abort(), []);
@@ -66,10 +81,15 @@ export default function CustomizationSettingsDialog({ harness = legacyHarness, o
     if (!draft) return;
     setEdits(editSettings(draft, update));
     setNotice(value => value?.stale ? value : undefined);
+    if (model) setResults(previous => ({
+      ...previous, [section]: undefined,
+      ...(section === 'actor' && { trial: undefined }),
+      ...(section === 'planner' && draft.grader.shared && { grader: undefined }),
+    }));
   }
 
   function cancelTest() {
-    if (pending !== 'test') return;
+    if (pending !== 'test' && pending !== 'trial') return;
     active.current?.abort();
     setNotice({ ok: false, message: t('Stopped waiting for the test. The request may already have been sent.',
       '已停止等待测试结果，请求可能已发出。') });
@@ -97,8 +117,16 @@ export default function CustomizationSettingsDialog({ harness = legacyHarness, o
         '请检查代理地址格式。仅填写 HTTP(S) 主机和可选端口，不含凭据、路径或查询参数。') });
       return;
     }
-    const target = action === 'test' ? section === 'actor' ? selectedHarness
-      : section === 'planner' ? 'planner' : 'search' : undefined;
+    if (action === 'trial' && (section !== 'actor' || !selectedVersion)) return;
+    const probe: SettingsProbe | undefined = action === 'trial'
+      ? { target: 'harness', harness: selectedHarness, harnessVersion: selectedVersion }
+      : action === 'test' && section !== 'network' ? { target: section === 'actor' ? selectedHarness : section } : undefined;
+    const target = probe?.target === 'harness' ? probe.harness : probe?.target;
+    const resultKey = action === 'trial' ? 'trial' : section;
+    function showResult(value: Notice | undefined) {
+      if (model && probe && !value?.stale) setResults(previous => ({ ...previous, [resultKey]: value }));
+      else setNotice(value);
+    }
     const { patch, issue } = prepareSettings(saved, draft, t, target, selectedHarness);
     if (action !== 'reload' && issue) {
       setSection(issue.section);
@@ -112,18 +140,27 @@ export default function CustomizationSettingsDialog({ harness = legacyHarness, o
     setPending(action);
     setNotice(undefined);
     try {
-      if (target) {
-        const result = await postJson<{ message: string }>(settingsPath + '/test', { target, ...patch }, { signal });
+      if (probe) {
+        showResult(undefined);
+        const result = await postJson<{ message: string }>(settingsPath + '/test', { ...probe, ...patch }, { signal });
         if (controller.signal.aborted) return;
         if (!result?.message) throw new Error();
         if (target === 'search') acceptSearchTest(result, 'passed');
-        setNotice({ ok: true, message: settingsMessage(result.message, t, t('Test completed.', '测试已完成。')) });
+        showResult({ ok: true, message: settingsMessage(result.message, t, t('Test completed.', '测试已完成。')) });
       } else {
         const result = action === 'reload' ? await getJson<CustomizationSettings>(settingsPath, { signal, cache: 'no-store' })
           : await postJson<CustomizationSettings>(settingsPath, patch, { signal });
         if (!result?.revision) throw new Error();
         setLatest(result);
         setEdits(undefined);
+        if (action === 'reload') {
+          setResults({});
+          setVersion('');
+        } else {
+          // Saving the tested draft can clear an invalid protocol flag. Keep
+          // the same harness selected so its result stays with that harness.
+          setTestHarness(selectedHarness);
+        }
         setNotice({ ok: true, message: action === 'save' ? t('Settings saved.', '设置已保存。') : t('Settings reloaded.', '已重新载入设置。') });
         window.dispatchEvent(new Event(settingsSaved));
         onSaved?.();
@@ -138,9 +175,8 @@ export default function CustomizationSettingsDialog({ harness = legacyHarness, o
       const message = stale ? target === 'search'
         ? t('Settings or search results changed. Reload to check.', '配置或搜索测试结果已更新，请重新载入。')
         : t('These settings changed elsewhere. Reload before saving.', '设置已在其他地方更改，请重新载入后再保存。')
-        : status === 409 ? t('Pause or finish running and queued jobs before saving.', '有运行中或排队的任务，请在暂停或结束后保存。')
-          : settingsMessage(problem(error, fallback), t, fallback);
-      setNotice({ ok: false, message, stale: stale || (!target && !status) });
+        : settingsMessage(problem(error, fallback), t, fallback);
+      showResult({ ok: false, message, stale: stale || (!target && !status) });
     } finally {
       active.current = null;
       setPending(undefined);
@@ -148,10 +184,10 @@ export default function CustomizationSettingsDialog({ harness = legacyHarness, o
   }
 
   const reset = draft?.reset[section];
-  const model = section === 'planner' || section === 'actor';
   const check = section === 'network';
-  const allowTest = section !== 'search' || (draft?.search.provider !== 'disabled' && draft?.network.enabled
-    && !draft.reset.network && !(draft.search.provider === 'native' && draft.reset.planner));
+  const allowTest = section === 'grader' ? !(draft?.grader.shared && draft.reset.planner)
+    : section !== 'search' || (draft?.search.provider !== 'disabled' && draft?.network.enabled
+      && !draft.reset.network && !(draft.search.provider === 'native' && draft.reset.planner));
   const fields = saved && draft && { saved, draft, change, busy };
   return <dialog id="customization-settings" ref={dialog} aria-labelledby="customization-settings-heading"
     className="dialog text-sm [overflow-wrap:anywhere]" onClick={event => closeOnBackdrop(event, close)}
@@ -190,7 +226,12 @@ export default function CustomizationSettingsDialog({ harness = legacyHarness, o
       </p> : <>
         <fieldset key={section} disabled={busy} className="mt-3 grid min-w-0 gap-3" aria-label={titles[section]}>
           {model ? <ModelSettingsFields {...fields} section={section} harness={selectedHarness}
-            chooseHarness={value => { setTestHarness(value); select('actor'); }} />
+            chooseHarness={value => {
+              setTestHarness(value);
+              setVersion('');
+              setResults(previous => ({ ...previous, actor: undefined, trial: undefined }));
+              select('actor');
+            }} />
             : check ? <NetworkSettingsFields {...fields} />
               : <SearchSettingsFields {...fields} showNetwork={() => select('network')}
                 current={draftSearchStatus(saved, draft, changed)} />}
@@ -198,16 +239,29 @@ export default function CustomizationSettingsDialog({ harness = legacyHarness, o
         {allowTest && <div className="mt-4 flex flex-wrap items-center gap-2">
           <button type="button" className="btn btn--sm" id="customization-settings-test" disabled={busy || notice?.stale} onClick={() => submit('test')}>
             {pending === 'test' ? t('Testing…', '正在测试…') : check ? t('Check format', '校验格式')
-              : model ? t('Test model', '测试模型') : t('Test web search', '测试联网搜索')}
+              : model ? t('Test model API', '测试模型接口') : t('Test web search', '测试联网搜索')}
           </button>
           {pending === 'test' && <button type="button" className="btn btn--sm" onClick={cancelTest}>
             {t('Stop waiting', '停止等待')}
           </button>}
           {!check && <span className="text-xs text-muted">{model
-            ? t('Tests whether the model API returns a tool call. No tool runs. The request may incur charges.',
-              '测试模型接口能否返回工具调用。测试不执行工具，请求可能产生费用。')
+            ? t('Checks whether the model can return a test tool call. No tool runs. The request may incur charges.',
+              '检查模型能否返回指定的工具调用。测试不执行工具，请求可能产生费用。')
             : t('Tests use the form values and may incur charges.', '测试使用当前表单内容，可能产生费用。')}</span>}
         </div>}
+        {allowTest && model && pending !== 'test' && <ProbeResult result={results[section]} />}
+        {section === 'actor' && (installed.loading
+          ? <p className="mt-3 text-xs text-muted">{t('Checking installed versions…', '正在检查已安装版本…')}</p>
+          : installed.error ? <ServiceError error={installed.error} retry={installed.refresh}
+            message={t('Could not check installed versions.', '无法读取已安装版本。')} />
+          : <>
+            <HarnessTrialFields harness={selectedHarness} versions={versions} version={selectedVersion}
+              choose={value => { setVersion(value); setResults(previous => ({ ...previous, trial: undefined })); }}
+              busy={busy || !!notice?.stale} run={() => submit('trial')} running={pending === 'trial'} />
+            {pending === 'trial' ? <button type="button" className="btn btn--sm mt-2" onClick={cancelTest}>
+              {t('Stop waiting', '停止等待')}
+            </button> : !!selectedVersion && <ProbeResult result={results.trial} />}
+          </>)}
       </>}
       {notice && <div id="customization-settings-message" role={notice.ok ? 'status' : 'alert'}
         className={'mt-3 flex flex-wrap items-center gap-2 ' + (notice.ok ? 'text-ok' : 'error')}>

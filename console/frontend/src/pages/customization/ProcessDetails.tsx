@@ -12,7 +12,7 @@ import { Operations } from './TaskEnvironment';
 export type Inspect = {
   run: Run;
   onOpen: (revision?: number) => void;
-  onCase: (number: number, round?: number) => void;
+  onCase: (number: number) => void;
   onTab: (tab: ProcessTab) => void;
 };
 
@@ -72,14 +72,14 @@ export function ProcessDetails({ item, items, labels, time, onSelect, onOpen, on
   const parent = items.find(x => x.id === item.parent);
   const children = items.filter(x => x.parent === item.id);
   const version = candidate ? run.attempts?.[candidate - 1] : undefined;
-  const archived = item.round ? run.rounds?.[item.round - 1] : undefined;
-  const record = unsealedCase((archived ?? run).comparisons, caseNo);
-  const space = (archived ?? run).acceptance;
-  const released = reviewComplete(run.stage, run.acceptance) && reviewComplete(run.stage, space);
+  const record = unsealedCase(run.comparisons, caseNo);
+  const space = run.acceptance;
+  const released = reviewComplete(run.stage, space);
   const visible = record && (record.kind !== 'validation' || released);
-  const sameVersion = item.role === 'original' || !candidate || (archived?.candidate ?? run.selectedAttempt ?? 0) === candidate;
+  const sameVersion = item.role === 'original' || !candidate || (run.selectedAttempt ?? 0) === candidate;
   const reason = step?.detail;
   const action = item.events[0]?.trace;
+  const scope = item.events.find(event => event.trace?.fileGrading)?.trace?.fileGrading;
   const delivery = item.work === 'delivery' || action?.stage === 'packaging';
   const firstByte = item.events.find(e => e.trace?.state === 'receiving')?.trace?.durationMs;
   const proofs = released && space?.status === 'completed'
@@ -104,17 +104,25 @@ export function ProcessDetails({ item, items, labels, time, onSelect, onOpen, on
     [t('Result', '操作结果'), step?.result],
     [t('Next', '下一步'), step?.next],
   ];
-  const who = item.work === 'answer' || item.role === 'original' || item.role === 'candidate' ? run.actor :
+  const who = item.work === 'grading' ? t('Configured grading model', '评分模型配置') + ' · ' + (run.grader ?? run.planner) :
+    item.work === 'answer' || item.role === 'original' || item.role === 'candidate' ? run.actor :
     item.role === 'planner' || item.tool === 'model' ? run.planner : undefined;
   return <section className="hg-operation grid min-w-0 content-start gap-3 text-sm/6" aria-label={t('Operation details', '操作详情')}>
     <div className="flex flex-wrap items-center gap-x-3 text-xs text-muted">
       <span>{labels.owner(item)}</span><span>{who}</span>
       <span>{labels.states[item.state]}</span>
-      {item.round && !!run.rounds?.length && <span>{t('Round ', '第 ')}{item.round}{t('', ' 轮')}</span>}
       <time>{time.format(item.at)}{item.end != null && ' – ' + time.format(item.end)}</time>
       {item.end != null && <span>{labels.duration(item.end - item.at)}</span>}
     </div>
     <h3 className="font-semibold whitespace-pre-wrap">{labels.title(item)}</h3>
+    {scope && <p className="flex flex-wrap gap-x-3 text-xs text-muted">
+      <strong>{t('Planned checks', '计划核对范围')}</strong>
+      {!!scope.declaredFiles && <span>{t('Files with content criteria', '有内容判据的文件')} {scope.filesWithCriteria}/{scope.declaredFiles}</span>}
+      {!!scope.presenceOnly && <span>{t('No separate content check', '无需单独检查内容')} {scope.presenceOnly}</span>}
+      {!!scope.uncheckedFiles && <span className="text-warn">{t('Files lacking criteria', '文件缺少判据')} {scope.uncheckedFiles}</span>}
+      {scope.replyContent !== 'none' && <span>{scope.replyContent === 'ifSubmitted'
+        ? t('Check reply if present', '如有正文则核对') : t('Check written reply', '核对答复正文')}</span>}
+    </p>}
     {item.tool && <code className="text-xs text-muted">{item.tool}</code>}
     {fields.map(([title, value], index) => value && value !== labels.title(item) && <div key={index}>
       <h4 className="text-xs text-muted">{title}</h4>
@@ -144,13 +152,13 @@ export function ProcessDetails({ item, items, labels, time, onSelect, onOpen, on
       : t('Grade reused from baseline', '复用了起始版的评分')}</p>}
     {firstByte != null && <p>{t('Time to first byte', '等待首个响应字节')} {labels.duration(firstByte)}</p>}
     <Materials item={item} run={run} />
-    <Evidence proofs={proofs} run={run} round={archived ? item.round : undefined} />
+    <Evidence proofs={proofs} run={run} />
     <div className="flex flex-wrap gap-x-4 gap-y-1 text-accent-ink">
       {observation && <button type="button" onClick={() => showCase(observation.id)}>
-        {t('View public observation', '查看公开观察')} {observation.number} · {t('Ungraded', '未评分')}
+        {t('View public observation', '查看公开观察')} {observation.number} · {t('Ungraded at execution', '执行时未评分')}
       </button>}
       {version && <button type="button" onClick={() => onOpen(candidate)}>{t('Changes in revision ', '查看改动，第 ')}{candidate}{t('', ' 版')}</button>}
-      {!delivery && caseNo && visible && sameVersion && <button type="button" className="text-start" onClick={() => onCase(caseNo, archived ? item.round : undefined)}>
+      {!delivery && caseNo && visible && sameVersion && <button type="button" className="text-start" onClick={() => onCase(caseNo)}>
         {t('Case ', '查看用例 ')}{caseNo} {record.check.label}
       </button>}
       {item.work === 'acceptance' && run.acceptance && <button type="button" onClick={() => onTab('acceptance')}>{t('View review', '查看需求验收')}</button>}

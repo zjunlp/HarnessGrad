@@ -1,32 +1,39 @@
+import { interpretationLines } from '../../../../../customization/src/interpretation-display';
 import { comparisonVersion } from '../../../../../customization/src/baseline';
+import { isFailedDelivery } from '../../../../../customization/src/delivery-contract';
+import { recommendationAuthor } from '../../../../../customization/src/review-policy';
+import { ApiError, asRecord } from '../../core/http';
 import { useEffect, useLayoutEffect, useState } from 'react';
 import { Tooltip } from '../../components/primitives/Feedback';
 import { TimelineMarker } from '../../components/primitives/Timeline';
 import { useI18n } from '../../core/preferences';
-import { EditDialog, Models, policyOptions } from './CustomizationComposer';
-import type { ManualRegrade, Run } from '../../../../../customization/contract';
-import type { FieldAction } from '../../../../../customization/src/field/choice-contract';
-import type { OpinionAuthor, OpinionValidity } from '../../../../../customization/src/field/types';
-import type { OpinionRevision } from '../../../../../customization/src/material-groups';
-import { finished, problem, runHref, runsPath, stageLabel, type ActivateOptions, type RunControl } from './service';
+import { EditDialog, Models } from './CustomizationComposer';
+import type { Edit } from './customizationInput';
+import type { Run } from '../../../../../customization/contract';
+import { finished, problem, runHref, runsPath, stageLabel, type RunControl } from './service';
 import { canResume, needsCriteriaReview, runClock } from './customizationState';
 import { CustomizationCoverage } from './CustomizationCoverage';
 import { assessedConditions, caseGroup, conditionCounts, needsReview } from './acceptanceView';
 import { trialScores } from './contrastView';
 import { Methods as ScoringMethods } from './ScoringDetails';
+import { RequirementSource } from './RequirementSource';
 import { ProtocolDetails } from './EvaluationDetails';
-import { ConditionStatus, RiskSummary } from './CustomizationAcceptance';
+import { ConditionStatus } from './CustomizationAcceptance';
 import { CustomizationAnalysis } from './CustomizationAnalysis';
-import { CustomizationFindings } from './CustomizationFindings';
+import { CustomizationFindings, Evidence as SavedEvidence } from './CustomizationFindings';
 import { RunConversation, type SendMessage } from './RunConversation';
-import { AnswerProgress, CasePlans } from './CasePlans';
-import { deliveryRetry, ExecutionHistory, NextAction, RunAssessment, selectionLabels } from './RunAssessment';
-import { FieldObservations, OutcomeSummary, PairedResults } from './EvidenceReport';
-import { FieldDecision, FieldReview } from './FieldReview';
-import { DeliveryStatus, DeliverySummary, PackageOptions, SupplementChecks, useSupplementChecks, useVerifiedDownload } from './DeliveryReport';
+import { AnswerProgress } from './AnswerProgress';
+import { deliveryRetry, ExecutionHistory, NextAction, RunAssessment } from './RunAssessment';
+import { CaseEvidence, CommissionEvidence, FieldObservations, OutcomeSummary, PairedResults } from './EvidenceReport';
+import { RunOutcome, SelectionFacts } from './RunOutcome';
+import { executionAnswers } from './opinionAnswers';
+import { FieldReview } from './FieldReview';
+import { OpinionEditor } from './OpinionEditor';
+import { DeliveryStatus, DeliverySummary, PackageOptions, useVerifiedDownload } from './DeliveryReport';
 import { DeliveryWorkbench } from './DeliveryWorkbench';
 import { Diagnosis } from './Diagnosis';
 import DiscoverySource from './DiscoverySource';
+import LicensePanel from './ComponentLicense';
 import { listingUrl, providerName } from './discovery';
 import { providers } from '../../../../../customization/src/discovery-contract';
 import { CustomizationContrasts } from './CustomizationContrasts';
@@ -34,12 +41,12 @@ import CustomizationProcess, { Resources } from './CustomizationProcess';
 import { CustomizationVersions, VersionSummary } from './CustomizationVersions';
 import type { ProcessTab } from './processView';
 import type { Inspect } from './ProcessDetails';
-import { caseId, focusCase, showCase, reviewComplete, visibleCases, publicObservations, type CaseTarget } from './caseLinks';
-import { PublicObservations } from './PublicObservations';
-import CustomizationCases, { caseGroupLabel, DeliveryChecks, ReviewRounds, UnmeasuredProbes } from './CustomizationCases';
+import { caseId, focusCase, showCase, releasedReviewEvidence, reviewComplete, visibleCases, publicObservations, type CaseTarget } from './caseLinks';
+import { ObservationSummary, PublicObservations } from './PublicObservations';
+import CustomizationCases, { caseGroupLabel, DeliveryChecks, UnmeasuredProbes } from './CustomizationCases';
 import { TrialScopeLinks } from './TrialScope';
 import CustomizationSkills, { selectedRevision } from './CustomizationSkills';
-import { componentLabel, components, deliveryConfigs } from './componentTypes';
+import { componentLabel, components, deliveryConfigs, licenseLabel } from './componentTypes';
 import { runHarnessLabel } from './answerHarness';
 import './results.css';
 import './caseDifferences.css';
@@ -52,11 +59,11 @@ type RunProps = {
   sendMessage: SendMessage;
   pending?: RunControl;
   controlError?: Error;
-  activate: (options?: ActivateOptions) => void;
+  activate: () => void;
   activating: boolean;
   activationError?: Error;
   applyDirectControl?: (body: Record<string, unknown>) => void;
-  runUserVerification?: () => void;
+  refresh?: () => void;
   onCreated: (run: Run) => void;
 };
 
@@ -95,6 +102,8 @@ function Progress({ run, control, pending, controlError }: Pick<RunProps, 'run' 
         <span className="text-sm font-semibold">
           {run.conversation?.nextRunId ? t('Continued in a new version', '已转入新版本')
             : retry ? <DeliveryStatus status={run.delivery?.status} />
+            : run.stoppedWithoutTarget ? t('Stopped without selecting a version', '已停止，未锁定版本')
+            : run.stage === 'unchanged' && run.versionKind === 'bare' ? t('Bare candidate assessed', '裸底座候选评测结束')
             : run.baselineId && run.stage === 'unchanged' ? t('Baseline assessed', '对照版评测结束')
             : run.baselineId && run.stage === 'baseline' ? t('Testing baseline', '正在试用对照版') : stageLabel(run.stage, t)}
         </span>
@@ -121,6 +130,11 @@ function Progress({ run, control, pending, controlError }: Pick<RunProps, 'run' 
       </button>}
     </div>
     <NextAction run={run} />
+    {!!run.unavailableFiles?.length && <div role="alert" className="error">
+      {t('Some files are missing or damaged. Operations that need them are unavailable.',
+        '部分原件缺失或损坏，依赖这些文件的操作暂不可用。')}
+      <ul>{run.unavailableFiles.map(path => <li key={path}><code>{path}</code></li>)}</ul>
+    </div>}
     {(run.error || run.delivery?.error) && <p role="alert" className="error">{run.error || run.delivery?.error}</p>}
     {!!run.delivery?.counterevidence?.length && <div className="flex flex-wrap gap-x-3 text-sm text-bad">
       <strong className="font-medium">{t('A task failed after reinstall', '重装后业务复测未通过')}</strong>
@@ -142,16 +156,20 @@ function sourceLink(url: string) {
   }
 }
 
-function PluginSources({ run }: { run: Run }) {
+function PluginSources({ run, refresh }: Pick<RunProps, 'run' | 'refresh'>) {
   const { t } = useI18n();
   const searches = providers.flatMap(provider => {
     const stats = run.pluginSearches?.[provider];
     return stats ? [{ provider, ...stats }] : [];
   });
   const imports = run.discoveries ?? [];
-  if (!searches.length && !imports.length) return null;
+  const selected = components(run).filter(skill => skill.origin || skill.derivedFrom || skill.reuse?.length);
+  if (!searches.length && !imports.length && !selected.length) return null;
   return <details className="customization-goal-details" id="customization-plugin-sources">
-    <summary>{t('Plugin sources', '插件来源')} <span className="ms-2 text-xs text-muted">{t('Imported components', '导入的组件')} {imports.length}</span></summary>
+    <summary>{t('Plugin sources', '插件来源')} <span className="ms-2 text-xs text-muted">
+      {imports.length ? t('Imported components', '导入的组件') + ' ' + imports.length
+        : selected.length ? t('Selected components', '已选组件') + ' ' + selected.length : ''}
+    </span></summary>
     <div className="mt-2 grid max-h-80 gap-3 overflow-auto rounded-lg bg-inset p-3">
       {!!searches.length && <table className="w-full text-start text-xs tabular-nums">
         <thead className="text-muted"><tr>
@@ -164,15 +182,20 @@ function PluginSources({ run }: { run: Run }) {
           <tr key={provider} className="text-center"><td className="text-start">{providerName(provider, t)}</td>
             <td>{searches}</td><td>{withResults}</td><td>{failures}</td></tr>)}</tbody>
       </table>}
+      {selected.map(skill => <div key={skill.name} className="grid min-w-0 gap-1 border-t border-line pt-2">
+        <strong className="text-ink">{t('Selected component', '已选组件')} · {skill.name}</strong>
+        <LicensePanel selector={{ runId: run.id, name: skill.name }} onRefresh={refresh} />
+      </div>)}
       {imports.map(({ candidate, catalogId, version, subdir, name, source, license }) => {
         const url = source && listingUrl(source);
         return <div key={catalogId} className="grid gap-1 border-t border-line pt-2">
           <strong className="text-ink">{name ?? candidate.name} {version}</strong>
           {url && <a className="text-accent-ink hover:underline" href={url} target="_blank" rel="noopener noreferrer">
-            {t('Source of this version', '查看此版本的原始来源')} ↗ {license}
+            {t('Source of this version', '查看此版本的原始来源')} ↗ {licenseLabel(license, t)}
           </a>}
           {subdir && <code>{subdir}</code>}
           <DiscoverySource candidate={candidate} />
+          <LicensePanel selector={{ runId: run.id, catalogId }} onRefresh={refresh} />
           <details className="text-xs text-muted"><summary>{t('Component ID', '组件标识')}</summary><code>{catalogId}</code></details>
         </div>;
       })}
@@ -225,12 +248,7 @@ function Sources({ run }: { run: Run }) {
         <summary>{t('Evidence records', '依据记录')} {evidence.length}</summary>
         {evidence.map(item => <div key={item.id} className="mt-2 grid gap-1 text-xs">
           <p><time>{time.format(item.at)}</time> <strong>{item.title}</strong></p>
-          <p className="whitespace-pre-wrap text-ink">{item.excerpt}</p>
-          {item.code && <details>
-            <summary>{t('Analysis code', '分析代码')}</summary>
-            <pre className="overflow-auto whitespace-pre-wrap">{item.code}</pre>
-          </details>}
-          {item.kind === 'analysis' && item.sha256 && <code>{t('Code hash', '代码摘要')} SHA-256 {item.sha256}</code>}
+          <SavedEvidence run={run} evidence={item} />
         </div>)}
       </details>}
     </div>
@@ -252,55 +270,17 @@ function Requirements({ run }: { run: Run }) {
         <dt>{name}</dt><dd className="whitespace-pre-wrap text-ink">{value}</dd>
       </div>)}
     </dl>
+    {[run.interpretation, ...[...(run.interpretationHistory ?? [])].reverse()].map(item =>
+      item && <div className="mt-2 grid gap-2 text-sm" key={item.version}>
+        <strong>{t('Lead agent interpretation', '主 Agent 对要求的理解')} · v{item.version} · {t('Effective from', '生效时间')} {new Date(item.at).toLocaleString()}</strong>
+        {item.reason && <p className="whitespace-pre-wrap">{item.reason}</p>}
+        {interpretationLines(item, t).map((rule, index) => <div key={index}>
+          <RequirementSource item={rule} localId={rule.id} />
+          <blockquote className="whitespace-pre-wrap text-muted">{rule.quote}</blockquote>
+          <p className="whitespace-pre-wrap">{rule.comparison}</p>
+        </div>)}
+      </div>)}
   </details>;
-}
-
-function Recommendation({ run }: { run: Run }) {
-  const { t } = useI18n();
-  const recommendation = run.assessment?.recommendation;
-  const status = run.policy !== 'trial' && run.decision !== 'clarify' && recommendation && {
-    pending: t('No recommendation submitted', '尚未提交选版建议'),
-    abstained: t('Reviewer declined to recommend a version', '验收方明确不作推荐'),
-    stale: t('Previous recommendation needs reassessment', '原建议已失效，需重新评审'),
-    proposed: undefined,
-  }[recommendation];
-  const decision = status || run.decision && {
-    ...selectionLabels(t, run),
-    recommend: t('Recommended for trial', '推荐试用'),
-    review: run.policy === 'trial' ? t('Trial only', '仅供试用') : t('Review before adopting', '采用前需复核'),
-    clarify: t('Clarification needed', '需要你确认'),
-  }[run.decision];
-  if (!decision) return null;
-  const deferred = status || run.decision === 'review' || run.decision === 'no_selection';
-  return <h3 data-recommendation={recommendation} className={'text-base font-semibold ' + (deferred ? 'text-warn' : 'text-accent-ink')}>
-    {run.decision !== 'clarify' && <span className="me-2 text-xs font-normal text-muted">{t('Recommendation', '选版建议')}</span>}
-    {decision}
-  </h3>;
-}
-
-function Decision({ run }: { run: Run }) {
-  const { t } = useI18n();
-  const released = reviewComplete(run.stage, run.acceptance);
-  if (run.fieldReview && (released || !run.question)) return <FieldDecision run={run} />;
-  const assessed = released || deliveryRetry(run);
-  if (!run.question && (!assessed || (!run.decision && !run.assessment?.recommendation && !run.conclusion && !run.limitations?.length))) return null;
-  return <section id="customization-decision" className="grid gap-2 border-t border-line pt-3">
-    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-      {run.conversation?.nextRunId && run.question
-        ? <span className="text-xs text-muted">{t('Previous question', '当时的问题')}</span>
-        : (assessed || run.decision === 'clarify') && <Recommendation run={run} />}
-      {(run.question || run.conclusion) && <p className="flex-[1_1_20rem] text-sm/6 whitespace-pre-wrap">
-        {run.question || run.conclusion}
-      </p>}
-    </div>
-    {released && run.question && run.conclusion && run.conclusion !== run.question && <p className="text-muted">{run.conclusion}</p>}
-    {released && !!run.limitations?.length && <details className="customization-goal-details text-sm">
-      <summary className="text-muted">{t('Scope and limitations', '适用范围与限制')} {run.limitations.length}</summary>
-      <ul className="mt-1 grid list-disc gap-1 ps-5 text-muted">
-        {run.limitations.map((item, i) => <li key={i}>{item}</li>)}
-      </ul>
-    </details>}
-  </section>;
 }
 
 function CaseCounts({ counts, notPlanned, active }: { counts: ReturnType<typeof trialScores>; notPlanned?: number; active: boolean }) {
@@ -311,7 +291,6 @@ function CaseCounts({ counts, notPlanned, active }: { counts: ReturnType<typeof 
       {!!counts.failed && <span className="text-bad">{t('Failed', '未通过')} {counts.failed}</span>}
       {!!counts.unresolved && <span className="text-warn">{t('Unverified', '未核实')} {counts.unresolved}</span>}
       {!!counts.missing && <span className="text-muted">{active ? t('Awaiting answers', '等待答卷') : t('Not tested', '未测')} {counts.missing}</span>}
-      {!!counts.excluded && <span className="text-muted">{t('Excluded', '不计分')} {counts.excluded}</span>}
       {!!notPlanned && <span className="text-muted">{t('Not planned', '未安排')} {notPlanned}</span>}
     </div>
   </td>;
@@ -323,7 +302,7 @@ function CaseSummary({ run, onCase }: Pick<Inspect, 'run' | 'onCase'>) {
   if (!rows.length) return null;
   const groups = new Map<ReturnType<typeof caseGroup>, typeof rows>();
   for (const item of rows) {
-    const group = caseGroup(item.row, item.number, run.policy, run.coverage);
+    const group = caseGroup(item.row, item.number, run.coverage);
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group)!.push(item);
   }
@@ -331,7 +310,7 @@ function CaseSummary({ run, onCase }: Pick<Inspect, 'run' | 'onCase'>) {
   return <table className="w-full table-fixed text-start text-sm" aria-label={t('Case results by source', '按来源统计用例结果')}>
     <thead className="text-xs text-muted">
       <tr>
-        <th className="pb-1 text-start" scope="col">{t('First answers by case type', '各类用例首答')}</th>
+        <th className="pb-1 text-start" scope="col">{t('Initial results by case type', '按用例来源列出初次结果')}</th>
         <th className="pb-1 text-start" scope="col">{t('Starting version', '起始版')}</th>
         {candidate && <th className="pb-1 text-start" scope="col">{t('Candidate', '候选版')}</th>}
       </tr>
@@ -354,12 +333,11 @@ function CaseSummary({ run, onCase }: Pick<Inspect, 'run' | 'onCase'>) {
   </table>;
 }
 
-type Rechecks = { rechecks: ReturnType<typeof useSupplementChecks> };
 
-function Overview({ run, onCase, onTab, onOpen, rechecks }: Inspect & Rechecks) {
+function Overview({ run, onCase, onTab, onOpen }: Inspect) {
   const { t } = useI18n();
   const complete = reviewComplete(run.stage, run.acceptance);
-  const acceptance = complete && !run.fieldReview ? run.acceptance : undefined;
+  const acceptance = releasedReviewEvidence(run);
   const conditions = acceptance && assessedConditions(acceptance.conditions, run.evidenceReport);
   const concerns = conditions?.filter(needsReview);
   const counts = conditions?.length ? conditionCounts(conditions) : undefined;
@@ -368,45 +346,42 @@ function Overview({ run, onCase, onTab, onOpen, rechecks }: Inspect & Rechecks) 
   const explanation = run.steps?.find(item => item.understanding)?.understanding;
   const observations = publicObservations(run);
   return <section className="card grid min-w-0 gap-4 text-sm">
+    <VersionSummary run={run} onCase={onCase} onOpen={onOpen} />
+    <CommissionEvidence run={run} />
     {run.fieldReview ? <>
       <FieldReview run={run} />
-      {complete && run.assessment?.observations
-        ? <FieldObservations run={run} onTab={onTab} />
-        : <CaseSummary run={run} onCase={onCase} />}
+      <FieldObservations run={run} onTab={onTab} />
+      {(!complete || !run.assessment?.observations) && <CaseSummary run={run} onCase={onCase} />}
     </> : report ? <OutcomeSummary run={run} report={report} onTab={onTab} /> : <>
       <RunAssessment run={run} />
-      <div className="hg-run-metrics">
-        {groups ? <button type="button" onClick={() => onTab('acceptance')}>
-          {t('Requirement groups passed', '要求组通过')}
-          <b>{groups.applicable ? groups.passed + ' / ' + groups.applicable : t('Not applicable', '不适用')}</b>
-          <span className="text-xs">{t('Grouped by source wording', '按要求原文分组')}</span>
-        </button> : <button type="button" onClick={() => onTab('versions')}>
-          {t('Revisions', '候选版本')}<b>{run.attempts?.length ?? 0}</b>
-        </button>}
-        <button type="button" onClick={() => onTab('acceptance')}>
-          {counts?.applicable ? t('Conditions passed', '验收条件通过') : t('Acceptance conditions', '验收条件')}
-          <b>{counts ? counts.applicable ? counts.passed + ' / ' + counts.applicable : t('Not applicable', '不适用')
-            : run.acceptance?.progress?.conditions ?? '—'}</b>
-          {!!counts?.excluded && <span className="text-xs">{t('Excluded as not applicable', '不适用项已排除')} {counts.excluded}</span>}
-        </button>
-        {!!counts?.applicable && <>
-          <button type="button" onClick={() => onTab('acceptance')}>
-            {t('Conditions failed', '验收条件未通过')}<b>{counts.failed}</b>
-          </button>
-          <button type="button" onClick={() => onTab('acceptance')}>
-            {t('Conditions unresolved', '验收条件待核实')}<b>{counts.unresolved}</b>
-          </button>
-        </>}
-      </div>
       <CaseSummary run={run} onCase={onCase} />
     </>}
+    {(counts || !run.fieldReview && !report) && <div className="hg-run-metrics">
+      {groups ? <button type="button" onClick={() => onTab('acceptance')}>
+        {t('Requirement groups passed', '要求组通过')}
+        <b>{groups.applicable ? groups.passed + ' / ' + groups.applicable : t('Not applicable', '不适用')}</b>
+        <span className="text-xs">{t('Grouped by source wording', '按要求原文分组')}</span>
+      </button> : !run.fieldReview && <button type="button" onClick={() => onTab('versions')}>
+        {t('Revisions', '候选版本')}<b>{run.attempts?.length ?? 0}</b>
+      </button>}
+      {counts && <button type="button" onClick={() => onTab('acceptance')}>
+        {counts.applicable ? t('Conditions passed', '验收条件通过') : t('Acceptance conditions', '验收条件')}
+        <b>{counts.applicable ? counts.passed + ' / ' + counts.applicable : t('Not applicable', '不适用')}</b>
+        {!!counts.excluded && <span className="text-xs">{t('Excluded as not applicable', '不适用项已排除')} {counts.excluded}</span>}
+      </button>}
+      {!!counts?.applicable && <>
+        <button type="button" onClick={() => onTab('acceptance')}>
+          {t('Conditions failed', '验收条件未通过')}<b>{counts.failed}</b>
+        </button>
+        <button type="button" onClick={() => onTab('acceptance')}>
+          {t('Conditions unresolved', '验收条件待核实')}<b>{counts.unresolved}</b>
+        </button>
+      </>}
+    </div>}
+    {complete && <CaseEvidence run={run} />}
     <TrialScopeLinks run={run} onCase={onCase} />
-    {!!observations.length && <button type="button" className="justify-self-start text-start text-accent-ink hover:underline"
-      onClick={() => showCase('customization-observations-heading')}>
-      {t('Public observations', '公开观察')} {observations.length} · {t('Ungraded', '未评分')}
-    </button>}
-    {run.delivery?.report && <DeliverySummary report={run.delivery.report} supplements={rechecks.receipts} open={() => onTab('delivery')} />}
-    {acceptance && !report && <RiskSummary space={acceptance} open={() => onTab('acceptance')} />}
+    <ObservationSummary run={run} observations={observations} />
+    {run.delivery?.report && <DeliverySummary report={run.delivery.report} open={() => onTab('delivery')} />}
     {!!concerns?.length && <details className="customization-goal-details">
       <summary className="text-warn">{t('Failures, regressions or evidence gaps', '未通过、出现退步或证据不足的条件')} {concerns.length}</summary>
       <ul className="mt-2 grid list-disc gap-2 ps-5">
@@ -417,7 +392,6 @@ function Overview({ run, onCase, onTab, onOpen, rechecks }: Inspect & Rechecks) 
       <button type="button" className="mt-2 text-accent-ink hover:underline" onClick={() => onTab('acceptance')}>
         {t('View supporting evidence', '查看验收依据')}</button>
     </details>}
-    <VersionSummary run={run} onCase={onCase} onOpen={onOpen} />
     <section className="grid min-w-0 gap-2 border-t border-line pt-3">
       {complete && run.protocol && <ProtocolDetails protocol={run.protocol} />}
       <details className="customization-goal-details">
@@ -436,7 +410,7 @@ function Overview({ run, onCase, onTab, onOpen, rechecks }: Inspect & Rechecks) 
   </section>;
 }
 
-function Delivery({ run, onOpen, rechecks }: Pick<Inspect, 'run' | 'onOpen'> & Rechecks) {
+function Delivery({ run, onOpen }: Pick<Inspect, 'run' | 'onOpen'>) {
   const { t } = useI18n();
   const configs = deliveryConfigs(run);
   const skills = components(run);
@@ -447,7 +421,11 @@ function Delivery({ run, onOpen, rechecks }: Pick<Inspect, 'run' | 'onOpen'> & R
     </p>}
     <DeliveryWorkbench run={run} />
     <PackageOptions run={run} />
-    {run.stage === 'unchanged' ? <p>{t('Only the starting version was assessed. No new package was generated.', '本次仅评测起始版本，没有生成新包。')}</p>
+    {run.stoppedWithoutTarget ? <p>{t('No version selected. Recorded results are preserved. No further checks or packaging were started.',
+      '未锁定受测版本。保留已有结果，不再补测、核验或打包。')}</p>
+      : run.stage === 'unchanged' && run.versionKind === 'bare' ? <p>{t('The bare harness was tested as a candidate. There is no package to download.',
+        '本次以裸底座作为候选版本，没有可下载的交付包。')}</p>
+      : run.stage === 'unchanged' ? <p>{t('Starting version retained. No new package was generated.', '本次沿用起始版本，没有生成新包。')}</p>
       : run.stage === 'ready' ? <>
         <h3 className="font-semibold">{t('Packaged components', '交付组件')} {skills.length}</h3>
         <ul className="grid gap-2">{skills.map(item => <li key={item.name} className="flex flex-wrap items-baseline gap-x-3">
@@ -459,47 +437,10 @@ function Delivery({ run, onOpen, rechecks }: Pick<Inspect, 'run' | 'onOpen'> & R
           {t('Inspect package files', '查看交付文件')}</button>}
       </> : <p className="text-muted">{t('No package available for download yet.', '尚无可下载的交付包。')}</p>}
     <DeliveryChecks run={run} standalone />
-    <SupplementChecks key={run.id + run.delivery?.archiveSha256} run={run} rechecks={rechecks} />
   </section>;
 }
 
-type FollowUp = { reuseSkill: boolean; clarify?: boolean; omitSkill?: string };
-
-function opinionAuthorLabel(author: OpinionAuthor, t: ReturnType<typeof useI18n>['t']) {
-  return {
-    planner: t('Lead agent (planner)', '定制主 Agent (planner)'),
-    reviewer: t('Reviewer', '验收方 (reviewer)'),
-    user: t('User', '用户 (user)'),
-    service: t('Service', '服务 (service)'),
-  }[author];
-}
-
-function opinionDecisionLabel(decision: NonNullable<OpinionRevision['decision']>, run: Run, t: ReturnType<typeof useI18n>['t']) {
-  if (decision === 'clarify') return t('Clarification needed', '需要确认');
-  return selectionLabels(t, run)[decision];
-}
-
-function opinionActionLabel(action: FieldAction, t: ReturnType<typeof useI18n>['t']) {
-  return {
-    trial: t('Try on a limited basis', '有限试用'),
-    use: t('Use under the stated conditions', '按所述条件使用'),
-    avoid: t('Do not use for now', '暂不使用'),
-    replace: t('Switch to the candidate', '建议换用候选版'),
-    retain: t('Keep the starting version', '建议保留起始版'),
-    split: t('Choose by use case', '根据用途分别使用两版'),
-    defer: t('Undecided', '尚未决定'),
-  }[action];
-}
-
-function opinionValidityLabel(validity: OpinionValidity, t: ReturnType<typeof useI18n>['t']) {
-  return {
-    valid: t('Valid', '有效'),
-    superseded: t('Superseded', '已替代'),
-    invalidated: t('Invalidated', '已失效'),
-    pending_review: t('Pending review', '待复核'),
-    withheld_access: t('Conditions omitted by access boundary', '适用条件受授权边界限制未展示'),
-  }[validity];
-}
+type FollowUp = Omit<Edit, 'parent'> & { reuseSkill: boolean };
 
 function reportDownloadHref(baseUrl: string) {
   const path = new URL(baseUrl, 'https://console.invalid');
@@ -507,20 +448,17 @@ function reportDownloadHref(baseUrl: string) {
   return path.pathname + path.search;
 }
 
-export default function CustomizationRun({ run, initialTab, onCreated, activate, activating, activationError, sendMessage, applyDirectControl, runUserVerification, ...progress }: RunProps) {
+export default function CustomizationRun({ run, initialTab, onCreated, activate, activating, activationError, sendMessage, applyDirectControl, refresh, ...progress }: RunProps) {
   const { t } = useI18n();
-  // Manual reports are stored separately and do not advance the run clock.
-  // Keep new reports across tab changes until the next complete snapshot.
-  const rechecks = useSupplementChecks(run);
   const directDownload = useVerifiedDownload(run);
-  const [reports, setReports] = useState<ManualRegrade[]>([]);
-  const manualRegrades = [...new Map([...reports, ...(run.manualRegrades ?? [])].map(r => [r.id, r])).values()]
-    .sort((a, b) => a.id - b.id);
+  const executions = executionAnswers(run, t);
   const [dialog, setDialog] = useState<{ kind: 'skill'; revision?: number } | FollowUp>();
   const close = () => setDialog(undefined);
   const done = finished(run.stage) && run.stage !== 'paused';
   const skills = components(run);
-  const [tab, setTab] = useState<ProcessTab>(initialTab ?? (reviewComplete(run.stage) || run.stage === 'waiting' ? 'overview' : 'process'));
+  const showAcceptance = !!(run.acceptance || run.coverage?.length);
+  const [requested, setTab] = useState<ProcessTab>(initialTab ?? (reviewComplete(run.stage) || run.stage === 'waiting' ? 'overview' : 'process'));
+  const tab = !showAcceptance && requested === 'acceptance' ? 'overview' : requested;
   const [visitedProcess, markVisited] = useState(tab === 'process');
   const [target, setTarget] = useState<CaseTarget>();
   function browse(next: ProcessTab) {
@@ -530,7 +468,7 @@ export default function CustomizationRun({ run, initialTab, onCreated, activate,
   useEffect(() => {
     const open = (event: Event) => {
       const destination = (event as CustomEvent<CaseTarget>).detail;
-      setTab(destination.id.startsWith('customization-round-') ? 'acceptance' : 'experiments');
+      setTab(destination.tab ?? 'experiments');
       setTarget(destination);
     };
     window.addEventListener('customization-go-case', open);
@@ -549,21 +487,34 @@ export default function CustomizationRun({ run, initialTab, onCreated, activate,
     ['overview', t('Overview', '概览')], ['process', t('Process', '定制过程')],
     ['versions', t('Plugins & revisions', '插件与版本')], ['experiments', t('Experiments & results', '实验与评测')],
     ['diagnosis', t('Diagnostics', '诊断')],
-    ['acceptance', t('Acceptance', '需求验收')], ['delivery', t('Delivery', '交付')],
   ];
+  if (showAcceptance) tabs.push(['acceptance', t('Acceptance', '需求验收')]);
+  tabs.push(['delivery', t('Delivery', '交付')]);
   const inspect: Inspect = {
     run, onTab: browse, onOpen: revision => setDialog({ kind: 'skill', revision }),
-    onCase: (number, round) => showCase(caseId(number, round)),
+    onCase: number => showCase(caseId(number)),
   };
   const comparison = comparisonVersion(run);
+  const author = recommendationAuthor(run);
   const retained = run.stage === 'unchanged';
   const count = run.attempts?.length ?? 0;
   const chosen = selectedRevision(run);
-  const policy = policyOptions(t).find(item => item.value === run.policy);
   const releasedReport = reviewComplete(run.stage, run.acceptance) && (run.fieldReview || run.evidenceReport);
   const selectPerm = run.operationPermissions?.selectForProject;
+  const conflict = activationError instanceof ApiError ? asRecord(activationError.payload) : undefined;
+  const changes = Array.isArray(conflict?.changes) ? conflict.changes : [];
+  const changed = [
+    changes.includes('previous') && t('current selection', '当前选用'),
+    changes.some(item => ['targetId', 'candidate', 'archiveSha256'].includes(item)) && t('target version or package', '目标版本或交付包'),
+    changes.includes('technical') && t('installation requirements', '验装条件'),
+    changes.includes('advice') && t('recommendations or replies', '建议或相关回复'),
+    changes.includes('limitations') && t('failures or gaps', '失败或缺口'),
+  ].filter(Boolean).join(' / ');
   const selectAllowed = selectPerm ? selectPerm.allowed : !run.selectionRestriction;
-  const maySelect = selectAllowed && (run.stage === 'unchanged' || (run.stage === 'ready' && (selectPerm ? true : Boolean(run.restored))));
+  const maySelect = selectAllowed && !run.stoppedWithoutTarget && (
+    run.stage === 'unchanged' && (run.versionKind === 'bare' || !!run.baselineId) ||
+    run.stage === 'ready' && (!!selectPerm || run.restored)
+  );
   const selectionBlockReason = !selectAllowed && (run.stage === 'ready' || run.stage === 'unchanged')
     ? (selectPerm?.reason ?? run.selectionRestriction)
     : (!selectPerm ? run.selectionRestriction : undefined);
@@ -581,6 +532,17 @@ export default function CustomizationRun({ run, initialTab, onCreated, activate,
       <header className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <h2 className="line-clamp-2 min-w-0 flex-[1_1_18rem]">{run.title}</h2>
         <div className="flex flex-wrap items-center gap-2">
+          {run.stage === 'ready' && !run.restoreContinuity?.archived && run.restoreContinuity?.mode !== 'snapshot' &&
+            run.operationPermissions?.useAsBaselineExplicit.allowed !== false && run.delivery?.report?.entries.some(entry =>
+              entry.required && (entry.invocation?.status !== 'pass' || entry.tool.status !== 'pass')) &&
+            <button className="btn" id="customization-redeliver" type="button" aria-haspopup="dialog"
+              onClick={() => setDialog({ reuseSkill: false, redeliver: t(
+                'Retain the approved components, add examples for required entries, and deliver again. Explain anything still unverified.',
+                '沿用本版获准组件，补齐必需入口的验装样例，重新交付并说明尚未核实的部分。',
+              ) })}>{t('Continue and reverify', '继续定制并重新验装')}</button>}
+          {isFailedDelivery(run) && !run.conversation?.nextRunId &&
+            <button className="btn" id="customization-reuse-draft" type="button" aria-haspopup="dialog"
+              onClick={() => setDialog({ reuseSkill: false, reuseDraft: true })}>{t('Continue from draft', '从草稿继续定制')}</button>}
           {done && !run.conversation?.nextRunId && run.stage !== 'waiting' && <button className="btn btn--ghost" id="customization-refine" type="button" aria-haspopup="dialog"
             onClick={() => setDialog({ reuseSkill: false })}>{t('Refine requirements', '修改需求')}</button>}
           {done && !run.conversation?.nextRunId && !retained && !deliveryRetry(run) && !!skills.length && run.stage !== 'waiting' && <button id="customization-retry" type="button"
@@ -594,20 +556,14 @@ export default function CustomizationRun({ run, initialTab, onCreated, activate,
           </button>}
           {run.stage === 'waiting' && !run.conversation?.nextRunId && <button type="button"
             className={needsCriteriaReview(run) ? 'btn btn--primary' : 'btn'} id="customization-clarify" aria-haspopup="dialog"
-            onClick={() => setDialog({ reuseSkill: false, clarify: true })}>{needsCriteriaReview(run)
+            onClick={() => setDialog({ reuseSkill: !!run.reuseSkill, clarify: true })}>{needsCriteriaReview(run)
               ? t('Review requirements and cases', '核对需求与用例') : t('Edit requirements and cases', '编辑需求与用例')}</button>}
           {selectionBlockReason && <span className="text-xs text-warn">{selectionBlockReason}</span>}
-          {maySelect && <Tooltip description={versionHint} align="end">
-            {run.active ? <span tabIndex={0} role="status" className="badge badge--accent" id="customization-active">
+          {maySelect && run.active && <Tooltip description={versionHint} align="end">
+            <span tabIndex={0} role="status" className="badge badge--accent" id="customization-active">
               {run.versionKind === 'bare' ? t('Project uses bare harness', '项目当前使用裸底座')
                 : retained ? t('Project uses the original', '项目当前使用原版') : t('Current project version', '项目当前版本')}
-            </span> : <button className="btn" type="button" id="customization-activate" disabled={activating}
-              onClick={() => activate(run.versionKind === 'bare' ? { bare: true } : undefined)}>
-              {activating ? t('Selecting…', '正在选用…')
-                : run.versionKind === 'bare' ? t('Use bare harness', '选用裸底座')
-                : retained && run.baselineId ? t('Use baseline', '选用对照版')
-                : retained ? t('Use original', '选用原版') : t('Use this version', '选用此版')}
-            </button>}
+            </span>
           </Tooltip>}
           {download && run.delivery?.report && tab !== 'delivery' && <button type="button"
             className="btn btn--primary" onClick={() => browse('delivery')}>{t('Export package', '导出交付包')}</button>}
@@ -631,15 +587,41 @@ export default function CustomizationRun({ run, initialTab, onCreated, activate,
           </a>}
         </div>
       </header>
+      <RunOutcome run={run} executions={executions} />
+      {activationError && <p role="alert" className="error">
+        {conflict?.conflict
+          ? t('Selection details changed. Review the latest record before confirming again.', '选用信息已变化，请核对最新记录后再确认。') +
+            (changed ? ' ' + t('Changes', '变化项') + ' · ' + changed : '')
+          : problem(activationError, t('Could not select this version.', '未能选用此版本。'))}
+      </p>}
+      {maySelect && !run.active && run.selectionReview && <details key={run.selectionReview.fingerprint} open={conflict?.conflict ? true : undefined}>
+        <summary className="text-sm text-accent-ink">
+          {run.versionKind === 'bare' ? t('Use bare harness', '选用裸底座')
+            : retained ? t('Use baseline', '选用对照版') : t('Use this version', '选用此版')}
+        </summary>
+        <div className="mt-2 grid justify-items-start gap-2">
+          <SelectionFacts run={run} review={run.selectionReview} executions={executions} />
+          <button className="btn" type="button" id="customization-activate" disabled={activating} onClick={activate}>
+            {activating ? t('Selecting…', '正在选用…') : t('Confirm selection', '确认选用')}
+          </button>
+        </div>
+      </details>}
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-muted">
         {(run.harness || run.harnessVersion) && <span>{runHarnessLabel(run)}</span>}
         {run.fieldReview && <span id="customization-field-mode">{t('Independent trial enabled', '已开启独立试用')}</span>}
-        {policy && !run.omitSkill && !run.variant && <Tooltip description={policy.detail}>
-          <span id="customization-policy-result" tabIndex={0}>{t('Goal', '验收目标')} {policy.label}</span>
-        </Tooltip>}
+        {run.recommendationRequest && <span>{{
+          none: t('No recommendation requested', '未委托选版建议'),
+          optional: t('Version recommendation optional', '选版建议可选'),
+          required: t('Version recommendation requested', '已委托选版建议'),
+        }[run.recommendationRequest]}{run.recommendationRequest !== 'none' && (author === 'planner'
+          ? t(' · lead agent', ' · 主 Agent 答复') : author === 'reviewer'
+            ? t(' · independent reviewer', ' · 复核 Agent 答复') : t(' · no adviser assigned', ' · 本次无受托答复人'))}</span>}
         {comparison.id ? <a id="customization-baseline-result" href={runHref(comparison.id)}>
           {t('Baseline', '对照版')} #{comparison.id.slice(0, 7)}
         </a> : <span>{t('Starting version without components', '起始版为无组件底座')}</span>}
+        {run.baselineLimitations?.map(note => <span key={note} className="text-warn">
+          {t('Baseline delivery limitation', '起始版交付限制')} · {note}
+        </span>)}
         {comparison.differs && run.projectSelection && <span className="text-warn">
           {t('This comparison does not use the current project selection as its baseline.',
             '本次对照不是项目当前选用版，换版建议仅针对受测起始版。')}
@@ -650,7 +632,9 @@ export default function CustomizationRun({ run, initialTab, onCreated, activate,
         <Models config={run} />
         <Requirements run={run} />
         <Sources run={run} />
-        <PluginSources run={run} />
+        {run.trialOnly && <span className="text-warn">{t('Internal trial only. Package download and sharing are disabled.',
+          '仅限内部试验，交付包不可下载或分享。')}</span>}
+        <PluginSources run={run} refresh={refresh} />
         {chosen && !run.reuseSkill &&
           <button type="button" id="customization-selected-attempt" className="font-medium text-accent-ink hover:underline"
             onClick={() => setDialog({ kind: 'skill' })} aria-haspopup="dialog">
@@ -668,7 +652,6 @@ export default function CustomizationRun({ run, initialTab, onCreated, activate,
           SHA-256 <code className="break-all text-ink">{directDownload.receipt.sha256}</code>
         </p>
       </div>}
-      <Decision run={run} />
       {run.priorDeliveryReview && <section className="grid gap-1 rounded-lg border border-line bg-inset p-3 text-xs" role="status">
         <strong className="text-warn">
           {t('This new version has not commissioned a delivery-version independent review.',
@@ -683,82 +666,31 @@ export default function CustomizationRun({ run, initialTab, onCreated, activate,
       {run.restoreContinuity && <section className="grid gap-1 rounded-lg border border-line bg-inset p-3 text-xs" role="status">
         <strong className="text-warn">
           {run.restoreContinuity.mode === 'snapshot' || run.restoreContinuity.archived
-            ? t('Read-only snapshot archive — excluded from automatic resume, outbound search, knowledge recall, and default baseline inheritance. Select explicitly when reusing under current permissions.',
-              '只读快照归档（snapshot）：允许按权限只读查阅历史，已排除自动续跑、外发、知识召回和默认基线继承；如需复用请显式选择并核对当前许可。')
-            : t('Restored from continuous migration. Evidence with unverified independence is not treated as unseen.',
-              '连续迁移恢复记录。独立性未核实的证据不自动视作未见证据。')}
+            ? t('Read-only snapshot archive. You can revoke material, block publication or restrict outbound calls. Automatic resume, outbound search, recall and default baseline selection are disabled. Explicit reuse requires current permission.',
+              '归档测量结果只读。可以撤回材料、禁止发布或收紧外发许可。服务不会自动续跑、外发、召回知识或继承为默认基线。复用时请显式选择并核对当前许可。')
+            : t('Restored from continuous migration.',
+              '连续迁移恢复记录。')}
         </strong>
-        {run.restoreContinuity.unverifiedIndependence && <p className="text-muted">
-          {t('Evidence with unverified independence from this snapshot is not treated as unseen.',
-            '该快照中独立性未核实的证据不自动证明未见表现。')}
-        </p>}
         {run.restoreContinuity.reason && <p className="text-muted">{run.restoreContinuity.reason}</p>}
       </section>}
-      {run.userVerification && <section id="customization-user-verification" className="grid gap-1.5 rounded-lg border border-line bg-inset p-3 text-xs">
-        <div className="flex flex-wrap items-baseline gap-2">
-          <strong className="font-semibold text-ink">{t('User-only verification (isolated)', '仅供用户核验结果（已与研发和交付包隔离）')}</strong>
-          <span className={run.userVerification.status === 'passed' ? 'text-ok' : run.userVerification.status === 'failed' ? 'text-bad' : 'text-warn'}>
-            {run.userVerification.status}
-          </span>
-          <span className="text-muted">
-            {t(`Mandatory passed ${run.userVerification.mandatoryPassed}, failed ${run.userVerification.mandatoryFailed}, unmeasured ${run.userVerification.mandatoryUnmeasured}`,
-              `必检通过 ${run.userVerification.mandatoryPassed}，未通过 ${run.userVerification.mandatoryFailed}，未测 ${run.userVerification.mandatoryUnmeasured}`)}
-          </span>
-        </div>
-        {run.userVerification.constraintReason && <p className="text-warn">{run.userVerification.constraintReason}</p>}
-        {applyDirectControl && !!run.userVerification.results.length && <ul className="grid gap-1 pt-1">
-          {run.userVerification.results.map(item => {
-            const shared = run.sharedUserMaterials?.some(entry => entry.caseId === item.caseId);
-            return <li key={item.caseId} className="flex flex-wrap items-center gap-2">
-              <span className="font-medium">{item.caseId}</span>
-              <span className="text-muted">{item.status}</span>
-              <span className="text-muted">{item.reason}</span>
-              {shared ? <span className="text-accent-ink">{t('Explicitly shared', '已显式分享给研发')}</span>
-                : <button type="button" className="btn btn--sm btn--ghost"
-                  onClick={() => applyDirectControl({ action: 'share_user_cases', caseIds: [item.caseId], includeResult: true })}>
-                  {t('Share this case', '仅分享此条给研发')}
-                </button>}
-            </li>;
-          })}
-        </ul>}
-      </section>}
-      {run.developmentOpinion && <section id="customization-development-opinion" className="grid gap-1 rounded-lg border border-line bg-inset p-3 text-xs">
-        <div className="flex flex-wrap items-baseline gap-2">
-          <strong className="font-semibold text-ink">
-            {t('Original development opinion (preserved)', '原研发意见（原样保留）')}
-          </strong>
-          {run.developmentOpinion.decision && <span className="font-medium text-muted">
-            {run.developmentOpinion.decision === 'recommend' ? t('Recommended for trial', '推荐试用')
-              : run.developmentOpinion.decision === 'review' ? t('Review before adopting', '采用前需复核')
-              : opinionDecisionLabel(run.developmentOpinion.decision, run, t)}
-          </span>}
-        </div>
-        {run.developmentOpinion.conclusion && <p className="whitespace-pre-wrap text-muted">{run.developmentOpinion.conclusion}</p>}
-      </section>}
-      {run.regradeSuspension && <section className="grid gap-1 rounded-lg border border-line bg-inset p-3 text-xs" role="status">
-        <strong className="text-warn">
-          {t('Recommendation suspended after partial scoped regrade failure (old and new scores are not mixed).',
-            '范围重判出现部分失败，已挂起原选版推荐（未混用旧分与新分）。')}
-        </strong>
-        <p className="text-muted">
-          {t('Failed comparisons: ', '失败案例：')}
-          {run.regradeSuspension.failedComparisons.map(item => `#${item.comparison} (${item.reason})`).join(', ')} · {run.regradeSuspension.reason}
-        </p>
-      </section>}
-      {(run.materialReceipt || run.outboundPolicy || applyDirectControl) && <details className="customization-goal-details text-xs">
+      {(run.materialReceipt || run.outboundPolicy || applyDirectControl || run.trialId || !!run.developmentCases?.length) && <details className="customization-goal-details text-xs">
         <summary>{t('Material permissions & live controls', '材料用途回执与实时直接控制')}</summary>
         <div className="mt-2 grid gap-2 rounded-lg bg-inset p-3">
           {run.materialReceipt && <ul className="grid gap-1.5">
             {run.materialReceipt.groups.map(group => {
               const policy = run.materialGroups?.find(item => item.id === group.groupId);
-              const revoked = Boolean(policy?.revokedAt);
-              const sharedCount = policy?.sharedCaseIds?.length ?? 0;
+              const revoked = policy?.revokedAt !== undefined || group.revokedAt !== undefined;
               return <li key={group.groupId} className="flex flex-wrap items-center gap-2">
                 <strong className="text-ink">{group.label}</strong>
-                <span className="text-muted">({group.purpose} / {group.releaseTiming})</span>
+                <code>{group.groupId}</code>
+                {policy && <span>{t('Group default', '组内默认')} · {policy.mandatory ? t('Required', '必检') : t('Reference only', '仅供查阅')}</span>}
+                <span className="text-muted">({group.purpose})</span>
                 {policy?.caseCount !== undefined && <span className="text-muted">{t(`${policy.caseCount} case(s)`, `${policy.caseCount} 条`)}</span>}
-                {sharedCount > 0 && <span className="text-accent-ink">{t(`Shared ${sharedCount}`, `已显式分享 ${sharedCount} 条`)}</span>}
+                {policy?.sourceRunId && <span className="text-muted">{t('Source run', '原件来源运行')} {policy.sourceRunId}</span>}
                 {revoked && <span className="text-bad">{t('Revoked', '已撤权')}</span>}
+                {!!group.recipients.externalServices.length && <span className="text-muted">
+                  {t('Potential external recipients', '可能的外部接收方')} · {group.recipients.externalServices.join(' · ')}
+                </span>}
                 <span className="text-muted">{group.notes}</span>
                 {applyDirectControl && policy && !revoked && <button type="button" className="btn btn--sm btn--ghost"
                   onClick={() => applyDirectControl({ action: 'revoke_material', groupId: policy.id, reason: '用户通过控制台撤回该组材料权限' })}>
@@ -767,20 +699,41 @@ export default function CustomizationRun({ run, initialTab, onCreated, activate,
               </li>;
             })}
           </ul>}
-          {!!run.developmentCases?.length && <p className="text-muted">
+          {run.trialId && <p>{t('Primary trial', '主试用')} · <code>{run.trialId}</code> · {run.trialMandatory === false
+            ? t('Reference only', '仅供查阅') : t('Required', '必检')}</p>}
+          {!!run.developmentCases?.length && <div className="text-muted">
             {t(`Active development extra cases: ${run.developmentCases.length}`, `当前有效研发附加用例：${run.developmentCases.length} 条`)}
-          </p>}
+            <ul>{run.developmentCases.map(item => <li key={JSON.stringify([item.groupId, item.id])}>
+              <code>{item.groupId} / {item.id}</code>
+              {item.case.mandatory !== undefined && <span> · {item.case.mandatory
+                ? t('Required', '必检') : t('Reference only', '仅供查阅')}</span>}
+            </li>)}</ul>
+          </div>}
+          {run.researchScope && <div>
+            <strong>{t('Online research', '联网研究')} · {({
+              off: t('Off', '已关闭'), isolated: t('Isolated', '隔离研究'), direct: t('Direct', '直接研究'),
+              unavailable: t('Unavailable', '暂不可用'),
+            })[run.researchScope.mode]}</strong>
+            {!!run.researchScope.clues.length && <p>{t('Authorized clues', '可用线索')} · {run.researchScope.clues.join(' · ')}</p>}
+            {!!run.researchScope.channels.length && <p>{t('Available routes', '可请求通道')} · {run.researchScope.channels.join(' · ')}</p>}
+            {run.researchScope.reason && <p>{run.researchScope.reason}</p>}
+          </div>}
           {run.outboundPolicy && <p className="text-muted">
             {t('Outbound policy: ', '当前外发策略：')}
             {t('Remote model', '远端模型')}={run.outboundPolicy.remoteModel ? t('on', '允许') : t('off', '禁止')} ·{' '}
-            {t('Tool network', '联网检索')}={run.outboundPolicy.toolNetwork ? t('on', '允许') : t('off', '禁止')} ·{' '}
-            {t('Hosted search', '托管搜索')}={run.outboundPolicy.hostedSearch ? t('on', '允许') : t('off', '禁止')}
+            {t('Tool network', '工具联网')}={run.outboundPolicy.toolNetwork ? t('on', '允许') : t('off', '禁止')} ·{' '}
+            {t('Hosted search', '托管搜索')}={run.outboundPolicy.toolNetwork && run.outboundPolicy.research !== false && run.outboundPolicy.hostedSearch ? t('on', '允许') : t('off', '禁止')}
           </p>}
           {applyDirectControl && <div className="flex flex-wrap gap-2 pt-1">
-            {run.outboundPolicy?.toolNetwork !== false && <button type="button" className="btn btn--sm"
-              onClick={() => applyDirectControl({ action: 'restrict_outbound', outboundPolicy: { toolNetwork: false, hostedSearch: false } })}>
+            {run.outboundPolicy?.toolNetwork !== false && run.outboundPolicy?.research !== false && <button type="button" className="btn btn--sm"
+              onClick={() => applyDirectControl({ action: 'restrict_outbound', outboundPolicy: { research: false } })}>
               {t('Stop network search now', '立即停用联网检索')}
             </button>}
+            {(run.outboundPolicy?.remoteModel !== false || run.outboundPolicy?.toolNetwork !== false) &&
+              <button type="button" className="btn btn--sm"
+                onClick={() => applyDirectControl({ action: 'restrict_outbound', outboundPolicy: { remoteModel: false, toolNetwork: false, hostedSearch: false } })}>
+                {t('Block all external requests', '全面禁网')}
+              </button>}
             {run.outboundPolicy?.remoteModel !== false && <button type="button" className="btn btn--sm"
               onClick={() => applyDirectControl({ action: 'restrict_outbound', outboundPolicy: { remoteModel: false } })}>
               {t('Stop remote model calls', '立即禁止远端模型')}
@@ -789,72 +742,24 @@ export default function CustomizationRun({ run, initialTab, onCreated, activate,
               onClick={() => applyDirectControl({ action: 'block_publication', reason: '用户通过控制台直接控制禁止发布' })}>
               {t('Block publication', '禁止对外发布')}
             </button>}
-            {runUserVerification && (run.stage === 'ready' || run.stage === 'unchanged') &&
-              run.materialGroups?.some(g => g.purpose === 'user_only' && !g.revokedAt) && <button type="button" className="btn btn--sm"
-                onClick={runUserVerification}>
-                {t('Run user verification', '执行用户核验')}
-              </button>}
           </div>}
         </div>
       </details>}
-      {!!run.opinionRevisions?.length && <details className="customization-goal-details text-xs" id="customization-opinion-revisions">
-        <summary>{t('Formal opinion revisions', '正式意见更正记录')} {run.opinionRevisions.length}</summary>
-        <ul className="mt-2 grid gap-2 rounded-lg bg-inset p-3">
-          {run.opinionRevisions.map(rev => <li key={rev.id} className="grid gap-0.5">
-            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-              <code>{rev.id}</code>
-              <strong className="text-ink">{opinionAuthorLabel(rev.author, t)}</strong>
-              {rev.supersedes && <span className="text-warn">{t('Supersedes', '更正原意见')} <code>{rev.supersedes}</code></span>}
-              {rev.rebuts && <span className="text-accent-ink">{t('Rebuts', '反驳意见')} <code>{rev.rebuts}</code></span>}
-              {rev.decision && <span className="font-medium">{opinionDecisionLabel(rev.decision, run, t)}</span>}
-              {rev.action && <span className="font-medium">{opinionActionLabel(rev.action, t)}</span>}
-              {rev.condition && <span className="text-muted">({rev.condition})</span>}
-            </div>
-            <p className="whitespace-pre-wrap">{rev.basis}</p>
-            {!!rev.limitations.length && <ul className="list-disc ps-4 text-muted">
-              {rev.limitations.map((item, i) => <li key={i}>{item}</li>)}
-            </ul>}
-          </li>)}
-        </ul>
+      {(run.stage === 'ready' || run.stage === 'unchanged') && !run.restoreContinuity?.archived &&
+        <OpinionEditor key={'opinion-' + run.id} run={run} executions={executions} refresh={refresh} />}
+      {!!run.selectionReceipts?.length && <details className="customization-goal-details text-xs">
+        <summary>{t('Project selection history', '项目选用记录')}</summary>
+        {run.selectionReceipts.map(receipt => <p key={receipt.id}>
+          {new Date(receipt.at).toLocaleString()} · {receipt.previous ?? t('None', '无')} → {receipt.selected}
+          {receipt.bare ? t(' (bare)', '（裸底座）') : receipt.archiveSha256 && ' · ' + receipt.archiveSha256}
+        </p>)}
       </details>}
-      {!!run.opinions?.length && <details className="customization-goal-details text-xs" id="customization-opinions">
-        <summary>{t('Signed opinions & validity', '署名意见与当前有效性')} {run.opinions.length}</summary>
-        <ul className="mt-2 grid gap-2 rounded-lg bg-inset p-3">
-          {run.opinions.map(op => {
-            const withheld = op.validity === 'withheld_access';
-            const inactive = op.validity !== 'valid' && !withheld;
-            return <li key={op.id} data-opinion-validity={op.validity} className="grid gap-0.5 border-t border-line pt-1.5 first:border-t-0 first:pt-0">
-              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                <code>{op.id}</code>
-                <strong className="text-ink">{opinionAuthorLabel(op.author, t)}</strong>
-                <span className={op.validity === 'valid' ? 'text-ok' : 'text-warn'}>
-                  {opinionValidityLabel(op.validity, t)}
-                  {op.supersededBy ? ` (${op.supersededBy})` : ''}
-                </span>
-                {op.supersedes && <span className="text-muted">{t('Supersedes', '更正')} <code>{op.supersedes}</code></span>}
-                {op.rebuts && <span className="text-muted">{t('Rebuts', '反驳')} <code>{op.rebuts}</code></span>}
-                {!withheld && op.decision && <span className="font-medium">{opinionDecisionLabel(op.decision, run, t)}</span>}
-                {!withheld && op.action && <span className="font-medium">{opinionActionLabel(op.action, t)}</span>}
-                {!withheld && op.condition && <span className="text-muted">({op.condition})</span>}
-              </div>
-              {withheld ? <p className="text-muted">
-                {op.validityReason || t('Conditions omitted by access boundary', '适用条件受授权边界限制未展示')}
-              </p> : <>
-                {op.text && <p className="whitespace-pre-wrap">{op.text}</p>}
-                {inactive && op.validityReason && <p className="whitespace-pre-wrap text-warn">{op.validityReason}</p>}
-              </>}
-            </li>;
-          })}
-        </ul>
-      </details>}
-      {activationError && <p role="alert" className="error">
-        {problem(activationError, t('Could not select this version.', '未能选用此版本。'))}
-      </p>}
       <div className="grid gap-3 border-t border-line pt-3">
         <Progress run={run} {...progress} />
       </div>
-      {!releasedReport && <><CasePlans run={run} /><AnswerProgress run={run} /></>}
-      <RunConversation key={run.id} run={run} sendMessage={sendMessage} />
+      {!releasedReport && <AnswerProgress run={run} />}
+      <RunConversation key={'conversation-' + run.id} run={run} sendMessage={sendMessage}
+        withdraw={applyDirectControl && (messageId => applyDirectControl({ action: 'withdraw_message', messageId }))} />
     </div>
 
     <div role="tablist" aria-label={t('Customization details', '定制详情')} className="hg-run-tabs">
@@ -871,7 +776,7 @@ export default function CustomizationRun({ run, initialTab, onCreated, activate,
     </div>
     {tabs.map(([key]) => <div key={key} role="tabpanel" id={'hg-panel-' + key} aria-labelledby={'hg-tab-' + key}
       tabIndex={0} hidden={tab !== key} className="hg-run-panel">
-      {key === 'overview' && tab === key && <Overview {...inspect} rechecks={rechecks} />}
+      {key === 'overview' && tab === key && <Overview {...inspect} />}
       {key === 'process' && visitedProcess && <>
         <CustomizationProcess {...inspect} active={tab === key} />
         <CustomizationFindings run={run} />
@@ -881,7 +786,7 @@ export default function CustomizationRun({ run, initialTab, onCreated, activate,
       {key === 'experiments' && tab === key && <>
         {!run.fieldReview && <RunAssessment run={run} />}
         <PairedResults run={run} />
-        {releasedReport && <><CasePlans run={run} /><AnswerProgress run={run} /></>}
+        {releasedReport && <AnswerProgress run={run} />}
         <PublicObservations run={run} />
         <ExecutionHistory run={run} />
         <div className="hg-experiment-tools flex min-w-0 flex-wrap gap-4">
@@ -890,20 +795,18 @@ export default function CustomizationRun({ run, initialTab, onCreated, activate,
         </div>
         {!visibleCases(run.stage, run.comparisons, run.acceptance).length && (!run.trial || !!run.comparisons?.length) &&
           <p className="card text-sm text-muted">{t('No visible case results yet.', '尚无可查看的用例结果。')}</p>}
-        <CustomizationCases run={{ ...run, manualRegrades }} onRegraded={report => setReports(old => [...old, report])} />
+        <CustomizationCases run={run} />
         <UnmeasuredProbes run={run} />
       </>}
       {key === 'acceptance' && tab === key && <div className="card grid min-w-0 gap-4">
         {reviewComplete(run.stage, run.acceptance) && run.protocol && <ProtocolDetails protocol={run.protocol} />}
-        {!run.acceptance && !run.coverage?.length && !run.rounds?.length &&
-          <p className="text-sm text-muted">{t('No acceptance evidence recorded.', '本次运行尚无验收记录。')}</p>}
         <CustomizationCoverage run={run} standalone />
-        <ReviewRounds run={run} standalone />
       </div>}
-      {key === 'delivery' && tab === key && <Delivery {...inspect} rechecks={rechecks} />}
+      {key === 'delivery' && tab === key && <Delivery {...inspect} />}
     </div>)}
     {dialog && 'kind' in dialog && <CustomizationSkills run={run} initialRevision={dialog.revision} onClose={close}
       onOmit={omitSkill => setDialog({ reuseSkill: true, omitSkill })} />}
-    {dialog && 'reuseSkill' in dialog && <EditDialog parent={run} {...dialog} onClose={close} onCreated={onCreated} />}
+    {dialog && 'reuseSkill' in dialog && <EditDialog key={JSON.stringify([run.id, run.viewMeta?.source, run.viewMeta?.authGeneration])}
+      parent={run} {...dialog} onClose={close} onCreated={onCreated} />}
   </section>;
 }

@@ -55,19 +55,19 @@ test('joint removals prune only newly orphaned tools, preserve standalone servic
   assert.equal(broken.dependency, 'shared');
 });
 
-test('contrast requests lock the public trial to its parent and omit private acceptance fields', () => {
+test('contrast requests lock trials to their parent and omit extra cases', () => {
   const run: Run = {
     id: 'prior', title: 'Test', goal: 'Sort', stage: 'ready', mode: 'offline', harness: 'pi', harnessVersion: '1.0',
     createdAt: 1, updatedAt: 1, planner: 'fake', actor: 'fake', activities: [], trial: 'Sort the input file',
     fileTask: { inputs: { 'a.txt': '2,1' }, outputs: { 'b.txt': '1,2' } },
-    validation: { prompt: 'reserved', expected: 'private' }, additionalValidations: [{ prompt: 'other', expected: 'secret' }],
+    developmentCases: [{ id: 'two', groupId: 'extra', case: { prompt: 'Other input', expected: 'OK' } }],
   };
   const plan = contrastPlan([installed], new Map([['format', catalog.id]]), true);
   assert.equal(contrastInput({ ...run, harness: 'deepseek-harness', actorWireApi: 'openai-responses' },
-    plan.variant).actorWireApi, 'openai-responses');
+    plan.variant).actorWireApi, undefined);
   assert.equal(plan.empty, false);
   assert.deepEqual(contrastInput(run, plan.variant), {
-    reuseSkill: true, parentId: run.id, goal: run.goal, harness: 'pi', harnessVersion: '1.0', trial: run.trial, fileTask: run.fileTask,
+    reuseSkill: true, parentId: run.id,
     variant: { remove: [], replace: [{ name: 'format', catalogId: 'proj/format@2' }], pruneUnusedTools: false },
   });
 });

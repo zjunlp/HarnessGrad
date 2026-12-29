@@ -5,12 +5,15 @@ import { actorWire, actorWires, isHarness, legacyHarness } from './answerHarness
 import type { ModelFields, CustomizationSettings, Protocol, SearchFields, SettingsPatch, SettingsTarget }
   from '../../../../../customization/src/settings-contract';
 
-export const sections = ['planner', 'actor', 'search', 'network'] as const;
+export const sections = ['planner', 'actor', 'grader', 'search', 'network'] as const;
 export type Section = typeof sections[number];
+export type ModelSection = Exclude<Section, 'search' | 'network'>;
 type ModelDraft = ModelFields & { apiKey: string };
+type PiDraft = ModelDraft & { wireApi: Protocol | '' };
 export type SearchDraft = SearchFields & { apiKey: string; clearKey: boolean };
 export type SettingsDraft = {
-  planner: ModelDraft & { wireApi: Protocol | '' };
+  planner: PiDraft;
+  grader: PiDraft & { shared: boolean };
   nativeTest?: SearchStatus['tested'];
   actor: ModelDraft & Pick<CustomizationSettings['actor'], 'wireApis'>;
   search: SearchDraft;
@@ -26,11 +29,12 @@ export function searchDraft(saved: CustomizationSettings, provider: string): Sea
 }
 
 export function settingsDraft(saved: CustomizationSettings): SettingsDraft {
-  const { planner, actor, network } = saved;
+  const { planner, actor, grader, network } = saved;
   const modelDraft = ({ model, baseUrl, thinkingLevel }: ModelFields) =>
     ({ model, baseUrl, ...(thinkingLevel && { thinkingLevel }), apiKey: '' });
   return {
     planner: { ...modelDraft(planner), wireApi: planner.wireApi },
+    grader: { ...modelDraft(grader), wireApi: grader.wireApi, shared: grader.shared },
     actor: { ...modelDraft(actor), ...(actor.wireApis && { wireApis: { ...actor.wireApis } }) },
     search: searchDraft(saved, saved.search.provider),
     network: { enabled: network.enabled, proxy: network.proxy },
@@ -42,8 +46,8 @@ export function actorProtocol(saved: CustomizationSettings, draft: SettingsDraft
   return draft.actor.wireApis?.[harness] ?? (saved.actor.invalidWireApis?.includes(harness) ? '' : actorWire(harness));
 }
 
-export function thinkingOptions(saved: CustomizationSettings, draft: SettingsDraft, section: 'planner' | 'actor', harness: Harness) {
-  const wire = section === 'planner' ? draft.planner.wireApi : actorProtocol(saved, draft, harness);
+export function thinkingOptions(saved: CustomizationSettings, draft: SettingsDraft, section: ModelSection, harness: Harness) {
+  const wire = section === 'actor' ? actorProtocol(saved, draft, harness) : draft[section].wireApi;
   const levels = thinkingLevels(draft[section].model.trim(), wire);
   // Never replace a saved value on a protocol switch. An invalid environment
   // value is redacted, so even selecting "Default" must be an explicit edit.
@@ -69,7 +73,9 @@ export function editSearch(previous: SearchDraft, change: Partial<Omit<SearchDra
   return next;
 }
 
-export function keepKey(saved: CustomizationSettings, draft: SettingsDraft, section: 'planner' | 'actor' | 'search') {
+export function keepKey(saved: CustomizationSettings, draft: SettingsDraft, section: ModelSection | 'search') {
+  // A shared grader has no independent credential, even at the same endpoint.
+  if (section === 'grader' && saved.grader.shared) return false;
   return saved[section].hasKey && (section === 'search'
     ? sameScope(searchDraft(saved, saved.search.provider), draft.search)
     : saved[section].baseUrl === draft[section].baseUrl.trim());
@@ -121,8 +127,10 @@ type Translate = (en: string, zh: string) => string;
 // Saving is atomic, but a probe sees only its target and relevant dependencies.
 export function prepareSettings(saved: CustomizationSettings, draft: SettingsDraft, t: Translate, target?: SettingsTarget,
   harness: Harness = legacyHarness) {
-  type DraftPatch = Omit<SettingsPatch, 'planner'> & {
-    planner?: (ModelFields & { wireApi: Protocol | ''; apiKey?: string }) | null;
+  type PiPatch = ModelFields & { wireApi: Protocol | ''; apiKey?: string };
+  type DraftPatch = Omit<SettingsPatch, 'planner' | 'grader'> & {
+    planner?: PiPatch | null;
+    grader?: PiPatch | { shared: true } | null;
   };
   const patch: DraftPatch = { revision: saved.revision };
   let issue: Issue | undefined;
@@ -142,11 +150,16 @@ export function prepareSettings(saved: CustomizationSettings, draft: SettingsDra
     if (wire) wireApis[actorTarget] = wire;
   }
   const hasWires = Object.keys(wireApis).length > 0;
-  for (const section of ['planner', 'actor'] as const) {
-    const testing = section === 'planner' ? target === 'planner' || native : !!actorTarget;
+  const testPlanner = target === 'planner' || native || (target === 'grader' && !reset.grader && draft.grader.shared);
+  for (const section of ['planner', 'actor', 'grader'] as const) {
+    const testing = section === 'planner' ? testPlanner : section === 'grader' ? target === 'grader' : !!actorTarget;
     if (target && !testing) continue;
     if (reset[section]) {
       patch[section] = null;
+      continue;
+    }
+    if (section === 'grader' && draft.grader.shared) {
+      if (!saved.grader.shared || testing) patch.grader = { shared: true };
       continue;
     }
     const { model, baseUrl, apiKey, thinkingLevel } = draft[section];
@@ -154,14 +167,16 @@ export function prepareSettings(saved: CustomizationSettings, draft: SettingsDra
     const fields = { model: model.trim(), baseUrl: baseUrl.trim(), ...(apiKey.trim() && { apiKey: apiKey.trim() }),
       ...(thinkingLevel && { thinkingLevel }) };
     const changed = level.changed || fields.apiKey || fields.model !== saved[section].model || fields.baseUrl !== saved[section].baseUrl
-      || (section === 'planner' ? draft.planner.wireApi !== saved.planner.wireApi : hasWires);
+      || (section === 'grader' && saved.grader.shared)
+      || (section === 'actor' ? hasWires : draft[section].wireApi !== saved[section].wireApi);
     if (!changed && !testing) continue;
     if (!validAddress(fields.baseUrl)) warn(section, t('Enter an HTTP(S) base URL without credentials or a query.', '请填写不含凭据和查询参数的 HTTP(S) 服务地址。'));
     if (!fields.model || /\s/.test(fields.model)) warn(section, t('Enter a model name without spaces.', '请填写不含空格的模型名称。'));
     if (!fields.apiKey && !keepKey(saved, draft, section)) warn(section, t('Enter an API key for this address.', '请为此服务地址填写 API 密钥。'));
-    if (section === 'planner') {
-      if (!draft.planner.wireApi) warn(section, t('Choose the API protocol.', '请选择定制模型的请求协议。'));
-      patch.planner = { ...fields, wireApi: draft.planner.wireApi };
+    if (section !== 'actor') {
+      const { wireApi } = draft[section];
+      if (!wireApi) warn(section, t('Choose the API protocol.', '请选择模型的请求协议。'));
+      patch[section] = { ...fields, wireApi };
     } else {
       if (!actorProtocol(saved, draft, actorTarget ?? harness))
         warn(section, t('Choose the answer model protocol.', '请选择答题模型的请求协议。'));

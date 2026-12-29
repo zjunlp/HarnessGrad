@@ -56,16 +56,28 @@ test('relay compatibility stays unverified until an explicit probe, without bloc
   assert.equal(describeSearch({ ...relay, state: 'unadapted', tested: 'passed' }, zh).status, '尚未适配');
 });
 
+test('save conflicts identify the blocking activity without guessing based on HTTP status', () => {
+  const run = '有定制任务正在运行或排队。请在暂停或结束后保存设置。';
+  const delivery = '请先在交付页停止正在运行的工作台或模拟试用，再更改答题模型。';
+  assert.match(settingsMessage(run, en, 'fallback'), /queued customization jobs/);
+  assert.match(settingsMessage(delivery, en, 'fallback'), /workbenches or simulations/);
+  assert.equal(settingsMessage(delivery, zh, 'fallback'), delivery);
+  assert.equal(settingsMessage(run + ' private-token', zh, 'fallback'), 'fallback');
+});
+
 test('only fixed probe diagnostics are rendered in either language', () => {
   for (const protocol of ['Chat Completions', 'Responses']) {
-    const message = protocol + ' 已返回完整的流式工具调用，未执行工具。';
+    const message = protocol + ' 已返回完整的流式工具调用（local_test_function）。未执行工具。';
     assert.equal(settingsMessage(message, zh, 'fallback'), message);
     assert.match(settingsMessage(message, en, 'fallback'), /complete streamed tool call.*No tool ran/);
     assert.match(settingsMessage(message + '未配置 Pi，仅核验模型接口。', en, 'fallback'), /Only the model API was checked/);
+    assert.match(settingsMessage(message + '未验证实际评分结果。', en, 'fallback'), /grading was not tested/);
+    assert.match(settingsMessage(message + '脚本、搜索和结果回传未验证。', en, 'fallback'), /Scripts, search/);
     assert.equal(settingsMessage(message + ' private-token', en, 'fallback'), 'fallback');
   }
-  assert.match(settingsMessage('定制模型请求构造失败，请检查 Pi 安装、协议和模型参数。', en, 'fallback'), /Pi installation/);
-  assert.match(settingsMessage('模型未返回完整的测试工具调用，请检查协议和工具调用支持。', en, 'fallback'), /tool call was incomplete/);
+  assert.match(settingsMessage('模型请求构造失败，请检查 Pi 安装、协议和模型参数。', en, 'fallback'), /Pi installation/);
+  assert.match(settingsMessage('模型已响应，但未返回完整的测试工具调用（local_test_function）。未执行工具。', en, 'fallback'), /model replied.*incomplete/);
+  assert.match(settingsMessage('所选底座已返回答复，但未能确认读取测试文件。', en, 'fallback'), /harness replied.*test file/);
   const diagnostic = '模型已响应，但未收到可确认的检索记录。';
   assert.equal(settingsMessage(diagnostic, zh, 'fallback'), diagnostic);
   assert.match(settingsMessage(diagnostic, en, 'fallback'), /without confirming a search/);

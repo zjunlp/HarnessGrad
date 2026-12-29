@@ -5,7 +5,7 @@ import type { AcceptanceCondition, AcceptanceProof } from '../../../../../custom
 
 const { groupEvidence, evidenceScope } =
   await import(new URL('./acceptanceView.ts', import.meta.url).href) as typeof import('./acceptanceView');
-const { visibleCases, caseId } =
+const { visibleCases, caseId, answerId } =
   await import(new URL('./caseLinks.ts', import.meta.url).href) as typeof import('./caseLinks');
 
 test('requirements, conditions and evidence keep separate counts, including a partially verified requirement', () => {
@@ -87,6 +87,5 @@ test('unreleased validation cases stay hidden, including replays, without renumb
     assert.deepEqual(visibleCases(stage, rows).map(item => item.row), rows);
   }
   assert.equal(caseId(2), 'customization-case-2');
-  assert.equal(caseId(2, 1), 'customization-round-1-case-2');
-  assert.notEqual(caseId(2, 1), caseId(2, 2));
+  assert.equal(answerId(caseId(2), 'candidate', 1), 'customization-case-2-candidate-repeat-1');
 });

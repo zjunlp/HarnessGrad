@@ -63,10 +63,10 @@ function Editor({ item, runId, save, cancel, busy }: {
         placeholder={t('Summarize observations without raw examples.', '简述观察结果，去掉原始案例和答案。')} />
     </label>
     <label className="field">
-      <span className="field__label">{t('Rule changes', '规则变化时')}</span>
+      <span className="field__label">{t('Applicability', '适用范围')}</span>
       <select name="appliesTo" className="input" defaultValue={item?.appliesTo ?? 'rules'}>
-        <option value="rules">{t('Require review', '先复核，再使用')}</option>
-        <option value="general">{t('Independent of project rules', '与业务规则无关，继续使用')}</option>
+        <option value="rules">{t('Depends on project requirements', '依赖业务规则')}</option>
+        <option value="general">{t('Independent of project rules', '与业务规则无关')}</option>
       </select>
     </label>
     {kind === 'method' && <details open={!!item?.script}>
@@ -103,8 +103,8 @@ function Content({ item }: { item: KnowledgeItem }) {
     <p className="whitespace-pre-wrap">{item.body}</p>
     <p className="text-xs text-muted">{item.appliesTo === 'general'
       ? t('Independent of project rules', '与业务规则无关')
-      : t('Review after a change in requirements, sources or grading for the same example', '需求、资料或同一试用的期望和判据变化后需复核')}
-      {item.reviewedAt && ' / ' + t('Reviewed', '已复核') + ' ' + new Date(item.reviewedAt).toLocaleString()}</p>
+      : t('Check applicability against the current requirements and evidence', '可结合当前要求和证据判断适用性')}
+      {item.reviewedAt && ' / ' + t('Status changed', '状态变更') + ' ' + new Date(item.reviewedAt).toLocaleString()}</p>
     {item.script && <section className="grid min-w-0 gap-2">
       <button type="button" className={small + ' justify-self-start'} aria-expanded={show} onClick={() => setShow(!show)}>
         {show ? t('Hide script', '收起脚本') : t('Inspect Python script', '查看 Python 脚本')}
@@ -117,13 +117,6 @@ function Content({ item }: { item: KnowledgeItem }) {
         {item.lastUse && <span>{t('Completion does not establish an improvement.', '运行成功仅说明脚本已执行，仍需对照任务结果。')}</span>}
       </div>
     </section>}
-    {!item.effectiveness && item.publicResult && <p className="text-xs text-muted">
-      <a href={runHref(item.publicResult.runId)} className="text-accent-ink">{t('Related public trials', '关联公开试用')}</a>
-      {' / '}{t('Original', '原版')} {item.publicResult.original}/{item.publicResult.total}
-      {' / '}{t('Candidate', '候选')} {item.publicResult.candidate}/{item.publicResult.total}
-      <span className="mt-1 block">{t('The comparison covers the whole candidate. This method was not isolated.',
-        '对比覆盖整个候选方案，未单独测量该方法的作用。')}</span>
-    </p>}
     <section className="rounded-lg bg-inset px-3 py-2">
       <h4 className="mb-1 text-xs font-medium text-muted">{t('Evidence and limitations', '依据与局限')}</h4>
       <p className="whitespace-pre-wrap">{item.basis}</p>
@@ -131,9 +124,9 @@ function Content({ item }: { item: KnowledgeItem }) {
   </div>;
 }
 
-function Versions({ item }: { item: KnowledgeItem }) {
+function Versions({ item, scope }: { item: KnowledgeItem; scope: string }) {
   const { t } = useI18n();
-  const history = useResource<{ versions: KnowledgeItem[] }>(itemPath(item));
+  const history = useResource<{ versions: KnowledgeItem[] }>(scope + '/' + encodeURIComponent(item.id));
   if (history.error) return <p role="alert">{t('Could not load history.', '无法读取历史版本。')}</p>;
   if (!history.data) return <p role="status">{t('Loading…', '正在读取…')}</p>;
   return <div className="grid gap-3">
@@ -158,8 +151,8 @@ function TestMethod({ item, busy, save, cancel }: { item: KnowledgeItem; busy: b
     save(itemPath(item) + '/test', { version: item.version, runId: item.scopeRunId, trial: form.get('trial'),
       expected: form.get('expected'), reference: form.get('reference') || undefined });
   }}>
-    <p className="text-xs text-muted">{t('Run a public sample offline for up to 30 seconds. No model calls. Only a match allows the agent to apply this version.',
-      '使用公开示例离线试跑，最长 30 秒，不调用模型。输出匹配后定制 Agent 才能应用此版本。')}</p>
+    <p className="text-xs text-muted">{t('Run a public sample offline for up to 30 seconds. No model calls. Testing is optional and does not change execution permissions.',
+      '使用公开示例离线试跑，最长 30 秒，不调用模型。试算可选，结果不会改变执行权限。')}</p>
     <label className="field"><span className="field__label">{t('Example input', '示例输入')}</span>
       <textarea className="textarea text-sm" rows={2} name="trial" required /></label>
     <label className="field"><span className="field__label">{t('Example reference (optional)', '示例资料（可选）')}</span>
@@ -184,8 +177,8 @@ export default function KnowledgePanel({ runId }: { runId?: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const url = runId && !all ? path + '/project/' + encodeURIComponent(runId) : path;
-  const result = useResource<{ projectId?: string; items: KnowledgeItem[]; retired?: RetiredKnowledge[] }>(url);
+  const listUrl = runId && !all ? path + '/project/' + encodeURIComponent(runId) : path;
+  const result = useResource<{ projectId?: string; items: KnowledgeItem[]; retired?: RetiredKnowledge[] }>(listUrl);
   const needle = query.trim().toLowerCase();
   const items = (result.data?.items ?? []).filter(item =>
     [item.title, item.body, item.basis].some(value => value.toLowerCase().includes(needle)) &&
@@ -203,16 +196,19 @@ export default function KnowledgePanel({ runId }: { runId?: string }) {
     setBusy(true);
     setError('');
     try {
-      const response = await postJson<{ result?: string; error?: string; stdout?: string }>(target, body);
+      const response = await postJson<{ result?: string; error?: string; stdout?: string; deletionScope?: object }>(target, body);
       if (response.error) {
+        result.refresh();
         setError(response.error + (response.stdout ? ' ' + t('Output', '实际输出') + ' ' + response.stdout : ''));
         return;
       }
       reset();
       if (creating) { setQuery(''); setFinding(''); }
-      setNotice(response.result === 'pass' ? t('The example passed.', '示例试用通过。') : t('Changes saved.', '更改已保存。'));
+      setNotice(response.deletionScope ? t('Deleted from the knowledge store. Copies outside it are unchanged.', '已删除知识库原件，外部副本未受影响。')
+        : response.result === 'pass' ? t('The example passed.', '示例试用通过。') : t('Changes saved.', '更改已保存。'));
       result.refresh();
     } catch (reason) {
+      result.refresh();
       setError(problem(reason, t('Could not save your changes.', '未能保存更改。')));
     } finally {
       setBusy(false);
@@ -258,8 +254,8 @@ export default function KnowledgePanel({ runId }: { runId?: string }) {
         const version = { version: item.version };
         const scope = { ...version, runId: item.scopeRunId };
         const controls = {
-          delete: { text: t('Delete the text and scripts of every version and revoke access? Each project keeps its usage records and feedback.',
-            '永久删除全部版本的正文、依据和脚本并撤回共享？每个项目仍会保留各自的使用记录与反馈。'),
+          delete: { text: t('Delete all versions from the knowledge store and revoke access? Each project keeps its usage and feedback records. The originals will no longer be available for review. Existing backups, copies in workbenches or tryouts, and material sent to models are outside this deletion.',
+            '从知识库删除全部版本的原文和脚本并撤回共享？各项目保留使用记录与反馈，但无法核对已删除的原件。已有备份、工作台或试跑副本和已发给模型的内容不在删除范围内。'),
             label: t('Confirm deletion', '确认删除'), body: version },
           authorize: {
             text: item.authorized ? t('Disable this script in this project?', '禁止本项目继续执行此版本的脚本？')
@@ -268,11 +264,11 @@ export default function KnowledgePanel({ runId }: { runId?: string }) {
             label: item.authorized ? t('Disable', '确认禁用') : t('Allow execution', '确认授权'),
             body: { ...scope, enabled: !item.authorized },
           },
-          confirm: { text: t('Have you checked the current requirements, sources and grading rules for this version?', '已确认该版本适用于所选运行的需求、资料和评分要求？'),
-            label: t('Confirm', '确认适用'), body: { ...scope, enabled: true } },
+          confirm: { text: t('Enable this version again?', '重新启用该版本？'),
+            label: t('Enable', '启用'), body: { ...scope, enabled: true } },
           invalidate: { text: foreign ? t('Disable this entry here?', '在当前项目中停用这条共享内容？')
-              : t('Disable this entry and withdraw any sharing?', '停用此条目并撤回已有共享？'),
-            label: t('Mark inactive', '确认失效'), body: { ...scope, enabled: false } },
+              : t('Disable future use in all projects? Existing read access and history will remain.', '在所有项目中停用此条目？以往记录和现有阅读权限会保留。'),
+            label: t('Disable', '确认停用'), body: { ...scope, enabled: false } },
         };
         const control = selected && selected in controls ? controls[selected as keyof typeof controls] : undefined;
         return <details key={item.id + item.version} className="min-w-0 rounded-xl border border-line p-3">
@@ -282,8 +278,8 @@ export default function KnowledgePanel({ runId }: { runId?: string }) {
               <span>{item.kind === 'method' ? t('Method Skill', '方法 Skill') : t('Lesson', '经验')}</span>
               <span>v{item.version}</span>
               {item.script && <span>Python</span>}
-              {item.state !== 'active' && <span className="badge badge--warn">{item.state === 'review'
-                ? t('Review needed', '待复核') : t('Inactive', '已失效')}</span>}
+              {item.state !== 'active' && <span className="badge badge--warn">{item.disabledByOwner
+                ? t('Disabled by source project', '来源项目已停用') : t('Inactive', '已停用')}</span>}
               <KnowledgeFlags item={item} />
               <span className={item.shared ? 'text-accent-ink' : ''}>{foreign ? t('From another project', '其他项目共享')
                 : item.shared ? t('Shared with selected projects', '已与指定项目共享') : t('Project only', '仅本项目')}</span>
@@ -291,9 +287,9 @@ export default function KnowledgePanel({ runId }: { runId?: string }) {
           </summary>
           <div className="mt-3 grid min-w-0 gap-3">
             <Content item={item} />
-            <KnowledgeAssessment item={item} busy={busy || result.refreshing || creating || !!action}
-              feedback={item.body ? value => save(url + '/feedback', { ...scope, result: value }) : undefined} />
-            <p className="text-xs text-muted">{t('Review and authorization apply to', '复核与授权对应')}
+            <KnowledgeAssessment item={item} key={[listUrl, item.scopeRunId, item.effectiveness?.feedbackHistory.length].join('/')} busy={busy || result.refreshing || creating || !!action}
+              feedback={item.body ? (value, reason) => save(url + '/feedback', { ...scope, result: value, reason }) : undefined} />
+            <p className="text-xs text-muted">{t('Project context', '当前操作所在项目的运行')}
               {' '}<a className="text-accent-ink" href={runHref(item.scopeRunId)}>{t('run', '运行')} #{item.scopeRunId.slice(0, 7)}</a></p>
             {foreign && <p className="text-xs text-muted">{t('Manage the original in All projects.', '在“全部项目”中管理原条目。')}</p>}
             {!selected ? <div className="flex flex-wrap gap-2">
@@ -301,10 +297,10 @@ export default function KnowledgePanel({ runId }: { runId?: string }) {
                 <button type="button" className={small} disabled={busy} onClick={() => choose('test')}>{t('Test script', '试用脚本')}</button>}
               {item.script && <button type="button" className={small} disabled={busy || !item.authorized && item.state !== 'active'}
                 onClick={() => choose('authorize')}>{item.authorized ? t('Disable script', '禁用脚本') : t('Review and authorize', '审核并授权')}</button>}
-              {item.state !== 'active' && <button type="button" className={small} disabled={busy || !item.body}
-                onClick={() => choose('confirm')}>{t('Review', '重新确认')}</button>}
+              {item.state !== 'active' && !item.disabledByOwner && <button type="button" className={small} disabled={busy || !item.body}
+                onClick={() => choose('confirm')}>{t('Enable', '重新启用')}</button>}
               {item.state !== 'inactive' && <button type="button" className={small} disabled={busy}
-                onClick={() => choose('invalidate')}>{t('Mark inactive', '标为失效')}</button>}
+                onClick={() => choose('invalidate')}>{t('Disable', '停用')}</button>}
               {!foreign && <>
                 <button type="button" className={small} disabled={busy || !item.body} onClick={() => choose('edit')}>{t('Edit', '修订')}</button>
                 <button type="button" className={small} disabled={busy || !item.shared && (!item.body || item.state !== 'active')} onClick={() => choose('share')}>
@@ -318,7 +314,7 @@ export default function KnowledgePanel({ runId }: { runId?: string }) {
               : selected === 'share' ? <KnowledgeSharing item={item} url={url} save={save} cancel={reset} busy={busy} />
               : selected === 'test' ? <TestMethod item={item} save={save} cancel={reset} busy={busy} />
               : <>
-                {selected === 'versions' ? <Versions item={item} /> : <p>{control?.text}</p>}
+                {selected === 'versions' ? <Versions item={item} scope={listUrl} /> : <p>{control?.text}</p>}
                 {selected === 'authorize' && item.script && !item.authorized && <Script code={item.script} />}
                 <div className="flex flex-wrap gap-2">
                   {control && <button type="button" className={small + ' btn--primary'} disabled={busy}

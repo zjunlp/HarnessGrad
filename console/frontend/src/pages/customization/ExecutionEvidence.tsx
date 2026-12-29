@@ -4,32 +4,42 @@ import { harnessName } from './answerHarness';
 import { orderedOperations } from '../../../../../customization/src/operation-order';
 import { Operations, TaskEnvironmentReport } from './TaskEnvironment';
 import { ServiceActivity } from './ServiceActivity';
+import { runsPath } from './service';
+import { Uncollected } from './Uncollected';
 
-function FileManifest({ manifest, missing, extraArtifactCount }: TrialEvidence) {
+function FileManifest({ runId, execution, manifest, missing, open, collectionUnavailable, extraArtifactCount, artifactOmissions }:
+  TrialEvidence & { runId?: string; execution: string }) {
   const { t, language } = useI18n();
   const kinds = {
     file: t('Submitted', '已提交'), add: t('Added', '新增'), modify: t('Modified', '修改'), delete: t('Deleted', '删除'),
   };
-  if (!manifest.length && !missing.length && !extraArtifactCount) return null;
+  if (!open && !collectionUnavailable && !manifest.length && !missing.length && !extraArtifactCount) return null;
+  const missingLabel = open ? t('Unmatched reference paths', '未同名的参考路径') : t('Missing', '缺失');
   return <section className="grid min-w-0 gap-1">
     <h4 className="font-medium text-ink">
       {t('Trial file manifest', '试用产物清单')} {manifest.length}
-      {!!missing.length && <span className="ms-2 text-warn">{t('Missing', '缺失')} {missing.length}</span>}
-      {!!extraArtifactCount && <span className="ms-2 text-warn">{t('Extra files', '额外文件')} {extraArtifactCount}</span>}
+      {!!missing.length && <span className="ms-2 text-warn">{missingLabel} {missing.length}</span>}
+      {' '}<Uncollected count={extraArtifactCount} reasons={artifactOmissions} />
     </h4>
+    {collectionUnavailable ? <p className="text-warn">{t('File collection unavailable', '缺少文件采集记录')}</p>
+      : open && <p className="text-muted">{t('Any output name was allowed. Collection alone does not verify the contents.',
+        '允许自由命名。收取记录只说明文件已留存，内容是否正确需另行核对。')}</p>}
     <ul className="grid max-h-52 min-w-0 gap-1 overflow-auto">
       {manifest.map(({ source, path, kind, bytes, sha256, binary }) => <li key={source + '/' + path}>
         <span>{kinds[kind]}</span> <code className="text-ink">{path}</code>
         {binary && <span> · {t('Binary', '二进制')}</span>}
         {bytes != null && <span> · {bytes.toLocaleString(language)} {t('bytes', '字节')}</span>}
+        {runId && source === 'artifact' && kind === 'file' && sha256 && <a download className="ms-2 text-accent-ink"
+          href={runsPath + '/' + encodeURIComponent(runId) + '/executions/' + encodeURIComponent(execution) +
+            '/file?' + new URLSearchParams({ path })}>{t('Download original', '取回原件')}</a>}
         {sha256 && <details><summary>SHA-256</summary><code className="break-all">{sha256}</code></details>}
       </li>)}
-      {missing.map(path => <li key={path} className="text-warn">{t('Missing', '缺失')} <code>{path}</code></li>)}
+      {missing.map(path => <li key={path} className="text-warn">{missingLabel} <code>{path}</code></li>)}
     </ul>
   </section>;
 }
 
-export function ExecutionEvidence({ entry }: { entry: Execution }) {
+export function ExecutionEvidence({ entry, runId }: { entry: Execution; runId?: string }) {
   const { t } = useI18n();
   const { dependencies, receipt, retryOf, failureOrigin } = entry;
   const trace = entry.scope === 'development' ? entry.trace : undefined;
@@ -63,7 +73,7 @@ export function ExecutionEvidence({ entry }: { entry: Execution }) {
           '工具清单只表示当时可用。实际调用见操作记录，网页记录不含正文和表单值。')}</p>
       </div>
     </details>}
-    {evidence && <FileManifest {...evidence} />}
+    {evidence && <FileManifest {...evidence} runId={entry.trialSubmission === 'verified' ? runId : undefined} execution={entry.id} />}
     {evidence?.service && <ServiceActivity service={evidence.service} />}
     {evidence?.taskEnvironment && <TaskEnvironmentReport report={evidence.taskEnvironment} />}
     {observed && <section className="grid min-w-0 gap-1">
@@ -81,11 +91,16 @@ export function ExecutionEvidence({ entry }: { entry: Execution }) {
       <p>{t('Session', '会话')} <code>{receipt.sessionId}</code> · {t('Version', '版本')} <code>{receipt.version}</code></p>
       <p>{t('Evidence digest', '证据摘要')} <code className="break-all">{receipt.evidenceDigest}</code></p>
     </div>}
-    {dependencies && <details>
-      <summary>Python {dependencies.python.version} · {t('Locked dependencies', '锁定依赖')}</summary>
+    {dependencies && (dependencies.python || dependencies.node) && <details>
+      <summary>
+        {t('Locked dependencies', '锁定依赖')}
+        {dependencies.python && <> · Python {dependencies.python.version}</>}
+        {dependencies.node && <> · Node.js {dependencies.node.version}</>}
+      </summary>
       <p>SHA-256 <code className="break-all">{dependencies.sha256}</code></p>
-      {dependencies.components.map(component => !!component.entries.length && <div key={component.name}>
-        <strong>{component.name}</strong> · <code>{component.entries.join(', ')}</code>
+      {dependencies.components.map(component => !!(component.entries.length || component.packages.length) && <div key={component.name}>
+        <strong>{component.name}</strong>
+        {!!component.entries.length && <> · <code>{component.entries.join(', ')}</code></>}
         {component.packages.map(pkg => <p key={pkg.name}>{pkg.name} {pkg.version} · <code className="break-all">{pkg.sha256}</code></p>)}
       </div>)}
     </details>}

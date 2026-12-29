@@ -23,49 +23,6 @@
 }
 .hg-run-panel:not([hidden]) { display: grid; min-inline-size: 0; gap: 1rem; }
 .hg-run-panel[hidden], .hg-experiment-tools:empty, .hg-current:empty { display: none; }
-.hg-run-panel #customization-decision:first-child { border: none; padding: 0; }
-.hg-plan { min-inline-size: 0; container-type: inline-size; }
-.hg-plan > summary { list-style: none; cursor: pointer; }
-.hg-plan > summary::-webkit-details-marker { display: none; }
-.hg-plan-row {
-  display: grid;
-  grid-template-columns: 10.5rem minmax(10rem, 1fr) minmax(11rem, 1fr) 8rem 8rem 6.5rem;
-  align-items: center;
-  padding-block: .35rem;
-  gap: .5rem;
-}
-.hg-plan-inputs, .hg-plan-scope { display: flex; align-items: center; gap: .75rem; }
-.hg-plan-inputs progress {
-  flex: 1;
-  min-inline-size: 2rem;
-  block-size: .38rem;
-  border: none;
-  border-radius: .5rem;
-  background: var(--n-200);
-  overflow: hidden;
-}
-.hg-plan-inputs progress::-webkit-progress-bar { background: var(--n-200); }
-.hg-plan-inputs progress::-webkit-progress-value { background: var(--accent); }
-.hg-plan-inputs progress::-moz-progress-bar { background: var(--accent); }
-.hg-plan-row:not(:has(.hg-plan-observed)) .hg-plan-counted { grid-column: span 2; }
-.hg-plan-unavailable { grid-column-end: -2; }
-.hg-plan-scope { justify-self: end; gap: .375rem; }
-.hg-plan > summary .hg-plan-scope { color: var(--accent-ink); }
-.hg-plan > summary:hover .hg-plan-scope { text-decoration: underline; }
-.hg-plan[open] > summary [data-chevron] { transform: rotate(180deg); }
-@container (width < 58rem) {
-  .hg-plan-row { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .5rem 1rem; }
-  .hg-plan-row > strong { grid-column: 1 / 4; }
-  .hg-plan-scope { grid-area: 1 / 4; }
-  .hg-plan-unavailable { grid-column: span 3; }
-}
-@container (width < 44rem) {
-  .hg-plan-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
-  .hg-plan-row > strong { grid-column: 1; }
-  .hg-plan-scope { grid-area: 1 / 2; text-align: end; }
-  .hg-plan-unavailable { grid-column: 1 / -1; }
-  .hg-plan-inputs { flex-wrap: wrap; gap: .25rem; }
-}
 .hg-run-metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

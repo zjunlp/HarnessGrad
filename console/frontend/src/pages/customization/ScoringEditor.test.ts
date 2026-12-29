@@ -25,8 +25,6 @@ const config = {
 };
 const { module: { CaseFields } } = await runnerImport<typeof import('./CustomizationFields')>(
   fileURLToPath(new URL('./CustomizationFields.tsx', import.meta.url)), config);
-const { module: { regrade, checkRegrade } } = await runnerImport<typeof import('./RegradeCase')>(
-  fileURLToPath(new URL('./RegradeCase.tsx', import.meta.url)), config);
 
 function fields(draft: Draft, validationIndex?: number, environments?: TaskEnvironmentInfo[]) {
   return renderToStaticMarkup(createElement(CaseFields, {
@@ -42,6 +40,42 @@ test('file reply controls never render implementation fragments', () => {
   for (const html of [fields(draft), fields(draft, 0)]) {
     assert.match(html, /Written reply/);
     assert.doesNotMatch(html, />\s*(?:return|;)\s*</);
+  }
+});
+
+test('the default reply and inventory choice are visible alongside the submitted criterion', () => {
+  const draft = initialInput({});
+  draft.files = { inputs: [], outputs: [{ name: 'log', content: '', noReference: true, presenceOnly: true }] };
+  draft.scoring = JSON.stringify(scoringTemplates.python);
+  assert.match(fields(draft), /No separate content check[^]*?Optional by default/);
+  draft.scoring = JSON.stringify(scoringTemplates.text);
+  assert.match(fields(draft), /Required by default/);
+  assert.doesNotMatch(fields(draft), /File contents lacking criteria/);
+  draft.files.outputs[0].presenceOnly = false;
+  assert.match(fields(draft), /File contents lacking criteria <code>log</);
+  draft.expected = 'Keep this';
+  draft.exact = true;
+  assert.match(fields(draft), /id="customization-exact" checked=""[^]*?Keep this/);
+});
+
+test('specified checks require a basis for a supplied trial even when other cases have their own', () => {
+  const draft = initialInput({});
+  draft.policy = 'specified';
+  draft.checks = [{ key: 1, prompt: 'Test', expected: 'OK', files: undefined, exact: true, scoring: '', reuseScoring: false }];
+  assert.doesNotMatch(fields(draft), /id="customization-expected"[^>]*required/);
+  draft.trial = 'Question';
+  assert.match(fields(draft), /id="customization-expected"[^>]*required/);
+  assert.match(fields(draft, 0), /lead and acceptance agents can review these cases/);
+  draft.checks[0].expected = '';
+  draft.checks[0].exact = false;
+  assert.match(fields(draft, 0), /id="customization-validation-expected"[^>]*required/);
+  draft.policy = 'repair';
+  assert.match(fields(draft, 0), /For reference by default/);
+  assert.doesNotMatch(fields(draft, 0), /agent will design checks/);
+  draft.checks[0].mandatory = true;
+  for (const html of [fields(draft), fields(draft, 0)]) {
+    assert.match(html, /agent will design checks[^]*?Expected result \(optional\)/);
+    assert.doesNotMatch(html, /id="customization-(validation-)?expected"[^>]*required/);
   }
 });
 
@@ -121,7 +155,7 @@ test('browser page fields render only in the selected case and preserve the publ
   assert.doesNotMatch(html, /model sees methods and paths|id="customization-validation-expected"[^>]*required/);
 });
 
-test('a private plan replaces exact matching and standalone expectations only for the selected case', () => {
+test('a custom plan replaces exact matching and standalone expectations only for the selected case', () => {
   const draft = initialInput({});
   draft.checks.push({
     key: 0, prompt: 'Private trial', expected: '', files: undefined, exact: false,
@@ -140,55 +174,31 @@ test('a private plan replaces exact matching and standalone expectations only fo
   assert.match(fields(draft, 0), /Using the previous scoring plan[^]*?Stop reusing/);
 });
 
-test('regrading posts a UUID and rejects a private receipt or a response to a different request', async t => {
-  const signal = new AbortController().signal;
-  const operationId = '742c803f-989e-4629-99e6-5cc491cfd687';
-  const report = { kind: 'development', check: {}, manualRegrade: {
-    id: 2, operationId, comparison: 3, at: 1, reason: 'Fix criterion', grading: { status: 'validated' },
-  } };
-  const fetch = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    assert.equal(url, '/api/customization/runs/a%2Fb/regrade');
-    assert.equal(init.method, 'POST');
-    assert.equal(init.signal, signal);
-    assert.deepEqual(JSON.parse(String(init.body)), {
-      comparison: 3, reason: 'Fix criterion', scoring: scoringTemplates.python, operationId,
-    });
-    return Response.json(report);
-  });
-  const submit = () => regrade('a/b', 3, ' Fix criterion ', scoringTemplates.python, operationId, signal);
-  assert.deepEqual(await submit(), report.manualRegrade);
-  report.manualRegrade.comparison = 1;
-  await assert.rejects(submit);
-  report.manualRegrade.comparison = 3;
-  report.kind = 'validation';
-  await assert.rejects(submit);
-  report.kind = 'development';
-  report.manualRegrade.operationId = 'unrelated';
-  await assert.rejects(submit);
-  assert.equal(fetch.mock.callCount(), 4);
+test('public tasks expose the selected versions, repeats and independent scope overrides', () => {
+  const draft = initialInput({});
+  draft.trial = 'Observe one version';
+  draft.trialMode = 'observe';
+  draft.trialSide = 'original';
+  draft.trialRepeats = 2;
+  const main = fields(draft);
+  assert.match(main, /value="observe" selected="">Observe only/);
+  assert.match(main, /value="original" selected="">Starting version/);
+  assert.match(main, /Extra answers per version[^]*?value="2"/);
+  assert.doesNotMatch(main, /agent will design checks/);
+  draft.checks = [{ key: 1, groupId: 'group', id: 'case', mandatory: false, caseMandatory: true, side: 'both',
+    prompt: 'Verify both', expected: '', files: undefined, exact: false, scoring: '', reuseScoring: false }];
+  assert.match(fields(draft, 0), /Group default[^]*?This case[^]*?value="both" selected="">Both versions/);
+  draft.repairTargetCaseId = 'case';
+  assert.match(fields(draft, 0), /Reported failure · Grade both versions/);
+  assert.doesNotMatch(fields(draft, 0), /Observe only/);
 });
 
-test('rechecking a report is a read-only lookup even when a previous evaluation is unresolved or unregistered', async t => {
-  const signal = new AbortController().signal;
-  const operationId = 'c05abf35-f440-4ff8-9d10-34d4fd8214b3';
-  const report = { kind: 'development', manualRegrade: {
-    id: 5, operationId, comparison: 2, at: 1, reason: 'Check', grading: { status: 'validated' },
-  } };
-  let status = 409;
-  const fetch = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    assert.equal(url, '/api/customization/runs/a%2Fb/regrade/' + operationId);
-    assert.equal(init.method, 'GET');
-    assert.equal(init.cache, 'no-store');
-    assert.equal(init.body, undefined);
-    return Response.json(status === 200 ? report : { message: 'Pending' }, { status });
-  });
-  const check = () => checkRegrade('a/b', 2, operationId, signal);
-  await assert.rejects(check, /409/);
-  status = 404;
-  await assert.rejects(check, /404/);
-  status = 200;
-  assert.deepEqual(await check(), report.manualRegrade);
-  report.manualRegrade.operationId = 'wrong';
-  await assert.rejects(check);
-  assert.equal(fetch.mock.callCount(), 4);
+test('choosing an explicit baseline for a fixed package compares both by default without overriding a chosen side', () => {
+  const draft = initialInput({});
+  const view = () => renderToStaticMarkup(createElement(CaseFields, {
+    draft, compareByDefault: true, update() {}, busy: false, onReading() {},
+  }));
+  assert.match(view(), /value="both" selected="">Both versions/);
+  draft.trialSide = 'candidate';
+  assert.match(view(), /value="candidate" selected="">Candidate/);
 });

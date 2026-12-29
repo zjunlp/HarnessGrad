@@ -1,3 +1,4 @@
+import { attachmentPreview } from './fileTransport.ts';
 import { useState } from 'react';
 import { Drawer } from '../../components/patterns/Drawer';
 import { Copyable } from '../../components/primitives/Feedback';
@@ -7,14 +8,17 @@ import type { Run, Skill } from '../../../../../customization/contract';
 import { AnswerBody, RevisionCases } from './CustomizationCases';
 import { SourceLabel, SourcePath } from './CustomizationCatalog';
 import { requiredBy } from './customizationInput';
-import { componentLabel, components, componentUsage, groupComponents } from './componentTypes';
+import { componentLabel, components, componentUsage, groupComponents, licenseLabel } from './componentTypes';
 import PluginHeading from './PluginHeading';
+import { startingVersionOnly } from './caseLinks';
 import { harnessName } from './answerHarness';
+import { ResearchLinks } from './CustomizationFindings';
 
 export function selectedRevision(run: Run) {
   // The coordinator also moves this pointer during trials. Only a completed
   // selection can identify a candidate as the final one.
-  if (run.stage !== 'ready' || !run.selectedAttempt || !run.attempts?.[run.selectedAttempt - 1]) return;
+  const selected = run.stage === 'ready' || (run.stage === 'unchanged' && run.versionKind === 'bare');
+  if (!selected || run.stoppedWithoutTarget || !run.selectedAttempt || !run.attempts?.[run.selectedAttempt - 1]) return;
   return run.selectedAttempt;
 }
 
@@ -25,6 +29,7 @@ function SkillFiles({ skill, dependencies, omit }: { skill: Skill; dependencies:
     entry && Object.hasOwn(skill.files ?? {}, entry) ? entry : 'SKILL.md');
   const files = { ...skill.files, 'SKILL.md': skill.markdown };
   const content = path === 'SKILL.md' ? skill.markdown : skill.files?.[path];
+  const encoding = skill.fileEncodings?.[path];
   const origin = skill.origin ?? derivedFrom;
   return <div className="grid min-w-0 gap-3">
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -44,7 +49,7 @@ function SkillFiles({ skill, dependencies, omit }: { skill: Skill; dependencies:
         <dd>{origin.id}{!origin.id.endsWith('@' + origin.version) && ' ' + origin.version}</dd></>}
       {derivedFrom && skill.origin && <><dt>{t('Derived from', '改编自')}</dt><dd>{derivedFrom.id} <SourcePath origin={derivedFrom} /></dd></>}
       {origin?.author && <><dt>{t('Author', '作者')}</dt><dd>{origin.author}</dd></>}
-      {origin?.license && <><dt>{t('License', '许可')}</dt><dd>{origin.license}</dd></>}
+      {origin?.license && <><dt>{t('License', '许可')}</dt><dd>{licenseLabel(origin.license, t)}</dd></>}
       {origin?.upstreamId && <><dt>{t('Upstream component', '上游组件')}</dt><dd>{origin.upstreamId}</dd></>}
       {entry && <><dt>{t('Entry file', '入口文件')}</dt><dd>
         <button type="button" className="font-mono text-accent-ink" disabled={!Object.hasOwn(files, entry)}
@@ -68,11 +73,13 @@ function SkillFiles({ skill, dependencies, omit }: { skill: Skill; dependencies:
         onClick={() => setPath(file)} className="btn btn--sm min-w-0 font-mono aria-pressed:bg-accent-soft aria-pressed:text-accent-ink">
         {file}
       </button>)}
-      {content !== undefined && <span className="ms-auto text-xs text-muted">
+      {content !== undefined && !encoding && <span className="ms-auto text-xs text-muted">
         <Copyable value={content} label={t('Copy', '复制') + ' ' + path}>{t('Copy', '复制')}</Copyable>
       </span>}
     </div>
-    <pre className="rounded-lg bg-inset p-3 font-mono text-sm/6 whitespace-pre-wrap">{content}</pre>
+    <pre className="rounded-lg bg-inset p-3 font-mono text-sm/6 whitespace-pre-wrap break-all">
+      {content !== undefined && attachmentPreview(content, encoding)}
+    </pre>
   </div>;
 }
 
@@ -83,17 +90,17 @@ export default function CustomizationSkills({ run, onClose, onOmit, initialRevis
   const [revision, setRevision] = useState(initialRevision ? initialRevision - 1 : undefined);
   const [component, setComponent] = useState<string>();
   const attempts = run.attempts ?? [];
-  const retained = run.stage === 'unchanged';
+  const retained = startingVersionOnly(run) || run.stoppedWithoutTarget;
   const chosen = selectedRevision(run);
   // When the original is retained, open the last trial for inspection only.
-  const current = !retained && run.selectedAttempt && attempts[run.selectedAttempt - 1]
-    ? run.selectedAttempt : attempts.length;
+  const focus = run.selectedAttempt ?? run.editingAttempt;
+  const current = !retained && focus && attempts[focus - 1] ? focus : attempts.length;
   const index = revision ?? current - 1;
   const attempt = attempts[index];
   const skills = attempt?.skills ?? components(run);
   const groups = groupComponents(skills, item => item.plugin);
   const selected = skills.find(item => item.name === component) ?? skills[0];
-  const delivered = chosen ?? (run.selectedAttempt == null ? attempts.length : undefined);
+  const delivered = chosen;
   const canOmit = run.stage === 'ready' && (!attempts.length || index + 1 === delivered) && components(run).length > 1;
   const prompt = run.comparisons?.find(row => row.kind === 'development' || row.kind === 'ablation')?.check.prompt ?? run.trial;
   return <Drawer open onClose={onClose} id="customization-skill-view" labelledBy="customization-skill-heading"
@@ -109,8 +116,9 @@ export default function CustomizationSkills({ run, onClose, onOmit, initialRevis
         detail: chosen === i + 1 && !run.reuseSkill ? t('Selected by agent', '主 Agent 选中') : undefined,
       }))} />}>
     <div className="grid min-w-0 gap-4 [overflow-wrap:anywhere]">
-      {retained && <p className="text-sm text-muted">
-        {t('Only the starting version was assessed. No candidate was packaged.', '本次仅评测起始版本，候选版本均未打包。')}
+      {run.stoppedWithoutTarget && <p className="text-sm text-muted">{t('No version selected. Earlier trials are shown below.', '未锁定版本，以下为已有试用记录。')}</p>}
+      {startingVersionOnly(run) && <p className="text-sm text-muted">
+        {t('The starting version was retained. No candidate was packaged.', '本次保留起始版本，未打包候选版本。')}
       </p>}
       {attempt && <section className="grid gap-2 rounded-lg bg-inset p-3">
         <h3 className="font-semibold">{t('Reason for the change', '改动依据')}</h3>
@@ -124,8 +132,7 @@ export default function CustomizationSkills({ run, onClose, onOmit, initialRevis
             <summary>{citation.component} — {citation.claim}</summary>
             <strong>{evidence?.title}</strong>
             <p className="whitespace-pre-wrap">{evidence?.excerpt}</p>
-            {evidence?.url?.startsWith('https://') && <a href={evidence.url} target="_blank"
-              rel="noopener noreferrer" className="text-accent-ink">{t('Open source', '打开原始资料')}</a>}
+            {evidence && <ResearchLinks run={run} evidenceIds={[evidence.id]} claim={citation.claim} />}
           </details>;
         })}
         {!attempt.comparisons?.length && attempt.answer && <details key={index}>

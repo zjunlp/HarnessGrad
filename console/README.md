@@ -141,7 +141,7 @@ Console 启动的实验即使在建立 run 目录前失败，也会在 Runs 中�
 
 ### 定制服务
 
-Pi 负责定制，答题底座可选 Codex 或 Pi。按[定制指南](../docs/customization/README.md)准备 Linux、Bubblewrap、Console 的 Python 环境、Node.js 26、pnpm 12、Pi 和至少一个答题底座。
+Pi 负责定制，答题底座可从已安装版本中选择。按[定制指南](../docs/customization/README.md)准备 Linux、Bubblewrap、Console 的 Python 环境、Node.js 26、pnpm 12、Pi 和至少一个答题底座。
 
 单独运行 Python Console 不会启动定制服务。在源码根目录执行以下命令可同时启动 TypeScript 定制服务和 Console。若端口已占用，请在命令和访问地址中将 `4460` 换成空闲端口。
 
@@ -151,8 +151,8 @@ node customization/src/main.ts 4460
 ```
 
 1. 打开 `http://127.0.0.1:4460/domain.html`。在「设置 → 定制 Harness」中配置定制模型、答题模型和联网选项。测试模型、测试搜索和运行定制都可能产生费用。
-2. 写下目标和规则，按需添加「试用输入」或「参考资料」。留作验收的输入和预期结果请单独填在「验收题」中。选择验收目标、答题底座和已安装的版本，点击箭头开始定制。
-3. 从「运行历史」打开一次定制，查看原版与候选版本的回答、文件和验收结果。交付包通过重装检查后，可[下载 ZIP 并安装](../docs/customization/delivery.md)。选择项目版本不会改动本机已安装的底座。
+2. 选好底座和版本，写下日常工作目标。可选填「试用输入」或「参考资料」。试用时可以只看答卷，也可以指定判据和复答次数。若需在定版后另行复核，勾选「交付版独立意见」。
+3. 从「运行历史」查看各版答卷、文件、判分和未完成事项。可直接留言、更正自己的意见或提出异议。到「交付」页核对验装结果以及能否[下载 ZIP 并安装](../docs/customization/delivery.md)。选用项目版本不会改变本机已安装的底座。
 
 定制服务从 Node.js 进程的环境变量读取启动配置。如需从文件加载，请使用 `node --env-file=.env customization/src/main.ts 4460`。定制记录和设置保存在 `HG_CUSTOMIZATION_DIR`（默认 `~/.local/share/harnessgrad/customization`）。启动器将 Console 状态放在其 `console/` 子目录中。要同时查看已有实验，请在启动前指定 `HG_CONSOLE_RUNS`。网页保存的密钥以明文写入私有的 `settings.json`，请仅在可信的单用户环境中使用。
 
@@ -217,7 +217,7 @@ Console 通过本机 Unix 套接字将 `/api/customization/` 请求转发给定�
 | `GET /api/customization/runs`、`POST /api/customization/runs` | 列出或创建定制运行 |
 | `GET /api/customization/runs/<id>` | 读取运行详情。追加 `/events` 可订阅实时更新（SSE） |
 | `POST /api/customization/runs/<id>/pause`、`/resume`、`/cancel` | 暂停、继续或停止运行 |
-| `GET /api/customization/runs/<id>/download` | 下载已通过重装检查的交付 ZIP |
+| `GET /api/customization/runs/<id>/download` | 按当前许可下载交付 ZIP，或加 `?format=report` 取回只读报告 |
 
 ### `GET /api/runs/<id>/history?from=1&to=N`
 

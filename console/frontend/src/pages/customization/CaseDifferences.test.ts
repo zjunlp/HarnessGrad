@@ -23,7 +23,7 @@ const plugins: Plugin[] = [{
 const { module: { DifferenceView } } = await runnerImport<typeof import('./CaseDifferences')>(
   fileURLToPath(new URL('./CaseDifferences.tsx', import.meta.url)), { plugins },
 );
-const { module: { default: Cases, ReviewRounds, DeliveryChecks, Pair } } = await runnerImport<typeof import('./CustomizationCases')>(
+const { module: { default: Cases, DeliveryChecks, Pair } } = await runnerImport<typeof import('./CustomizationCases')>(
   fileURLToPath(new URL('./CustomizationCases.tsx', import.meta.url)), { plugins },
 );
 const run: Run = {
@@ -83,7 +83,7 @@ test('a clipped preview never invents an EOF or splits CRLF into a CR marker', (
   }
 });
 
-test('structured previews align declared keys without regrading tolerated differences', () => {
+test('structured previews align declared keys without changing the score for tolerated differences', () => {
   const files: FileTask = {
     inputs: {}, outputs: { 'r.csv': 'id,x\n01,1.1\n02,2' },
     evaluators: { 'r.csv': { kind: 'csv', key: 'id', absoluteTolerance: 0.1 } },
@@ -102,6 +102,27 @@ test('structured previews align declared keys without regrading tolerated differ
   assert.equal(diffRows(['{"a":1}', 'invalid'], 'json').fields, false);
 });
 
+test('daily answers keep newly named files and compare same-named content with its own encoding', () => {
+  const files: FileTask = {
+    actorView: 'daily', inputs: {}, outputs: { 'ref.bin': 'AP8=', 'ref.csv': 'a,b' }, encodings: { 'ref.bin': 'base64' },
+  };
+  const actual: Answer = {
+    ...answer, artifacts: { 'ref.bin': 'AP8=', '自选名字.txt': 'observed', 'file.dat': 'AAE=' },
+    artifactEncodings: { 'file.dat': 'base64' }, extraArtifactCount: 2, artifactOmissions: { size: 2 },
+  };
+  const html = renderToStaticMarkup(createElement(Pair, { run, row: {
+    ...row, check: { ...row.check, fileTask: files }, original: actual, candidate: undefined,
+  } }));
+  assert.match(html, /1 unmatched reference paths, 2 not collected, 1 with different content, 2 without a reference file/);
+  assert.match(html, /data-download="自选名字.txt"/);
+  assert.match(html, /data-download="file.dat"/);
+  assert.match(html, /Items not collected 2 Size limit 2/);
+  assert.doesNotMatch(html, /AAE=|1 missing/);
+  const diff = renderToStaticMarkup(createElement(DifferenceView, { files, sources: [{ label: 'Observed', answer: actual }] }));
+  assert.match(diff, /自选名字.txt/);
+  assert.match(diff, /Different bytes/);
+});
+
 test('missing and extra files stay distinct from empty files, legacy binary data stays opaque', () => {
   const files: FileTask = { inputs: {}, outputs: { 'empty.txt': '', 'doc.bin': 'AP8=' }, encodings: { 'doc.bin': 'base64' } };
   const old = { ...answer, extraArtifactCount: 2, artifacts: { 'doc.bin': 'AP8=', 'secret-path': 'secret-data' } };
@@ -112,6 +133,14 @@ test('missing and extra files stay distinct from empty files, legacy binary data
   assert.equal(old.artifacts['secret-path'], 'secret-data');
   const fields = renderToStaticMarkup(createElement(DifferenceView, { files, sources: [{ label: 'Old', answer: old }] }));
   assert.match(fields, /Missing file/);
+  const unavailable = renderToStaticMarkup(createElement(Pair, { run,
+    row: { ...comparison, original: { ...answer, artifacts: undefined } },
+  }));
+  assert.match(unavailable, /File collection unavailable/);
+  assert.doesNotMatch(unavailable, /2 missing/);
+  const details = renderToStaticMarkup(createElement(DifferenceView, { files, sources: [{ label: 'Old', answer }] }));
+  assert.match(details, /File collection unavailable/);
+  assert.doesNotMatch(details, /Missing file|Different|Lines with differences/);
 });
 
 test('declared deliverables with no reference stay visible, and a file description is never an exact reply', () => {
@@ -189,7 +218,7 @@ test('delivery checks show the matching project path and native MCP receipts for
     const delivery: Run = { ...run, harness, skills: [service], downloadUrl: '/download', delivery: { trials: [trial] } };
     const html = renderToStaticMarkup(createElement(DeliveryChecks, { run: delivery }));
     assert.ok(html.includes(`<code>${archive}</code> → <code>${project}</code>`));
-    assert.match(html, /MCP called/);
+    assert.match(html, /MCP instructions read/);
     assert.match(html, /data-execution="mcp" data-status="succeeded"[^]*?local\/lookup/);
     assert.match(html, /data-execution="mcp" data-status="failed"[^]*?local\/retry/);
     assert.match(html, /data-execution="mcp" data-status="unknown"[^]*?local\/cancel/);
@@ -208,17 +237,14 @@ test('rubrics are never compared to an answer and private cases remain hidden un
   ];
   const hidden: Run = {
     ...run, stage: 'paused', comparisons, delivery: { trials: comparisons },
-    rounds: [{ at: 10, candidate: 1, feedback: 'Update', comparisons }],
   };
-  const html = renderToStaticMarkup(createElement(Cases, { run: hidden, onRegraded() {} }));
+  const html = renderToStaticMarkup(createElement(Cases, { run: hidden }));
   assert.doesNotMatch(html, /Private|id="customization-case-1"/);
   assert.match(html, /id="customization-case-2"/);
-  for (const Component of [DeliveryChecks, ReviewRounds]) {
-    const panel = renderToStaticMarkup(createElement(Component, { run: hidden, standalone: true }));
-    assert.match(panel, /^<details [^>]+ open=""/);
-    assert.doesNotMatch(panel, /Private/);
-  }
-  const published = renderToStaticMarkup(createElement(ReviewRounds, { run: { ...hidden, stage: 'ready' } }));
-  assert.match(published, /id="customization-round-1-case-1"/);
+  const panel = renderToStaticMarkup(createElement(DeliveryChecks, { run: hidden, standalone: true }));
+  assert.match(panel, /^<details [^>]+ open=""/);
+  assert.doesNotMatch(panel, /Private/);
+  const published = renderToStaticMarkup(createElement(Cases, { run: { ...hidden, stage: 'ready' } }));
+  assert.match(published, /id="customization-case-1"/);
   assert.match(published, /Private answer/);
 });

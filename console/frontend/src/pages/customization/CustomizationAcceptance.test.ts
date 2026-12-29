@@ -21,6 +21,8 @@ const { module: { AcceptanceProgress, CustomizationAcceptance } } = await runner
 );
 
 const review: AcceptanceSpace = {
+  field: { report: { version: 2, revision: 'fixture', findings: [], limitations: [],
+    coverage: { cases: 0, inputs: 0, repeats: 0, pairs: 0, exceptions: [] } } },
   id: 'review', candidate: 1, startedAt: 1, updatedAt: 2, status: 'completed', cases: [], notes: [],
   summary: 'Private summary',
   conditions: [{
@@ -33,29 +35,30 @@ const review: AcceptanceSpace = {
   }],
 };
 
-function render(stage: Stage, space: AcceptanceSpace, round?: number, standalone = false) {
+function render(stage: Stage, space: AcceptanceSpace, standalone = false) {
   const run: Run = {
     id: 'run', stage, title: 'Fixture', goal: 'Read a source', createdAt: 1, updatedAt: 2, activities: [],
     mode: 'offline', harnessVersion: 'test', planner: 'fake', actor: 'fake',
+    fieldReview: true, acceptance: space,
     sources: [{ id: 'doc', url: 'https://example.org/guide', filename: 'guide.txt', excerpt: 'Guidance', title: 'Guide' }],
     evidence: [{ id: 'saved', kind: 'passage', sourceId: 'doc', at: 1000, title: 'Guide', excerpt: 'Private excerpt' }],
   };
-  return renderToStaticMarkup(createElement(CustomizationAcceptance, { run, space, round, standalone }));
+  return renderToStaticMarkup(createElement(CustomizationAcceptance, { run, standalone }));
 }
 
-test('live and archived reviews show counts and the latest check type without private text', () => {
+test('active and paused reviews show counts and the latest check type without private text', () => {
   const progress = { conditions: 9, cases: 3, proofs: 12, lastKind: 'inspect_research',
     reviewedCases: 2, rejectedDrafts: 4, executedCases: 2, gradedCases: 1 };
   for (const reviewed of [0, 8]) {
     const space = { ...review, progress: { ...progress, reviewed } };
-    for (const html of [render('validating', { ...space, status: 'running' }), render('paused', space, 1)]) {
+    for (const html of [render('validating', { ...space, status: 'running' }), render('paused', space)]) {
       assert.match(html, new RegExp('Conditions reviewed ' + reviewed + '/9'));
       assert.match(html, /Evidence records 12/);
       assert.match(html, /Case review passed 2/);
       assert.match(html, /Revised drafts 4/);
       assert.match(html, /Answers received 2/);
       assert.match(html, /Cases graded 1/);
-      assert.match(html, /Latest check \/ Source access by the main agent/);
+      assert.match(html, /Latest check \/ Source access records/);
       assert.doesNotMatch(html, /Private|Conditions passed|inspect_research/);
     }
   }
@@ -68,24 +71,20 @@ test('private progress distinguishes the two versions without disclosing individ
   assert.match(html, /First answers received in acceptance · Baseline 1 · Revision 1 received 2/);
   assert.doesNotMatch(html, /Private|Conditions passed|Answers received 2/);
   const baseline = render('validating', { ...review, candidate: 0, status: 'running',
-    casePlan: { rationale: 'Private', items: [], progress: { planned: 1, measured: 1, remaining: 0,
-      plannedCalls: 3, plannedRepeats: 2, measuredRepeats: 1, observedRepeats: 2 } },
-    progress: { ...progress, answers: { original: 1, candidate: 0 } } });
+    progress: { ...progress, observedRepeats: 2, answers: { original: 1, candidate: 0 } } });
   assert.match(baseline, /First answers received in acceptance · Baseline 1/);
   assert.match(baseline, /Same-input repeats 2/);
   assert.doesNotMatch(baseline, /Revision 0/);
 });
 
-test('unfinished reserved cases remain separate from verified cases', () => {
-  const progress = { conditions: 5, cases: 4, proofs: 1, pendingReviews: 2, gradedCases: 1 };
+test('an available grade count alone does not indicate how many cases passed review', () => {
+  const progress = { conditions: 5, cases: 4, proofs: 1, gradedCases: 1 };
   for (const stage of ['validating', 'paused', 'unchanged'] as const) {
     const html = render(stage, { ...review, progress });
-    assert.match(html, /Reserved cases awaiting review 2/);
+    assert.doesNotMatch(html, /Case review passed/);
     assert.match(html, /Cases graded 1/);
     if (stage !== 'unchanged') assert.doesNotMatch(html, /Private|Conditions passed|text-ok/);
   }
-  assert.doesNotMatch(render('validating', { ...review, progress: { ...progress, pendingReviews: 0 } }),
-    /Reserved cases awaiting/);
 });
 
 test('a condition out of scope is neither passed nor awaiting verification', () => {
@@ -118,14 +117,14 @@ test('the standalone report starts expanded, with design revisions and evidence 
     cases: [{ id: 'T1', purpose: 'Private task', conditionIds: ['C1'], draft: { input: { prompt: 'Raw draft' } },
       rejections: [{ stage: 'review', reason: 'Private revision' }, { stage: 'input' }] }],
   };
-  const html = render('ready', space, undefined, true);
+  const html = render('ready', space, true);
   assert.match(html, /^<details[^>]*open=""/);
   assert.match(html, /Case records/);
   assert.match(html, /Private revision/);
   assert.match(html, /Details unavailable/);
   assert.match(html, /Offline calculation/);
   assert.doesNotMatch(html, /Raw|Expected stdout/);
-  assert.doesNotMatch(render('paused', space, 1), /Private|Raw|Case records/);
+  assert.doesNotMatch(render('paused', space), /Private|Raw|Case records/);
 });
 
 test('reviewers can link the exact saved original and passage in a completed report', () => {
@@ -143,8 +142,9 @@ test('reviewers can link the exact saved original and passage in a completed rep
 test('a read-only source access record leaves the condition verdict to the reviewer', () => {
   const html = render('ready', review);
   assert.match(html, /Source access during customization/);
-  assert.match(html, /Source access by the main agent/);
-  assert.match(html, /Inspected by reviewer/);
+  assert.match(html, /Source access records/);
+  assert.match(html, /Inspection recorded[^]*?Linked to this condition/);
+  assert.doesNotMatch(html, /Inspected by reviewer|Cited by reviewer/);
   assert.match(html, /Unverified/);
   assert.match(html, /Conditions passed 0\/1/);
   assert.doesNotMatch(html, /does not confirm|text-ok/);
@@ -173,7 +173,7 @@ test('source access depends on recorded author activity across inspection tools'
     ({ ...review.proofs[0], id: 'P' + i, kind, authorActivity: undefined }));
   for (const linked of [[], proofs]) {
     const html = render('unchanged', { ...review, proofs: linked });
-    assert.match(html, /does not confirm that the main agent accessed the source/);
+    assert.match(html, /does not confirm that the main agent or its delegated researcher accessed this source/);
     assert.doesNotMatch(html, /text-ok/);
   }
 });

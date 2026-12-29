@@ -60,7 +60,9 @@ function History({ current }: { current?: string }) {
                 {run.mode === 'offline' && <span className="text-warn">{t('Simulation', '离线模拟')}</span>}
                 {run.nextRunId ? <span className="text-accent-ink">
                   {t('Continued in', '已转入')} #{run.nextRunId.slice(0, 7)} →
-                </span> : <span>{stageLabel(run.stage, t)}</span>}
+                </span> : <span>{run.stoppedWithoutTarget ? t('Stopped without selecting a version', '已停止，未锁定版本')
+                  : run.versionKind === 'bare' && run.stage === 'unchanged' ? t('Bare candidate assessed', '裸底座候选评测结束')
+                    : stageLabel(run.stage, t)}</span>}
               </span>
             </a>
           </li>)}
@@ -92,7 +94,7 @@ function Header({ runId, projectId, harness, offline, onRegistryClose }: {
     </>} />
     {panel && <Drawer open id={'customization-' + panel + '-view'} onClose={close} closeLabel={t('Close', '关闭')}
       labelledBy="customization-manager-heading" header={<h2 id="customization-manager-heading" className="text-lg font-semibold">{titles[panel]}</h2>}>
-      {panel === 'library' ? <RegistryPanel runId={runId} projectId={projectId} harness={harness} /> : <KnowledgePanel runId={runId} />}
+      {panel === 'library' ? <RegistryPanel runId={runId} projectId={projectId} harness={harness} /> : <KnowledgePanel key={runId} runId={runId} />}
     </Drawer>}
   </>;
 }
@@ -102,7 +104,7 @@ function Session({ id, initial, onCreated }: { id: string; initial?: Run; onCrea
   const session = useCustomizationRun(id, initial);
   return <>
     <Header runId={id} projectId={session.run?.projectId ?? session.run?.id} harness={session.run?.harness} offline={session.run?.mode === 'offline'}
-      onRegistryClose={() => window.dispatchEvent(new Event(catalogChanged))} />
+      onRegistryClose={() => { session.refresh(); window.dispatchEvent(new Event(catalogChanged)); }} />
     <SubmissionRecovery parentId={id} />
     {session.error && <ServiceError error={session.error} retry={session.refresh}
       message={problem(session.error, session.run

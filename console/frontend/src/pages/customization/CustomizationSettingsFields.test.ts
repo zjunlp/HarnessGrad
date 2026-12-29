@@ -8,7 +8,7 @@ import type { Harness } from '../../../../../customization/contract';
 import type { CustomizationSettings } from '../../../../../customization/src/settings-contract';
 import { settingsDraft, type SettingsDraft } from './settingsInput.ts';
 
-const { module: { ModelSettingsFields } } = await runnerImport<typeof import('./CustomizationSettingsFields')>(
+const { module: { ModelSettingsFields, HarnessTrialFields } } = await runnerImport<typeof import('./CustomizationSettingsFields')>(
   fileURLToPath(new URL('./CustomizationSettingsFields.tsx', import.meta.url)), {
     plugins: [{
       name: 'model-settings-ssr',
@@ -28,6 +28,7 @@ const model = { overridden: true, baseUrl: 'https://example.test/v1', hasKey: tr
 const saved: CustomizationSettings = {
   revision: 'fixture',
   planner: { ...model, model: 'gpt-6.2-sol', wireApi: 'openai-responses', thinkingLevel: 'xhigh' },
+  grader: { ...model, model: 'gpt-6.2-sol', shared: true, wireApi: 'openai-responses', thinkingLevel: 'xhigh' },
   actor: { ...model, model: 'mimo-v2.6-flash', thinkingLevel: 'on' },
   network: { overridden: false, enabled: false, proxy: '' },
   search: { overridden: false, provider: 'disabled', url: '', workspace: '', engine: '', hasKey: false,
@@ -35,7 +36,7 @@ const saved: CustomizationSettings = {
   services: [],
 };
 
-function render(section: 'planner' | 'actor', harness: Harness, {
+function render(section: 'planner' | 'actor' | 'grader', harness: Harness, {
   settings = saved, draft = settingsDraft(settings), busy = false,
 }: { settings?: CustomizationSettings; draft?: SettingsDraft; busy?: boolean } = {}) {
   const html = renderToStaticMarkup(createElement(ModelSettingsFields, {
@@ -50,6 +51,35 @@ function render(section: 'planner' | 'actor', harness: Harness, {
   const labels = [...options.matchAll(/<option[^>]*>([^<]*)<\/option>/g)].map(match => match[1]);
   return { attributes, options, labels, html };
 }
+
+test('shared grading shows the selected customization model, independent grading exposes its own fields', () => {
+  const draft = settingsDraft(saved);
+  draft.planner.model = 'current-planner';
+  const shared = renderToStaticMarkup(createElement(ModelSettingsFields, {
+    section: 'grader', harness: 'pi', draft, saved, busy: false, change() {}, chooseHarness() {},
+  }));
+  assert.match(shared, /current-planner/);
+  assert.doesNotMatch(shared, /type="password"/);
+  draft.grader = { ...draft.grader, shared: false, model: 'mimo-v2.6-flash', wireApi: 'openai-completions', thinkingLevel: 'on' };
+  const grader = render('grader', 'pi', { draft });
+  assert.deepEqual(grader.labels, ['Default', 'Off', 'On']);
+  assert.match(grader.html, /Enter an API key/);
+  assert.doesNotMatch(grader.html, /current-planner|leave blank to keep/);
+});
+
+test('a live trial is separate from the API test and requires an installed version chosen by the user', () => {
+  const trial = (versions: string[], version = '') => renderToStaticMarkup(createElement(HarnessTrialFields, {
+    harness: 'codex', versions, version, choose() {}, busy: false, run() {}, running: false,
+  }));
+  assert.doesNotMatch(trial([]), /<button/);
+  const waiting = trial(['1.2', '1.0']);
+  assert.match(waiting, /Codex/);
+  assert.match(waiting, /<button[^>]* disabled=""/);
+  assert.match(waiting, /multiple model requests may incur charges/i);
+  const ready = trial(['1.2', '1.0'], '1.0');
+  assert.match(ready, /value="1.0" selected=""/);
+  assert.doesNotMatch(ready, /<button[^>]* disabled=/);
+});
 
 test('each thinking selector shows the levels and saved value for its own model', () => {
   const planner = render('planner', 'pi');

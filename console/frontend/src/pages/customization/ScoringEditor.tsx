@@ -22,9 +22,11 @@ export function ScoringEditor({ id, value, outputs, busy, onReading, onChange }:
   const issue = value.trim() && scoringInput(value, outputs).issue;
   const message = issue && {
     json: t('Enter valid JSON with finite numbers.', '请填写有效的 JSON，数值需在有限范围内。'),
+    jsonExpected: t('For kind=json, enter expected as a string containing the original JSON. Objects and arrays must be quoted.',
+      'kind=json 的 expected 请填写 JSON 原文字符串。对象和数组须作为字符串传入。'),
     criteria: t('Each item in criteria needs a unique id, kind and requirement.', 'criteria 至少需要一项，每项须有唯一 id、kind 和 requirement。'),
     expected: t('Set expected on each answer criterion.', '请为每个答复判据填写 expected。'),
-    path: t('Use an expected output file name for path.', 'path 必须对应已填写的预期输出文件名。'),
+    path: t('Use a declared deliverable for path.', 'path 必须对应已声明的交付文件。'),
     script: t('Add the named Python file to scripts.', '请在 scripts 中提供对应的 Python 文件内容。'),
     tests: t('Each entry in tests needs a name and expected outcomes.', 'tests 中每个用例都需要 name 和 expected。'),
     controls: t('Include a pass and a fail test for each Python criterion.', '每个 Python 判据至少需要一个通过和一个未通过的验证用例。'),
@@ -50,6 +52,9 @@ export function ScoringEditor({ id, value, outputs, busy, onReading, onChange }:
         '在 criteria 里写判据和预期，用 tests 验证评分方法。每个 Python 判据至少提供一个通过和一个未通过的例子。')}
       {' '}{t('Choose kind from text, bytes, CSV, JSON, model or Python. Use lowercase names.',
         'kind 可选 text、bytes、csv、json、model 或 python。')}
+      {' '}{t('For kind=json keep expected as JSON source text, e.g.', 'kind=json 的 expected 使用 JSON 原文字符串，例如')} <code>"expected":"[9007199254740993]"</code>.
+      {!!outputs?.length && t(' Set path for a file. Without path, Python checks the task and other methods check the written reply. Neither requiredFiles nor contextFiles checks file contents on its own.',
+        ' 文件判项请填写 path。省略时 Python 核对任务或关系，其他方法核对答复正文。requiredFiles 和 contextFiles 本身不检查文件内容。')}
     </p>
     <div className="flex flex-wrap items-center gap-2">
       <Select className="btn btn--sm" value={template} aria-label={t('Scoring template', '评分模板')} disabled={busy}

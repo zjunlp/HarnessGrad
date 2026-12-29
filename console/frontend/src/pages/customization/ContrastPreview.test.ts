@@ -44,6 +44,7 @@ function render(id: string, contrasts?: Run['contrasts'], patch: Partial<Run> = 
 test('a single installed component can be compared to a clearly marked earlier release', () => {
   const html = render('full');
   assert.match(html, /Replace with labels\/route@1/);
+  assert.match(render('full', undefined, { trial: undefined }), /Test the bare harness as a candidate/);
   assert.match(html, /Dispatch 1\.0, Earlier release/);
   assert.match(html, /type="submit" disabled/);
 });
@@ -75,22 +76,20 @@ test('a replay links to both answers and separates instruction loading from invo
     'Same answer, conflicting scores', '2.8 s', '90 ms']) assert.ok(html.includes(text), text);
 });
 
-test('replay distribution includes this run exactly once and a joint removal explains direction', () => {
+test('a joint removal explains direction without aggregating historical outcomes', () => {
   const html = render('full', [{ candidate: 1, report: {
     control: 0, changes: ['route', 'labels'].map(name => ({ name, action: 'remove', parts: [] })),
-    checks: [{ example: 1, outcome: 'loss', before: [], after: [],
-      repeats: { gain: 1, loss: 2, bothPass: 0, bothFail: 0, unresolved: 2, scoringConflict: true, varied: true } }],
+    checks: [{ example: 1, outcome: 'loss', before: [], after: [] }],
   } }]);
-  for (const text of ['data-scope="joint"', 'data-repeat-count="5"', 'Replays including this run',
-    'Outcomes varied', 'Improved after removal 1', 'Regressed after removal 2', 'Inconclusive 2',
-    'Affected pairs count as inconclusive', 'result applies to the combination']) assert.ok(html.includes(text), text);
+  assert.match(html, /data-scope="joint"/);
+  assert.match(html, /result applies to the combination/);
+  assert.doesNotMatch(html, /data-repeat-count|Outcomes varied/);
 });
 
 test('a withheld validation replay cannot disclose variation or conflicts in the collapsed summary', () => {
   const html = render('full', [{ candidate: 1, report: {
     control: 0, changes: [{ name: 'route', action: 'replace', parts: ['source'] }],
-    checks: [{ example: 1, outcome: 'unresolved', before: ['hidden observations'], after: [],
-      repeats: { gain: 2, loss: 3, bothPass: 0, bothFail: 0, unresolved: 1, scoringConflict: true, varied: true } }],
+    checks: [{ example: 1, outcome: 'unresolved', before: ['hidden observations'], after: [], scoringConflict: true }],
   } }], { stage: 'paused', comparisons: [{ kind: 'validation', source: 'history',
     check: { label: 'hidden label', prompt: 'Parcel', purpose: 'Route', expected: 'B', match: 'exact' } }] });
   assert.match(html, /Only the source changed/);

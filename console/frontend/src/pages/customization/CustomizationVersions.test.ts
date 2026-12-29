@@ -43,10 +43,18 @@ const first = trial('Parcel', 'yes', true);
 const second = trial('Parcel', 'no', false);
 const extra = trial('Letter', 'yes', true);
 const hidden: Comparison = { ...trial('Private check', 'hidden answer', true), kind: 'validation' };
+const empty = { passed: 0, failed: 0, unmeasured: 0, unverified: 0, notApplicable: 0 };
+const evidenceReport: NonNullable<Run['evidenceReport']> = {
+  pairedCases: [1], development: { ...empty, passed: 1 }, validation: empty, specified: empty, regression: empty,
+  controls: { verified: 0, joint: 0, indistinguishable: 0, unverified: 0, not_applicable: 0 },
+  gaps: { selected: [], baseline: [], comparison: [] }, scenarios: [], claims: [],
+};
 const run: Run = {
   id: 'run', goal: 'Sort', title: 'Route', stage: 'ready', mode: 'offline', createdAt: 1, updatedAt: 2,
   harnessVersion: 'test', planner: 'fixture', actor: 'fixture', activities: [],
   comparisons: [first, hidden, extra], selectedAttempt: 2,
+  contrasts: [{ candidate: 2, report: { control: 1, scope: 'single', changes: [],
+    checks: [{ example: 1, outcome: 'loss', before: [], after: [] }] } }],
   attempts: [attempt(first), {
     ...attempt(second, extra), hypothesis: { candidate: 1, examples: [1], cause: 'Leading zeros', prediction: 'Keep digits' },
     skills: [{ ...skill, files: { 'scripts/new.py': 'second' } }],
@@ -64,7 +72,7 @@ test('only public trials enter the matrix and retain the original one-based case
   assert.deepEqual(trials.map(trial => trial.number), [1, 3]);
   assert.equal(referenceRevision(run, 2), 1);
   const [baseline, left, right] = versions;
-  assert.equal(cellStatus(first, baseline.results[0], left.results[0]), 'gain');
+  assert.equal(cellStatus(first, baseline.results[0], left.results[0]), 'pass');
   assert.equal(cellStatus(first, left.results[0], right.results[0]), 'loss');
   assert.equal(cellStatus(extra, right.results[1], left.results[1]), 'missing');
   const pair = versionPair(first, left.results[0], right.results[0]);
@@ -75,6 +83,23 @@ test('only public trials enter the matrix and retain the original one-based case
   for (const value of ['Revision history', 'Reference revision', 'Compared revision', '3. Letter',
     'Leading zeros', 'Keep digits', 'Regressed', 'Not tested', 'Selected', 'View diff']) assert.ok(html.includes(value), value);
   assert.doesNotMatch(html, /Private check|hidden answer/);
+});
+
+test('revision gains require the actual paired execution and exclude disputed and reused answers', () => {
+  const row = { ...first, executionIds: { original: 'baseline', candidate: 'new' } };
+  const record = { comparisons: [row], selectedAttempt: 1, evidenceReport, contrasts: [] };
+  const compare = (candidate: Comparison, pairs: number[] = [1]) => render({ ...record, attempts: [attempt(candidate)],
+    evidenceReport: { ...evidenceReport, pairedCases: pairs } });
+  assert.match(compare(structuredClone(row)), /Fixed 1[^]*?Improved/);
+  assert.doesNotMatch(compare(row, []), /Fixed 1|Improved/);
+  assert.doesNotMatch(compare({ ...row, executionIds: { candidate: 'other' } }), /Fixed 1|Improved/);
+  const disputed = { ...row, candidateVerdict: { ...row.candidateVerdict!, disputed: true as const } };
+  assert.match(compare(disputed), /Insufficient evidence 1[^]*?Unresolved/);
+  const reused = { ...row, reusedExecutions: { candidate: { executionId: 'prior', sourceRunId: 'old', reusedAt: 1, conditions: {} } } };
+  assert.match(compare(reused), /Insufficient evidence 1[^]*?Reused answer/);
+  assert.doesNotMatch(render({ attempts: [attempt(reused), attempt(second)] }), /Regressed/);
+  const [base, next] = versionGrid({ ...run, ...record, attempts: [attempt(reused)] }).versions;
+  assert.deepEqual(versionPair(row, base.results[0], next.results[0]).reusedExecutions?.candidate, reused.reusedExecutions.candidate);
 });
 
 test('the basis of a revision does not link to another task with the same case number', () => {
@@ -103,7 +128,7 @@ test('changed criteria, hidden rows and an unbound legacy answer never fill a mi
 });
 
 test('a direct replay uses the measured run responses while a historical attempt cannot borrow them', () => {
-  const record: Run = { ...run, reuseSkill: true, omitSkill: 'other', attempts: [attempt()], selectedAttempt: 1,
+  const record: Run = { ...run, reuseSkill: true, variant: { remove: ['other'] }, attempts: [attempt()], selectedAttempt: 1,
     comparisons: [{ ...first, kind: 'ablation' }, hidden, extra] };
   const { trials, versions } = versionGrid(record);
   assert.equal(trials.length, 2);
@@ -130,7 +155,7 @@ test('component observations deduplicate reads per answer, distinguish failed ca
   assert.equal(stats.answered, 1);
   assert.deepEqual(stats.entries.map(({ reads, executions }) => ({ reads, executions })), [
     { reads: 1, executions: { script: { succeeded: 0, failed: 1, unknown: 1 } } },
-    { reads: 0, executions: {
+    { reads: 1, executions: {
       mcp: { succeeded: 1, failed: 1, unknown: 1 }, script: { succeeded: 1, failed: 0, unknown: 0 },
     } },
   ]);
@@ -149,6 +174,18 @@ test('diffs distinguish removed, modified and empty new files without inventing 
   assert.equal(changedFiles({ ...run, baselineId: 'prior' }, versions[0], changed), undefined);
 });
 
+test('binary changes show the size and hash of the original bytes', () => {
+  const { versions } = versionGrid(run);
+  const revision = (base64: string) => ({ ...versions[1], attempt: { ...attempt(), skills: [{
+    ...skill, files: { 'assets/data.bin': base64 }, fileEncodings: { 'assets/data.bin': 'base64' as const },
+  }] } });
+  const [change] = changedFiles(run, revision('AA=='), revision('/w=='))!;
+  assert.equal(change.path, 'sort/assets/data.bin');
+  assert.equal(change.left, '1 B · SHA-256 6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d');
+  assert.notEqual(change.left, change.right);
+  assert.doesNotMatch(change.right!, /\/w==/);
+});
+
 test('single-version, retained, paused and pre-trial views never promote a working pointer to a final choice', () => {
   const single: Partial<Run> = { selectedAttempt: 1, attempts: [attempt(first, hidden)] };
   assert.doesNotMatch(render(single), /Reference revision|Compared revision/);
@@ -158,8 +195,8 @@ test('single-version, retained, paused and pre-trial views never promote a worki
       assert.doesNotMatch(render({ ...single, stage }, summary), /Selected|Private check|hidden answer/);
   }
   assert.match(render({ stage: 'unchanged', attempts: [] }), /Only the starting version was assessed/);
-  assert.doesNotMatch(render({ stage: 'unchanged', decision: 'no_selection' }), /Kept|Selected/);
-  assert.match(render({ decision: 'keep' }), /Selected for evaluation/);
+  assert.doesNotMatch(render({ stage: 'unchanged' }), /Kept|Selected/);
+  assert.match(render(), /Selected for evaluation/);
   assert.match(render({ stage: 'planning', attempts: [], comparisons: [] }), /No candidate revisions/);
   assert.equal(render({ attempts: [] }, true), '');
 });
@@ -194,8 +231,13 @@ test('the revision comparison uses the validated grading version and withholds c
   row.grading = { status: 'validated', version: 'r1', methods: [], checks: [] };
   row.originalVerdict!.version = 'r1';
   row.candidateVerdict!.version = 'r1';
-  const compare = () => render({ selectedAttempt: 1, attempts: [attempt(row)], comparisons: [row] });
+  const compare = () => render({ selectedAttempt: 1, attempts: [attempt(row)], comparisons: [row], evidenceReport });
   assert.match(compare(), /Fixed 1/);
   row.candidateVerdict!.version = 'r2';
   assert.match(compare(), /Insufficient evidence 1/);
+});
+
+test('the tested revision shows environment requirements with the actual changes', () => {
+  const html = render({ selectedAttempt: 1, attempts: [{ ...attempt(first), prerequisites: ['Python 3.12', 'Local font'] }] });
+  assert.match(html, /Add sorting[^]*?Environment requirements[^]*?Python 3.12[^]*?Local font/);
 });

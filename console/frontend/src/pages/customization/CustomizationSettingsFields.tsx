@@ -6,9 +6,10 @@ import type { ThinkingLevel } from '../../../../../customization/src/thinking';
 import type { Harness, SearchStatus } from '../../../../../customization/contract';
 import { describeSearch } from './searchStatus';
 import { editions, providerNames } from './settingsMessages';
-import { actorProtocol, editSearch, keepKey, searchDraft, searchEndpoint, thinkingOptions, type Section, type SettingsDraft } from './settingsInput';
+import { actorProtocol, editSearch, keepKey, searchDraft, searchEndpoint, thinkingOptions,
+  type ModelSection, type Section, type SettingsDraft } from './settingsInput';
 import { thinkingLabel } from './modelThinking';
-import { actorTests, actorWires, wireLabel, wireOptions } from './answerHarness';
+import { actorTests, actorWires, harnessName, wireLabel, wireOptions } from './answerHarness';
 
 type Fields = {
   saved: CustomizationSettings;
@@ -49,9 +50,21 @@ function Credential({ section, saved, draft, change }: Fields & { section: Exclu
   </div>;
 }
 
-export function ModelSettingsFields(props: Fields & { section: 'planner' | 'actor'; harness: Harness; chooseHarness: (h: Harness) => void }) {
+export function ModelSettingsFields(props: Fields & { section: ModelSection; harness: Harness; chooseHarness: (h: Harness) => void }) {
   const { t } = useI18n();
   const { section, draft, saved, change, busy, harness, chooseHarness } = props;
+  const sharing = section === 'grader' && <label className="flex items-center gap-2 font-medium">
+    <input type="checkbox" id="customization-settings-grader-shared" checked={draft.grader.shared}
+      onChange={event => change({ grader: { ...draft.grader, shared: event.currentTarget.checked } })} />
+    {t('Use the customization model and its API key for grading', '评分共用定制模型及其 API 密钥')}
+  </label>;
+  if (section === 'grader' && draft.grader.shared) return <>
+    {sharing}
+    <p className="field__hint">{draft.reset.planner
+      ? t('Save to see the restored customization model.', '保存后可查看恢复的定制模型。')
+      : t('Follows the customization model', '跟随定制模型设置') + ' · ' +
+        (draft.planner.model || t('No model configured', '未配置模型'))}</p>
+  </>;
   const data = draft[section];
   const wires = actorWires(harness);
   const wire = actorProtocol(saved, draft, harness);
@@ -60,35 +73,34 @@ export function ModelSettingsFields(props: Fields & { section: 'planner' | 'acto
   const levelId = 'customization-settings-' + section + '-thinking-level';
   const hint = !value ? t('The configured thinking level is invalid. Choose a level.', '配置的思考强度无效，请重新选择。')
     : incompatible ? t('This model and protocol do not support the selected level.', '当前模型与协议不支持所选强度，请重新选择。')
-    : !data.model.trim() || (section === 'planner' && !draft.planner.wireApi)
+    : !data.model.trim() || (section !== 'actor' && !draft[section].wireApi)
       ? t('Enter the model and protocol to see available levels.', '填写模型和协议后可查看支持的强度。')
     : levels.length === 1 ? t('Only the default is available for this model and protocol.', '该模型与协议尚未适配思考强度，仅可使用默认值。')
     : value !== 'default' ? undefined : section === 'actor'
       ? t('No thinking level is requested in the model test.', '测试模型时不指定思考强度。')
       : t('Uses the provider default.', '跟随服务商默认设置。');
   return <>
+    {sharing}
     <Input name={section + '-url'} label={t('Base URL', '服务地址')} value={data.baseUrl} placeholder="https://api.example.com/v1"
       onChange={baseUrl => change({ [section]: { ...data, baseUrl, apiKey: '' } })} />
     <div className="grid min-w-0 gap-3 sm:grid-cols-2">
       <Input name={section + '-model'} label={t('Model name', '模型名称')} value={data.model}
         onChange={model => change({ [section]: { ...data, model } })} />
-      {section === 'planner'
+      {section !== 'actor'
         ? <div className="field">
           <label htmlFor="customization-settings-protocol"><FieldLabel>{t('API protocol', 'API 协议')}</FieldLabel></label>
-          <Select id="customization-settings-protocol" disabled={busy} value={draft.planner.wireApi}
+          <Select id="customization-settings-protocol" disabled={busy} value={draft[section].wireApi}
             options={[
-              ...(!draft.planner.wireApi ? [{ value: '', label: t('Choose protocol', '请选择协议'), disabled: true }] : []),
+              ...(!draft[section].wireApi ? [{ value: '', label: t('Choose protocol', '请选择协议'), disabled: true }] : []),
               { value: 'openai-completions', label: 'Chat Completions' }, { value: 'openai-responses', label: 'Responses' },
             ]}
-            onValueChange={value => change({ planner: { ...draft.planner, wireApi: value as Protocol } })} />
+            onValueChange={value => change({ [section]: { ...draft[section], wireApi: value as Protocol } })} />
         </div>
         : <div className="field">
           <label htmlFor="customization-settings-harness"><FieldLabel>{t('Test harness', '测试所用底座')}</FieldLabel></label>
           <Select id="customization-settings-harness" disabled={busy} value={harness}
             options={actorTests}
             onValueChange={value => chooseHarness(value as Harness)} />
-          {wires.length === 1 && <p className="field__hint">{t('Choose the installed harness and version when starting a run.',
-            '启动定制时再选择已安装的底座和版本。')}</p>}
         </div>}
     </div>
     {section === 'actor' && (wires.length > 1 || !wire) && <div className="field">
@@ -119,6 +131,32 @@ export function ModelSettingsFields(props: Fields & { section: 'planner' | 'acto
       <Credential {...props} />
     </div>
   </>;
+}
+
+export function HarnessTrialFields({ harness, versions, version, choose, busy, run, running }: {
+  harness: Harness; versions: string[]; version: string; choose: (version: string) => void;
+  busy: boolean; run: () => void; running: boolean;
+}) {
+  const { t } = useI18n();
+  const name = harnessName(harness);
+  if (!versions.length) return <p className="mt-3 text-xs text-muted">
+    {t('No installed version of ' + name + ' is available for a trial.', '没有已安装的 ' + name + ' 版本可供试答。')}
+  </p>;
+  return <div className="mt-3 grid gap-2 border-t border-line pt-3">
+    <div className="flex flex-wrap items-end gap-2">
+      <div className="field grow">
+        <label htmlFor="customization-settings-harness-version">{t('Installed version of ', '已安装版本 · ') + name}</label>
+        <Select id="customization-settings-harness-version" disabled={busy} value={version}
+          options={[{ value: '', label: t('Choose a version', '选择试答版本'), disabled: true },
+            ...versions.map(value => ({ value, label: value }))]} onValueChange={choose} />
+      </div>
+      <button type="button" id="customization-settings-trial" className="btn btn--sm" disabled={busy || !version} onClick={run}>
+        {running ? t('Running trial…', '正在试答…') : t('Run a trial', '底座试答')}
+      </button>
+    </div>
+    <p className="text-xs text-muted">{t('Starts this harness to read a test file and answer using the form settings. Multiple model requests may incur charges.',
+      '启动所选底座，按当前表单设置读取测试文件并作答。可能发出多次模型请求并产生费用。')}</p>
+  </div>;
 }
 
 export function SearchSettingsFields(props: Fields & { current?: SearchStatus; showNetwork: () => void }) {

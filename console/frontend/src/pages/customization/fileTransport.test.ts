@@ -1,3 +1,4 @@
+import { editCases } from './commission.fixture.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { FileTask, Run } from '../../../../../customization/contract';
@@ -47,7 +48,7 @@ test('changing file modes preserves BOM, CRLF and multibyte content', async () =
   assert.equal(changeFileMode(row, 'bytes', true).evaluator, undefined);
 });
 
-test('a copied file task retains rules per row and keeps private bytes out of the public task', () => {
+test('a copied file task retains rules and reference bytes per row', () => {
   const task: FileTask = {
     inputs: { 'raw.bin': 'AP8=' }, outputs: { 'report.csv': 'id,score\n001,1' },
     encodings: { 'raw.bin': 'base64' },
@@ -60,16 +61,18 @@ test('a copied file task retains rules per row and keeps private bytes out of th
   const parent: Run = {
     id: 'fixture', title: 'Test', goal: 'Generate reports', stage: 'waiting', mode: 'offline',
     createdAt: 1, updatedAt: 1, harnessVersion: '1', planner: 'fake', actor: 'fake', activities: [],
-    trial: 'Sort by id.', fileTask: task, validation: { prompt: 'Private input', expected: '', fileTask: hidden },
+    trial: 'Sort by id.', trialId: 'trial', fileTask: task,
   };
-  const draft = initialInput({ parent, clarify: true });
+  const edit = editCases(parent, [{ prompt: 'Another input', expected: '', fileTask: hidden }]);
+  const draft = initialInput(edit);
   assert.equal(checkIssue(draft), undefined);
-  const { validation, ...rest } = startRequest(draft, { parent, clarify: true }, '1', 'Reply');
-  assert.deepEqual(rest.fileTask, task);
-  assert.deepEqual(validation?.fileTask, hidden);
+  draft.checks[0].resubmit = true;
+  const { materialGroups, ...rest } = startRequest(draft, edit, '1');
+  assert.deepEqual(startRequest(draft, {}, '1').fileTask, task);
+  assert.deepEqual(materialGroups?.[0].cases?.[0].fileTask, hidden);
   assert.doesNotMatch(JSON.stringify(rest), /secret\.png|PAQ=/);
   draft.files!.outputs[0].name = 'renamed.csv';
-  assert.deepEqual(startRequest(draft, {}, '1', '').fileTask?.evaluators,
+  assert.deepEqual(startRequest(draft, {}, '1').fileTask?.evaluators,
     { 'renamed.csv': task.evaluators!['report.csv'] });
   for (const evaluator of [
     { kind: 'csv', key: ' ' }, { kind: 'json', absoluteTolerance: -1 }, { kind: 'json', relativeTolerance: NaN },

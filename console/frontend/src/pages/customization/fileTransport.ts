@@ -1,3 +1,5 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import type { FileEvaluator } from '../../../../../customization/contract';
 import type { FileRow } from './customizationInput';
 
@@ -56,6 +58,12 @@ export function changeFileMode(row: FileRow, kind: FileEvaluator['kind'], input:
 
 export function byteCount(base64: string) {
   return base64.length / 4 * 3 - (base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0);
+}
+
+export function attachmentPreview(content: string, encoding?: 'base64') {
+  if (!encoding) return content;
+  const bytes = decode(content);
+  return bytes.length + ' B · SHA-256 ' + bytesToHex(sha256(bytes));
 }
 
 export function downloadFile(path: string, text: string, binary: boolean) {

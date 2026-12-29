@@ -42,7 +42,7 @@ export default function DiscoveryInspectionDialog({ candidate, runId, onClose, o
   }
 
   async function save() {
-    if (request.current || !inspection || !subdirs || result) return;
+    if (request.current || !inspection?.inspectionId || !subdirs || result) return;
     const controller = new AbortController();
     request.current = controller;
     setBusy(true);
@@ -79,17 +79,19 @@ export default function DiscoveryInspectionDialog({ candidate, runId, onClose, o
           <button type="button" className="btn btn--primary justify-self-start" onClick={onManage}>{t('Manage drafts', '管理草稿')}</button>
         </> : <>
           <RegistryInspectionView inspection={inspection} picked={picked} onPick={setPicked} busy={busy} />
-          <p className="text-xs text-muted">{t('Drafts require review and publication before customization can use them.',
-            '草稿经审核发布后，定制 Agent 才能从插件库选用。')}</p>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            {runId ? <Select value={scope} disabled={busy} aria-label={t('Draft destination', '草稿保存位置')}
-              options={[{ value: 'private', label: t('Private to this service', '本服务私人目录') },
-                { value: 'project', label: t('Selected project', '所选项目共享目录') }]} onValueChange={setScope} />
-              : <span className="text-xs text-muted">{t('Private to this service', '本服务私人目录')}</span>}
-            <button type="button" className="btn btn--primary" id="customization-discovery-import" onClick={save} disabled={busy || !subdirs}>
-              {busy ? t('Importing…', '正在导入…') : t('Import as drafts', '导入为草稿')}
-            </button>
-          </div>
+          {!!inspection.inspectionId && <>
+            <p className="text-xs text-muted">{t('Drafts require review and publication before customization can use them.',
+              '草稿经审核发布后，定制 Agent 才能从插件库选用。')}</p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {runId ? <Select value={scope} disabled={busy} aria-label={t('Draft destination', '草稿保存位置')}
+                options={[{ value: 'private', label: t('Private to this service', '本服务私人目录') },
+                  { value: 'project', label: t('Selected project', '所选项目共享目录') }]} onValueChange={setScope} />
+                : <span className="text-xs text-muted">{t('Private to this service', '本服务私人目录')}</span>}
+              <button type="button" className="btn btn--primary" id="customization-discovery-import" onClick={save} disabled={busy || !subdirs}>
+                {busy ? t('Importing…', '正在导入…') : t('Import as drafts', '导入为草稿')}
+              </button>
+            </div>
+          </>}
           {error && <div className="error flex flex-wrap items-center gap-2" role="alert">{error}
             <button className="btn btn--sm" type="button" onClick={() => {
               setError(''); setPicked(new Set()); preview.refresh();

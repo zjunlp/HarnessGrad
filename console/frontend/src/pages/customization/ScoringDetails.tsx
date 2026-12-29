@@ -1,7 +1,7 @@
 import { useI18n } from '../../core/preferences';
-import type { Comparison } from '../../../../../customization/contract';
-import type { Finding, GradeRevision, GradingRecord, ScoringPlan } from '../../../../../customization/src/evaluation/types';
-import { caseAnswer } from './caseDiff';
+import type { Comparison, FileTask } from '../../../../../customization/contract';
+import { fileCoverage, isReplyCriterion } from '../../../../../customization/src/file-contract';
+import type { Finding, GradingRecord, ScoringPlan } from '../../../../../customization/src/evaluation/types';
 
 type Translate = ReturnType<typeof useI18n>['t'];
 
@@ -31,7 +31,7 @@ function outcomeName(value: Finding['outcome'], t: Translate) {
   }
 }
 
-export function FindingMeasurement({ item }: { item: Finding }) {
+export function FindingMeasurement({ item, reused }: { item: Finding; reused?: boolean }) {
   const { t } = useI18n();
   const { id, kind, path, observation, outcome, metric } = item;
   const detail = outcome && outcome !== item.status ? outcomeName(outcome, t) : undefined;
@@ -41,6 +41,11 @@ export function FindingMeasurement({ item }: { item: Finding }) {
     {id && <code>{id}</code>}
     {kind && <span>{methodName(kind, t)}</span>}
     {path && <code className="break-all">{path}</code>}
+    {reused ? <span>{t('Reused result', '沿用原判')}</span>
+      : item.modelInput && <span>{item.modelInput === 'skipped' ? t('Model check skipped', '未送模型核对')
+        : t('Input supplied for this grade', '本次判分有送评记录')}</span>}
+    {item.contextOnly && <span>{t('Context only', '仅记录环境状态')}</span>}
+    {item.presenceOnly && <span>{t('Inventory only', '仅核交付清单')}</span>}
     {detail && <span className="text-warn">{detail}</span>}
     {metric && Number.isFinite(metric.value) && <span>
       {metric.name} <strong className="font-medium text-ink tabular-nums">{metric.value} {metric.unit}</strong>
@@ -90,7 +95,7 @@ export function Methods({ grading, scoring }: { grading?: GradingRecord; scoring
   // contain executable scripts, parameters and the raw control submissions.
   const methods = grading?.methods ?? scoring?.criteria ?? [];
   const status = grading ? {
-    validated: t('Method validated', '评分方法已验证'),
+    validated: t('Method ready', '评分方法可执行'),
     invalid: t('Invalid method', '评分方法无效'),
     error: t('Validation error', '验证出错'),
   }[grading.status] : t('No validation record', '暂无验证记录');
@@ -104,16 +109,20 @@ export function Methods({ grading, scoring }: { grading?: GradingRecord; scoring
       {grading?.reason && <p className="whitespace-pre-wrap">{grading.reason}</p>}
       {!!grading?.checks.length && <p className="text-muted">{t(
         'These controls test the scoring method. Task results are shown with the answers.',
-        '正反对照只检验评分方法，实际任务结果见答卷。')}</p>}
+        '校验样本只检验评分方法，实际任务结果见答卷。')}</p>}
       {!!methods.length && <ul className="grid min-w-0 gap-2">
         {methods.map(({ id, requirement, kind, path, trace }, index) => <li key={index}
           className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <code>{id}</code>
           <span className="font-medium">{methodName(kind, t)}</span>
           {path && <code className="break-all">{path}</code>}
+          {isReplyCriterion({ kind, path }) && <span>{t('Written reply', '答复正文')}</span>}
+          {kind === 'python' && !path && <span>{t('Task or joint check', '任务或联合核对')}</span>}
+          {kind === 'python' && grading && !grading.checks.some(c => Object.hasOwn(c.actual, id)) &&
+            <span className="text-muted">{t('No recorded control result for this check', '该判项没有校验样本的实测结果')}</span>}
           {trace && <span className="text-muted">{t('Includes execution records', '含执行记录')}</span>}
           {!!grading?.methods[index]?.reads?.length && <span className="text-muted">
-            {t('Accessible evidence', '可读证据')} <code>{grading.methods[index].reads.join(', ')}</code>
+            {t('Planned access', '计划可读材料')} <code>{grading.methods[index].reads.join(', ')}</code>
           </span>}
           <span className="min-w-0 flex-[1_1_14rem] whitespace-pre-wrap">{requirement}</span>
         </li>)}
@@ -123,71 +132,24 @@ export function Methods({ grading, scoring }: { grading?: GradingRecord; scoring
   </details>;
 }
 
-function Review({ revision, number }: { revision: GradeRevision; number: number }) {
-  const { t, language } = useI18n();
-  const { at, reason, status, dispute, basis, affected, version } = revision;
-  const time = new Date(at);
-  const decision = status && {
-    reviewing: t('Under review', '复核中'),
-    upheld: t('Original grade upheld', '维持原判'),
-    unresolved: t('Unresolved dispute', '争议未解决'),
-    approved: t('Regrading approved', '已批准复评'),
-    applied: t('Regraded', '已复评'),
-  }[status];
+function FileScope({ files, grading }: { files?: FileTask; grading?: GradingRecord }) {
+  const { t } = useI18n();
+  if (!files) return null;
+  const missing = grading?.status === 'validated' && fileCoverage(files, grading.methods).unchecked;
   return <>
-    <h4 className="flex flex-wrap items-baseline gap-x-3 gap-y-1 font-medium">
-      {t(`Review ${number}`, `第 ${number} 次复核`)}
-      {decision && <span className={status === 'unresolved' ? 'text-warn' : undefined}>{decision}</span>}
-      {Number.isFinite(time.getTime()) && <time className="text-xs text-muted" dateTime={time.toISOString()}>
-        {time.toLocaleString(language)}
-      </time>}
-    </h4>
-    {dispute && <p className="whitespace-pre-wrap">
-      <strong className="me-2">{dispute.kind === 'program' ? t('Scoring program disputed', '评分程序存疑') : t('Grade disputed', '评分存疑')}</strong>
-      {dispute.criterion && <code className="me-2">{dispute.criterion}</code>}
-      {dispute.reason}
-      {!!dispute.inputLines?.length && <span className="ms-2 text-xs text-muted">
-        {t('Input lines', '输入行号')} {dispute.inputLines.join(', ')}
-      </span>}
+    {!!files.presenceOnly?.length && <p className="text-xs text-muted">
+      {t('No separate content check', '无需单独检查内容')} <code>{files.presenceOnly.join(t(', ', '、'))}</code>
     </p>}
-    {reason && reason !== dispute?.reason && <p className="whitespace-pre-wrap">{reason}</p>}
-    {basis && <p className="whitespace-pre-wrap"><strong className="me-2">{t('Review evidence', '复核依据')}</strong>{basis}</p>}
-    {!!affected?.length && <p>{t('Affected requirements', '受影响项')} {affected.join(t(', ', '、'))}</p>}
-    {!!revision.retained?.length && <p>{t('Retained criteria', '保留判项')} {revision.retained.join(t(', ', '、'))}</p>}
-    {revision.authority && <p>{t('Decision by', '裁定方')} {revision.authority === 'user' ? t('User', '用户') : t('Reviewer', '验收方')}</p>}
-    {version && <p className="text-xs text-muted">
-      {t('Version after review', '复核后版本')} <code className="break-all">{version}</code>
+    {missing && !!missing.length && <p className="text-xs text-warn">
+      {t('File contents lacking criteria', '缺少内容判据的文件')} <code>{missing.join(t(', ', '、'))}</code>
     </p>}
   </>;
 }
 
-type Props = { row: Comparison; labels: string[]; Grade: typeof import('./EvaluationDetails').Grade };
-
-export function ScoringDetails({ row, labels, Grade }: Props) {
-  const { t } = useI18n();
-  const { grading, revisions, check } = row;
+export function ScoringDetails({ row }: { row: Comparison }) {
+  const { grading, check } = row;
   return <>
+    <FileScope files={check.fileTask} grading={grading} />
     <Methods grading={grading} scoring={check.scoring} />
-    {!!revisions?.length && <details className="customization-goal-details min-w-0 text-sm">
-      <summary className="text-accent-ink">{t('Regrading history', '复评记录')} {revisions.length}</summary>
-      <ol className="mt-2 grid min-w-0 gap-3">
-        {revisions.map((revision, index) => {
-          const { scoring, grading, original, candidate } = revision;
-          return <li key={index} className="grid min-w-0 gap-2 border-s-2 border-line ps-3">
-            <Review revision={revision} number={index + 1} />
-            {(grading || scoring || original || candidate) && <strong className="text-xs text-muted">
-              {t('Before review', '复核前记录')}
-            </strong>}
-            <Methods grading={grading} scoring={scoring} />
-            {[original, candidate].map((verdict, i) => verdict && <section key={i} className="grid min-w-0 gap-1">
-              <h5 className="font-medium">{labels[i]}</h5>
-              <Grade verdict={verdict} answer={(i ? row.candidate : row.original)?.output}
-                artifacts={caseAnswer(i ? row.candidate : row.original, check.fileTask)?.artifacts}
-                scoring={scoring} expected={scoring || check.fileTask ? undefined : check.expected} />
-            </section>)}
-          </li>;
-        })}
-      </ol>
-    </details>}
   </>;
 }

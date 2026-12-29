@@ -3,11 +3,11 @@ import Select from '../../components/primitives/Select';
 import { useI18n } from '../../core/preferences';
 import type { Run, Verdict } from '../../../../../customization/contract';
 import { effectiveStatus } from '../../../../../customization/src/assessment-score';
-import { contrastScope, type ComponentObservation, type RepeatSummary } from '../../../../../customization/src/contrast-contract';
+import { contrastScope, type ComponentObservation } from '../../../../../customization/src/contrast-contract';
 import { caseId, showCase } from './caseLinks';
-import { contrastCases, outcomes, repeatCount, type Contrast, type Outcome } from './contrastView';
+import { contrastCases, outcomes, type Contrast, type Outcome } from './contrastView';
 import { Pair } from './CustomizationCases';
-import { MetricChanges, RepeatMeasurements } from './MetricChanges';
+import { MetricChanges } from './MetricChanges';
 
 function Observation({ names, ms, details, absent, status }: {
   names: string[]; ms?: number; details?: ComponentObservation[]; absent: boolean; status?: Verdict['status'];
@@ -36,21 +36,7 @@ function Observation({ names, ms, details, absent, status }: {
   </td>;
 }
 
-function Repeats({ summary, labels }: { summary: RepeatSummary; labels: Record<Outcome, string> }) {
-  const { t } = useI18n();
-  return <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-muted" data-repeat-count={repeatCount(summary)}>
-    <span>{t('Replays including this run', '同题复测（含本次）')} × {repeatCount(summary)}</span>
-    {summary.varied && <strong className="text-warn">{t('Outcomes varied', '结果有波动')}</strong>}
-    {outcomes.map(key => summary[key] > 0 && <span key={key}>{labels[key]} {summary[key]}</span>)}
-    {summary.scoringConflict && <span className="text-warn">
-      {t('Identical answers received conflicting grades. Affected pairs count as inconclusive.',
-        '同一回答出现不同评分，冲突的对照已计入未判定。')}
-    </span>}
-    <RepeatMeasurements metrics={summary.metrics} />
-  </div>;
-}
-
-type Filter = Outcome | 'all' | 'varied' | 'conflict';
+type Filter = Outcome | 'all' | 'conflict';
 
 function Report({ run, contrast }: { run: Run; contrast: Contrast }) {
   const { t } = useI18n();
@@ -64,7 +50,7 @@ function Report({ run, contrast }: { run: Run; contrast: Contrast }) {
     gain: remove ? t('Improved after removal', '移除后改善') : t('Improved', '改善'),
     loss: remove ? t('Regressed after removal', '移除后退步') : t('Regressed', '退步'),
     bothPass: t('Both passed', '均通过'), bothFail: t('Both failed', '均未通过'),
-    unresolved: t('Inconclusive', '未判定'), varied: t('Outcomes varied', '结果有波动'),
+    unresolved: t('Inconclusive', '未判定'),
     conflict: t('Scoring conflicts', '评分冲突'),
   };
   const actions = { add: t('Added', '新增'), remove: t('Removed', '移除'), replace: t('Replaced', '替换'), edit: t('Edited', '修改') };
@@ -74,9 +60,8 @@ function Report({ run, contrast }: { run: Run; contrast: Contrast }) {
   };
   const checks = contrastCases(run, contrast);
   const matching = (key: Filter) => checks.filter(row => key === 'all' ? true
-    : key === 'varied' ? row.repeats?.varied
-    : key === 'conflict' ? row.scoringConflict || row.repeats?.scoringConflict : row.outcome === key);
-  const available: Filter[] = ['all', ...outcomes, 'varied', 'conflict'];
+    : key === 'conflict' ? row.scoringConflict : row.outcome === key);
+  const available: Filter[] = ['all', ...outcomes, 'conflict'];
   const active = matching(filter).length ? filter : 'all';
   const before = report.control ? t('Revision ', '候选版 ') + report.control : t('Before adjustment', '调整前');
   const after = report.control ? t('Revision ', '候选版 ') + candidate : t('After adjustment', '调整后');
@@ -145,18 +130,17 @@ function Report({ run, contrast }: { run: Run; contrast: Contrast }) {
                 {row.scoringConflict ? t('Same answer, conflicting scores', '答案相同，评分不一致') : labels[row.outcome]}
               </td>
               <Observation names={row.before} ms={row.beforeMs} details={row.observations?.before}
-                status={effectiveStatus(row.comparison, 'original')}
+                status={row.comparison.originalVerdict?.disputed ? 'uncertain' : effectiveStatus(row.comparison, 'original')}
                 absent={!!report.changes.length && report.changes.every(c => c.action === 'add')} />
               <Observation names={row.after} ms={row.afterMs} details={row.observations?.after}
-                status={effectiveStatus(row.comparison, 'candidate')} absent={remove} />
+                status={row.comparison.candidateVerdict?.disputed ? 'uncertain' : effectiveStatus(row.comparison, 'candidate')} absent={remove} />
             </tr>
-            {(!!row.metrics?.length || row.repeats) && <tr><td colSpan={4} className="px-2 pb-3">
+            {!!row.metrics?.length && <tr><td colSpan={4} className="px-2 pb-3">
               <MetricChanges pairs={row.metrics} />
-              {row.repeats && <Repeats summary={row.repeats} labels={labels} />}
             </td></tr>}
             {expanded && <tr><td id={pairId} colSpan={4} className="p-2 pb-4">
               <Pair run={run} row={row.comparison} skills={attempt?.skills} archived
-                revisions={{ before, after, beforeSkills: run.attempts?.[report.control - 1]?.skills }} />
+                revisions={{ before, after, beforeSkills: run.attempts?.[report.control - 1]?.skills, paired: row.outcome !== 'unresolved' }} />
             </td></tr>}
           </Fragment>;
         })}</tbody>
@@ -178,8 +162,7 @@ export function ContrastResults({ run, contrasts }: { run: Run; contrasts: Contr
   return <details id="customization-contrasts" className="customization-goal-details min-w-0 text-sm [overflow-wrap:anywhere]">
     <summary className="text-accent-ink">
       {t('Component comparisons', '组件对照结果')} {contrasts.length}
-      {replays.some(row => row.repeats?.varied) && <span className="ms-2 text-xs text-warn">{t('Outcomes varied', '复测有波动')}</span>}
-      {replays.some(row => row.repeats?.scoringConflict || row.scoringConflict) &&
+      {replays.some(row => row.scoringConflict) &&
         <span className="ms-2 text-xs text-warn">{t('Scoring conflicts', '评分冲突')}</span>}
     </summary>
     <div className="mt-3 grid min-w-0 gap-3">

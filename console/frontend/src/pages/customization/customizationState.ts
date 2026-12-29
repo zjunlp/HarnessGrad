@@ -7,8 +7,9 @@ export const canResume = (run: Run) => run.resumable === true && (run.stage === 
 
 export const needsCriteriaReview = (run?: Run) => run?.stage === 'waiting' && run.replyMode === 'revision';
 
-export const canMessage = (run: Run) => !run.conversation?.nextRunId && !needsCriteriaReview(run) &&
-  (run.stage === 'waiting' || canResume(run) || !finished(run.stage));
+export const canMessage = (run: Run) => !run.conversation?.nextRunId && !run.restoreContinuity?.archived &&
+  run.restoreContinuity?.mode !== 'snapshot' && (run.stage === 'waiting' || canResume(run) || !finished(run.stage) ||
+    ((run.stage === 'ready' || run.stage === 'unchanged') && run.conversation?.closingCutoffSequence !== undefined));
 
 type RunEventState = { run: Run; sequence: number };
 export type SourceAuthFloor = { authGeneration: number; sequence: number };
@@ -152,6 +153,10 @@ export function newest(current?: Run, next?: Run) {
   const rank = { received: 0, read: 1, applied: 2, answered: 2 };
   for (let index = messages.length - 1; index >= 0; index--) {
     const before = previousMessages[index], after = messages[index];
+    if (before.id === after.id && before.withdrawnAt !== after.withdrawnAt)
+      return before.withdrawnAt !== undefined ? current : next;
+    if (before.id === after.id && before.processedAt !== after.processedAt)
+      return (before.processedAt ?? 0) > (after.processedAt ?? 0) ? current : next;
     if (before.id === after.id && before.state !== after.state)
       return rank[before.state] > rank[after.state] ? current : next;
   }
@@ -161,7 +166,7 @@ export function newest(current?: Run, next?: Run) {
 }
 
 export function elapsedTime(run: Run, now: number) {
-  if (run.stage === 'queued' && run.resumedAt == null) return run.elapsedMs ?? 0;
+  if (run.resumedAt == null && (run.stage === 'queued' || run.elapsedMs != null)) return run.elapsedMs ?? 0;
   if (finished(run.stage)) return run.elapsedMs ?? Math.max(0, run.updatedAt - run.createdAt);
   return (run.elapsedMs ?? 0) + Math.max(0, Math.max(now, run.updatedAt) - (run.resumedAt ?? run.createdAt));
 }

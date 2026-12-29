@@ -104,8 +104,8 @@ export function TryoutEditor({ canStart, starting, model, modelRevision, error, 
             <textarea id="tryout-outputs" rows={2} className="textarea font-mono text-xs" autoComplete="off"
               spellCheck={false} value={outputs} readOnly={starting} onChange={event => { setOutputs(event.currentTarget.value); if (!event.currentTarget.value.trim()) setSharePaths(false); }} />
             <span className="field__hint">{t(
-              'Enter one relative path per line. Only listed files are saved.',
-              '每行填写一个相对路径，只保存列出的文件')}</span>
+              'Leave blank to collect newly created files. Enter one relative path per line to keep only those files.',
+              '留空时按实际名称收取新生成的文件。填写后只收取列出的文件，每行一个相对路径。')}</span>
           </label>
           {outputs.trim() && <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" id="tryout-share-paths" checked={sharePaths} disabled={busy}

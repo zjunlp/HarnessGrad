@@ -66,10 +66,11 @@ const { module: { DiscoveryResults } } = await runnerImport<typeof import('./Dis
 test('merged results retain source links and partial errors, metadata cannot be inspected', () => {
   const listing: Listing = { provider: 'github', id: 'demo', url: 'https://github.com/team/demo' };
   const item: DiscoveryCandidate = {
-    id: 'first', name: 'Demo', description: 'demo', listing, feedback: 'Used in two trials',
+    id: 'first', name: 'Demo', description: 'demo', listing,
     source: { kind: 'github', repo: 'team/demo', subdir: 'example', ref: 'v1' },
-    listings: [listing, { provider: 'skills-sh', id: 'sample', url: 'https://skills.sh/team/demo/example' }],
-    signals: { installs: 123, tags: ['data', 'math'] },
+    listings: [{ ...listing, license: 'MIT' },
+      { provider: 'skills-sh', id: 'sample', url: 'https://skills.sh/team/demo/example', license: 'No-Trial' }],
+    signals: { installs: 123, tags: ['data', 'math'], license: 'CONFLICT' },
   };
   const unsafe: Listing = { provider: 'mcp', id: 'server', url: 'javascript:alert(1)' };
   const other = { ...item, id: 'other', listings: [listing] };
@@ -84,7 +85,9 @@ test('merged results retain source links and partial errors, metadata cannot be 
   assert.equal(html.match(/data-discovery-inspect/g)?.length, 1);
   assert.equal(html.match(/href="https:\/\/github\.com\/team\/demo"/g)?.length, 1);
   assert.match(html, /href="https:\/\/skills\.sh\/team\/demo\/example"/);
-  for (const text of ['Provider unavailable', 'No installable component', 'Used in two trials', 'data, math']) {
+  assert.match(html, /demo · MIT/);
+  assert.match(html, /sample · No-Trial/);
+  for (const text of ['Provider unavailable', 'No installable component', 'data, math']) {
     assert.ok(html.includes(text));
   }
   assert.doesNotMatch(html, /javascript:/);

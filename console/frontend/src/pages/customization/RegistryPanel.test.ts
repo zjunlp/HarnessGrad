@@ -7,7 +7,7 @@ import { runnerImport } from 'vite';
 import type { Harness } from '../../../../../customization/contract';
 import type { ComponentFields } from '../../../../../customization/src/component-contract';
 
-const { module: { ComponentDownload } } = await runnerImport<typeof import('./RegistryPanel')>(
+const { module: { ComponentDownload, releaseLicenseName } } = await runnerImport<typeof import('./RegistryPanel')>(
   fileURLToPath(new URL('./RegistryPanel.tsx', import.meta.url)), {
     plugins: [{
       name: 'registry-download-ssr',
@@ -26,6 +26,11 @@ const { module: { ComponentDownload } } = await runnerImport<typeof import('./Re
 
 const path = '/api/customization/library/fixture/download';
 const scope = '?runId=run%2B1&projectId=project%262';
+
+test('public release requires a real license name and preserves known declarations', () => {
+  for (const license of [undefined, 'CONFLICT', ' conflict ']) assert.equal(releaseLicenseName(license), '');
+  for (const license of ['MIT', 'Apache-2.0', 'Custom terms']) assert.equal(releaseLicenseName(license), license);
+});
 
 function render(component: ComponentFields, harness?: Harness, query = '') {
   const html = renderToStaticMarkup(createElement(ComponentDownload, { component, harness, href: path + query }));

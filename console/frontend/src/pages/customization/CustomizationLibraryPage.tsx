@@ -10,9 +10,10 @@ import { useQueryState } from '../../core/query-state';
 import { useResource } from '../../core/resources';
 import type { CatalogEntry, RunSummary, Skill } from '../../../../../customization/contract';
 import { componentKinds } from '../../../../../customization/src/component-contract';
-import { catalogPlugin, componentLabel, groupComponents, harnessLimit, matchesComponent } from './componentTypes';
+import { catalogPlugin, componentLabel, groupComponents, harnessLimit, licenseLabel, matchesComponent } from './componentTypes';
 import { SourceLabel, SourcePath } from './CustomizationCatalog';
 import { Dependencies } from './ImportInventoryView';
+import { attachmentPreview } from './fileTransport.ts';
 import RegistryPanel from './RegistryPanel';
 import DiscoveryPanel from './DiscoveryPanel';
 import PluginHeading from './PluginHeading';
@@ -23,7 +24,7 @@ const catalogPath = '/api/customization/catalog';
 
 function Contents({ url }: { url: string }) {
   const { t } = useI18n();
-  const query = useResource<Pick<Skill, 'markdown' | 'files'>>(url);
+  const query = useResource<Pick<Skill, 'markdown' | 'files' | 'fileEncodings'>>(url);
   const [path, setPath] = useState('SKILL.md');
   if (query.error) return <div className="flex items-center justify-between" role="alert">
     {t('Component unavailable. Refresh the catalog.', '组件暂不可用，请刷新目录。')}
@@ -36,7 +37,7 @@ function Contents({ url }: { url: string }) {
     <Select id="customization-component-file" aria-label={t('Component files', '组件文件')}
       value={path} options={options} onValueChange={setPath} />
     <pre className="max-w-full whitespace-pre-wrap rounded-lg bg-inset p-3 text-xs leading-relaxed [overflow-wrap:anywhere]">
-      {path === 'SKILL.md' ? query.data.markdown : files[path]}
+      {path === 'SKILL.md' ? query.data.markdown : attachmentPreview(files[path], query.data.fileEncodings?.[path])}
     </pre>
   </>;
 }
@@ -138,7 +139,7 @@ export default function CustomizationLibraryPage() {
           <p>{panel.description}</p>
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
             <span className="badge">{componentLabel(panel.component?.kind, t)}</span>
-            <span>{panel.version}</span><span>{panel.author}</span><span>{panel.license}</span>
+            <span>{panel.version}</span><span>{panel.author}</span><span>{licenseLabel(panel.license, t)}</span>
           </div>
           <p className="text-xs text-muted">{t('Source', '来源')} <SourcePath origin={panel} /></p>
           {panel.component && <Dependencies component={panel.component} />}

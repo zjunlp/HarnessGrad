@@ -47,7 +47,7 @@ const row: Comparison = {
 const item: Finding = { status: 'pass', requirement: 'Count rows', reason: 'Correct' };
 
 function render(value: Comparison) {
-  return renderToStaticMarkup(createElement(ScoringDetails, { row: value, labels: ['Baseline', 'Candidate'], Grade }));
+  return renderToStaticMarkup(createElement(ScoringDetails, { row: value }));
 }
 
 function measurement(fields: Partial<Finding>) {
@@ -56,15 +56,46 @@ function measurement(fields: Partial<Finding>) {
 
 test('the report uses recorded methods and control outcomes without serializing the underlying samples', () => {
   const html = render(row);
-  for (const label of ['Scoring methods 3', 'Method validated', 'scorer-v2', 'Python check', 'report.csv',
+  for (const label of ['Scoring methods 3', 'Method ready', 'scorer-v2', 'Python check', 'report.csv',
     'Includes execution records', 'Preserve rows', 'Model review', 'Validation checks passed 1/1', 'Missing row',
     'Expected Fail', 'Actual Fail', 'Expected value 0 / Measured value 0', 'Expected Unverified', 'Actual Unverified']) assert.ok(html.includes(label), label);
-  assert.doesNotMatch(html, /PRIVATE|Count rows|Regrading history/);
+  assert.doesNotMatch(html, /PRIVATE|Count rows/);
   const planOnly = render({ ...row, grading: undefined });
   assert.match(planOnly, /No validation record/);
   assert.match(planOnly, /Count rows/);
-  assert.doesNotMatch(planOnly, /PRIVATE|Method validated|Validation checks passed/);
+  assert.doesNotMatch(planOnly, /PRIVATE|Method ready|Validation checks passed/);
   assert.equal(render({ ...row, grading: undefined, check: { ...row.check, scoring: undefined } }), '');
+});
+
+test('a runnable script without controls makes no claim about scorer reliability', () => {
+  const html = render({ ...row, grading: { ...grading, checks: [] } });
+  assert.match(html, /Method ready/);
+  assert.match(html, /No recorded control result for this check/);
+  assert.doesNotMatch(html, /Validation checks passed|PRIVATE/);
+});
+
+test('file scope identifies unchecked outputs and model access is separate from a recorded submission', () => {
+  const fileTask = { inputs: {}, outputs: {}, deliverables: ['report.csv', 'note', 'log'], presenceOnly: ['note'] };
+  const html = render({ ...row, check: { ...row.check, fileTask } });
+  assert.match(html, /No separate content check <code>note<[^]*?File contents lacking criteria <code>log</);
+  assert.match(html, /Task or joint check[^]*?Written reply/);
+  assert.match(measurement({ kind: 'model', modelInput: 'skipped' }), /Model check skipped/);
+  const reused = renderToStaticMarkup(createElement(Grade, { verdict: { status: 'pass', reason: 'Saved',
+    reusedFrom: { executionId: 'previous', side: 'original' }, findings: [{ ...item, kind: 'model', modelInput: 'supplied' }] } }));
+  assert.match(reused, /Reused result/);
+  assert.doesNotMatch(reused, /Input supplied/);
+});
+
+test('a disputed recorded grade identifies affected criteria and leaves an omitted optional reply ungraded', () => {
+  const html = renderToStaticMarkup(createElement(Grade, { verdict: {
+    status: 'pass', reason: 'Saved', disputed: true, findings: [
+      { ...item, id: 'format', disputed: true },
+      { ...item, id: 'reply', status: 'uncertain', outcome: 'not_applicable' },
+    ],
+  } }));
+  assert.equal(html.match(/Disputed · recorded grade/g)?.length, 2);
+  assert.match(html, /Not applicable/);
+  assert.doesNotMatch(html, /Unverified/);
 });
 
 test('check counts use recorded validation results and distinguish missing outcomes', () => {
@@ -82,22 +113,21 @@ test('check counts use recorded validation results and distinguish missing outco
     assert.ok(html.includes(label), label);
   const error = render({ ...row, grading: { ...grading, status: 'error', checks: [] } });
   assert.match(error, /Validation error/);
-  assert.doesNotMatch(error, /Invalid method|Validation checks passed|Method validated/);
+  assert.doesNotMatch(error, /Invalid method|Validation checks passed|Method ready/);
 });
 
 test('criteria sharing a requirement cite their own reference by ID, never by wording or list position', () => {
   const criterion = { requirement: 'Preserve identifiers', kind: 'model' as const };
   const evidence = { source: 'expected' as const, lines: [1] };
   const findings = ['format', 'order', 'removed'].map(id => ({ ...item, ...criterion, id, evidence }));
-  const html = render({ ...row, revisions: [{
-    at: 1000, reason: 'Recheck identifiers',
+  const html = renderToStaticMarkup(createElement(Grade, {
     scoring: { criteria: [
       { ...criterion, id: 'order', expected: 'Keep row order' },
       { ...criterion, id: 'format', expected: 'Keep leading zeros' },
       { ...criterion, id: 'extra', expected: 'PRIVATE uncited reference' },
     ] },
-    candidate: { status: 'uncertain', reason: 'Disputed', findings },
-  }] });
+    verdict: { status: 'uncertain', reason: 'Disputed', findings },
+  }));
   assert.match(html, />format<[^]*?>Keep leading zeros<[^]*?>order<[^]*?>Keep row order<[^]*?>removed<[^]*?Line unavailable/);
   assert.doesNotMatch(html, /PRIVATE|Current expected/);
 });
@@ -113,44 +143,4 @@ test('measurements retain zero, units, direction and safely rendered observation
     assert.ok(measurement({ outcome, status: 'uncertain' }).includes(label));
   }
   assert.equal(measurement({}), '');
-});
-
-test('a review links each prior grade to its own answer and the cited criterion in that revision', () => {
-  const before: ScoringPlan = {
-    ...scoring, criteria: [
-      ...scoring.criteria, { id: 'B', requirement: 'Explain the result', kind: 'model', expected: 'not cited\n  prior rule  ' },
-    ],
-  };
-  const html = render({
-    ...row,
-    original: { output: 'first baseline\nsecond baseline', durationMs: 1, skillRead: false },
-    candidate: { output: 'first candidate\nsecond candidate', durationMs: 2, skillRead: true },
-    revisions: [{
-      at: 1000, status: 'applied', reason: 'Corrected the row count', version: grading.version, affected: ['Preserve rows'],
-      dispute: { kind: 'program', reason: 'The header was counted', criterion: 'A', inputLines: [1, 3] },
-      basis: 'Confirmed with the file format', pendingScript: { id: 'A', code: 'PRIVATE replacement' },
-      scoring: before, grading: { ...grading, version: 'scorer-v1' },
-      original: { status: 'fail', reason: 'Wrong rows', evidence: { source: 'answer', lines: [2] } },
-      candidate: { status: 'uncertain', reason: 'Check rule', evidence: { source: 'answer', lines: [1] },
-        findings: [{ ...item, id: 'B', status: 'uncertain', evidence: { source: 'expected', lines: [2] } }] },
-    }],
-  });
-  for (const label of ['Regrading history 1', 'Regraded', 'Scoring program disputed', 'The header was counted',
-    'Input lines 1, 3', 'Confirmed with the file format', 'Affected requirements Preserve rows', 'Version after review',
-    'Before review', 'scorer-v1', 'Wrong rows', 'Check rule', '  prior rule  ']) assert.ok(html.includes(label), label);
-  assert.match(html, /Baseline[^]*?>second baseline<\/code>[^]*?Candidate[^]*?>first candidate<\/code>/);
-  assert.doesNotMatch(html, /PRIVATE|not cited|first baseline|second candidate|Current expected/);
-});
-
-test('unresolved and upheld reviews remain distinct, without substituting a newer plan for missing evidence', () => {
-  const prior = { status: 'uncertain' as const, reason: 'Disputed', findings: [
-    { ...item, id: 'B', evidence: { source: 'expected' as const, lines: [1] } },
-  ] };
-  const html = render({ ...row, revisions: [
-    { at: 1000, status: 'upheld', reason: 'Correct as graded', candidate: prior },
-    { at: 2000, status: 'unresolved', reason: 'Unknown', scoring, original: prior },
-  ] });
-  assert.match(html, /Review 1[^]*?Original grade upheld[^]*?Current expected/);
-  assert.match(html, /Review 2[^]*?Unresolved dispute[^]*?Line unavailable/);
-  assert.doesNotMatch(html, /PRIVATE|Regraded/);
 });

@@ -7,8 +7,7 @@ import { problem, runsPath } from './service';
 export function useContrastPreview(input: StartRequest | undefined, status?: Status) {
   const { t } = useI18n();
   const parentId = input?.parentId;
-  const variant = input?.variant ?? (input?.omitSkill
-    ? { remove: [input.omitSkill], pruneUnusedTools: !!input.pruneUnusedTools } : undefined);
+  const variant = input?.variant;
   // Only send the component changes. A catalog refresh or a new selection
   // invalidates the old response immediately, even when the IDs still match.
   const body = variant && JSON.stringify({ variant });
@@ -23,8 +22,11 @@ export function useContrastPreview(input: StartRequest | undefined, status?: Sta
     const { signal } = controller;
     const check = async () => {
       try {
-        const data = await postJson<{ components: string[] }>(request.path, JSON.parse(request.body), { signal });
-        if (!Array.isArray(data?.components) || !data.components.length || data.components.some(name => typeof name !== 'string' || !name)) {
+        const payload = JSON.parse(request.body);
+        const data = await postJson<{ components: string[]; versionKind?: string }>(request.path, payload, { signal });
+        const bare = payload.variant.bare === true;
+        if (!Array.isArray(data?.components) || (data.components.length === 0) !== bare ||
+          (data.versionKind === 'bare') !== bare || data.components.some(name => typeof name !== 'string' || !name)) {
           throw new Error();
         }
         if (!signal.aborted) setResult({ request, components: data.components });
@@ -54,6 +56,6 @@ export function ContrastPreview({ preview }: { preview: ReturnType<typeof useCon
     {t('Checking component compatibility…', '正在核对组件兼容性…')}
   </p>;
   return preview.components && <p className="text-sm text-muted [overflow-wrap:anywhere]" role="status">
-    {t('Resulting combination', '调整后组合')} <code>{preview.components.join(t(', ', '、'))}</code>
+    {t('Resulting combination', '调整后组合')} <code>{preview.components.join(t(', ', '、')) || t('Bare harness candidate', '裸底座候选')}</code>
   </p>;
 }

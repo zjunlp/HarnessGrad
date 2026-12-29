@@ -1,6 +1,8 @@
 import Select from '../../components/primitives/Select';
 import { useI18n } from '../../core/preferences';
 import { TryoutAudit, type TryoutEvidence } from './TryoutAudit';
+import type { Answer } from '../../../../../customization/contract';
+import { Uncollected } from './Uncollected';
 
 type Attempt = {
   id: string;
@@ -19,6 +21,9 @@ type Selected = Attempt & TryoutEvidence & {
   output?: string;
   files: { path: string; size: number }[];
   missing?: string[];
+  open?: true;
+  collectionUnavailable?: true;
+  artifactOmissions?: Answer['artifactOmissions'];
   extraFiles?: number;
   executing?: boolean;
   notStarted?: boolean;
@@ -118,10 +123,13 @@ function TryoutReply({ item, prefix }: { item: Selected; prefix: string }) {
 function TryoutFiles({ item, path, prefix }: { item: Selected; path: string; prefix: string }) {
   const { t, language } = useI18n();
   const labels = useLabels();
-  if (item.notStarted || item.state !== 'completed' || (!item.files.length && !item.missing?.length && !item.extraFiles)) return null;
+  if (item.notStarted || item.state !== 'completed' ||
+      (!item.open && !item.collectionUnavailable && !item.files.length && !item.missing?.length && !item.extraFiles)) return null;
   const Heading = prefix === 'tryout' ? 'h3' : 'h4';
   return <div id={prefix + '-files'} className="grid min-w-0 gap-2">
     <Heading className="font-semibold">{t('Files', '文件')}</Heading>
+    {item.collectionUnavailable ? <p className="text-xs text-warn">{t('File collection unavailable', '缺少文件采集记录')}</p>
+      : item.open && !item.files.length && <p className="text-xs text-muted">{t('No files collected', '未收取到文件')}</p>}
     {item.files.map(file => <a key={file.path} download
       href={path + '/download?' + new URLSearchParams({ attempt: item.id, path: file.path })}
       className="flex min-w-0 items-center gap-2 rounded-lg border border-line px-3 py-2 text-accent-ink hover:bg-inset">
@@ -129,7 +137,7 @@ function TryoutFiles({ item, path, prefix }: { item: Selected; path: string; pre
       <span className="ms-auto shrink-0 text-xs text-muted">{file.size.toLocaleString(language)} B</span>
     </a>)}
     {item.missing?.map(file => <p key={file} className="text-xs text-warn">{t('Missing file ', '未生成文件 ')}{file}</p>)}
-    {!!item.extraFiles && <p className="text-xs text-muted">{t('Unlisted files discarded', '未保存的其他文件')} {item.extraFiles}</p>}
+    <Uncollected count={item.extraFiles} reasons={item.artifactOmissions} />
   </div>;
 }
 

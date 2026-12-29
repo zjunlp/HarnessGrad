@@ -1,7 +1,7 @@
 import { useI18n } from '../../core/preferences';
 import type { Answer, Comparison, EvaluationProtocol, Verdict } from '../../../../../customization/contract';
 import type { Finding, ScoringPlan } from '../../../../../customization/src/evaluation/types';
-import { invalidFor, score } from '../../../../../customization/src/assessment-score';
+import { score } from '../../../../../customization/src/assessment-score';
 import { FindingMeasurement } from './ScoringDetails';
 import { RequirementSource } from './RequirementSource';
 
@@ -12,9 +12,14 @@ export function ProtocolDetails({ protocol }: { protocol: EvaluationProtocol }) 
   return <details className="customization-goal-details min-w-0 text-sm" data-scenario={protocol.scenario}>
     <summary className="text-accent-ink">
       {t('Shared evaluation protocol', '共同评测约定')}
+      {protocol.interpretationVersion && <span className="ms-2 text-xs text-muted">
+        {t('Interpretation', '委托解释')} v{protocol.interpretationVersion}
+      </span>}
       <span className="ms-2 text-xs text-muted">
         {protocol.scenario === 'given' ? t('Rules supplied in the input', '规则随题提供')
-          : t('Rules retained by the component', '规则由组件保留')}
+          : protocol.scenario === 'retained' ? t('Rules retained by the component', '规则由组件保留')
+            : protocol.scenario === 'mixed' ? t('Some rules supplied in the input', '部分规则随题提供')
+              : t('Rule source unknown', '规则来源未定')}
         <span className="ms-2">{protocol.scenarioEvidence ? t('Source cited', '附原文依据') : t('Inferred', '根据需求推断')}</span>
       </span>
     </summary>
@@ -100,83 +105,57 @@ export function findingAnswer(item: Finding, answer?: string, artifacts?: Answer
 }
 
 type GradeProps = GradeSources & {
-  verdict: Verdict; reassessed?: Comparison; scoring?: ScoringPlan; artifacts?: Answer['artifacts'];
+  verdict: Verdict; gradedCase?: Comparison; scoring?: ScoringPlan; artifacts?: Answer['artifacts'];
 };
 
-function Findings({ findings, reassessed, answer, expected, scoring, artifacts }: Omit<GradeProps, 'verdict'> & { findings: Finding[] }) {
+function Findings({ findings, answer, expected, scoring, artifacts, verdict }: Omit<GradeProps, 'verdict' | 'gradedCase'> & { findings: Finding[]; verdict?: Verdict }) {
   const { t } = useI18n();
   return <ul className="mt-1 grid min-w-0 gap-2">
     {findings.map((item, index) => <li key={index} data-finding={item.status} className="grid gap-1 border-t border-line pt-2">
       <p className="whitespace-pre-wrap">
-        <strong className={'me-2 text-xs ' + ({ pass: 'text-ok', fail: 'text-bad', uncertain: 'text-warn' })[item.status]}>
-          {verdictLabel(item.status, t)}
-        </strong>
+        {item.outcome !== 'not_applicable' && <strong className={'me-2 text-xs ' +
+          (item.disputed ? 'text-warn' : { pass: 'text-ok', fail: 'text-bad', uncertain: 'text-warn' }[item.status])}>
+          {item.disputed && t('Disputed · recorded grade ', '有异议 · 原判 ')}{verdictLabel(item.status, t)}
+        </strong>}
         {item.requirement}
       </p>
-      {reassessed && invalidFor(reassessed, item.requirement) ? <span className="text-muted">
-        {t('Excluded from scoring', '本项不计分')}</span> : <InvalidCriterion item={item} />}
+      <InvalidCriterion item={item} />
       <p className="whitespace-pre-wrap text-muted">{item.reason}</p>
-      <FindingMeasurement item={item} />
+      <FindingMeasurement item={item} reused={!!verdict?.reusedFrom} />
       <LineEvidence evidence={item.evidence} answer={findingAnswer(item, answer, artifacts)}
         expected={findingExpected(item, scoring, expected)} />
     </li>)}
   </ul>;
 }
 
-export function Grade({ verdict, reassessed, answer, expected, scoring, artifacts }: GradeProps) {
+export function Grade({ verdict, gradedCase, answer, expected, scoring, artifacts }: GradeProps) {
   const { t } = useI18n();
   const { difference, findings, initialFindings, reason } = verdict;
-  const status = reassessed ? score(reassessed, verdict) ?? 'uncertain' : verdict.status;
+  const status = gradedCase && !verdict.disputed ? score(gradedCase, verdict) ?? 'uncertain' : verdict.status;
   return <div className="grid min-w-0 gap-2 text-sm">
     <div className="flex flex-wrap items-baseline gap-2">
-      <span className={'badge ' + ({ pass: 'badge--ok', fail: 'badge--bad', uncertain: 'badge--warn' })[status]}>
-        {verdictLabel(status, t)}
+      <span className={'badge ' + (verdict.disputed ? 'badge--warn' : { pass: 'badge--ok', fail: 'badge--bad', uncertain: 'badge--warn' }[status])}>
+        {verdict.disputed && t('Disputed · recorded grade ', '有异议 · 原判 ')}{verdictLabel(status, t)}
       </span>
-      {!reassessed && !findings?.some(item => item.invalidCriterion === verdict.invalidCriterion) && <InvalidCriterion item={verdict} />}
+      {!findings?.some(item => item.invalidCriterion === verdict.invalidCriterion) && <InvalidCriterion item={verdict} />}
       <p className="min-w-0 flex-[1_1_12rem] whitespace-pre-wrap text-muted">
-        {status === verdict.status ? reason : t('Only valid requirements count toward this grade.', '按仍然有效的要求计分。')}
+        {status !== verdict.status && <>{t('Recorded grade ', '原始判定 ')}{verdictLabel(verdict.status, t)} · </>}{reason}
       </p>
     </div>
+    {verdict.reusedFrom && <span className="text-xs text-muted">{t('Reused grade', '沿用原判')}</span>}
     <LineEvidence evidence={verdict.evidence} answer={answer} expected={expected} />
     {difference && <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-md bg-inset p-2 text-xs">
       <strong>{t(`First difference at character ${difference.position}`, `首处差异在第 ${difference.position} 个字符`)}</strong>
       <span>{t('Actual', '实际')} <Character value={difference.actual} /></span>
       <span>{t('Expected', '预期')} <Character value={difference.expected} /></span>
     </div>}
-    {!!findings?.length && <details className="customization-goal-details" open={verdict.status !== 'pass'}>
+    {!!findings?.length && <details className="customization-goal-details" open={verdict.disputed || verdict.status !== 'pass'}>
       <summary className="text-accent-ink">{t('Grades by requirement', '逐项判定')} {findings.length}</summary>
-      <Findings findings={findings} reassessed={reassessed} answer={answer} expected={expected} scoring={scoring} artifacts={artifacts} />
+      <Findings findings={findings} verdict={verdict} answer={answer} expected={expected} scoring={scoring} artifacts={artifacts} />
     </details>}
     {!!initialFindings?.length && <details className="customization-goal-details">
       <summary className="text-accent-ink">{t('Initial findings', '原始逐项判定')} {initialFindings.length}</summary>
       <Findings findings={initialFindings} answer={answer} expected={expected} scoring={scoring} artifacts={artifacts} />
     </details>}
   </div>;
-}
-
-export function Reassessment({ record, labels, answers, expected, scoring }: {
-  record: NonNullable<Comparison['reassessment']>; labels: string[]; answers: (Answer | undefined)[]; expected?: string;
-  scoring?: ScoringPlan;
-}) {
-  const { t } = useI18n();
-  const decision = {
-    confirmed: t('Criterion confirmed', '判据有效'),
-    invalid: t('Invalid criterion', '判据无效'),
-    unresolved: t('Criterion unverified', '判据未核实'),
-  }[record.outcome];
-  return <aside className="grid min-w-0 gap-2 rounded-lg border border-line p-3 text-sm" data-reassessment={record.outcome}>
-    <p className="whitespace-pre-wrap"><strong className="me-2">{decision}</strong>{record.reason}</p>
-    {!!record.affected?.length && <p className="whitespace-pre-wrap text-muted">
-      <strong className="me-2">{t('Affected requirements', '受影响项')}</strong>{record.affected.join(t(', ', '、'))}
-    </p>}
-    {(record.original || record.candidate) && <details className="customization-goal-details">
-      <summary className="text-accent-ink">{t('View original grades', '查看原始判定')}</summary>
-      <div className="mt-2 grid min-w-0 gap-3">
-        {[record.original, record.candidate].map((verdict, i) => verdict && <section key={i}>
-          <h4 className="mb-1 font-medium">{labels[i]}</h4>
-          <Grade verdict={verdict} answer={answers[i]?.output} expected={expected} scoring={scoring} artifacts={answers[i]?.artifacts} />
-        </section>)}
-      </div>
-    </details>}
-  </aside>;
 }

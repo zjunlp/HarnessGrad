@@ -37,28 +37,25 @@ export function activityLabels(t: Translate, run: Run) {
     read_source: t('Read source', '阅读资料'),
     run_public_research: t('Research public sources', '独立检索公开资料'),
     check_evidence: t('Check evidence', '核对研究依据'),
+    record_requirements: t('Record interpretation', '记录对委托的理解'),
     record_finding: t('Record a finding', '记录研究判断'),
     review_findings: t('Check conflicting findings', '核对矛盾与更正'),
     fetch_source: t('Read an abstract', '查阅摘要'),
-    compare_without: t('Test without a component', '移除组件做对照'),
-    finish: t('Select a version', '确定版本'),
+    finish: t('Finish development', '结束研发'),
     ask_user: t('Ask for clarification', '请求补充'),
     check_candidate: t('Retest a candidate', '复测已有版本'),
     model: t('Model request', '请求模型'),
-    plan_cases: t('Plan independent cases', '规划独立验收用例'),
     run_probe: t('Run a review case', '执行复核用例'),
     compare_probe: t('Compare versions', '补测对照版本'),
     repeat_probe: t('Repeat a case', '同题复答'),
     attach_criterion: t('Assess an earlier observation', '为观察补充判据'),
     run_review_trial: t('Run a peer trial', '执行协作试验'),
-    read_shared_material: t('Read shared material', '查阅共享原件'),
     read_development_dialogue: t('Read discussion', '查阅研发讨论'),
-    reply_to_user: t('Reply to the user', '回复用户'),
-    request_revision: t('Revise requirements', '修订委托'),
-    add_conditions: t('Define checks', '确定验收条件'),
+    reply_to_user: t('Handle user messages', '处理用户来信'),
+    request_revision: t('Request a revision', '提请确认修订'),
     recompute_records: t('Verify with Python', '用 Python 复核'),
     read_calculation: t('Read calculation', '查阅核算结果'),
-    probe_locked_script: t('Test a script', '测试脚本'),
+    probe_script: t('Test a script', '测试脚本'),
     inspect_component: t('Inspect a component', '核查组件文件'),
     inspect_research: t('Check source access', '核对查阅记录'),
     inspect_citation: t('Verify a citation', '核查引用'),
@@ -79,8 +76,8 @@ export function activityLabels(t: Translate, run: Run) {
   };
   const roles = {
     service: t('System', '系统'), planner: t('Customization agent', '定制 Agent'), reviewer: t('Review', '核对'),
-    original: run.omitSkill || run.variant ? t('Full set', '完整组合') : run.baselineId ? t('Baseline', '对照版') : t('Original', '原版'),
-    candidate: run.variant ? t('Modified set', '调整后') : run.omitSkill ? t('Reduced set', '移除组件后') : t('Customized', '定制版'),
+    original: run.variant ? t('Full set', '完整组合') : run.baselineId ? t('Baseline', '对照版') : t('Original', '原版'),
+    candidate: run.variant ? t('Modified set', '调整后') : t('Customized', '定制版'),
   };
   const works: Record<Work, string> = {
     planner: roles.planner, authoring: t('Case design', '构题'), review: t('Case review', '验题'),
@@ -107,7 +104,7 @@ export function activityLabels(t: Translate, run: Run) {
   const observed = new Set(publicObservations(run).map(({ entry }) => entry?.id));
   function title(item: ProcessItem) {
     if (item.tool === 'add_probe' && item.step?.trialExecution && observed.has(item.step.trialExecution))
-      return t('Public observation · Ungraded', '公开观察 · 未评分');
+      return t('Public observation · Ungraded at execution', '公开观察 · 执行时未评分');
     if (item.tool) return Object.hasOwn(labels, item.tool) ? labels[item.tool] : item.tool;
     const first = item.events[0];
     if (!first) return owner(item);

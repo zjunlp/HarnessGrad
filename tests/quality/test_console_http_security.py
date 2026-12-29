@@ -145,12 +145,10 @@ def test_localhost_host_is_accepted_for_ordinary_api(console):
     assert console.calls[0][0] == "preview"
 
 
-@pytest.mark.parametrize("endpoint", ["regrade", "delivery-checks"])
-def test_customization_proxy_forwards_json_and_cancels_on_disconnect(console, monkeypatch, tmp_path, endpoint):
-    path = "/api/customization/runs/test/" + endpoint
-    body = b'{"comparison":1,"reason":"review","scoring":{"criteria":[]}}'
+def test_customization_proxy_forwards_json_and_finishes_accepted_work_after_disconnect(console, monkeypatch, tmp_path):
+    path = "/api/customization/runs"
+    body = b'{"parentId":"test","baselineId":"test","goal":"Reverify the installed command"}'
     headers = [("Content-Type", "application/json"), ("Content-Length", str(len(body)))]
-    # The local service is a socket fixture and never executes a grading program.
     socket_name = str(tmp_path / "fixture.sock")
     monkeypatch.setenv("HG_CUSTOMIZATION_SOCKET", socket_name)
     with socket.socket(socket.AF_UNIX) as listener:
@@ -174,8 +172,15 @@ def test_customization_proxy_forwards_json_and_cancels_on_disconnect(console, mo
         with listener.accept()[0] as upstream:
             upstream.settimeout(3)
             browser.close()
-            while upstream.recv(4096):
-                pass
+            received = b""
+            while not received.endswith(body):
+                chunk = upstream.recv(4096)
+                assert chunk
+                received += chunk
+            # The client leaving must not retract the accepted operation.
+            # The upstream can return its receipt and then release the connection.
+            upstream.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}")
+            assert upstream.recv(4096) == b""
 
 
 def test_submission_upload_still_requires_numeric_host(console):

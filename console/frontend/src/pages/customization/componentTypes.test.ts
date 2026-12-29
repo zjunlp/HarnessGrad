@@ -4,7 +4,7 @@ import type { CatalogEntry } from '../../../../../customization/contract';
 import type { PluginSource } from '../../../../../customization/src/plugin-contract';
 import type { ImportInput, RegistryInspection } from '../../../../../customization/src/registry-contract';
 
-const { catalogPlugin, deliveryConfigPaths, groupComponents, matchesComponent } =
+const { catalogPlugin, deliveryConfigPaths, groupComponents, licenseLabel, matchesComponent } =
   await import(new URL('./componentTypes.ts', import.meta.url).href) as typeof import('./componentTypes');
 const { importablePaths, inspectionGroups, selectedImport, togglePaths } =
   await import(new URL('./registryInspection.ts', import.meta.url).href) as typeof import('./registryInspection');
@@ -33,6 +33,14 @@ test('plugin grouping preserves standalone entries, local versions and different
   assert.equal(groups[2].plugin?.revision, 'fedcba');
   const isolated = groupComponents(entries.slice(0, 3), catalogPlugin, item => item.id === 'A' ? 'private' : 'project');
   assert.equal(isolated.length, 3);
+});
+
+test('the catalog displays conflicting declarations as a searchable status', () => {
+  const zh = (_en: string, label: string) => label;
+  const item = { ...standalone, license: 'CONFLICT' };
+  assert.equal(licenseLabel(item.license, zh), '许可声明不一致');
+  assert.ok(matchesComponent(item, '', '许可声明不一致', zh));
+  assert.equal(licenseLabel('Apache-2.0', zh), 'Apache-2.0');
 });
 
 test('catalog search includes the published plugin, its manifest and revision without losing the component type filter', () => {

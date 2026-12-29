@@ -3,11 +3,16 @@ import type { ComponentKind } from '../../../../../customization/src/component-c
 import { componentHarness as requiredHarness, supportsHarness } from '../../../../../customization/src/component-selection.ts';
 import { mcpPaths } from '../../../../../customization/src/harness.ts';
 import type { PluginSource } from '../../../../../customization/src/plugin-contract';
+import { isLicenseConflict } from '../../../../../customization/src/registry-contract.ts';
 import { harnessName, isHarness, legacyHarness } from './answerHarness.ts';
 
 export { requiredHarness };
 
 type Translate = (en: string, zh: string) => string;
+
+export function licenseLabel(license: string | undefined, t: Translate) {
+  return isLicenseConflict(license) ? t('Conflicting license declarations', '许可声明不一致') : license;
+}
 
 export function components(run: Run) {
   return run.skills ?? (run.skill ? [run.skill] : []);
@@ -30,10 +35,10 @@ export function deliveryConfigs(run: Run) {
 // Interpret a recorded name only against its own revision. A tool's SKILL.md
 // read does not prove that the script ran, nor does a load prove improvement.
 export function usageLabel(item: Skill | undefined, t: Translate) {
-  if (!item) return t('Component used', '已使用组件');
+  if (!item) return t('Component material read', '已读取组件材料');
   return {
     instruction: t('Instructions loaded', '已加载指令'),
-    mcp: t('MCP called', '已调用 MCP'),
+    mcp: t('MCP instructions read', '已读取 MCP 说明'),
     reference: t('Reference read', '已读取资料'),
     template: t('Template read', '已读取模板'),
     skill: t('Skill read', '已读取技能'),
@@ -81,7 +86,7 @@ export function matchesComponent(entry: CatalogEntry, kind: string, search: stri
   const term = search.trim().toLowerCase();
   if (!term) return true;
   const plugin = catalogPlugin(entry);
-  return [entry.id, entry.name, entry.description, entry.source, entry.author, entry.license,
+  return [entry.id, entry.name, entry.description, entry.source, entry.author, entry.license, licenseLabel(entry.license, t),
     plugin?.id, plugin?.name, plugin?.version, plugin?.format, plugin?.revision, plugin?.manifest,
     entry.upstreamId, entry.component?.derivedFrom?.id, entry.component?.derivedFrom?.source, entry.component?.entry,
     type, componentLabel(type, t), requiredHarness(entry.component), ...(entry.tags ?? []), ...extra]

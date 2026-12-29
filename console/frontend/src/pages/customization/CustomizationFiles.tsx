@@ -135,8 +135,12 @@ function FileGroup({ id, busy, kind, rows, update, onReading }: Pick<FileProps, 
           aria-label={t('Remove ', '移除') + (name || title + ' ' + (i + 1))}
           onClick={() => update(rows.filter((_, index) => index !== i))}>×</button>
       </div>
-      {noReference ? <p className="field__hint">{t('No reference. Use a scoring plan to check the contents.',
-        '未提供参考文件。需要核对内容时可添加评分方案。')}</p> : encoding ? <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+      {noReference ? <label className="flex items-start gap-2 text-xs text-muted">
+        <input type="checkbox" id={prefix + '-presence-' + i} disabled={busy} checked={!!rows[i].presenceOnly}
+          onChange={event => edit(i, { presenceOnly: event.currentTarget.checked })} />
+        {t('No separate content check. This file must be present and may be part of a joint check.',
+          '无需单独检查内容。文件仍须交付，可参与联合核对。')}
+      </label> : encoding ? <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
         <span>{t('Binary', '二进制')}  {byteCount(content).toLocaleString()} {t('bytes', '字节')}</span>
         <button type="button" className="text-accent-ink hover:underline" disabled={busy}
           onClick={() => downloadFile(name, content, true)}>{t('Download', '下载')}</button>
@@ -168,14 +172,14 @@ export function FileFields({ id, busy, files, onChange, onReading }: FileProps) 
       <h3 className="text-sm font-semibold">{t('File task', '文件任务')}</h3>
       <button type="button" className="btn btn--ghost btn--sm text-muted" disabled={busy} onClick={() => {
         setEditing(false);
-        onChange(updateTask(files, { inputs: [], outputs: [], explicitPaths: undefined,
+        onChange(updateTask(files, { inputs: [], outputs: [], explicitPaths: undefined, outputMode: undefined,
           reply: files.reply === 'forbidden' ? undefined : files.reply }));
       }}>
         {t('Remove files', '移除文件任务')}
       </button>
     </div>
-    <p className="field__hint">{t('Add inputs for a written reply, or request files by path. Reference files stay private.',
-      '可只加输入文件并要求正文，也可按路径要求交付文件。答题模型看不到参考文件。')}</p>
+    <p className="field__hint">{t('Reference files are compared automatically, including empty files. A criterion for the same path can replace the default comparison. Explicit comparison rules still apply.',
+      '参考文件会自动比对，空文件也算参考。同路径判项可替代默认比较，明确指定的比较规则仍生效。')}</p>
     <div className="customization-file-columns">
       {(['inputs', 'outputs'] as const).map(kind => <FileGroup key={kind} id={id} busy={busy} kind={kind}
         rows={files[kind]} onReading={onReading} update={rows => onChange({ ...files, [kind]: rows })} />)}
@@ -183,7 +187,7 @@ export function FileFields({ id, busy, files, onChange, onReading }: FileProps) 
   </section>;
 }
 
-export function ReplyField({ id, busy, files, onChange }: Omit<FileProps, 'onReading'>) {
+export function ReplyField({ id, busy, files, onChange, withText }: Omit<FileProps, 'onReading'> & { withText: boolean }) {
   const { t } = useI18n();
   if (!files) return null;
   const options = [
@@ -196,10 +200,10 @@ export function ReplyField({ id, busy, files, onChange }: Omit<FileProps, 'onRea
       <label htmlFor={id + '-reply'}>{t('Written reply', '回答正文')}</label>
       <Select id={id + '-reply'} value={files.reply ?? 'auto'} disabled={busy}
         className="input min-w-0 flex-1" options={[
-          { value: 'auto', label: files.outputs.length ? t('Follow the request', '遵循题面') : t('Required by default', '默认需要正文') },
+          { value: 'auto', label: (files.outputs.length || files.outputMode === 'open') && !withText ? t('Optional by default', '正文默认可选') : t('Required by default', '正文默认必交') },
           { value: 'required', label: t('Required', '必须提交') },
           { value: 'optional', label: t('Optional', '可选') },
-          { value: 'forbidden', label: t('Files only', '仅交文件，禁止正文'), disabled: !files.outputs.length },
+          { value: 'forbidden', label: t('Files only', '仅交文件，禁止正文'), disabled: !files.outputs.length && files.outputMode !== 'open' },
         ]} onValueChange={value => onChange({ ...files, reply: value === 'auto' ? undefined : value as FileTask['reply'] })} />
     </div>
     <details className="customization-goal-details text-sm">
@@ -208,14 +212,23 @@ export function ReplyField({ id, busy, files, onChange }: Omit<FileProps, 'onRea
         {files.actorView && <span className="ms-2 text-xs text-muted">{options.find(o => o.value === files.actorView)?.label}</span>}
       </summary>
       <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
+        <label htmlFor={id + '-output-mode'}>{t('Files to collect', '文件收取范围')}</label>
+        <Select id={id + '-output-mode'} value={files.outputMode ?? 'auto'} disabled={busy}
+          className="input min-w-0 flex-1" options={[
+            { value: 'auto', label: t('Automatic', '自动') },
+            { value: 'open', label: t('Allow any output name', '允许自由命名') },
+            { value: 'fixed', label: t('Only listed paths', '仅按指定路径收取') },
+          ]} onValueChange={value => onChange({ ...files, outputMode: value === 'auto' ? undefined : value as FileTask['outputMode'] })} />
+      </div>
+      <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
         <label htmlFor={id + '-actor-view'}>{t('Delivery hints', '交付提示')}</label>
         <Select id={id + '-actor-view'} value={files.actorView ?? 'auto'} disabled={busy}
           className="input min-w-0 flex-1" options={options}
           onValueChange={value => onChange({ ...files, actorView: value === 'auto' ? undefined : value as FileTask['actorView'] })} />
       </div>
       <p className="field__hint mt-1">{t(
-        'Automatic hides delivery hints for everyday requests. Reference outputs always remain private.',
-        '自动模式下，日常请求不附加交付要求。参考答案始终对答题底座保密。',
+        'Everyday requests allow any output name and omit delivery hints by default. Reference contents stay private.',
+        '日常请求默认允许自由命名，不附加交付要求。参考内容始终对答题底座保密。',
       )}</p>
     </details>
   </>;

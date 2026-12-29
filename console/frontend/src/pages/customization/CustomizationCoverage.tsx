@@ -42,7 +42,7 @@ function Requirement({ row, run }: { row: Coverage; run: Run }) {
 
 export function CustomizationCoverage({ run, standalone = false }: { run: Run; standalone?: boolean }) {
   const { t } = useI18n();
-  if (run.acceptance) return <CustomizationAcceptance run={run} space={run.acceptance} standalone={standalone} />;
+  if (run.acceptance) return <CustomizationAcceptance run={run} standalone={standalone} />;
   const complete = reviewComplete(run.stage);
   const coverage = complete ? run.coverage ?? [] : [];
   if (!coverage.length) return null;

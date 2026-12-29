@@ -25,7 +25,7 @@ const run: Run = {
   createdAt: 1, updatedAt: 2, harnessVersion: 'test', planner: 'fixture', actor: 'fixture', activities: [],
 };
 const assessment: Assessment = {
-  fulfillment: 'unmet', comparison: 'mixed', gains: 3, independentGains: 2, losses: 1,
+  fulfillment: 'unmet', comparison: 'mixed', gains: 3, losses: 1,
   contribution: 'observed', scope: 'joint',
 };
 function render(patch: Partial<Run>) {
@@ -33,8 +33,8 @@ function render(patch: Partial<Run>) {
 }
 
 test('fulfillment, overlapping task counts and component use are independent of the adoption decision', () => {
-  const html = render({ assessment, decision: 'review', restored: true });
-  for (const label of ['Unmet', 'Both gains and losses', 'Tasks with gains 3', 'including 2 independent',
+  const html = render({ assessment, restored: true });
+  for (const label of ['Unmet', 'Both gains and losses', 'Tasks with gains 3',
     'Tasks with losses 1', 'A task can appear in both counts', 'Several components changed together',
     'A changed component was accessed', 'Its effect remains uncertain']) assert.ok(html.includes(label), label);
   assert.doesNotMatch(html, /4 tasks|Recommended|Reinstall verified/);
@@ -43,7 +43,7 @@ test('fulfillment, overlapping task counts and component use are independent of 
 test('fulfillment of each version and missing evidence are distinct from gains', () => {
   const a: Assessment = { ...assessment, baseline: 'unverified', fulfillment: 'met', comparison: 'notCompared',
     gains: 0, losses: 0, contribution: 'notCompared', gaps: ['Missing baseline', 'No paired task', 'Missing baseline'] };
-  const html = render({ selectedAttempt: 2, decision: 'no_selection', assessment: a });
+  const html = render({ selectedAttempt: 2, assessment: a });
   assert.match(html, /Starting version[^]*?Unverified[^]*?Revision 2[^]*?Met[^]*?Not compared/);
   assert.match(html, /Evidence gaps[^]*?Missing baseline[^]*?Other gaps 1[^]*?No paired task/);
   assert.equal(html.match(/Missing baseline/g)?.length, 1);
@@ -54,9 +54,9 @@ test('fulfillment of each version and missing evidence are distinct from gains',
 });
 
 test('only recorded assessments are reported and original-only runs show fulfillment alone', () => {
-  assert.equal(render({ decision: 'recommend', restored: true }), '');
+  assert.equal(render({ restored: true }), '');
   const original: Assessment = {
-    fulfillment: 'met', comparison: 'notCompared', contribution: 'notCompared', gains: 0, independentGains: 0, losses: 0,
+    fulfillment: 'met', comparison: 'notCompared', contribution: 'notCompared', gains: 0, losses: 0,
   };
   const html = render({ stage: 'unchanged', assessment: original });
   assert.match(html, />Met</);
@@ -71,7 +71,7 @@ test('only recorded assessments are reported and original-only runs show fulfill
 
 test('inconclusive results and ties remain distinct even with zero changes', () => {
   const value: Assessment = {
-    ...assessment, fulfillment: 'unverified', comparison: 'inconclusive', gains: 0, independentGains: 0,
+    ...assessment, fulfillment: 'unverified', comparison: 'inconclusive', gains: 0,
     losses: 0, contribution: 'unverified', scope: 'single',
   };
   const html = render({ assessment: value });
@@ -83,16 +83,17 @@ test('inconclusive results and ties remain distinct even with zero changes', () 
   assert.doesNotMatch(tie, /Inconclusive|appear in both counts/);
 });
 
-test('the selected repair, preservation, public gains, independent gains and unpaired tasks have separate counts', () => {
-  const a: Assessment = { ...assessment, repair: { status: 'verified', preservedCases: 0 },
-    publicGains: 3, independentGains: 0, unpaired: 7, unverifiedPairs: 1 };
+test('the fault report shows both grades, other inputs and missing controls without certifying a fix', () => {
+  const a: Assessment = { ...assessment, reportedFailure: { caseId: 'fault', original: 'fail', candidate: 'pass',
+    comparable: true, otherInputsBothPassed: 0 }, publicGains: 3, publicPairs: 4, unpaired: 7, unverifiedPairs: 1 };
   const html = render({ assessment: a });
-  assert.match(html, /Fix verified[^]*?No other input passed by both versions/);
-  assert.match(html, /Tasks with gains 3[^]*?public trials 3, independent checks 0/);
+  assert.match(html, /Reported failure[^]*?fault[^]*?first answer Failed[^]*?first answer Passed[^]*?Other inputs passed by both versions 0/);
+  assert.doesNotMatch(html, /Fix verified|independent gains/);
+  assert.match(html, /Tasks with gains 3[^]*?Public cases with gains 3\/4/);
   assert.match(html, /Outside comparison[^]*?Single-version tasks 7[^]*?Unverified pairs 1/);
-  const missing = render({ assessment: { ...a, repair: { status: 'unverified', preservedCases: 2 },
-    unpaired: undefined, unverifiedPairs: undefined } });
-  assert.match(missing, /Fix unverified[^]*?Other inputs passed by both versions 2/);
+  const missing = render({ assessment: { ...a, reportedFailure: { ...a.reportedFailure!, candidate: 'missing',
+    comparable: false, otherInputsBothPassed: 2 }, unpaired: undefined, unverifiedPairs: undefined } });
+  assert.match(missing, /No answer[^]*?No comparable pair[^]*?Other inputs passed by both versions 2/);
   assert.doesNotMatch(missing, /Outside comparison|Single-version tasks|Unverified pairs/);
 });
 
@@ -109,20 +110,34 @@ test('the aggregate assessment remains private while the run or its acceptance r
 
 test('paired first-answer means distinguish observations, locked objectives and missing trade-off evidence', () => {
   const measured: Assessment = { ...assessment, efficiency: [
-    { metric: 'durationMs', role: 'objective', scope: 'initial', target: '10%', status: 'met', pairs: 2, missing: 0,
+    { metric: 'durationMs', role: 'objective', scope: 'commission', target: '10%', status: 'met', pairs: 2, missing: 0,
       before: 240, after: 180, delta: -60 },
-    { metric: 'requests', role: 'observation', scope: 'initial', status: 'observed', pairs: 1, missing: 1,
+    { metric: 'requests', role: 'observation', scope: 'commission', status: 'observed', pairs: 1, missing: 1,
       before: 2, after: 2.5, delta: 0.5 },
   ] };
   const html = render({ assessment: measured });
   assert.match(html, /Paired first answers[^]*?Duration \(ms\)[^]*?240 → 180 \(-60\)[^]*?Objective · Reduce by at least 10%[^]*?Met/);
-  assert.match(html, /Initial validation pairs 2[^]*?Model requests[^]*?2 → 2.5 \(\+0.5\)[^]*?Observation only[^]*?Missing pairs 1/);
+  assert.match(html, /Pairs in scope 2[^]*?Model requests[^]*?2 → 2.5 \(\+0.5\)[^]*?Observation only[^]*?Missing pairs 1/);
   const unknown = render({ assessment: { ...assessment, efficiency: [
-    { metric: 'requests', scope: 'initial', role: 'tradeoff', target: '1', status: 'unverified', pairs: 0, missing: 3 },
+    { metric: 'requests', scope: 'commission', role: 'tradeoff', target: '1', status: 'unverified', pairs: 0, missing: 3 },
   ] } });
-  assert.match(unknown, /Trade-off · Increase by at most 1[^]*?Unverified[^]*?Initial validation pairs 0[^]*?Missing pairs 3/);
+  assert.match(unknown, /Trade-off · Increase by at most 1[^]*?Unverified[^]*?Pairs in scope 0[^]*?Missing pairs 3/);
   assert.doesNotMatch(unknown, /0 → 0|NaN|undefined/);
   assert.equal(render({ stage: 'paused', assessment: measured }), '');
+});
+
+test('single-side measurements show the actual statistic, misses and missing attempts separately', () => {
+  const html = render({ assessment: { ...assessment, efficiency: [
+    { metric: 'durationMs', scope: 'commission', role: 'objective', target: '1 s', comparison: 'selected',
+      statistic: 'each', side: 'candidate', status: 'unmet', pairs: 0, selected: 1240, samples: 3,
+      missing: 1, violations: 2 },
+    { metric: 'durationMs', scope: 'commission', role: 'objective', target: '2 s', comparison: 'selected',
+      statistic: 'percentile', percentile: 95, side: 'candidate', status: 'met', pairs: 0, selected: 900,
+      samples: 4, missing: 0 },
+  ] } });
+  assert.match(html, /Every answer, including repeats[^]*?Highest 1,240[^]*?Violations 2[^]*?At most 1 s[^]*?Missing measurements 1/);
+  assert.match(html, /P95[^]*?900[^]*?At most 2 s/);
+  assert.doesNotMatch(html, /mean|Paired first answers|Reduce by/);
 });
 
 function history(patch: Partial<Run>) {
@@ -156,6 +171,25 @@ test('execution history retains every attempt while distinguishing interruptions
   assert.doesNotMatch(html, /20 ms|<fixture>|Passed|Tasks with gains/);
   assert.deepEqual([...html.matchAll(/data-execution-status="([^"]+)"/g)].map(match => match[1]),
     executionHistory.map(event => event.status));
+});
+
+test('execution history shows only the runtimes in the dependency lock', () => {
+  const renderLock = (dependencies: Execution['dependencies']) =>
+    history({ executionHistory: [{ ...task, id: 'locked', status: 'completed', at: 100, dependencies }] });
+  const lock = { format: 1, sha256: '6'.repeat(64), components: [] };
+  const node = { version: '22.17.0', sha256: '7'.repeat(64) };
+  const python = { entry: 'python3', version: '3.13.2', sha256: '8'.repeat(64) };
+  const js = { name: 'router', entries: ['scripts/route.mjs'], packages: [] };
+  const py = { name: 'parser', entries: [], packages: [{ name: 'lxml', version: '5.3.1', sha256: '9'.repeat(64) }] };
+  const nodeOnly = renderLock({ ...lock, node, components: [js] });
+  assert.match(nodeOnly, /Locked dependencies · Node\.js 22\.17\.0[^]*?6{64}[^]*?scripts\/route\.mjs/);
+  assert.doesNotMatch(nodeOnly, /Python/);
+  const pythonOnly = renderLock({ ...lock, python, components: [py] });
+  assert.match(pythonOnly, /Locked dependencies · Python 3\.13\.2[^]*?parser[^]*?lxml 5\.3\.1[^]*?9{64}/);
+  assert.doesNotMatch(pythonOnly, /Node\.js/);
+  assert.match(renderLock({ ...lock, python, node, components: [py, js] }), /Python 3\.13\.2 · Node\.js 22\.17\.0/);
+  for (const empty of [undefined, lock, { ...lock, components: [{ name: 'instructions', entries: [], packages: [] }] }])
+    assert.doesNotMatch(renderLock(empty), /Locked dependencies|Python|Node\.js|undefined/);
 });
 
 test('private execution attempts stay out of counts and collapsed details until release, and unconfirmed files stay hidden', () => {

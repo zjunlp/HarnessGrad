@@ -2,23 +2,23 @@ import { useI18n } from '../../core/preferences';
 import type { Run } from '../../../../../customization/contract';
 import type { Assessment, EfficiencyComparison, Selection } from '../../../../../customization/src/decision-contract';
 import type { Execution } from '../../../../../customization/src/project-contract';
-import { publicObservations, reviewComplete } from './caseLinks';
+import { publicObservations, reviewComplete, startingVersionOnly } from './caseLinks';
 import { activityLabels } from './processLabels';
 import { runHref } from './service';
 import { ExecutionEvidence } from './ExecutionEvidence';
 import { visibleEntries } from './diagnosisView';
 
-export function selectionLabels(t: ReturnType<typeof useI18n>['t'], run: Run) {
+export function selectionLabels(t: ReturnType<typeof useI18n>['t'], run?: Run) {
   return {
     adopt: t('Adopt the candidate', '建议采用候选版'),
-    keep: run.baselineId ? t('Keep the baseline', '建议保留对照版') : t('Keep the original', '建议保留原版'),
-    alternatives: t('Both versions qualify', '两版均达标，请权衡后选择'),
-    no_selection: run.policy === 'trial' ? t('Trial only', '仅供试用') : t('No version recommended', '暂无推荐版本'),
+    keep: run?.baselineId ? t('Keep the baseline', '建议保留对照版') : t('Keep the original', '建议保留原版'),
+    alternatives: t('Choose by use case', '按用途选择版本'),
+    no_selection: t('Declines to recommend a version', '明确不作选版推荐'),
   } satisfies Record<Selection, string>;
 }
 
 // A package retry preserves the public assessment. Its private evidence and
-// the reviewer's proposal stay sealed until the entire run is complete.
+// signed opinions stay sealed until the entire run is complete.
 export function deliveryRetry(run: Run) {
   return run.phase === 'packaging' && (run.stage === 'failed' || run.stage === 'paused') &&
     (run.delivery?.status === 'failed' || run.delivery?.status === 'interrupted') &&
@@ -28,7 +28,7 @@ export function deliveryRetry(run: Run) {
 export function NextAction({ run }: { run: Run }) {
   const { t } = useI18n();
   const done = reviewComplete(run.stage, run.acceptance);
-  const next = done ? run.assessment?.next : run.nextAction;
+  const next = run.nextAction;
   if (!next || run.conversation?.nextRunId || run.stage === 'cancelled' ||
     (next.action === 'deliver' && (done || deliveryRetry(run)))) return null;
   const reason = ![run.question, run.conclusion, run.error].includes(next.reason) && next.reason;
@@ -37,15 +37,12 @@ export function NextAction({ run }: { run: Run }) {
     <p className="mt-1 whitespace-pre-wrap">{reason}</p>
   </details> : null;
   const actions = {
-    decide: t('Decide what to do after review', '决定验收后的下一步'),
-    collect_evidence: t('Collect missing evidence', '补充验收依据'),
-    resolve_dispute: t('Resolve conflicting findings', '核对有争议的结果'),
-    improve: t('Revise the candidate', '改进候选版本'),
+    collect_evidence: t('Review the delivery independently', '独立复核交付版本'),
     repair_execution: t('Resolve the execution issue', '处理执行故障'),
-    ask_user: run.decision === 'alternatives' ? t('Choose a version', '选择版本') : t('Confirm requirements', '确认需求'),
+    ask_user: t('Confirm requirements', '确认需求'),
     deliver: t('Verify the package', '核验交付包'),
   };
-  const owners = { evaluator: t('Acceptance agent', '验收 Agent'), author: t('Customization agent', '定制 Agent'),
+  const owners = { evaluator: t('Acceptance agent', '验收 Agent'),
     service: 'HarnessGrad', user: t('You', '你') };
   return <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm" data-next-action={next.action}>
     <span className="text-xs text-muted">{t('Next step', '下一步')}</span>
@@ -74,22 +71,34 @@ function Efficiency({ rows }: { rows: EfficiencyComparison[] }) {
   return <>
     <dt className="text-xs text-muted">{t('Answer efficiency', '答题效率')}</dt>
     <dd className="grid min-w-0 gap-1 text-xs text-muted tabular-nums">
-      <p>{t('Paired first answers · Baseline mean → Candidate mean · Lower is better',
-        '同题首答均值 · 起始版 → 候选版 · 越低越好')}</p>
-      {rows.map(({ metric, role, status, pairs, missing, before, after, delta, scope, target, includeFailures }) =>
-        <div key={metric} className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      {rows.map(({ metric, role, status, pairs, missing, before, after, delta, scope, target, includeFailures,
+        comparison, statistic, percentile, side, selected, samples, violations, excluded }, index) =>
+        <div key={index} className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <span>{comparison === 'selected'
+            ? side === 'original' ? t('Baseline', '起始版') : t('Candidate', '候选版')
+            : statistic === 'each' ? t('Paired answers', '同题对照') : t('Paired first answers · Baseline → Candidate', '同题首答 · 起始版 → 候选版')}</span>
+          <span>{statistic === 'each' ? t('Every answer, including repeats', '逐次检查，含复答')
+            : statistic === 'percentile' ? 'P' + percentile + t(' · First answers', ' · 首答')
+            : statistic === 'unsupported' ? t('Unsupported statistic', '暂不支持此统计口径') : t('First-answer mean', '首答均值')}</span>
           <strong className="font-medium text-ink">{metric === 'durationMs' ? t('Duration (ms)', '耗时（毫秒）') : t('Model requests', '模型请求次数')}</strong>
+          {selected != null && <span className="text-ink">
+            {statistic === 'each' && t('Highest ', '最高 ')}{format(selected)}
+          </span>}
+          {violations != null && <span>{t('Violations', '未达标次数')} {violations}</span>}
           {pairs > 0 && before != null && after != null && <span className="text-ink">
             {format(before)} → {format(after)}{delta != null && ' (' + format(delta, true) + ')'}
           </span>}
-          <span>{roles[role]}{target && role !== 'observation' && (role === 'objective'
+          <span>{roles[role]}{target && role !== 'observation' && (comparison === 'selected' ? t(' · At most ', ' · 最多 ') : role === 'objective'
             ? t(' · Reduce by at least ', ' · 至少减少 ') : t(' · Increase by at most ', ' · 最多增加 ')) + target}</span>
           {status !== 'observed' && <strong className={
             status === 'met' ? 'text-ok' : status === 'unmet' ? 'text-bad' : 'text-warn'}>{statuses[status]}</strong>}
-          <span>{scope === 'initial' ? t('Initial validation pairs', '初始验收计划配对') : t('All comparable pairs', '全部可比配对')} {pairs}</span>
+          {comparison === 'selected' ? <span>{t('Measured answers', '实测答卷')} {samples}</span>
+            : <span>{scope === 'commission' ? t('Pairs in scope', '约定范围内配对') : t('All comparable pairs', '全部可比配对')} {pairs}</span>}
           {includeFailures != null && <span>{includeFailures ? t('Includes failed answers', '含未通过答卷')
             : t('Passed answers only', '仅含通过答卷')}</span>}
-          {missing > 0 && <span className="text-warn">{t('Missing pairs', '缺少配对')} {missing}</span>}
+          {!!excluded && <span>{t('Excluded', '未纳入')} {excluded}</span>}
+          {missing > 0 && <span className="text-warn">{comparison === 'selected'
+            ? t('Missing measurements', '缺少测量') : t('Missing pairs', '缺少配对')} {missing}</span>}
         </div>)}
     </dd>
   </>;
@@ -113,18 +122,18 @@ export function FieldScope({ assessment }: Pick<Run, 'assessment'>) {
   return <p className="text-xs text-muted">
     {t('Results cover the tested inputs. Recommendations apply only to the uses described.',
       '结果只反映已测输入，建议仅适用于列出的用途。')}
-    {assessment?.fulfillment === 'notAssessed' && t(' Overall requirements were not assessed.', '整体需求是否满足尚未评估。')}
+    {assessment?.fulfillment === 'notAssessed' && t(' No assessment of the agreed checks.', '约定检查尚未评估。')}
   </p>;
 }
 
 export function RunAssessment({ run }: { run: Run }) {
   const { t } = useI18n();
-  if (!run.assessment || (!reviewComplete(run.stage, run.acceptance) && !deliveryRetry(run))) return null;
-  const { fulfillment, baseline, comparison, contribution, scope, gains, losses, independentGains, requirements,
-    repair, publicGains, unpaired, unverifiedPairs } = run.assessment;
+  if (!run.assessment || run.stoppedWithoutTarget || (!reviewComplete(run.stage, run.acceptance) && !deliveryRetry(run))) return null;
+  const { fulfillment, baseline, comparison, contribution, scope, gains, losses, requirements,
+    reportedFailure, publicGains, unpaired, unverifiedPairs } = run.assessment;
   const start = run.baselineId ? t('Baseline', '对照版') : t('Starting version', '起始版');
   const selected = run.selectedAttempt ?? run.acceptance?.candidate;
-  const current = run.stage === 'unchanged' ? start : selected
+  const current = startingVersionOnly(run) ? start : run.versionKind === 'bare' ? t('Bare candidate', '裸底座候选') : selected
     ? t('Revision ' + selected, '候选第 ' + selected + ' 版') : t('Candidate', '候选版');
   const change = {
     gain: t('Gains observed', '有改善'), loss: t('Losses observed', '有退步'),
@@ -145,28 +154,33 @@ export function RunAssessment({ run }: { run: Run }) {
     sourceOnly: t('Only the source changed', '仅来源变化'),
     unchanged: t('No component changes', '组件无改动'),
   }[scope];
-  const { paired, checks, gapDetails, independentPairs, publicPairs } = run.assessment;
+  const { paired, checks, gapDetails, publicPairs } = run.assessment;
   const scopedGaps = reviewComplete(run.stage, run.acceptance) ? run.evidenceReport?.gaps ?? gapDetails : gapDetails;
-  const compared = run.stage !== 'unchanged' && comparison !== 'notCompared' && (comparison === 'repeat' || paired !== 0);
+  const compared = !startingVersionOnly(run) && comparison !== 'notCompared' && (comparison === 'repeat' || paired !== 0);
   const gaps = [...new Set(run.assessment.gaps?.filter(Boolean))];
   return <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-2 text-sm"
     aria-label={t('Run assessment', '运行评估')}>
-    <dt className="text-xs text-muted">{t('Requirements', '需求满足情况')}</dt>
+    <dt className="text-xs text-muted">{t('Specified and registered checks', '指定与登记检查')}</dt>
     <dd className="flex flex-wrap items-baseline gap-x-5 gap-y-1">
-      {baseline && run.stage !== 'unchanged' && <Fulfillment title={start} status={baseline} />}
+      {baseline && !startingVersionOnly(run) && <Fulfillment title={start} status={baseline} />}
       <Fulfillment title={current} status={fulfillment} />
     </dd>
-    {repair && <>
+    {reportedFailure && <>
       <dt className="text-xs text-muted">{t('Reported failure', '指定故障')}</dt>
       <dd className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-        {repair.status === 'verified' ? <span className="text-ok">{t('Fix verified', '已核实修复')}</span>
-          : <span className="text-warn">{t('Fix unverified', '尚未核实修复')}</span>}
-        <span className="text-xs text-muted">{repair.preservedCases
-          ? t('Other inputs passed by both versions', '两版均通过的其他输入') + ' ' + repair.preservedCases
-          : t('No other input passed by both versions', '尚无其他输入能证明两版均通过')}</span>
+        <span>{reportedFailure.caseId}</span>
+        {(['original', 'candidate'] as const).map(side => <span key={side}>
+          {side === 'original' ? start : t('Candidate', '候选版')} {t('first answer', '首答')} {
+            { pass: t('Passed', '通过'), fail: t('Failed', '未通过'), uncertain: t('Unverified', '未核实'),
+              missing: t('No answer', '无答卷'), observed: t('Observed', '仅观察') }[reportedFailure[side]]}
+        </span>)}
+        {!reportedFailure.comparable && <span className="text-warn">{t('No comparable pair', '缺少可比对照')}</span>}
+        <span className="text-xs text-muted">
+          {t('Other inputs passed by both versions', '两版均通过的其他输入')} {reportedFailure.otherInputsBothPassed}
+        </span>
       </dd>
     </>}
-    {!compared && baseline && run.stage !== 'unchanged' && <>
+    {!compared && baseline && !startingVersionOnly(run) && <>
       <dt className="text-xs text-muted">{t('Comparison', '版本对比')}</dt>
       <dd>{paired === 0 ? t('No comparable pairs', '暂无可比的同题作答') : change}</dd>
     </>}
@@ -194,16 +208,9 @@ export function RunAssessment({ run }: { run: Run }) {
         {comparison !== 'repeat' && <>
           {paired != null && <span>{t('Comparable cases ', '同题对照 ')}{paired}</span>}
           <span>{t('Tasks with gains', '有改善的任务')} {gains}
-            {paired == null && <span className="ms-1">{publicGains == null
-              ? t(`(including ${independentGains} independent checks)`, `（其中独立验收 ${independentGains}）`)
-              : t(`(public trials ${publicGains}, independent checks ${independentGains})`,
-                `（公开试用 ${publicGains}，独立验收 ${independentGains}）`)}</span>}
           </span>
           {!!publicPairs && publicGains != null &&
             <span>{t('Public cases with gains ', '公开试用有改善 ')}{publicGains}/{publicPairs}</span>}
-          {independentPairs != null && <span>{independentPairs ?
-            t('Independent cases with gains ', '独立验收有改善 ') + independentGains + '/' + independentPairs :
-            t('No independent comparison', '独立验收未做同题对照')}</span>}
           <span>{t('Tasks with losses', '有退步的任务')} {losses}</span>
           {gains > 0 && losses > 0 && <span>{t('A task can appear in both counts.', '同一任务可同时计入两项。')}</span>}
         </>}
@@ -253,7 +260,7 @@ export function RunAssessment({ run }: { run: Run }) {
   </dl>;
 }
 
-export function ExecutionDetails({ entry, inline = false }: { entry: Execution; inline?: boolean }) {
+export function ExecutionDetails({ entry, runId, inline = false }: { entry: Execution; runId?: string; inline?: boolean }) {
   const { t } = useI18n();
   const { id, version, input, environment, components, grading, answerDigest, reusedFrom } = entry;
   const digests = [
@@ -267,7 +274,7 @@ export function ExecutionDetails({ entry, inline = false }: { entry: Execution; 
       {t('Version', '版本')} <code>{version.slice(0, 12)}</code>
     </summary>
     <p className="mt-1">{t('Execution ID', '执行编号')} <code>{id}</code></p>
-    <ExecutionEvidence entry={entry} />
+    <ExecutionEvidence entry={entry} runId={runId} />
     {reusedFrom && <p>
       <a className="me-2 text-accent-ink hover:underline" href={runHref(reusedFrom.runId)}>
         {t('Source run', '来源运行')} #{reusedFrom.runId.slice(0, 7)}
@@ -294,7 +301,6 @@ export function ExecutionHistory({ run, trialExecutions }: { run: Run; trialExec
     development: t('Public trial', '公开试用'), validation: t('Validation', '验收用例'),
     regression: t('Regression', '回归用例'), ablation: t('Component comparison', '组件对照'),
     installation: t('Reinstall check', '重装检查'),
-    user_verification: t('User verification', '用户核验'),
   };
   const statuses = {
     running: t('Running', '执行中'), completed: t('Completed', '已完成'),
@@ -328,7 +334,7 @@ export function ExecutionHistory({ run, trialExecutions }: { run: Run; trialExec
           </div>
           <div className="flex flex-wrap gap-x-4 gap-y-1">
             <span>{task}</span>
-            <ExecutionDetails entry={entry} />
+            <ExecutionDetails entry={entry} runId={run.id} />
           </div>
           {reason && <p className="whitespace-pre-wrap">{reason}</p>}
         </li>;

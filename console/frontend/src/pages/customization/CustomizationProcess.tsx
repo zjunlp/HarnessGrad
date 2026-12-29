@@ -111,12 +111,18 @@ export function Resources({ run }: { run: Run }) {
   const recovered = issues.filter(issue => issue.state === 'recovered').length;
   const rejected = items.filter(i => i.state === 'rejected');
   const fmt = (value?: number) => value == null ? '—' : value.toLocaleString(language);
+  const usageCells = (usage: Run['usage']) => <>
+    <td>{fmt(usage?.calls)}</td><td>{fmt(usage?.calls ? usage.input : undefined)}</td>
+    <td>{fmt(usage?.calls ? usage.output : undefined)}</td><td>{fmt(usage?.requests)}</td>
+    <td>{fmt(usage?.retries)}</td><td className={usage?.missingUsage ? 'text-warn' : undefined}>{fmt(usage?.missingUsage)}</td>
+  </>;
   return <details className="customization-goal-details min-w-0 text-sm">
     <summary className="text-accent-ink">{t('Time and usage', '耗时与用量')}</summary>
     <div className="mt-3 overflow-x-auto">
       <table className="hg-usage w-full text-end text-xs tabular-nums">
         <thead><tr><th>{t('Work', '工作')}</th><th>{t('Recorded time', '已记录用时')}</th>
-          <th>{t('Customization model calls', '定制模型调用')}</th><th>{t('Input tokens', '输入 token')}</th><th>{t('Output tokens', '输出 token')}</th>
+          <th>{t('Customization model calls with usage', '有用量的定制模型调用')}</th><th>{t('Input tokens', '输入 token')}</th><th>{t('Output tokens', '输出 token')}</th>
+          <th>{t('Requests', '请求次数')}</th><th>{t('Retries', '重试')}</th><th>{t('Missing usage reports', '未上报用量')}</th>
         </tr></thead>
         <tbody>{(Object.keys(labels.works) as Work[]).map(work => {
           const usage = run.usageByWork?.[work];
@@ -124,13 +130,15 @@ export function Resources({ run }: { run: Run }) {
           if (!timing && !usage) return null;
           return <tr key={work}><td>{labels.works[work]}</td>
             <td>{timing ? labels.duration(timing.ms) : '—'}</td>
-            <td>{fmt(usage?.calls)}</td><td>{fmt(usage?.input)}</td><td>{fmt(usage?.output)}</td></tr>;
+            {usageCells(usage)}</tr>;
         })}
-        {run.usage && <tr><th>{t('Customization total', '定制模型合计')}</th><td>—</td><td>{fmt(run.usage.calls)}</td>
-          <td>{fmt(run.usage.input)}</td><td>{fmt(run.usage.output)}</td></tr>}
+        {run.usage && <tr><th>{t('Customization total', '定制模型合计')}</th><td>—</td>{usageCells(run.usage)}</tr>}
         </tbody>
       </table>
     </div>
+    <p className="mt-2 text-xs text-muted">{t(
+      'Requests include retries. Token totals cover reported usage only, including input cache reads and writes.',
+      '请求次数包含重试，token 仅合计已上报用量，输入含缓存读写。')}</p>
     {planner && <section className="mt-3 grid gap-1.5 text-xs tabular-nums">
       <h4 className="font-medium">{t('Customization model requests', '定制模型请求')}</h4>
       <div className="flex flex-wrap gap-x-4 gap-y-1">
@@ -147,9 +155,6 @@ export function Resources({ run }: { run: Run }) {
         <span>{t('Local context compactions', '本地上下文压缩')} {fmt(planner.compactions)}</span>
         {!!planner.compactionFailures && <span className="text-warn">{t('Compaction failures', '压缩失败')} {fmt(planner.compactionFailures)}</span>}
       </div>
-      <p className="text-muted">{t(
-        'Requests include retries. The table counts calls with reported usage. Input tokens include cache reads and writes.',
-        '请求次数包含重试。上表只统计已上报用量的调用，输入 token 已包含缓存读写。')}</p>
     </section>}
     <section className="mt-3 grid gap-1.5 border-t border-line pt-3 text-xs tabular-nums">
       <h4 className="font-medium">{t('Answer model', '答题模型')} · {runHarnessLabel(run)}</h4>
@@ -164,8 +169,8 @@ export function Resources({ run }: { run: Run }) {
           <span>{t('Requests reporting usage', '已上报用量的请求')} {fmt(actor.reportedRequests)}/{fmt(actor.requests)}</span>
         </div>
         <p className="text-muted">{t(
-          'Counts finished attempts that ran, including failures. Request totals cover metered attempts only. Reused answers are excluded.',
-          '只计已结束的实际执行，包含失败尝试，复用答卷不重复计入。请求总数仅涵盖有计量记录的执行。')}</p>
+          'Counts completed and failed attempts. Host-observed requests count even without token usage. Reused answers add no requests.',
+          '统计已结束的实际执行，包括失败尝试。未上报 token 的请求仍按宿主记录计数，复用答卷不重复计入。')}</p>
       </> : !!requests.length && <span>{t('Recorded requests', '已记录请求')} {fmt(requests.length)}</span>}
     </section>
     <p className="mt-2 flex flex-wrap gap-4 text-xs">
@@ -192,7 +197,9 @@ export default function CustomizationProcess(props: Props) {
   const [revision, setRevision] = useState('');
   const [problems, setProblems] = useState(false);
   const [all, setAll] = useState(false);
-  const [follow, setFollow] = useState(!finished(run.stage));
+  const snapshot = () => new Set(items.map(item => item.id));
+  const [pausedAt, setPausedAt] = useState<Set<string> | null>(() => finished(run.stage) ? snapshot() : null);
+  const follow = pausedAt === null;
   const list = useRef<HTMLDivElement>(null);
   const query = filter.trim().toLocaleLowerCase();
   const filtered = useMemo(() => items.filter(item =>
@@ -202,14 +209,19 @@ export default function CustomizationProcess(props: Props) {
     (!problems || ['rejected', 'error', 'interrupted', 'waiting'].includes(item.state)) &&
     (!query || [labels.title(item), labels.owner(item), processText(item)].join(' ').toLocaleLowerCase().includes(query))
   ), [all, query, role, tool, revision, items, problems, labels, selection]);
+  // A completed request can disappear from the filtered list as a new activity arrives.
+  const newCount = pausedAt ? filtered.filter(item => !pausedAt.has(item.id)).length : 0;
   const focus = filtered.find(item => item.id === selection)
     ?? (follow ? filtered.at(-1) : filtered.slice().reverse().find(item => item.step) ?? filtered.at(-1));
+  function pause(item = focus) {
+    if (follow) setPausedAt(snapshot());
+    select(item?.id);
+  }
   function pick(item: ProcessItem) {
     if (!filtered.includes(item)) {
       setRole(''); setTool(''); setRevision(''); setProblems(false); setFilter(''); setAll(true);
     }
-    setFollow(false);
-    select(item.id);
+    pause(item);
   }
   const tools = new Map(items.filter(item => item.tool).map(item => [item.tool!, labels.title(item)]));
   const availableRoles = Object.entries({ ...labels.roles, acceptance: labels.works.acceptance, review: labels.works.review,
@@ -228,9 +240,6 @@ export default function CustomizationProcess(props: Props) {
     if (row && (row.offsetTop < el.scrollTop || row.offsetTop + row.offsetHeight > el.scrollTop + el.clientHeight))
       el.scrollTop = row.offsetTop - el.clientHeight / 3;
   }, [active, focus?.id]);
-  const frozen = () => {
-    if (follow) { setFollow(false); select(focus?.id); }
-  };
   return <section className="card grid min-w-0 gap-4 text-sm" id="customization-process">
     {active && <LiveStatus run={run} items={items} labels={labels} onSelect={pick} />}
     <PublicReview run={run} />
@@ -270,14 +279,17 @@ export default function CustomizationProcess(props: Props) {
         {t('Issues only', '只看异常')}</button>
       <button type="button" aria-pressed={all} className="btn btn--ghost btn--sm" onClick={() => setAll(!all)}>
         {t('Model requests', '模型请求')}</button>
-      {!finished(run.stage) && <button type="button" aria-pressed={follow} className="btn btn--ghost btn--sm"
-        onClick={() => { if (follow) frozen(); else { select(undefined); setFollow(true); } }}>
-        {t('Follow latest', '跟随最新')}</button>}
+      {(!finished(run.stage) || newCount > 0) && <button type="button" aria-pressed={follow} className="btn btn--ghost btn--sm"
+        onClick={() => { if (follow) pause(); else { select(undefined); setPausedAt(null); } }}>
+        {t('Follow latest', '跟随最新')}
+        <span aria-live="polite" className="text-accent-ink tabular-nums">{newCount > 0 &&
+          t(newCount === 1 ? '1 new activity' : newCount + ' new activities', newCount + ' 条新活动')}</span>
+      </button>}
     </div>
     {focus ? <div className="hg-process-grid">
       <div className="hg-process-list" ref={list} role="group" aria-label={t('Process timeline','过程时间线')}
-        onScroll={e => { const el = e.currentTarget; if (el.scrollTop + el.clientHeight + 1 < el.scrollHeight) frozen(); }}
-        onWheel={event => { if (event.deltaY < 0) frozen(); }}>
+        onScroll={e => { const el = e.currentTarget; if (follow && el.scrollTop + el.clientHeight + 1 < el.scrollHeight) pause(); }}
+        onWheel={event => { if (follow && event.deltaY < 0) pause(); }}>
         {filtered.map(item => {
           const title = labels.title(item);
           const note = item.step?.result || item.step?.query || item.step?.detail || item.step?.summary

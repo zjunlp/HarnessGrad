@@ -1,47 +1,58 @@
 import { useMemo, useState } from 'react';
 import { useI18n } from '../../core/preferences';
 import type { Answer, FileTask } from '../../../../../customization/contract';
-import { byteCount, comparisonMode } from './fileTransport';
+import { deliveryInventory, deliveryPaths, openCollection, submittedPaths } from '../../../../../customization/src/file-contract';
+import { byteCount, comparisonMode, encodeBase64, sameFileBytes } from './fileTransport';
 import { diffRows, previewImage } from './caseDiff';
 
 type Source = { label: string; answer: Answer };
-type Column = { label: string; value?: string };
+type Column = { label: string; value?: string; encoding?: 'base64' };
 type Translate = ReturnType<typeof useI18n>['t'];
 
 function fileValue(answer: Answer, path: string) {
   return answer.artifacts && Object.hasOwn(answer.artifacts, path) ? answer.artifacts[path] : undefined;
 }
 
+function encoding(task: FileTask | undefined, answer: Answer, name: string) {
+  const encodings = answer.artifactEncodings ?? (task && !openCollection(task) ? task.encodings : undefined);
+  return encodings && Object.hasOwn(encodings, name) ? encodings[name] : undefined;
+}
+
 function fileSummary(task: FileTask, { answer, label }: Source, t: Translate) {
-  let missing = 0, changed = 0, unverified = 0;
-  for (const name of task.deliverables ?? Object.keys(task.outputs)) {
-    const value = fileValue(answer, name);
-    if (value === undefined) missing++;
-    else if (!Object.hasOwn(task.outputs, name)) unverified++;
-    else if (value !== task.outputs[name]) changed++;
+  const { present, missing, extra, unavailable } = deliveryInventory(task, answer);
+  if (unavailable) return label + ' · ' + t('File collection unavailable', '缺少文件采集记录');
+  let changed = 0, unverified = 0;
+  for (const name of present) {
+    if (!Object.hasOwn(task.outputs, name)) unverified++;
+    else if (!sameFileBytes({ name, content: fileValue(answer, name)!, encoding: encoding(task, answer, name) },
+      { name, content: task.outputs[name], encoding: task.encodings?.[name] })) changed++;
   }
-  const extra = answer.extraArtifactCount ?? 0;
   const issues = [
-    missing && t(`${missing} missing`, `缺少 ${missing} 个`),
-    extra && t(`${extra} extra`, `多交 ${extra} 个`),
+    missing.length && (openCollection(task) ? t(`${missing.length} unmatched reference paths`, `${missing.length} 个参考路径未同名`)
+      : t(`${missing.length} missing`, `缺少 ${missing.length} 个`)),
+    extra && (openCollection(task) ? t(`${extra} not collected`, `${extra} 项未收取`) : t(`${extra} extra`, `多交 ${extra} 个`)),
     changed && t(`${changed} with different content`, `${changed} 个内容有差异`),
     unverified && t(`${unverified} without a reference file`, `${unverified} 个无参考成品`),
   ].filter(Boolean);
-  return label + ' · ' + (issues.join(t(', ', '，')) || t('Same file contents', '文件内容相同'));
+  return label + ' · ' + (issues.join(t(', ', '，')) || (present.length
+    ? t('Same file contents', '文件内容相同') : t('No files collected', '未收取到文件')));
 }
 
 function BinaryFiles({ columns, path }: { columns: Column[]; path: string }) {
   const { t, language } = useI18n();
+  const bytes = columns.map(({ value, encoding }) => value === undefined || encoding === 'base64'
+    ? value : encodeBase64(new TextEncoder().encode(value)));
   return <div className="case-diff-images">
-    {columns.map(({ label, value }, index) => {
+    {columns.map(({ label }, index) => {
+      const value = bytes[index];
       const src = value && previewImage(path, value);
       return <figure key={index}>
         <figcaption className="text-xs">
           <strong>{label}</strong>
           <span className="text-muted">{value === undefined ? t('Missing file', '缺少文件') :
             t('Binary', '二进制') + ' · ' + byteCount(value).toLocaleString(language) + t(' bytes', ' 字节')}</span>
-          {index > 0 && value !== undefined && columns[0].value !== undefined && <span>
-            {columns[0].value === value ? t('Same bytes', '字节相同') : t('Different bytes', '字节不同')}
+          {index > 0 && value !== undefined && bytes[0] !== undefined && <span>
+            {bytes[0] === value ? t('Same bytes', '字节相同') : t('Different bytes', '字节不同')}
           </span>}
         </figcaption>
         {src && <img alt={label + ' · ' + path} loading="lazy" decoding="async" src={src}
@@ -113,21 +124,30 @@ type ComparisonProps = { sources: Source[]; files?: FileTask; expected?: string 
 export function DifferenceView({ sources, files, expected }: ComparisonProps) {
   const { t } = useI18n();
   const [selected, setSelected] = useState<string>();
-  const paths = files?.deliverables ?? Object.keys(files?.outputs ?? {});
+  const paths = files ? [...new Set([...deliveryPaths(files), ...sources.flatMap(({ answer }) => submittedPaths(files, answer))])] : [];
+  const collected = files ? sources.filter(({ answer }) => !deliveryInventory(files, answer).unavailable) : sources;
   const compareReplies = expected !== undefined || sources.length > 1 && sources.some(s => s.answer.output);
   const differs = (name: string) => {
-    const reference = files && Object.hasOwn(files.outputs, name) ? files.outputs[name] : fileValue(sources[0].answer, name);
-    return sources.some(({ answer }) => fileValue(answer, name) !== reference);
+    if (!collected.length) return false;
+    const hasReference = files && Object.hasOwn(files.outputs, name);
+    const reference = hasReference ? files.outputs[name] : fileValue(collected[0].answer, name);
+    const referenceEncoding = hasReference ? files.encodings?.[name] : encoding(files, collected[0].answer, name);
+    return collected.some(({ answer }) => {
+      const content = fileValue(answer, name);
+      if (content === undefined || reference === undefined) return content !== reference;
+      return !sameFileBytes({ name, content, encoding: encoding(files, answer, name) },
+        { name, content: reference, encoding: referenceEncoding });
+    });
   };
   const path = selected === '' && compareReplies ? '' :
     selected && paths.includes(selected) ? selected : paths.find(differs) ?? paths[0];
   const reference = path && files ? Object.hasOwn(files.outputs, path) ? files.outputs[path] : undefined : expected;
-  const columns: Column[] = sources.map(({ label, answer }) => ({
-    label, value: path ? fileValue(answer, path) : answer.output,
+  const columns: Column[] = (path ? collected : sources).map(({ label, answer }) => ({
+    label, value: path ? fileValue(answer, path) : answer.output, encoding: path ? encoding(files, answer, path) : undefined,
   }));
-  if (reference !== undefined) columns.unshift({ label: t('Expected', '预期'), value: reference });
+  if (reference !== undefined) columns.unshift({ label: t('Expected', '预期'), value: reference, encoding: files?.encodings?.[path] });
   const evaluator = files?.evaluators?.[path];
-  const binary = files?.encodings?.[path] === 'base64' || sources.some(s => s.answer.artifactEncodings?.[path] === 'base64');
+  const binary = columns.some(c => c.encoding === 'base64');
   // Expected answer text is supplied only for exact matches. JSON field
   // alignment would hide literal differences in whitespace and key order.
   const kind = path ? comparisonMode({ name: path, content: '', evaluator, encoding: binary ? 'base64' : undefined })
@@ -143,7 +163,10 @@ export function DifferenceView({ sources, files, expected }: ComparisonProps) {
         {t('Answer text', '答复文字')}
       </button>}
     </div>}
-    {path && reference === undefined && columns.length === 1
+    {path && sources.map((source, i) => !collected.includes(source) && <p className="text-xs text-warn" key={i}>
+      {source.label} · {t('File collection unavailable', '缺少文件采集记录')}
+    </p>)}
+    {path && !collected.length ? null : path && reference === undefined && columns.length === 1
       ? <p className="text-xs text-muted">{columns[0].value === undefined ? t('Missing file', '缺少文件')
         : t('No reference file for comparison.', '没有可供比对的参考成品。')}</p>
       : kind === 'bytes' ? <BinaryFiles key={path} path={path} columns={columns} /> :
@@ -156,7 +179,7 @@ export function DifferenceView({ sources, files, expected }: ComparisonProps) {
 export function CaseDifferences({ sources, files, expected }: ComparisonProps) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
-  const withFiles = files && (files.deliverables ?? Object.keys(files.outputs)).length > 0;
+  const withFiles = files && (deliveryPaths(files).length > 0 || openCollection(files));
   if (!sources.length || (!withFiles && expected === undefined && sources.length === 1)) return null;
   const baseline = expected ?? sources[0].answer.output;
   return <details className="case-diff" open={open} onToggle={event => setOpen(event.currentTarget.open)}>

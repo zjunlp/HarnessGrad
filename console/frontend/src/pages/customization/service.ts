@@ -1,3 +1,4 @@
+import { readFileFrame } from '../../../../../customization/src/file-values.ts';
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, asRecord, getJson, postJson } from '../../core/http';
 import { usePollingResource } from '../../core/resources';
@@ -23,13 +24,9 @@ export type RunControl = 'pause' | 'resume' | 'cancel';
 
 export type MessageOptions = {
   allowOutboundSearch?: boolean;
+  allowPackageLookup?: boolean;
   resolvesClarification?: boolean;
-};
-
-export type ActivateOptions = {
-  bare?: boolean;
-  expectedSelection?: string | null;
-  expectedArchiveSha256?: string;
+  questionId?: string;
 };
 
 export function serviceUnavailable(error: unknown) {
@@ -75,26 +72,37 @@ export async function postMessageToRun(
   const receipt = beginMessage(id, text, options);
   const body: Record<string, unknown> = { operationId: receipt.id, text };
   if (options.allowOutboundSearch) body.allowOutboundSearch = true;
-  if (options.resolvesClarification === false) body.resolvesClarification = false;
+  if (options.allowPackageLookup) body.allowPackageLookup = true;
+  if (options.resolvesClarification !== undefined) body.resolvesClarification = options.resolvesClarification;
+  if (options.questionId) body.questionId = options.questionId;
   const update = await postJson<Run>(runsPath + '/' + encodeURIComponent(id) + '/messages', body, { signal });
   const delivered = update?.conversation?.messages.some(message => message.runId === id && message.text === text &&
     message.id === receipt.id && Boolean(message.allowOutboundSearch) === Boolean(options.allowOutboundSearch) &&
-    (message.resolvesClarification !== false) === (options.resolvesClarification !== false));
+    Boolean(message.packageLookup?.allowed) === Boolean(options.allowPackageLookup) &&
+    message.resolvesClarification === options.resolvesClarification && message.questionId === options.questionId);
   if (!validSnapshot(update, id) || !delivered) throw new Error('Invalid message receipt');
   completeMessage(receipt.id);
   return update;
 }
 
-export async function activateRun(
-  id: string,
-  options: ActivateOptions = {},
-  signal?: AbortSignal,
-) {
-  const body: Record<string, unknown> = {};
-  if (options.bare) body.bare = true;
-  if (options.expectedSelection !== undefined) body.expectedSelection = options.expectedSelection;
-  if (options.expectedArchiveSha256 !== undefined) body.expectedArchiveSha256 = options.expectedArchiveSha256;
-  return postJson<Run>(runsPath + '/' + encodeURIComponent(id) + '/activate', body, signal ? { signal } : undefined);
+export async function activateRun(run: Pick<Run, 'id' | 'versionKind' | 'selectionReview'>) {
+  const review = run.selectionReview;
+  if (!review?.fingerprint || review.bare !== (run.versionKind === 'bare')) throw new Error('Missing selection review');
+  return postJson<Run>(runsPath + '/' + encodeURIComponent(run.id) + '/activate', {
+    ...(review.bare && { bare: true }),
+    expectedSelection: review.previous,
+    expectedReview: review.fingerprint,
+    expectedArchiveSha256: review.archiveSha256,
+  }).catch(error => {
+    const conflict = error instanceof ApiError ? asRecord(error.payload) : undefined;
+    const latest = conflict?.conflict ? asRecord(conflict.selectionReview) : undefined;
+    if (!latest) throw error;
+    // Only identify the changed sections. The refresh must supply the currently
+    // authorized contents, including any redactions after a permission change.
+    const changes = (['previous', 'targetId', 'candidate', 'archiveSha256', 'technical', 'advice', 'limitations'] as const)
+      .filter(key => JSON.stringify(review[key]) !== JSON.stringify(latest[key]));
+    throw new ApiError(409, { conflict: true, changes });
+  });
 }
 
 function observeRun(run: Run) {
@@ -209,11 +217,11 @@ export function useCustomizationRun(id: string, initial?: Run) {
         retry = window.setTimeout(connect, 5000);
       }
       try {
-        const events = new EventSource(path + '/events?delta=1&keepAlive=1');
+        const events = new EventSource(path + '/events?delta=1&keepAlive=1&files=1');
         // Apply deltas only to this connection's preceding event. A poll can
         // finish in the meantime, and a new stream starts at a fresh snapshot.
         // Keep the connection open across terminal stages so post-completion
-        // auth_changed controls (revoke/block/share/regrade) refresh live.
+        // auth_changed controls (revoke/block) refresh live.
         let current: ReturnType<typeof applyRunEvent>;
         stream = events;
         events.onopen = () => {
@@ -227,7 +235,7 @@ export function useCustomizationRun(id: string, initial?: Run) {
         events.onmessage = event => {
           if (stream !== events) return;
           try {
-            const parsed = JSON.parse(event.data);
+            const parsed = readFileFrame(event.data);
             const authMeta = isAuthChangeEvent(parsed, id);
             if (authMeta) {
               current = undefined;
@@ -293,28 +301,19 @@ export function useCustomizationRun(id: string, initial?: Run) {
     if (acceptUpdate(update)) setSnapshot(previous => mergeSnapshot(previous, update));
   }
 
-  async function activate(options: ActivateOptions = {}) {
-    if (!run || activating || run.active || (run.stage !== 'ready' && run.stage !== 'unchanged')) return;
+  async function activate() {
+    if (!run?.selectionReview || activating || run.active || (run.stage !== 'ready' && run.stage !== 'unchanged')) return;
     setActivating(true);
     setActivationError(undefined);
-    const bare = options.bare ?? (run.versionKind === 'bare');
     try {
-      const update = await activateRun(id, {
-        ...(bare && { bare: true }),
-        expectedSelection: options.expectedSelection !== undefined
-          ? options.expectedSelection
-          : (run.projectSelection?.id ?? null),
-        ...(options.expectedArchiveSha256 !== undefined
-          ? { expectedArchiveSha256: options.expectedArchiveSha256 }
-          : run.delivery?.archiveSha256 ? { expectedArchiveSha256: run.delivery.archiveSha256 } : {}),
-      });
-      const selectedId = run.stage === 'unchanged' && !bare && run.baselineId ? run.baselineId : id;
+      const update = await activateRun(run);
+      const selectedId = run.selectionReview.targetId;
       if (update.id !== selectedId || !update.active) throw new Error();
       if (selectedId !== id) {
         await navigate(runHref(selectedId));
         return;
       }
-      if (acceptUpdate(update)) setSnapshot(update);
+      if (acceptUpdate(update)) setSnapshot(previous => mergeSnapshot(previous, update));
     } catch (error) {
       setActivationError(error instanceof Error ? error : new Error());
       query.refresh();
@@ -337,21 +336,7 @@ export function useCustomizationRun(id: string, initial?: Run) {
     }
   }
 
-  async function runUserVerification() {
-    setControlError(undefined);
-    try {
-      const result = await postJson<{ run: Run }>(path + '/user-verification', {});
-      if (result?.run && validSnapshot(result.run, id) && acceptUpdate(result.run)) {
-        setSnapshot(previous => mergeSnapshot(previous, result.run));
-      }
-      query.refresh();
-    } catch (error) {
-      setControlError(error instanceof Error ? error : new Error());
-      query.refresh();
-    }
-  }
-
   return { run, control, pending, controlError, sendMessage, activate, activating, activationError,
-    applyDirectControl, runUserVerification,
+    applyDirectControl,
     error: !run || observe ? query.error : null, refresh };
 }

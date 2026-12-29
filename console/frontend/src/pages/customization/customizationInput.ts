@@ -1,18 +1,21 @@
-import { defaultBaseline, resolveDefaultBaseline } from '../../../../../customization/src/baseline.ts';
+import type { SearchInput } from '../../../../../customization/src/material-groups';
+import { inheritedRecommendation } from '../../../../../customization/src/review-policy.ts';
+import { rootInputs, sameInput, searchInventory } from '../../../../../customization/src/search-inputs.ts';
 import { removedComponents } from '../../../../../customization/src/component-selection.ts';
-import { hasServiceChecks, serviceInput, validateTaskService } from '../../../../../customization/src/service-contract.ts';
+import { hasFileReference, isReplyCriterion, presenceOnlyIssue } from '../../../../../customization/src/file-contract.ts';
+import { serviceInput, validateTaskService } from '../../../../../customization/src/service-contract.ts';
 import type { EvaluationPolicy, FileTask, Harness, Run, RunSummary, Skill, StartRequest, Status } from '../../../../../customization/contract';
 import { sameFileBytes } from './fileTransport.ts';
 import { activeService, type ServiceDraft } from './taskServiceInput.ts';
-import { scoringFields, scoringInput } from './scoringInput.ts';
-import { needsCriteriaReview } from './customizationState.ts';
+import { scoringInput } from './scoringInput.ts';
 import { actorWires, legacyHarness, type ActorWire } from './answerHarness.ts';
 
 type FileEvaluator = NonNullable<FileTask['evaluators']>[string];
-export type FileRow = { name: string; content: string; encoding?: 'base64'; evaluator?: FileEvaluator; noReference?: true };
+export type FileRow = { name: string; content: string; encoding?: 'base64'; evaluator?: FileEvaluator; noReference?: true; presenceOnly?: boolean };
 export type FileDraft = {
   inputs: FileRow[]; outputs: FileRow[]; explicitPaths?: boolean; reply?: FileTask['reply'];
-  service?: ServiceDraft; environment?: string; actorView?: FileTask['actorView'];
+  service?: ServiceDraft; environment?: string; environmentRequirement?: FileTask['environmentRequirement'];
+  actorView?: FileTask['actorView']; outputMode?: FileTask['outputMode']; priorPresenceOnly?: string[];
 };
 
 function editable(task?: FileTask): FileDraft | undefined {
@@ -20,42 +23,50 @@ function editable(task?: FileTask): FileDraft | undefined {
     name, ...(Object.hasOwn(files, name) ? { content: files[name] } : { content: '', noReference: true as const }),
     ...(task?.encodings && Object.hasOwn(task.encodings, name) && { encoding: task.encodings[name] }),
     ...(task?.evaluators && Object.hasOwn(task.evaluators, name) && { evaluator: task.evaluators[name] }),
+    ...(task?.presenceOnly?.includes(name) && { presenceOnly: true }),
   }));
   return task && {
     inputs: rows(task.inputs), outputs: rows(task.outputs, task.deliverables),
     ...(task.environment && { environment: task.environment }),
+    ...(task.environmentRequirement && { environmentRequirement: task.environmentRequirement }),
+    ...(task.presenceOnly && { priorPresenceOnly: task.presenceOnly }),
     ...(task.actorView && { actorView: task.actorView }),
+    ...(task.outputMode && { outputMode: task.outputMode }),
     ...(task.service && { service: structuredClone(task.service) }),
     ...(task.deliverables && { explicitPaths: true }), ...(task.reply && { reply: task.reply }),
   };
 }
 
-function fileTask(files: FileDraft, withText: boolean): FileTask {
+function fileTask(files: FileDraft, withText = false): FileTask {
   const record = (rows: FileRow[]) => Object.fromEntries(rows.map(row => [row.name, row.content]));
   const encodings = Object.fromEntries([...files.inputs, ...files.outputs]
     .filter(row => row.encoding).map(row => [row.name, row.encoding!]));
   const references = files.outputs.filter(row => !row.noReference);
-  const evaluators = Object.fromEntries(references.filter(row => row.evaluator).map(row => [row.name, row.evaluator!]));
+  const evaluators = Object.fromEntries(files.outputs.filter(row => row.evaluator).map(row => [row.name, row.evaluator!]));
+  const selected = new Set(files.outputs.filter(row => row.presenceOnly).map(row => row.name));
+  // Exact reuse compares against the saved plan, including path order and an explicit [].
+  const prior = files.priorPresenceOnly;
+  const presenceOnly = prior && prior.length === selected.size && prior.every(path => selected.has(path))
+    ? prior : selected.size ? [...selected] : undefined;
   return {
     inputs: record(files.inputs), outputs: record(references),
     ...(files.environment && { environment: files.environment }),
+    ...(files.environment && files.environmentRequirement && { environmentRequirement: files.environmentRequirement }),
     ...(files.actorView && { actorView: files.actorView }),
+    ...(files.outputMode && { outputMode: files.outputMode }),
     ...(files.service && { service: activeService(files.service) }),
     ...((files.explicitPaths || references.length !== files.outputs.length) && { deliverables: files.outputs.map(row => row.name) }),
+    ...(presenceOnly && { presenceOnly }),
     ...((files.reply || withText) && { reply: files.reply ?? 'required' }),
     ...(Object.keys(encodings).length && { encodings }),
     ...(Object.keys(evaluators).length && { evaluators }),
   };
 }
 
-export function hasReferences(files?: FileDraft) {
-  return !!files?.environment || !!files?.outputs.some(row => !row.noReference) || hasServiceChecks(files?.service);
-}
-
 // Removing one part of a case must retain its other inputs and reply mode.
 export function updateTask(files: FileDraft | undefined, patch: Partial<FileDraft>): FileDraft | undefined {
   const next = { inputs: [], outputs: [], ...files, ...patch };
-  return next.environment || next.service || next.inputs.length || next.outputs.length ? next : undefined;
+  return next.environment || next.service || next.inputs.length || next.outputs.length || next.outputMode === 'open' ? next : undefined;
 }
 
 export function serviceIssue(service: ServiceDraft | undefined, t?: (en: string, zh: string) => string) {
@@ -64,11 +75,11 @@ export function serviceIssue(service: ServiceDraft | undefined, t?: (en: string,
   catch (error) { return error instanceof Error ? error.message : 'Invalid service'; }
 }
 
-function fileIssue(files: FileDraft, expected: string, environments?: Status['environments']) {
+function fileIssue(files: FileDraft, withText: boolean, environments?: Status['environments']) {
   if (files.environment && environments && !environments.some(item => item.id === files.environment)) return 'environment';
   if (serviceIssue(files.service)) return 'service';
-  if (!files.outputs.length && !files.inputs.length && !files.service && !files.environment) return 'output';
-  if (files.reply === 'forbidden' && (expected.trim() || !files.outputs.length)) return 'reply';
+  if (!files.outputs.length && !files.inputs.length && !files.service && !files.environment && files.outputMode !== 'open') return 'output';
+  if (files.reply === 'forbidden' && (withText || (!files.outputs.length && files.outputMode !== 'open'))) return 'reply';
   const names = new Set<string>();
   for (const { name, content, evaluator, encoding } of [...files.inputs, ...files.outputs]) {
     if (name.split('/').some(part => !part.trim() || part.startsWith('.') || /[\\:\p{Cc}\p{Cf}]/u.test(part))) return 'path';
@@ -107,98 +118,98 @@ export function unusedTools(skills: Skill[], omit: string) {
 export type Edit = {
   parent?: Run;
   reuseSkill?: boolean;
+  reuseDraft?: boolean;
   omitSkill?: string;
   clarify?: boolean;
+  redeliver?: string;
 };
 
 export type DraftCheck = {
   key: number;
+  installationSamples?: number;
+  id?: string;
   prompt: string;
   expected: string;
   exact: boolean;
   files: FileDraft | undefined;
   scoring: string;
   reuseScoring: boolean;
-  purpose?: 'user_only' | 'development';
   groupId?: string;
   groupLabel?: string;
-  allowOutboundSearch?: boolean;
-  allowDistribution?: boolean;
+  resubmit?: boolean;
   mandatory?: boolean;
+  caseMandatory?: boolean;
+  mode?: Run['trialMode'];
+  side?: Run['trialSide'];
+  repeats?: number;
 };
 
-export function initialInput({ parent, omitSkill, reuseSkill, clarify }: Edit) {
-  const validationPurpose = (parent?.validationPurpose ?? 'user_only') as 'user_only' | 'development';
-  const checks = (() => {
-    if (!clarify || omitSkill || reuseSkill || !parent) return [];
-    if (parent.validation) {
-      return [parent.validation, ...(parent.additionalValidations ?? [])].map((item) => ({
-        ...item,
-        purpose: validationPurpose,
-        groupId: undefined as string | undefined,
-        groupLabel: undefined as string | undefined,
-        allowOutboundSearch: undefined as boolean | undefined,
-        allowDistribution: undefined as boolean | undefined,
-        mandatory: undefined as boolean | undefined,
-      }));
-    }
-    if (!parent.developmentCases?.length) return [];
-    const groupsById = new Map((parent.materialGroups ?? []).map(g => [g.id, g]));
-    return parent.developmentCases
-      .filter(entry => {
-        if (entry.sharedFromUserVerification) return false;
-        const group = groupsById.get(entry.groupId);
-        return group?.revokedAt === undefined && group?.purpose !== 'user_only';
-      })
-      .map(entry => {
-        const group = groupsById.get(entry.groupId);
-        return {
-          ...entry.case,
-          purpose: 'development' as const,
-          groupId: entry.groupId,
-          groupLabel: group?.label,
-          allowOutboundSearch: group?.allowOutboundSearch,
-          allowDistribution: group?.allowDistribution,
-          mandatory: group?.mandatory,
-        };
-      });
-  })();
+export function initialInput({ parent, omitSkill, reuseSkill, reuseDraft, clarify, redeliver }: Edit) {
+  const archived = parent?.restoreContinuity?.archived || parent?.restoreContinuity?.mode === 'snapshot';
+  if (archived) parent = undefined;
+  const root = parent?.materialGroups?.find(group => group.id === 'development-inputs');
+  const development = root?.revokedAt === undefined ? parent : undefined;
+  const keepExamples = clarify || reuseDraft;
+  const installations = clarify ? parent?.installationTrials : undefined;
+  const installationCount = (id?: string) => installations?.find(item => item.caseId === id)?.samples ?? 0;
+  const checks: DraftCheck[] = [];
+  const optionalGroups = [];
+  const groups = componentRequest({ parent, omitSkill, reuseSkill }) ? [] : parent?.materialGroups ?? [];
+  for (const group of groups) {
+    if (group.revokedAt !== undefined || !group.caseCount) continue;
+    const members = (parent?.developmentCases ?? []).filter(item => item.groupId === group.id);
+    // A partial view is insufficient to replace (or clear) a group.
+    const count = group.caseCount - (group === root && parent?.trialId ? 1 : 0);
+    if (!members.length || members.length !== count || members.some(item => !item.case)) continue;
+    const rows = members.map(({ id, case: item }, index): DraftCheck => ({
+      key: checks.length + index, id, groupId: group.id, groupLabel: group.label,
+      ...(installationCount(id) && { installationSamples: installationCount(id) }),
+      mandatory: group.mandatory, caseMandatory: item.mandatory,
+      mode: item.mode, side: item.side, repeats: item.repeats,
+      prompt: item.prompt, expected: item.expected ?? '', exact: !!item.exact,
+      files: editable(item.fileTask), scoring: '', reuseScoring: !!(item.hasScoring || item.scoring),
+    }));
+    if (keepExamples || group.mandatory || rows.some(row => row.caseMandatory)) checks.push(...rows);
+    else optionalGroups.push({ id: group.id, label: group.label, rows });
+  }
   const policy: EvaluationPolicy = parent?.policy ?? 'independent';
+  // Generated examples are execution history, not part of the user's trial.
+  const primary = {
+    trial: development?.trial ?? '', trialId: development?.trialId, trialMandatory: development?.trialMandatory,
+    trialMode: development?.trialMode, trialSide: development?.trialSide, trialRepeats: development?.trialRepeats,
+    files: editable(development?.fileTask), expected: development?.expected ?? '',
+    reuseScoring: !!(development?.hasScoring || development?.scoring), exact: Boolean(development?.exact),
+  };
+  const optionalTrial = primary.trialId && !keepExamples && primary.trialMandatory === false
+    ? primary : undefined;
+  const trial = primary.trialId && !optionalTrial ? primary : undefined;
   return {
-    policy,
+    policy, recommendationRequest: inheritedRecommendation(parent?.recommendationRequest, reuseSkill),
+    repairTargetCaseId: parent?.repairTargetCaseId,
     deliveryReview: clarify ? Boolean(parent?.deliveryReview) : false,
-    goalAllowOutboundSearch: Boolean(parent?.goalAllowOutboundSearch),
-    validationPurpose,
-    baselineId: clarify ? parent?.baselineId ?? '' : parent && !omitSkill
-      ? defaultBaseline(parent, parent.harness, parent.harnessVersion, reuseSkill) ?? '' : '',
-    explicitBare: false,
+    fixedInstallationScope: installations !== undefined,
+    installationSamples: installationCount(trial?.trialId),
+    trialOnly: Boolean(parent?.trialOnly),
+    research: undefined as ResearchChoices | undefined,
+    noNetwork: false,
+    baselineId: (redeliver ? parent?.id : undefined) as string | null | undefined,
     pruneUnusedTools: false,
-    goal: parent?.goal ?? '',
+    goal: (parent?.goal ?? '') + (redeliver && parent ? '\n' + redeliver : ''),
     reply: '',
-    dailyRequest: parent?.dailyRequest ?? '',
-    trial: parent?.trial ?? '',
-    files: editable(parent?.fileTask),
-    expected: parent?.expected ?? '',
-    // Only reuse the saved method by reference. Never copy stored programs
-    // or control samples back into a user-editable text field.
+    dailyRequest: development?.dailyRequest ?? '',
+    optionalTrial, resubmitTrial: false,
+    trial: trial?.trial ?? '',
+    trialId: trial?.trialId,
+    trialMandatory: trial?.trialMandatory,
+    trialMode: trial?.trialMode, trialSide: trial?.trialSide, trialRepeats: trial?.trialRepeats,
+    files: trial?.files,
+    expected: trial?.expected ?? '',
+    // Never copy stored programs or control samples into editable text.
     scoring: '',
-    reuseScoring: !!(parent?.hasScoring || parent?.scoring),
-    exact: Boolean(parent?.exact),
-    reference: parent?.reference ?? '',
-    checks: checks.map(({
-      prompt, expected = '', exact, fileTask, scoring, hasScoring, purpose,
-      groupId, groupLabel, allowOutboundSearch, allowDistribution, mandatory,
-    }, key): DraftCheck => ({
-      key, prompt, expected, exact: !!exact, files: editable(fileTask),
-      scoring: '',
-      reuseScoring: !!(hasScoring || scoring),
-      ...(purpose !== undefined && { purpose }),
-      ...(groupId !== undefined && { groupId }),
-      ...(groupLabel !== undefined && { groupLabel }),
-      ...(allowOutboundSearch !== undefined && { allowOutboundSearch }),
-      ...(allowDistribution !== undefined && { allowDistribution }),
-      ...(mandatory !== undefined && { mandatory }),
-    })),
+    reuseScoring: !!trial?.reuseScoring,
+    exact: Boolean(trial?.exact),
+    reference: development?.reference ?? '',
+    checks, optionalGroups, retainGroups: [] as string[],
   };
 }
 
@@ -224,54 +235,103 @@ function sameInputs(a?: FileDraft, b?: FileDraft) {
   });
 }
 
-export function canReviewFiles(policy: Draft['policy'], files?: FileDraft, fieldReview?: boolean) {
-  return !!fieldReview && policy === 'independent' && !!files?.outputs.some(row => row.noReference);
+type GradingDraft = Pick<DraftCheck, 'expected' | 'exact' | 'scoring' | 'reuseScoring' | 'files'>;
+
+// Only a written-reply criterion implies the form's displayed default. Scripts
+// without a path can check a relationship or a service without reading a reply.
+export function gradingInput({ expected, exact, scoring, reuseScoring, files }: GradingDraft) {
+  const plan = scoring.trim() ? scoringInput(scoring, files?.outputs.map(row => row.name)).plan : undefined;
+  const withText = !!expected.trim() || !!plan?.criteria.some(isReplyCriterion);
+  const task = files && fileTask(files, withText);
+  const hasBasis = !!expected.trim() || reuseScoring || !!plan || hasFileReference(task);
+  const conflict = expected.trim() && (scoring.trim() || reuseScoring) ? 'expectedScoring'
+    : exact && !expected.trim() ? 'exact'
+    : scoring.trim() && !plan ? 'scoring'
+    : task && presenceOnlyIssue(task, plan?.criteria) ? 'presenceOnly' : undefined;
+  return { plan, task, withText, hasBasis, conflict } as const;
 }
 
-export function checkIssue({ checks, trial, files, policy, expected, scoring, reuseScoring, validationPurpose }: Draft,
-  browser?: Status['browser'], environments?: Status['environments'], fieldReview?: boolean) {
+function gradingFields(draft: GradingDraft): Pick<StartRequest, 'fileTask' | 'scoring' | 'reuseScoring' | 'expected' | 'exact'> {
+  const { task, plan, conflict } = gradingInput(draft);
+  if (conflict) throw new Error(conflict);
+  return {
+    ...(task && { fileTask: task }),
+    ...(draft.expected.trim() && { expected: draft.expected, exact: draft.exact }),
+    ...(plan ? { scoring: plan } : draft.reuseScoring && { reuseScoring: true }),
+  };
+}
+
+export function canDelegateGrading(policy: Draft['policy'], task?: FileTask) {
+  return policy !== 'specified' && !Object.keys(task?.encodings ?? {}).length;
+}
+
+export function repairTarget(draft: Draft, check?: DraftCheck) {
+  return draft.repairTargetCaseId ? draft.repairTargetCaseId === (check ? check.id : draft.trialId)
+    : !check && draft.policy === 'repair';
+}
+
+function newCaseId() {
+  return 'dev-' + crypto.getRandomValues(new Uint32Array(4)).join('-');
+}
+
+// Keep the editable scope of each task intact when switching the reported failure.
+export function selectFailure(draft: Draft, check?: DraftCheck): Partial<Draft> {
+  const id = (check ? check.id : draft.trialId) ?? newCaseId();
+  if (!check) return { trialId: id, repairTargetCaseId: id };
+  return { repairTargetCaseId: id,
+    ...(!check.id && { checks: draft.checks.map(row => row === check ? { ...row, id } : row) }) };
+}
+
+export function referenceOnly(draft: Draft, check?: DraftCheck) {
+  if (repairTarget(draft, check)) return false;
+  return check ? !(check.caseMandatory ?? check.mandatory ?? draft.policy === 'specified') : draft.trialMandatory === false;
+}
+
+// Fixed components only need an automatic baseline when the user actually
+// requested the starting version. Optional reference examples have no vote.
+export function fixedTrialOnly(draft: Draft) {
+  const required = draft.checks.filter(item => !referenceOnly(draft, item));
+  const sides = required.map(item => repairTarget(draft, item) ? 'both' : item.side);
+  if (draft.trial.trim() && !referenceOnly(draft)) sides.push(repairTarget(draft) ? 'both' : draft.trialSide);
+  return sides.length > 0 && !sides.some(side => side === 'both' || side === 'original');
+}
+
+export function observation(draft: Draft, check: DraftCheck | undefined, hasBasis: boolean) {
+  if (repairTarget(draft, check)) return false;
+  const mode = check ? check.mode : draft.trialMode;
+  return mode ? mode === 'observe' : draft.policy === 'trial' && !hasBasis;
+}
+
+export function checkIssue(draft: Draft, browser?: Status['browser'], environments?: Status['environments']) {
+  const { trial, files, policy, scoring, reuseScoring, checks } = draft;
   if (browser?.available === false) {
     const needsBrowser = (item?: FileDraft) => item?.service?.browser && !item.service.apiOnly;
-    if (needsBrowser(files) || policy !== 'trial' && checks.some(check => needsBrowser(check.files))) return 'browser';
+    if (!referenceOnly(draft) && needsBrowser(files) ||
+        checks.some(check => !referenceOnly(draft, check) && needsBrowser(check.files))) return 'browser';
   }
-  if (scoring.trim()) {
-    if (!trial.trim()) return 'scoringTrial';
-    if (scoringInput(scoring, files?.outputs.map(row => row.name)).issue) return 'scoring';
+  function validate(check?: DraftCheck) {
+    const item = check ?? draft;
+    const reference = referenceOnly(draft, check);
+    const repeats = (check ? check.repeats : draft.trialRepeats) ?? 0;
+    if (repeats < 0 || !Number.isSafeInteger(repeats + 1)) return 'repeats';
+    const { conflict, task, withText, hasBasis } = gradingInput(item);
+    const issue = conflict ?? (item.files && fileIssue(item.files, withText, reference ? undefined : environments));
+    if (issue || hasBasis || reference || observation(draft, check, hasBasis) || canDelegateGrading(policy, task)) return issue;
+    if (policy === 'specified') return check ? 'incomplete' : 'specified';
+    return 'binaryBasis';
   }
-  if (files) {
-    if (!trial.trim()) return 'trial';
-    const issue = fileIssue(files, expected, environments);
-    if (issue) return issue;
-  }
-  if (policy === 'trial') return;
-  if (policy === 'repair' && !trial.trim()) return 'repair';
-  if (!checks.length) {
-    if (policy === 'specified' && !(trial.trim() && (expected.trim() || reuseScoring || scoring.trim() || hasReferences(files)))) return 'specified';
-    return;
-  }
-  // Deduplicate within each material purpose group. User-only checks are
-  // isolated from development and may legitimately share the same input as
-  // the trial or another group (Plan Section 4.2).
-  const seenByGroup = new Map<string, Map<string, (FileDraft | undefined)[]>>();
-  const groupSeen = (purpose: string) => {
-    let map = seenByGroup.get(purpose);
-    if (!map) {
-      map = new Map<string, (FileDraft | undefined)[]>();
-      if (purpose !== 'user_only' && trial) map.set(trial, [files]);
-      seenByGroup.set(purpose, map);
-    }
-    return map;
-  };
+  if (!trial.trim() && (scoring.trim() || reuseScoring)) return 'scoringTrial';
+  if (!trial.trim() && files) return 'trial';
+  const issue = trial.trim() ? validate() : gradingInput(draft).conflict;
+  if (issue) return issue;
+  if (repairTarget(draft) && !trial.trim()) return 'repair';
+  const seen = new Map<string, (FileDraft | undefined)[]>();
+  if (trial && !referenceOnly(draft)) seen.set(trial, [files]);
   for (const check of checks) {
-    if (check.scoring.trim() && scoringInput(check.scoring, check.files?.outputs.map(row => row.name)).issue) return 'scoring';
-    if (check.files) {
-      const issue = fileIssue(check.files, check.expected, environments);
-      if (issue) return issue;
-    }
-    if (!check.prompt.trim() || (!check.expected.trim() && !hasReferences(check.files) && !canReviewFiles(policy, check.files, fieldReview) && !check.scoring.trim() && !check.reuseScoring))
-      return 'incomplete';
-    const purpose = check.purpose ?? validationPurpose;
-    const seen = groupSeen(purpose);
+    const issue = validate(check);
+    if (issue) return issue;
+    if (!check.prompt.trim()) return 'incomplete';
+    if (referenceOnly(draft, check)) continue;
     const prior = seen.get(check.prompt) ?? [];
     if (prior.some(existing => sameInputs(existing, check.files))) return 'duplicate';
     prior.push(check.files);
@@ -280,6 +340,8 @@ export function checkIssue({ checks, trial, files, policy, expected, scoring, re
 }
 
 export function changeTrial(original: Draft, current: Draft, trial: string): Partial<Draft> {
+  // A replacement may become the new fault. Allocate its ID once while editing.
+  if (original.repairTargetCaseId && !current.trialId && trial.trim()) return { trial, trialId: newCaseId() };
   // Avoid grading a new task against a previous user-specified answer.
   if (trial === current.trial || current.trial !== original.trial) return { trial };
   return {
@@ -313,7 +375,7 @@ export function inheritedExpectations(original: Draft, current: Draft, review = 
     if (text || scoring || paths.length || service) affected.push({ check, text, scoring, paths, ...(service && { service }) });
   }
   compare(original, current, original.trial !== current.trial);
-  if (current.policy !== 'trial') current.checks.forEach((item, index) => {
+  current.checks.forEach((item, index) => {
     const prior = original.checks.find(row => row.key === item.key);
     if (prior) compare(prior, item, prior.prompt !== item.prompt, index + 1);
   });
@@ -325,131 +387,203 @@ export function inheritedExpectations(original: Draft, current: Draft, review = 
 export function componentRequest({ parent, reuseSkill, omitSkill }: Edit, pruneUnusedTools = false): StartRequest | undefined {
   if (!parent || !reuseSkill) return;
   const retry = !omitSkill && (parent.stage === 'failed' || parent.stage === 'cancelled') &&
-    (parent.variant || parent.omitSkill);
+    parent.variant;
   if (!omitSkill && !retry) return;
-  const remove = omitSkill ?? parent.omitSkill;
-  const prune = omitSkill ? pruneUnusedTools : parent.pruneUnusedTools;
   return {
     reuseSkill: true, parentId: retry ? parent.parentId : parent.id,
-    goal: parent.goal, trial: parent.trial, harnessVersion: parent.harnessVersion,
-    ...(parent.dailyRequest && { dailyRequest: parent.dailyRequest }),
-    ...(parent.harness && { harness: parent.harness }),
-    ...(parent.actorWireApi && { actorWireApi: parent.actorWireApi }),
-    ...(parent.fileTask && { fileTask: parent.fileTask }),
-    ...(remove ? { omitSkill: remove, ...(prune && { pruneUnusedTools: true }) } : { variant: parent.variant }),
+    variant: omitSkill ? { remove: [omitSkill], ...(pruneUnusedTools && { pruneUnusedTools }) } : parent.variant,
   };
 }
 
+function materialChanges(input: Draft, original: Draft): NonNullable<StartRequest['materialGroups']> {
+  const changes: NonNullable<StartRequest['materialGroups']> = [];
+  const serialize = (row: DraftCheck) => ({
+    ...(row.id && { id: row.id }), prompt: row.prompt, ...gradingFields(row),
+    ...(row.repeats !== undefined && { repeats: row.repeats }),
+    ...(repairTarget(input, row) ? { mode: 'grade' as const, side: 'both' as const, mandatory: true } : {
+      ...(row.mode && { mode: row.mode }), ...(row.side && { side: row.side }),
+      ...(row.caseMandatory !== undefined && { mandatory: row.caseMandatory }),
+    }),
+  });
+  // An untouched group keeps its source. Match by stable IDs even if the
+  // editor reordered the rows. An empty list explicitly retires that group.
+  const retained = original.optionalGroups.filter(group => input.retainGroups.includes(group.id));
+  const previous = [...original.checks, ...retained.flatMap(group => group.rows)]
+    .map(row => input.policy === original.policy ? row : { ...row, mode: undefined, side: undefined });
+  for (const id of new Set(previous.map(row => row.groupId!))) {
+    const before = previous.filter(row => row.groupId === id);
+    const after = input.checks.filter(row => row.groupId === id);
+    const changed = before.length !== after.length || after.some(row => {
+      const prior = before.find(item => item.id === row.id);
+      return row.resubmit || !prior || prior.mode !== row.mode || prior.side !== row.side ||
+        prior.repeats !== row.repeats || prior.caseMandatory !== row.caseMandatory || prior.prompt !== row.prompt || prior.expected !== row.expected ||
+        prior.exact !== row.exact || prior.scoring !== row.scoring || prior.reuseScoring !== row.reuseScoring ||
+        JSON.stringify(prior.files) !== JSON.stringify(row.files);
+    });
+    const mandatory = after[0]?.mandatory;
+    const changedScope = mandatory !== undefined && mandatory !== before[0].mandatory;
+    const selected = input.retainGroups.includes(id);
+    if (changed || changedScope || selected) changes.push({
+      id, purpose: 'development', ...(changedScope && { mandatory }),
+      ...(changed && (!selected || after.length > 0) && { cases: after.map(serialize) }),
+    });
+  }
+  // A newly added row is a new group. Explicitly selected installation
+  // samples already carry their own IDs in the submitted case.
+  for (const row of input.checks) {
+    if (row.groupId) continue;
+    changes.push({
+      purpose: 'development',
+      ...(row.mandatory !== undefined && { mandatory: row.mandatory }), cases: [serialize(row)],
+    });
+  }
+  return changes;
+}
+
 export function startRequest(input: Draft, edit: Edit,
-  harnessVersion: string, replyLabel: string, harness: Harness | undefined = edit.parent?.harness,
+  harnessVersion: string, harness: Harness | undefined = edit.parent?.harness,
   actorWireApi: ActorWire | undefined = harness === edit.parent?.harness ? edit.parent?.actorWireApi : undefined): StartRequest {
   const contrast = componentRequest(edit, input.pruneUnusedTools);
   if (contrast) return contrast;
   const { parent, reuseSkill, clarify } = edit;
-  const dailyRequest = reuseSkill ? parent?.dailyRequest : input.dailyRequest;
-  const { goal, reply, trial, expected, exact, reference, checks, files, scoring, reuseScoring } = input;
-  const serializedChecks = input.policy === 'trial'
-    ? []
-    : checks.map(({
-        prompt, expected, exact, files, scoring, reuseScoring, purpose,
-        groupId, groupLabel, allowOutboundSearch, allowDistribution, mandatory,
-      }) => ({
-        purpose: purpose ?? input.validationPurpose,
-        groupId,
-        groupLabel,
-        allowOutboundSearch,
-        allowDistribution,
-        mandatory,
-        item: {
-          prompt, expected,
-          ...(files && { fileTask: fileTask(files, !!expected.trim() && !scoring.trim() && !reuseScoring) }),
-          ...(!scoring.trim() && !reuseScoring && (!files || expected.trim()) && { exact }),
-          ...scoringFields(scoring, reuseScoring, files?.outputs.map(row => row.name)),
-        },
-      }));
-  const purposes = new Set(serializedChecks.map(entry => entry.purpose));
-  const mixedGroups = purposes.size > 1;
-  const hasExplicitGroup = serializedChecks.some(entry => Boolean(entry.groupId));
-  let materialGroups: StartRequest['materialGroups'];
-  if (mixedGroups || hasExplicitGroup) {
-    const byId = new Map<string, NonNullable<StartRequest['materialGroups']>[number]>();
-    for (const entry of serializedChecks) {
-      const baseId = entry.groupId ?? (entry.purpose === 'development' ? 'development-cases' : 'user-only-cases');
-      let id = baseId;
-      const existing = byId.get(id);
-      if (existing && existing.purpose !== entry.purpose) {
-        id = `${baseId}-${entry.purpose}`;
-      }
-      let group = byId.get(id);
-      if (!group) {
-        group = {
-          id,
-          label: entry.groupLabel ?? (entry.purpose === 'development' ? '研发共享材料' : '仅供用户核验'),
-          purpose: entry.purpose,
-          ...(entry.mandatory !== undefined && { mandatory: entry.mandatory }),
-          ...(entry.allowOutboundSearch !== undefined && { allowOutboundSearch: entry.allowOutboundSearch }),
-          ...(entry.allowDistribution !== undefined && { allowDistribution: entry.allowDistribution }),
-          cases: [],
-        };
-        byId.set(id, group);
-      }
-      group.cases!.push(entry.item);
-    }
-    if (clarify && parent?.materialGroups?.length) {
-      for (const prior of parent.materialGroups) {
-        if (prior.revokedAt !== undefined || prior.purpose !== 'development') continue;
-        if (byId.has(prior.id) || prior.id === 'validation-cases') continue;
-        if (prior.id === 'development-inputs' && !prior.allowOutboundSearch && prior.allowDistribution) continue;
-        const hadCases = (parent.developmentCases ?? []).some(
-          c => c.groupId === prior.id && !c.sharedFromUserVerification,
-        );
-        if (hadCases) continue;
-        byId.set(prior.id, {
-          id: prior.id,
-          label: prior.label,
-          purpose: 'development',
-          mandatory: prior.mandatory,
-          allowOutboundSearch: prior.allowOutboundSearch,
-          allowDistribution: prior.allowDistribution,
-        });
-      }
-    }
-    materialGroups = [...byId.values()];
-  }
-  const singlePurpose = !materialGroups && serializedChecks.length > 0 ? serializedChecks[0].purpose : undefined;
-  const [validation, ...additionalValidations] = !materialGroups ? serializedChecks.map(entry => entry.item) : [];
-  const targetHarness = harness ?? parent?.harness ?? legacyHarness;
-  const targetVersion = harnessVersion || parent?.harnessVersion;
-  const baselineCheck = parent && !reuseSkill && !edit.omitSkill
-    ? resolveDefaultBaseline(parent, targetHarness, targetVersion, false)
-    : undefined;
-  const incompatibleDefault = Boolean(baselineCheck?.incompatibleReason);
+  const initial = initialInput(edit);
+  const retained = input.trialId && initial.optionalTrial?.trialId === input.trialId;
+  const original = retained ? { ...initial, ...initial.optionalTrial } : initial;
+  const materialGroups = materialChanges(input, original);
+  const selection = applyResearch(input, materialGroups, parent);
+  const trialChanged = input.resubmitTrial || original.trial !== input.trial ||
+    (!!input.trial && original.trialId !== input.trialId) || JSON.stringify(original.files) !== JSON.stringify(input.files);
+  const policyChanged = !parent || original.policy !== input.policy;
+  const reset = trialChanged || policyChanged;
+  const primaryFailure = repairTarget(input);
+  const repairTargetCaseId = input.repairTargetCaseId ?? (primaryFailure ? input.trialId : undefined);
+  const resubmittedFailure = materialGroups.some(group => group.cases?.some(row => row.id === repairTargetCaseId));
+  const gradingChanged = original.expected !== input.expected || original.exact !== input.exact ||
+    original.reuseScoring !== input.reuseScoring || original.scoring !== input.scoring;
+  const grading = gradingChanged || trialChanged ? gradingFields(input) : undefined;
+  const harnessChanged = !parent || (harness ?? legacyHarness) !== (parent.harness ?? legacyHarness);
+  const installationTrials = input.fixedInstallationScope ? [
+    ...(input.trial && input.installationSamples ? [{ samples: input.installationSamples }] : []),
+    ...input.checks.flatMap(row => row.installationSamples && row.id ? [{ caseId: row.id, samples: row.installationSamples }] : []),
+  ] : undefined;
   return {
-    goal: clarify && !needsCriteriaReview(parent)
-      ? [goal, parent?.question, replyLabel + '\n' + reply.trim()].filter(Boolean).join('\n\n') : goal,
     ...(parent && { parentId: parent.id }),
+    ...((!parent || edit.redeliver || original.goal !== input.goal) && { goal: input.goal }),
+    ...(clarify && input.reply.trim() && { answer: input.reply }),
     ...(reuseSkill && { reuseSkill: true }),
-    policy: input.policy,
-    ...(input.deliveryReview && { deliveryReview: true }),
-    ...(!reuseSkill && { goalAllowOutboundSearch: input.goalAllowOutboundSearch && !(clarify && !needsCriteriaReview(parent)) }),
-    ...(parent && (
-      input.baselineId
-        ? { baselineId: input.baselineId }
-        : !reuseSkill && !edit.omitSkill && (!incompatibleDefault || input.explicitBare)
-          ? { baselineId: null }
-          : {}
-    )),
-    ...(harnessVersion && { harnessVersion }),
-    ...(harness && { harness }),
-    ...(harness && actorWires(harness).length > 1 && actorWireApi && { actorWireApi }),
-    ...(dailyRequest?.trim() && { dailyRequest }),
-    ...(trial.trim() && { trial }),
-    ...(files && { fileTask: fileTask(files, !!expected.trim() && !scoring.trim() && !reuseScoring) }),
-    ...(expected.trim() && { expected, ...(!scoring.trim() && !reuseScoring && { exact }) }),
-    ...scoringFields(scoring, reuseScoring, files?.outputs.map(row => row.name)),
-    ...(reference.trim() && { reference }),
-    ...(materialGroups && { materialGroups }),
-    ...(validation && { validation, validationPurpose: singlePurpose ?? input.validationPurpose }),
-    ...(additionalValidations.length > 0 && { additionalValidations }),
+    ...(edit.reuseDraft && { reuseDraft: true }),
+    ...(policyChanged && { policy: input.policy }),
+    ...(input.recommendationRequest && (policyChanged || original.recommendationRequest !== input.recommendationRequest)
+      && { recommendationRequest: input.recommendationRequest }),
+    ...(repairTargetCaseId && (reset || resubmittedFailure || original.repairTargetCaseId !== repairTargetCaseId)
+      && { repairTargetCaseId }),
+    ...(input.trial && !primaryFailure && input.trialMode && (reset || input.trialMode !== original.trialMode) && { trialMode: input.trialMode }),
+    ...(input.trial && !primaryFailure && input.trialSide && (reset || input.trialSide !== original.trialSide) && { trialSide: input.trialSide }),
+    ...(input.trial && input.trialRepeats !== undefined && (reset || input.trialRepeats !== original.trialRepeats)
+      && { trialRepeats: input.trialRepeats }),
+    ...(original.deliveryReview !== input.deliveryReview && { deliveryReview: input.deliveryReview }),
+    ...(installationTrials && { installationTrials }),
+    ...(input.trialOnly && !original.trialOnly && { trialOnly: true }),
+    ...selection,
+    ...(input.noNetwork && { outboundPolicy: { remoteModel: false, toolNetwork: false, hostedSearch: false } }),
+    ...(parent && input.baselineId !== undefined && { baselineId: input.baselineId }),
+    ...(harnessVersion && (harnessChanged || parent?.harnessVersion !== harnessVersion) && { harnessVersion }),
+    ...(harness && harnessChanged && { harness }),
+    ...(harness && actorWires(harness).length > 1 && actorWireApi &&
+      (harnessChanged || actorWireApi !== parent?.actorWireApi) && { actorWireApi }),
+    ...(original.dailyRequest !== input.dailyRequest && { dailyRequest: input.dailyRequest }),
+    ...((trialChanged || retained) && input.trial && input.trialId && { trialId: input.trialId }),
+    ...(trialChanged ? { trial: input.trial, ...grading } : grading && {
+      ...(grading.fileTask?.reply !== gradingInput(original).task?.reply && { fileTask: grading.fileTask }),
+      ...(grading.scoring ? { scoring: grading.scoring } :
+        grading.expected !== undefined ? { expected: grading.expected, exact: grading.exact } : { expected: '' }),
+    }),
+    ...(input.trial && !primaryFailure && input.trialMandatory !== undefined && (trialChanged || input.trialMandatory !== original.trialMandatory)
+      && { trialMandatory: input.trialMandatory }),
+    ...(original.reference !== input.reference && { reference: input.reference }),
+    ...(materialGroups.length > 0 && { materialGroups }),
   };
+}
+
+type Mode = NonNullable<StartRequest['research']>;
+type Picks = Record<string, true | NonNullable<SearchInput['range']>>;
+export type ResearchChoices = { mode: Mode; picks: Picks };
+type Source = { key: string; groupId?: string; row?: DraftCheck; ref: SearchInput; value: unknown; text?: string };
+
+export function researchSources(input: Draft) {
+  const sources: Source[] = [];
+  function add(row?: DraftCheck) {
+    const groupId = row ? row.groupId : rootInputs;
+    const item = row ?? input;
+    const { task } = gradingInput(item);
+    const primary = {
+      ...(!row && { dailyRequest: input.dailyRequest, reference: input.reference }),
+      trial: row ? row.prompt : input.trial, fileTask: task, expected: item.expected,
+      ...(item.expected.trim() && { exact: item.exact }),
+      ...((item.scoring || item.reuseScoring) && { hasScoring: true as const }),
+    };
+    for (const { ref, value } of searchInventory(primary, [])) {
+      const key = JSON.stringify([groupId, row?.id ?? row?.key, ref.field, ref.file]);
+      const file = ref.file ? (ref.field === 'input' ? item.files?.inputs : item.files?.outputs)?.find(f => f.name === ref.file) : undefined;
+      const content = value();
+      sources.push({ key, row, groupId, ref: { ...ref, ...(row?.id && { caseId: row.id }) },
+        text: typeof content === 'string' && !file?.encoding ? content : undefined,
+        value: file ?? (ref.field === 'scoring' ? JSON.stringify([content, item.scoring, item.reuseScoring])
+          : ref.field === 'service' ? JSON.stringify(content) : content) });
+    }
+  }
+  add();
+  for (const row of input.checks) add(row);
+  return sources;
+}
+
+export function currentResearch(input: Draft, parent?: Run): ResearchChoices {
+  if (input.research) return input.research;
+  const picks: Picks = {};
+  if (!parent) return { mode: 'selected', picks };
+  if (parent.goalAllowOutboundSearch && input.goal === parent.goal) picks.goal = true;
+  for (const { key, groupId, ref } of researchSources(input)) {
+    const group = parent.materialGroups?.find(g => g.id === groupId && g.revokedAt === undefined);
+    const item = group?.searchInputs?.find(entry => sameInput(entry, ref));
+    if (group?.allowOutboundSearch || item) picks[key] = item?.range ?? true;
+  }
+  return { mode: parent.outboundPolicy?.research === false ? 'off' : 'selected', picks };
+}
+
+// "All" selects exactly what is on screen now. An edit keeps independent
+// originals selected and never expands consent to future inputs.
+export function updateResearch(input: Draft, patch: Partial<Draft>, parent?: Run): Draft {
+  const next = { ...input, ...patch };
+  if ((!input.research && !parent) || patch.research || !['goal', 'dailyRequest', 'reference', 'trial', 'expected', 'scoring', 'reuseScoring',
+    'exact', 'checks', 'files'].some(key => key in patch)) return next;
+  const current = currentResearch(input, parent);
+  if (current.mode === 'off') return next;
+  const prior = new Map(researchSources(input).map(source => [source.key, source.value]));
+  const picks: Picks = {};
+  if (next.goal === input.goal && current.picks.goal) picks.goal = true;
+  for (const { key, value } of researchSources(next)) {
+    if (prior.has(key) && value === prior.get(key) && current.picks[key]) picks[key] = current.picks[key];
+  }
+  return { ...next, research: { mode: 'selected', picks } };
+}
+
+function applyResearch(input: Draft, groups: NonNullable<StartRequest['materialGroups']>, parent?: Run) {
+  if (!input.research) return parent?.goal === input.goal ? {} : { goalAllowOutboundSearch: false };
+  const { mode, picks } = input.research;
+  // Continuing a commission can retain cases outside the editor. Authorize
+  // only displayed selections, including when the user chose all rows.
+  if (mode === 'off' || (mode === 'all' && !parent)) return { research: mode, goalAllowOutboundSearch: mode === 'all' };
+  const fresh = input.checks.filter(row => !row.groupId);
+  const added = groups.filter(group => !group.id);
+  for (const { key, ref, row, groupId } of researchSources(input)) {
+    const selected = picks[key];
+    if (!selected) continue;
+    let group = groupId ? groups.find(g => g.id === groupId) : added[fresh.indexOf(row!)];
+    if (!group && groupId) groups.push(group = { id: groupId, purpose: 'development' });
+    if (!group) throw new Error('Cannot identify the selected development original.');
+    (group.searchInputs ??= []).push({
+      ...ref, ...(row && !row.id && { caseIndex: 0 }), ...(selected !== true && { range: selected }),
+    });
+  }
+  return { research: 'selected' as const, goalAllowOutboundSearch: !!picks.goal };
 }

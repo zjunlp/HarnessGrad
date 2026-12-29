@@ -8,7 +8,7 @@ export function RequirementSource({ item, localId }: { item: Source; localId?: s
   const { requirementId, requirementVersion } = item;
   const reference = item.source === 'reference';
   const authority = reference && item.authorityQuote?.trim() ? item.authorityQuote : undefined;
-  const label = !reference ? t('Goal', '需求') : authority
+  const label = item.messageId ? t('Message', '来信') + ' ' + item.messageId : !reference ? t('Goal', '需求') : authority
     ? t('User-designated reference', '用户指定资料')
     : t('Reference, authorization unverified', '参考，未核实授权');
   const identifiers = [

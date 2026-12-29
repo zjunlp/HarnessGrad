@@ -7,7 +7,6 @@ import { usePollingResource } from '../../core/resources';
 import { harnessName, isHarness, legacyHarness } from './answerHarness';
 import { AnswerConfiguration } from './AnswerConfiguration';
 import { DeliveryTryout } from './DeliveryTryout';
-import { AdviceRisks } from './AdviceRisks';
 import { runsPath, settingsSaved } from './service';
 import { reserveWorkbenchTab } from './workbenchTab';
 
@@ -48,60 +47,31 @@ export function DeliveryWorkbench({ run }: { run: Run }) {
       '请在运行 Console 的机器上通过 localhost 打开此页，使用工作台或模拟业务试用。')}</p>;
   }
   return <Workbench key={run.id + '/' + digest} id={run.id} archiveSha256={digest} harness={harness}
-    hasMcp={report.entries.some(e => e.kind === 'mcp')} verified={run.delivery?.status === 'ready'} />;
+    hasMcp={report.entries.some(e => e.kind === 'mcp')} verified={run.delivery?.status === 'ready' && !report.usageUnknown?.length} />;
 }
 
 type Props = { id: string; archiveSha256: string; harness: Harness; verified: boolean; hasMcp: boolean };
 
 function PackagedVersion({ evaluation: e }: { evaluation: DeliveryEvaluation }) {
   const { t } = useI18n();
-  const next = {
-    trial: t('Limited trial only', '仅建议有限试用'), use: t('Conditional use', '建议按条件使用'),
-    avoid: t('Hold off on use', '建议暂不使用'), multiple: t('Multiple conditional recommendations', '按不同条件有多条使用意见'),
-    undecided: t('Future use undecided', '后续使用未定'),
-  };
-  const change = {
-    replace: t('Switch to candidate', '建议换用候选版'), retain: t('Keep original', '建议保留起始版'),
-    split: t('Use by circumstance', '建议按条件分开使用两版'), multiple: t('Multiple conditional replacement views', '按不同条件有多条换版意见'),
-    undecided: t('Replacement undecided', '是否替换起始版未定'),
-  };
-  const isActive = (item: { validity?: string }) => !item.validity || item.validity === 'valid';
-  const scopedReuse = (e.reuseChoices ?? []).filter(item =>
-    isActive(item) && (item.condition || (item.side === 'candidate' ? e.reuse === 'multiple' : e.originalReuse === 'multiple')),
-  );
-  const scopedReplacement = (e.replacementChoices ?? []).filter(item =>
-    isActive(item) && (item.condition || e.replacement === 'multiple'),
-  );
-  const count = e.passed + e.failed + e.unverified + e.missing;
-  return <p id="workbench-version" className="text-xs text-muted">
-    <strong className="text-ink">{t(`Candidate version ${e.version}`, `候选第 ${e.version} 版`)} · {next[e.reuse]} · {change[e.replacement]}</strong>
-    {e.originalReuse && <span className="block">{t('Starting version', '起始版')} · {next[e.originalReuse]}</span>}
-    {scopedReuse.map((item, i) => <span key={'r-' + i} className="block">
-      {item.side === 'candidate' ? t('Candidate', '候选版') : t('Starting version', '起始版')}
-      {item.condition ? ` (${item.condition})` : ''} · {next[item.action]}
-    </span>)}
-    {scopedReplacement.map((item, i) => <span key={'p-' + i} className="block">
-      {t('Replacement', '换版')}{item.condition ? ` (${item.condition})` : ''} · {change[item.action]}
-    </span>)}
-    <AdviceRisks evidence={e} />
-    {' '}{t(`Across ${count} first attempts, ${e.passed} passed, ${e.failed} failed, ${e.unverified} unverified, ${e.missing} missing.`,
-      `候选版首答共 ${count} 项。系统判定通过 ${e.passed} 项，未通过 ${e.failed} 项，另有 ${e.unverified} 项未核实、${e.missing} 项缺测。`)}
-    {t(` For this batch, the reviewer recommended ${e.ready + e.reviewed} for use, put ${e.hold} on hold and left ${e.open} undecided.`,
-      `本批首答建议可用 ${e.ready + e.reviewed} 份，暂缓 ${e.hold} 份，未确认 ${e.open} 份。`)}
-    {e.reviewed > 0 && t(` This includes ${e.reviewed} unverified submissions cleared by the reviewer. They do not count as system passes.`,
-      `未核实项中有 ${e.reviewed} 项经验收者补核后建议可用，不计入系统通过数。`)}
-    {e.reviewedPairs && t(` The recommendation includes ${e.reviewedPairs} comparison${e.reviewedPairs === 1 ? '' : 's'} that required reviewer checks.`,
-      `换版建议中有 ${e.reviewedPairs} 组同题对照依靠验收者补核才有结论。`)}
-    {e.repeats > 0 && t(` Results from ${e.repeats} repeat attempts are separate.`, `候选版同题复测 ${e.repeats} 项另计。`)}
-    {!e.original && t(' The original was not tested.', '本轮未测起始版。')}
-    {t(' See the acceptance report for conditions.', '适用条件请查看验收报告。')}
-  </p>;
+  const counts = [
+    [t('First scored answers', '候选版首次计分'), e.passed + e.failed + e.unverified + e.missing, e.failed, e.unverified, e.missing],
+    [t('Candidate repeats', '候选版复测'), e.repeats, e.repeatFailed, e.repeatUnverified, e.repeatMissing],
+    [t('Starting version (all attempts)', '起始版合计'), e.original, e.originalFailed, e.originalUnverified, e.originalMissing],
+  ] as const;
+  return <div id="workbench-version" className="grid gap-1 text-xs text-muted">
+    <strong className="text-ink">{t('Tested candidate ', '受测候选版 ')}{e.version}</strong>
+    {counts.map(([label, total, failed = 0, unverified = 0, missing = 0]) => <p key={label}>
+      {label} · {total ? t(`Total ${total}, ${total - failed - unverified - missing} passed, ${failed} failed, ${unverified} unverified, ${missing} missing`,
+        `共 ${total} 项，通过 ${total - failed - unverified - missing} 项，未通过 ${failed} 项，未核实 ${unverified} 项，缺测 ${missing} 项`) : t('Not tested', '未测')}
+    </p>)}
+    {!!e.excluded && <span>{t('Not applicable', '不适用')} {e.excluded}</span>}
+  </div>;
 }
 
-function Installation({ active, harness, mismatch }: { active: Active; harness: Harness; mismatch: boolean }) {
+function Installation({ active, mismatch }: { active: Active; mismatch: boolean }) {
   const { t } = useI18n();
   const { sha256, harnessVersion, disk } = active;
-  const codex = harness === 'codex';
   const check = disk === 'verified' ? t('Verified', '通过')
     : disk === 'changed' ? t('Files differ from the delivery', '文件与交付记录不一致')
     : disk === 'no_dependencies' ? t('Interpreter or dependencies unavailable', '解释器或组件依赖不符合要求')
@@ -118,10 +88,8 @@ function Installation({ active, harness, mismatch }: { active: Active; harness: 
         '工作台启动时的交付包与当前交付包不同。请先停止旧版本，再打开当前交付包。')
       : t('Cannot identify the running package. Refresh the status.', '无法确认启动时的交付包，请刷新状态。')}</p>
       : <p>
-        {codex ? t('Codex uses a read-only copy of the components verified at launch.',
-          'Codex 使用启动时已核验的只读组件副本。')
-          : t('The installation is checked before each message. A failed check blocks the next task.',
-            '每次发送前都会核对安装目录，检查未通过时会阻止任务运行。')}
+        {t('Installed components are mounted read-only and checked before every model request. A failed check blocks the next request.',
+          '工作台以只读方式挂载安装目录，每次请求模型前都会核对组件。检查未通过时会阻止请求。')}
         {disk !== 'verified' && <strong className="font-medium text-warn">{t(
           ' You can reopen to view conversations and download files. Restore the verified installation before a new launch.',
           '可重新打开查看会话、下载文件。下次启动前请恢复与交付记录一致的安装环境。')}</strong>}
@@ -155,8 +123,8 @@ function Workbench({ id, archiveSha256, harness, verified, hasMcp }: Props) {
     switch (code) {
       case 'not_built': return t('Build the workbench on this machine, then retry.', '请先在本机构建工作台，然后重试。');
       case 'blocked': return t(
-        'Launch is blocked by an active material revocation or failed required supplemental check on this package.',
-        '当前版本存在生效的材料撤权或同包补验失败限制，已阻止启动。');
+        'Launch is blocked by an active material revocation.',
+        '当前版本存在生效的材料撤权，已阻止启动。');
       case 'outbound_blocked': return t(
         'Current outbound policy prohibits sending requests to the remote answer model.',
         '当前外发策略已禁止向远端答题模型发送请求。');
@@ -164,8 +132,8 @@ function Workbench({ id, archiveSha256, harness, verified, hasMcp }: Props) {
         'Resolve failed build, installation, terminal or permission checks in the delivery report, then retry.',
         '请先处理交付报告中失败的构建、安装、终端或权限检查，再重试。');
       case 'no_dependencies': return t(
-        'Check the local interpreter and component dependencies against the delivery lock. Provide the required Python packages in the directories specified by HG_CUSTOMIZATION_SKILL_PACKAGES.',
-        '请按交付锁检查本机解释器和组件依赖，所需的 Python 包需在 HG_CUSTOMIZATION_SKILL_PACKAGES 中提供。');
+        'Check the Node.js or Python versions and packages listed in the delivery lock. For Python dependencies, check the package cache or local wheel directory.',
+        '请按交付锁核对所需的 Node.js 或 Python 版本及依赖包。若需要第三方 Python 包，请检查依赖缓存或本地 wheel 目录。');
       case 'no_size':
       case 'no_disable_userns':
       case 'no_bwrap_features': {
@@ -289,7 +257,7 @@ function Workbench({ id, archiveSha256, harness, verified, hasMcp }: Props) {
     </div>
     {!mismatch && data?.comparison && <AnswerConfiguration comparison={data.comparison} />}
     {evaluation && <PackagedVersion evaluation={evaluation} />}
-    {active && <Installation active={active} harness={harness} mismatch={mismatch} />}
+    {active && <Installation active={active} mismatch={mismatch} />}
     {trialResources && <p id="workbench-scope" className="text-xs text-muted">
       <strong className="text-warn">{t(`The lightweight package omits the trial’s ${trialResources}. `,
         `轻量包不会挂载试用时的${trialResources}。`)}</strong>

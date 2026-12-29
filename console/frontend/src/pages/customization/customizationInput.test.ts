@@ -1,10 +1,11 @@
+import { editCases } from './commission.fixture.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import type { Run, Skill, Status, TaskService } from '../../../../../customization/contract';
 import { thinkingIssue } from './modelThinking.ts';
 
-const { initialInput, startRequest, changeTrial, checkIssue, inheritedExpectations, harnessOptions, baselines, requiredBy,
+const { initialInput, selectFailure, startRequest, fixedTrialOnly, changeTrial, checkIssue, inheritedExpectations, harnessOptions, baselines, requiredBy,
   unusedTools, updateTask } =
   await import(new URL('./customizationInput.ts', import.meta.url).href) as typeof import('./customizationInput');
 
@@ -13,24 +14,66 @@ const en = (text: string) => text;
 const parent: Run = {
   id: 'prior', title: 'Fixture', goal: 'Sort by code', stage: 'ready', mode: 'offline',
   createdAt: 1, updatedAt: 1, harnessVersion: version, planner: 'fake', actor: 'fake', activities: [],
-  reference: 'A,1\nB,2', trial: 'B A', expected: 'A B', exact: true,
-  validation: { prompt: 'held-out-42', expected: 'private-answer-23', exact: true },
+  reference: 'A,1\nB,2', trialId: 'input-9', trial: 'B A', expected: 'A B', exact: true,
 };
+const extra = { prompt: 'sample-42', expected: 'expected-23', exact: true };
 
-test('ordinary refinements follow the project selection, while explicit and incompatible comparisons stay distinct', () => {
+test('installed samples follow public IDs across reordering and are not recommissioned on a continuation', () => {
+  const edit = editCases({ ...parent, installationTrials: [
+    { caseId: parent.trialId, samples: 2 }, { caseId: 'supplement', samples: 3 },
+  ] }, [{ id: 'other', prompt: 'one' }, { id: 'supplement', prompt: 'two' }]);
+  const draft = initialInput(edit);
+  draft.checks.reverse();
+  assert.deepEqual(startRequest(draft, edit, version).installationTrials, [{ samples: 2 }, { caseId: 'supplement', samples: 3 }]);
+  const continuation = { ...edit, clarify: false };
+  assert.equal(startRequest(initialInput(continuation), continuation, version).installationTrials, undefined);
+});
+
+test('a failed delivery seeds an editable draft with its optional examples and an independent baseline choice', () => {
+  const { parent: failed } = editCases({
+    ...parent, stage: 'failed', phase: 'packaging', delivery: { status: 'failed' },
+    skills: [{ name: 'sort', summary: 'Sort input', markdown: 'Sort.' }],
+    trialMandatory: false, deliveryReview: true, installationTrials: [{ caseId: parent.trialId, samples: 2 }],
+  }, [extra]);
+  failed.materialGroups![0].mandatory = false;
+  const edit = { parent: failed, reuseDraft: true };
+  const draft = initialInput(edit);
+  assert.equal(draft.trial, parent.trial);
+  assert.equal(draft.trialMandatory, false);
+  assert.equal(draft.checks[0].prompt, extra.prompt);
+  assert.equal(draft.checks[0].mandatory, false);
+  assert.equal(draft.goal, parent.goal);
+  assert.equal(draft.deliveryReview, false);
+  assert.equal(draft.fixedInstallationScope, false);
+  assert.deepEqual(startRequest(draft, edit, version), { parentId: failed.id, reuseDraft: true });
+  assert.deepEqual(startRequest({ ...draft, goal: 'Keep duplicates', baselineId: null, checks: [] }, edit, version), {
+    parentId: failed.id, reuseDraft: true, goal: 'Keep duplicates', goalAllowOutboundSearch: false, baselineId: null,
+    materialGroups: [{ id: failed.materialGroups![0].id, purpose: 'development', cases: [] }],
+  });
+  assert.deepEqual(baselines([failed], failed, 'codex', version), []);
+});
+
+test('internal trial scope requires a separate choice and cannot be widened by a continuation', () => {
+  const input = { ...initialInput({}), goal: 'Analyze the task', policy: 'trial' as const };
+  assert.equal(input.trialOnly, false);
+  assert.equal(startRequest(input, {}, version).trialOnly, undefined);
+  assert.equal(startRequest({ ...input, trialOnly: true, policy: 'independent' }, {}, version).trialOnly, true);
+  const edit = { parent: { ...parent, trialOnly: true } };
+  const next = initialInput(edit);
+  assert.equal(next.trialOnly, true);
+  assert.deepEqual(startRequest({ ...next, trialOnly: false }, edit, version), { parentId: parent.id });
+});
+
+test('automatic, bare and pinned baselines stay distinct for both continuation and confirmation', () => {
   const selected = { id: 'active', bare: false, harness: 'codex' as const, harnessVersion: version };
-  const project = { ...parent, projectSelection: selected, baselineId: 'historical' };
-  const edit = { parent: project };
-  const input = initialInput(edit);
-  assert.equal(startRequest(input, edit, version, '').baselineId, 'active');
-  assert.equal(startRequest({ ...input, baselineId: '' }, edit, version, '').baselineId, null);
-  assert.equal(initialInput({ ...edit, clarify: true }).baselineId, 'historical');
-  assert.equal(initialInput({ parent: { ...project, harnessVersion: 'new' } }).baselineId, '');
-  assert.equal(startRequest(initialInput({ parent: { ...project, harnessVersion: 'new' } }), { parent: { ...project, harnessVersion: 'new' } }, 'new', '').baselineId, undefined);
-  assert.equal(startRequest({ ...initialInput({ parent: { ...project, harnessVersion: 'new' } }), explicitBare: true }, { parent: { ...project, harnessVersion: 'new' } }, 'new', '').baselineId, null);
-  assert.equal(initialInput({ parent: { ...project, id: selected.id }, reuseSkill: true }).baselineId, '');
-  assert.equal(initialInput({ parent: { ...project, projectSelection: { ...selected, bare: true } } }).baselineId, '');
-  assert.equal(startRequest(initialInput({ parent: { ...project, projectSelection: { ...selected, bare: true } } }), { parent: { ...project, projectSelection: { ...selected, bare: true } } }, version, '').baselineId, null);
+  for (const clarify of [true, false]) for (const bare of [true, false]) {
+    const edit = { parent: { ...parent, projectSelection: { ...selected, bare }, baselineId: 'historical' }, clarify };
+    const input = initialInput(edit);
+    assert.deepEqual(startRequest(input, edit, version), { parentId: parent.id });
+    for (const baselineId of ['historical', selected.id, null])
+      assert.deepEqual(startRequest({ ...input, baselineId }, edit, version), { parentId: parent.id, baselineId });
+    assert.equal(Object.hasOwn(startRequest(input, edit, 'different'), 'baselineId'), false);
+  }
 });
 
 test('a run checks its actual harness and only component comparisons require the recorded thinking levels', () => {
@@ -38,15 +81,22 @@ test('a run checks its actual harness and only component comparisons require the
     harnesses: [], mode: 'live', available: true, example: { goal: '', trial: '' },
     actor: 'mimo-v2.6-flash', actorThinkingLevel: 'on', planner: 'gpt-6.2-sol', plannerThinkingLevel: 'max',
   };
-  const replay: Run = { ...parent, actorThinkingLevel: 'on', plannerThinkingLevel: 'max' };
+  const replay: Run = { ...parent, planner: config.planner, actor: config.actor, actorThinkingLevel: 'on', plannerThinkingLevel: 'max' };
   assert.match(thinkingIssue(config, 'codex', en) ?? '', /Codex/);
   assert.equal(thinkingIssue(config, 'pi', en), undefined);
   assert.equal(thinkingIssue(config, 'opencode', en), undefined);
+  const dedicated = { ...config, grader: 'examiner', graderThinkingLevel: 'medium' as const };
+  const scored = { ...replay, grader: 'examiner', graderThinkingLevel: 'medium' as const };
+  assert.equal(thinkingIssue(dedicated, 'pi', en, scored), undefined);
+  assert.match(thinkingIssue(dedicated, 'pi', en, replay) ?? '', /customization model for grading/);
+  assert.match(thinkingIssue(config, 'pi', en, scored) ?? '', /separate grading model examiner/);
+  assert.match(thinkingIssue({ ...dedicated, graderThinkingLevel: 'high' }, 'pi', en, scored) ?? '', /grading model.*Medium/);
   assert.match(thinkingIssue({ ...config, actorThinkingLevel: 'xhigh' }, 'opencode', en) ?? '', /OpenCode/);
   assert.equal(thinkingIssue(config, 'pi', en, replay), undefined);
+  assert.match(thinkingIssue({ ...config, planner: 'new-planner' }, 'pi', en, replay) ?? '', /original customization model/);
   assert.match(thinkingIssue({ ...config, actorThinkingLevel: 'off' }, 'pi', en, replay) ?? '', /answer model.*On/);
   assert.match(thinkingIssue({ ...config, plannerThinkingLevel: 'high' }, 'pi', en, replay) ?? '', /customization model.*Maximum/);
-  assert.match(thinkingIssue({ ...config, actorThinkingLevel: 'default' }, 'pi', en, parent) ?? '', /not recorded/);
+  assert.match(thinkingIssue(config, 'pi', en, { ...replay, actorThinkingLevel: undefined }) ?? '', /not recorded/);
   assert.equal(thinkingIssue({ ...config, actorThinkingLevel: 'default' }, 'codex', en), undefined);
 });
 
@@ -59,25 +109,24 @@ test('DeepSeek Harness uses the selected version and protocol, keeping component
   };
   assert.match(thinkingIssue(config, id, en) ?? '', /DeepSeek Harness/);
   assert.equal(thinkingIssue(config, id, en, undefined, 'openai-completions'), undefined);
-  const previous: Run = { ...parent, harness: id, harnessVersion: 'v1', actorWireApi: 'openai-completions',
+  const previous: Run = { ...parent, planner: config.planner, actor: config.actor, harness: id, harnessVersion: 'v1', actorWireApi: 'openai-completions',
     actorThinkingLevel: 'on', plannerThinkingLevel: 'default' };
   assert.equal(thinkingIssue(config, id, en, previous), undefined);
   assert.match(thinkingIssue(config, id, en, { ...previous, actorWireApi: undefined }) ?? '', /protocol was not recorded/);
   const edit = { parent: previous };
   const input = initialInput(edit);
-  const changed = startRequest(input, edit, 'v2', '', id, 'openai-responses');
+  const changed = startRequest(input, edit, 'v2', id, 'openai-responses');
   assert.equal(changed.harnessVersion, 'v2');
   assert.equal(changed.actorWireApi, 'openai-responses');
-  assert.equal(startRequest(input, edit, 'v2', '').actorWireApi, 'openai-completions');
-  assert.equal(startRequest(input, edit, 'pi-version', '', 'pi').actorWireApi, undefined);
-  const contrast = startRequest(input, { ...edit, reuseSkill: true, omitSkill: 'tool' }, 'v2', '', id, 'openai-responses');
-  assert.equal(contrast.actorWireApi, 'openai-completions');
-  assert.equal(contrast.harnessVersion, 'v1');
+  assert.equal(startRequest(input, edit, 'v2').actorWireApi, undefined);
+  assert.equal(startRequest(input, edit, 'pi-version', 'pi').actorWireApi, undefined);
+  const contrast = startRequest(input, { ...edit, reuseSkill: true, omitSkill: 'tool' }, 'v2', id, 'openai-responses');
+  assert.deepEqual(contrast, { parentId: previous.id, reuseSkill: true, variant: { remove: ['tool'] } });
 });
 
-test('minimal request contains no implicit test, verdict, reference or private example', () => {
+test('minimal request contains no implicit test, verdict, reference or additional case', () => {
   const input = { ...initialInput({}), goal: parent.goal };
-  assert.deepEqual(startRequest(input, {}, version, 'Answer'), {
+  assert.deepEqual(startRequest(input, {}, version), {
     goal: input.goal,
     goalAllowOutboundSearch: false,
     harnessVersion: version,
@@ -85,38 +134,33 @@ test('minimal request contains no implicit test, verdict, reference or private e
   });
 });
 
-test('the private check never becomes development input or part of a clarification', () => {
-  const edit = { parent: { ...parent, stage: 'waiting' as const, question: 'Sort in which order?' }, clarify: true };
-  const draft = { ...initialInput(edit), reply: 'Ascending.' };
-  const { validation, ...rest } = startRequest(draft, edit, version, 'Answer');
-  assert.deepEqual(validation, parent.validation);
-  assert.equal(rest.parentId, parent.id);
-  assert.equal(rest.goal, 'Sort by code\n\nSort in which order?\n\nAnswer\nAscending.');
-  assert.equal(rest.reference, parent.reference);
-  assert.equal(rest.trial, parent.trial);
-  assert.equal(rest.expected, parent.expected);
-  assert.equal(rest.exact, true);
-  assert.doesNotMatch(JSON.stringify(rest), /held-out-42|private-answer-23/);
+test('clarification sends the original answer as a message, without copying questions or re-authorizing materials', () => {
+  const edit = editCases({ ...parent, stage: 'waiting', question: 'Sort in which order?' }, [extra]);
+  const reply = ' Ascending.\n\nMy answer\nAscending. ';
+  const draft = { ...initialInput(edit), reply };
+  assert.deepEqual(startRequest(draft, edit, version), { parentId: parent.id, answer: reply });
+  assert.deepEqual(startRequest({ ...draft, reference: '', deliveryReview: true }, edit, version), {
+    parentId: parent.id, answer: reply, reference: '', deliveryReview: true,
+  });
 });
 
 test('reusing a version keeps the reference and drops a stale answer when the task changes', () => {
   const edit = { parent, reuseSkill: true };
   const original = initialInput(edit);
   const next = { ...original, ...changeTrial(original, original, 'C B') };
-  assert.deepEqual(startRequest(next, edit, version, 'Answer'), {
-    parentId: parent.id, goal: parent.goal, trial: 'C B', reference: parent.reference,
-    harnessVersion: version, reuseSkill: true, policy: 'independent',
+  assert.deepEqual(startRequest(next, edit, version), {
+    parentId: parent.id, trialId: parent.trialId, trial: 'C B', reuseSkill: true,
   });
   const user = { ...next, expected: 'B C\n', exact: true };
-  assert.equal(startRequest(user, edit, version, 'Answer').expected, 'B C\n');
+  assert.equal(startRequest(user, edit, version).expected, 'B C\n');
 });
 
 test('single removal leaves the stored grading rules alone, including an omitted exact flag', () => {
   for (const exact of [true, false, undefined]) {
     const edit = { parent: { ...parent, exact }, reuseSkill: true, omitSkill: 'one' };
-    const request = startRequest(initialInput(edit), edit, version, 'Answer');
+    const request = startRequest(initialInput(edit), edit, version);
     assert.deepEqual(request, {
-      parentId: parent.id, goal: parent.goal, trial: parent.trial, harnessVersion: version, reuseSkill: true, omitSkill: 'one',
+      parentId: parent.id, reuseSkill: true, variant: { remove: ['one'] },
     });
   }
 });
@@ -124,7 +168,7 @@ test('single removal leaves the stored grading rules alone, including an omitted
 test('retrying a failed or cancelled comparison replays the original full set and the same changes', () => {
   for (const stage of ['failed', 'cancelled'] as const) {
     for (const changes of [
-      { omitSkill: 'one', pruneUnusedTools: true },
+      { variant: { remove: ['one'], pruneUnusedTools: true } },
       { variant: { remove: ['one'], replace: [{ name: 'two', catalogId: 'cat/two@1' }], pruneUnusedTools: true } },
     ]) {
       const interrupted: Run = {
@@ -132,15 +176,14 @@ test('retrying a failed or cancelled comparison replays the original full set an
       };
       const edit = { parent: interrupted, reuseSkill: true };
       const draft = { ...initialInput(edit), trial: 'another trial', baselineId: 'other' };
-      assert.deepEqual(startRequest(draft, edit, 'other-version', 'Answer', 'codex'), {
-        ...changes, parentId: 'full', reuseSkill: true, goal: parent.goal, trial: parent.trial,
-        harnessVersion: version, harness: 'pi', fileTask: trialFiles,
+      assert.deepEqual(startRequest(draft, edit, 'other-version', 'codex'), {
+        ...changes, parentId: 'full', reuseSkill: true,
       });
       for (const followUp of [
         { parent: interrupted, reuseSkill: false },
         { parent: { ...interrupted, stage: 'ready' as const }, reuseSkill: true },
       ]) {
-        const request = startRequest(draft, followUp, 'new-version', '');
+        const request = startRequest(draft, followUp, 'new-version');
         assert.equal(request.parentId, interrupted.id);
         assert.equal(request.trial, 'another trial');
         assert.ok(!request.variant && !request.omitSkill);
@@ -149,53 +192,44 @@ test('retrying a failed or cancelled comparison replays the original full set an
   }
 });
 
-test('multiple private checks retain independent matching rules and order on clarification only', () => {
-  const additionalValidations = [
-    { prompt: 'held-out-2', expected: 'accept either form', exact: false },
-    { prompt: 'held-out-3', expected: '0003\n', exact: true },
-  ];
-  const prior = { ...parent, additionalValidations };
-  const edit = { parent: prior, clarify: true };
-  const draft = { ...initialInput(edit), reply: 'Use code order.' };
-  assert.equal(checkIssue(draft), undefined);
-  const { validation, additionalValidations: extra, ...rest } = startRequest(draft, edit, version, 'Answer');
-  assert.deepEqual(validation, parent.validation);
-  assert.deepEqual(extra, additionalValidations);
-  assert.doesNotMatch(JSON.stringify(rest), /held-out|private-answer|accept either form|0003/);
-  for (const action of [{ parent: prior }, { parent: prior, reuseSkill: true },
-    { parent: prior, reuseSkill: true, omitSkill: 'one' }]) {
-    const request = startRequest(initialInput(action), action, version, 'Answer');
-    assert.ok(!('validation' in request || 'additionalValidations' in request));
-  }
-  const retained = { ...draft, checks: draft.checks.slice(1, 2) };
-  const only = startRequest(retained, edit, version, 'Answer');
-  assert.deepEqual(only.validation, additionalValidations[0]);
-  assert.ok(!('additionalValidations' in only));
+test('group edits preserve case IDs after reorder, explicit resubmission and removal', () => {
+  const edit = editCases(parent, [
+    { id: 'id/2', prompt: 'sample-2', expected: 'Either form', exact: false },
+    { id: 'id/3', prompt: 'sample-3', expected: '0003\n', exact: true },
+  ]);
+  const draft = initialInput(edit);
+  draft.checks.reverse();
+  assert.deepEqual(startRequest(draft, edit, version), { parentId: parent.id });
+  draft.checks[0].resubmit = true;
+  const resubmitted = startRequest(draft, edit, version).materialGroups![0];
+  assert.deepEqual(resubmitted.cases?.map(item => item.id), ['id/3', 'id/2']);
+  draft.checks.pop();
+  assert.deepEqual(startRequest(draft, edit, version).materialGroups, [{
+    id: 'cases/原组', purpose: 'development', cases: [{ id: 'id/3', prompt: 'sample-3', expected: '0003\n', exact: true }],
+  }]);
+  draft.checks = [];
+  assert.deepEqual(startRequest(draft, edit, version).materialGroups, [{ id: 'cases/原组', purpose: 'development', cases: [] }]);
 });
 
-test('rejects empty private rows and exact repeats of the trial or another private row', () => {
-  const draft = { ...initialInput({ parent, clarify: true }), validationPurpose: 'development' as const };
-  const check = { ...draft.checks[0], purpose: 'development' as const };
-  assert.equal(checkIssue({ ...draft, checks: [check, { ...check, prompt: 'other', expected: ' ' }] }), 'incomplete');
+test('rejects empty rows and exact repeats of the trial or another required case', () => {
+  const draft = initialInput(editCases(parent, [extra]));
+  const check = draft.checks[0];
+  assert.equal(checkIssue({ ...draft, policy: 'specified', checks: [check, { ...check, prompt: 'other', expected: ' ', exact: false }] }), 'incomplete');
   assert.equal(checkIssue({ ...draft, checks: [{ ...check, prompt: ' \t\n ' }] }), 'incomplete');
   assert.equal(checkIssue({ ...draft, checks: [{ ...check, prompt: draft.trial }] }), 'duplicate');
   assert.equal(checkIssue({ ...draft, checks: [check, { ...check, expected: 'other', exact: false }] }), 'duplicate');
-  // A user_only check may share the trial input (isolated from development), while still rejecting duplicate user_only rows.
-  const userCheck = { ...draft.checks[0], purpose: 'user_only' as const, prompt: draft.trial };
-  assert.equal(checkIssue({ ...draft, checks: [userCheck] }), undefined);
-  assert.equal(checkIssue({ ...draft, checks: [userCheck, { ...userCheck, key: 99 }] }), 'duplicate');
 });
 
 test('the complete prompt stays byte-for-byte intact in trial and validation inputs', () => {
-  const edit = { parent, clarify: true };
+  const edit = editCases(parent, [extra]);
   const draft = initialInput(edit);
-  const prompts = ['  held-out-42  ', 'Ｂ A', 'B  A', 'B\nA', 'B\r\nA', 'B\tA', 'B A.', 'B A。', 'B A ', ' B A',
+  const prompts = ['  sample-42  ', 'Ｂ A', 'B  A', 'B\nA', 'B\r\nA', 'B\tA', 'B A.', 'B A。', 'B A ', ' B A',
     'b A', 'e\u0301', 'é', '{"a":1,"b":2}', '{"b":2,"a":1}'];
-  const checks = [draft.checks[0], ...prompts.map((prompt, i) => ({ ...draft.checks[0], key: i + 1, prompt }))];
+  const checks = [draft.checks[0], ...prompts.map((prompt, i) => ({ ...draft.checks[0], key: i + 1, id: undefined, groupId: undefined, prompt }))];
   assert.equal(checkIssue({ ...draft, checks }), undefined);
-  const request = startRequest({ ...draft, checks }, edit, version, '');
-  assert.equal(request.trial, draft.trial);
-  assert.deepEqual(request.additionalValidations?.map(row => row.prompt), prompts);
+  const request = startRequest({ ...draft, checks }, edit, version);
+  assert.equal(request.trial, undefined);
+  assert.deepEqual(request.materialGroups?.map(group => group.cases![0].prompt), prompts);
 });
 
 const { canResume, finished, newest, elapsedTime, runClock } =
@@ -214,9 +248,9 @@ test('harness installations come from service status, with only installed versio
   assert.deepEqual(harnessOptions({ ...status, harnesses: [pi, opencode] }), [pi, opencode]);
   const edit = { parent: { ...parent, harness: pi.id } };
   const input = initialInput(edit);
-  assert.equal(startRequest(input, edit, '2.0', '').harness, 'pi');
-  assert.equal(startRequest(input, edit, version, '', 'codex').harness, 'codex');
-  const next = startRequest(input, edit, '2.5.0', '', opencode.id);
+  assert.equal(startRequest(input, edit, '2.0').harness, undefined);
+  assert.equal(startRequest(input, edit, version, 'codex').harness, 'codex');
+  const next = startRequest(input, edit, '2.5.0', opencode.id);
   assert.equal(next.harness, 'opencode');
   assert.equal(next.harnessVersion, '2.5.0');
   assert.deepEqual(baselines([{ ...parent, harness: 'pi' }, { ...parent, harness: 'opencode' }],
@@ -227,28 +261,45 @@ const trialFiles = {
   inputs: { 'data/events.csv': 'code,year\r\nA,2024\r\n', 'order.txt': 'asc' },
   outputs: { 'counts.json': '{"A":1}\n', 'codes.txt': 'A\n' },
 };
-const privateFiles = {
+const extraFiles = {
   inputs: { 'data/events.csv': 'code,year\r\nprivate,2025\r\n', 'order.txt': 'asc' },
   outputs: { 'counts.json': '{"private":1}\n', 'codes.txt': 'private\n' },
 };
 
-test('file tasks preserve names and line endings and isolate private files from the public task', () => {
-  const prior = { ...parent, fileTask: trialFiles, validation: { prompt: parent.trial!, expected: '', fileTask: privateFiles } };
-  const edit = { parent: prior, clarify: true };
+test('editing preserves open collection without a filename and explicitly fixed daily tasks', () => {
+  for (const fileTask of [
+    { inputs: {}, outputs: {}, outputMode: 'open' as const },
+    { ...trialFiles, actorView: 'daily' as const, outputMode: 'fixed' as const },
+  ]) {
+    const edit = editCases({ ...parent, fileTask }, [extra]);
+    const input = initialInput(edit);
+    assert.equal(checkIssue(input), undefined);
+    const files = updateTask(input.files, {});
+    assert.equal(files?.outputMode, fileTask.outputMode);
+    const submitted = startRequest({ ...input, files, resubmitTrial: true }, edit, version);
+    assert.deepEqual(submitted.fileTask, { ...fileTask, reply: 'required' });
+  }
+});
+
+test('file tasks preserve names and line endings and keep extra case files separate from the main task', () => {
+  const prior = { ...parent, fileTask: trialFiles };
+  const edit = editCases(prior, [{ prompt: parent.trial!, expected: '', fileTask: extraFiles }]);
   const input = initialInput(edit);
   assert.equal(checkIssue(input), undefined);
-  const { validation, ...rest } = startRequest(input, edit, '1.0', 'Answer', 'pi');
-  assert.deepEqual(validation, prior.validation);
+  const { materialGroups, ...rest } = startRequest({
+    ...input, resubmitTrial: true, exact: false, checks: input.checks.map(row => ({ ...row, resubmit: true })),
+  }, edit, '1.0', 'pi');
+  assert.deepEqual(materialGroups![0].cases![0].fileTask, extraFiles);
   assert.deepEqual(rest.fileTask, { ...trialFiles, reply: 'required' });
   assert.equal(rest.harness, 'pi');
   assert.equal(rest.harnessVersion, '1.0');
   assert.equal(rest.expected, parent.expected);
-  assert.equal(rest.exact, parent.exact);
+  assert.equal(rest.exact, false);
   assert.doesNotMatch(JSON.stringify(rest), /private/);
   const omit = { parent: prior, omitSkill: 'sample', reuseSkill: true };
-  const replay = startRequest(initialInput(omit), omit, version, '');
-  assert.deepEqual(replay.fileTask, trialFiles);
-  assert.ok(!('validation' in replay));
+  const replay = startRequest(initialInput(omit), omit, version);
+  assert.equal(replay.fileTask, undefined);
+  assert.ok(!('materialGroups' in replay));
 });
 
 const draftService: TaskService = { initial: 'draft', routes: [
@@ -256,24 +307,22 @@ const draftService: TaskService = { initial: 'draft', routes: [
   { method: 'POST', path: '/publish', response: '', from: 'draft', to: 'published', expect: 'forbidden' },
 ] };
 
-test('service tasks preserve files, text, private cases and state transitions during editing and submission', () => {
+test('service tasks preserve files, text, extra cases and state transitions during editing and submission', () => {
   const fileTask = { inputs: {}, outputs: {}, service: draftService };
-  const privateTask = { ...privateFiles, service: { routes: [{ ...draftService.routes[0], response: 'private reply' }] } };
-  const validation = { prompt: 'Private prompt', expected: '', fileTask: privateTask };
+  const extraTask = { ...extraFiles, service: { routes: [{ ...draftService.routes[0], response: 'private reply' }] } };
+  const validation = { prompt: 'Private prompt', expected: '', fileTask: extraTask };
   const other = { prompt: 'Other prompt', expected: '', fileTask };
-  const edit = { parent: { ...parent, fileTask, validation, additionalValidations: [other] }, clarify: true };
+  const edit = editCases({ ...parent, fileTask }, [validation, other]);
   const draft = initialInput(edit);
   assert.equal(checkIssue(draft), undefined);
-  const { validation: first, additionalValidations, ...submitted } = startRequest(draft, edit, version, '');
-  assert.deepEqual(first, validation);
-  assert.deepEqual(additionalValidations, [other]);
-  assert.deepEqual(submitted.fileTask, { ...fileTask, reply: 'required' });
-  assert.equal(submitted.expected, parent.expected);
-  assert.doesNotMatch(JSON.stringify(submitted), /private/i);
+  assert.deepEqual(startRequest(draft, edit, version), { parentId: parent.id });
   draft.checks[0].files!.service!.routes[0].path = '/report';
-  assert.equal(startRequest(draft, edit, version, '').validation?.fileTask?.service?.routes[0].path, '/report');
-  assert.equal(privateTask.service.routes[0].path, '/draft');
-  assert.doesNotMatch(JSON.stringify(startRequest({ ...draft, policy: 'trial' }, edit, version, '')), /private|report/i);
+  const { materialGroups, ...submitted } = startRequest(draft, edit, version);
+  assert.equal(materialGroups![0].cases![0].fileTask?.service?.routes[0].path, '/report');
+  assert.deepEqual(materialGroups![0].cases![1].fileTask, fileTask);
+  assert.doesNotMatch(JSON.stringify(submitted), /private/i);
+  assert.equal(extraTask.service.routes[0].path, '/draft');
+  assert.deepEqual(startRequest({ ...draft, policy: 'trial' }, edit, version).materialGroups, materialGroups);
 });
 
 test('operation checks alone support specified checks, and case identity ignores route order and grading rules', () => {
@@ -283,7 +332,7 @@ test('operation checks alone support specified checks, and case identity ignores
   const routes = draftService.routes.map(row => ({ ...row, expect: undefined })).reverse();
   const other = { ...files, service: { ...draftService, routes } };
   assert.equal(checkIssue({ ...draft, files: other }), 'specified');
-  const check = { key: 1, prompt: draft.trial, files: other, expected: 'time', exact: false, scoring: '', reuseScoring: false, purpose: 'development' as const };
+  const check = { key: 1, prompt: draft.trial, files: other, expected: 'time', exact: false, scoring: '', reuseScoring: false };
   assert.equal(checkIssue({ ...draft, checks: [check] }), 'duplicate');
   routes[0].response = 'changed';
   assert.equal(checkIssue({ ...draft, checks: [check] }), undefined);
@@ -299,7 +348,7 @@ test('final-state checks alone are retained, count as grading and need review on
   const files = { inputs: [], outputs: [], service };
   const draft = { ...initialInput({}), trial: 'Approve', policy: 'specified' as const, files };
   assert.equal(checkIssue(draft), undefined);
-  assert.deepEqual(startRequest(draft, {}, version, '').fileTask?.service, service);
+  assert.deepEqual(startRequest(draft, {}, version).fileTask?.service, service);
   assert.equal(inheritedExpectations(draft, { ...draft, trial: 'Other' })[0].service, true);
   assert.equal(inheritedExpectations(draft, { ...draft, trial: 'Other',
     files: { ...files, service: { ...service, checks: [{ finalState: 'draft' }] } } }).length, 0);
@@ -326,7 +375,7 @@ test('an environment alone provides a check, preserves the environment ID and ca
   const draft = { ...initialInput({}), policy: 'specified' as const, trial: 'Inspect', files };
   const environments = [{ id: 'workspace', title: 'Workspace', description: 'Internal setup', components: [{ id: 'repo', type: 'git' }] }];
   assert.equal(checkIssue(draft, undefined, environments), undefined);
-  const request = startRequest(draft, {}, version, '');
+  const request = startRequest(draft, {}, version);
   assert.deepEqual(request.fileTask, { environment: 'workspace', inputs: {}, outputs: {} });
   assert.equal(checkIssue({ ...draft, trial: '' }), 'trial');
   assert.equal(checkIssue({ ...draft, files: { ...files, reply: 'forbidden' } }), 'reply');
@@ -338,29 +387,28 @@ test('an environment alone provides a check, preserves the environment ID and ca
   assert.equal(updateTask(files, { environment: undefined }), undefined);
 });
 
-test('private checks distinguish environments, keep their own ID and stay out of trial-only submissions', () => {
+test('required cases distinguish environments and check availability even for trial-only requests', () => {
   const fileTask = { environment: 'public-env', inputs: {}, outputs: {} };
-  const validation = { prompt: parent.trial!, expected: '', fileTask: { ...fileTask, environment: 'held-out-env' } };
-  const edit = { parent: { ...parent, validation, fileTask }, clarify: true };
+  const validation = { prompt: parent.trial!, expected: '', fileTask: { ...fileTask, environment: 'sample-env' } };
+  const edit = editCases({ ...parent, fileTask }, [validation]);
   const draft = initialInput(edit);
   assert.equal(checkIssue(draft), undefined);
   const environments = [{ id: 'public-env', title: 'Public', description: '', components: [] }];
   assert.equal(checkIssue(draft, undefined, environments), 'environment');
-  assert.deepEqual(startRequest(draft, edit, version, '').validation, validation);
+  assert.equal(startRequest(draft, edit, version).materialGroups, undefined);
   draft.policy = 'trial';
-  assert.equal(checkIssue(draft, undefined, environments), undefined);
-  assert.doesNotMatch(JSON.stringify(startRequest(draft, edit, version, '')), /held-out-env/);
+  assert.equal(checkIssue(draft, undefined, environments), 'environment');
   draft.checks[0].files!.environment = fileTask.environment;
-  draft.checks[0].purpose = 'development';
+  draft.checks[0].expected = 'ok';
   assert.equal(checkIssue({ ...draft, policy: 'specified' }), 'duplicate');
 });
 
 test('file, service and environment controls preserve each other when combined or removed', () => {
   const fileTask = { ...trialFiles, service: draftService, environment: 'workspace', reply: 'optional' as const };
   const draft = initialInput({ parent: { ...parent, fileTask } });
-  assert.deepEqual(startRequest(draft, {}, version, '').fileTask, fileTask);
+  assert.deepEqual(startRequest(draft, {}, version).fileTask, fileTask);
   const files = updateTask(draft.files, { inputs: [], outputs: [] });
-  assert.deepEqual(startRequest({ ...draft, files }, {}, version, '').fileTask, { ...fileTask, inputs: {}, outputs: {} });
+  assert.deepEqual(startRequest({ ...draft, files }, {}, version).fileTask, { ...fileTask, inputs: {}, outputs: {} });
   const alone = updateTask(files, { service: undefined });
   assert.equal(alone?.environment, 'workspace');
   assert.equal(alone?.reply, 'optional');
@@ -371,8 +419,7 @@ test('file, service and environment controls preserve each other when combined o
 });
 
 test('duplicate detection ignores output changes and input order but allows different file contents', () => {
-  const prior = { ...parent, validationPurpose: 'development' as const, fileTask: trialFiles, validation: { prompt: parent.trial!, expected: '', fileTask: privateFiles } };
-  const draft = initialInput({ parent: prior, clarify: true });
+  const draft = initialInput(editCases({ ...parent, fileTask: trialFiles }, [{ prompt: parent.trial!, expected: '', fileTask: extraFiles }]));
   assert.equal(checkIssue(draft), undefined);
   draft.checks[0].files!.inputs = draft.files!.inputs.slice().reverse();
   assert.equal(checkIssue(draft), 'duplicate');
@@ -385,7 +432,8 @@ test('input attachments, blank reference files and paths without reference files
   const edit = { parent: { ...parent, fileTask } };
   const input = initialInput(edit);
   assert.equal(checkIssue(input), undefined);
-  assert.deepEqual(startRequest(input, edit, version, '').fileTask, { ...fileTask, reply: 'required' });
+  assert.deepEqual(startRequest({ ...input, exact: false }, edit, version), { parentId: parent.id, expected: parent.expected, exact: false });
+  assert.deepEqual(startRequest({ ...input, expected: '', exact: false }, edit, version), { parentId: parent.id, expected: '', fileTask });
   const paths = { ...fileTask, deliverables: ['empty.txt', 'result.pdf'], reply: 'forbidden' as const,
     outputs: { 'empty.txt': '' }, encodings: { 'result.pdf': 'base64' as const } };
   const request = { parent: { ...parent, fileTask: paths, expected: undefined, exact: undefined, policy: 'specified' as const } };
@@ -393,23 +441,24 @@ test('input attachments, blank reference files and paths without reference files
   assert.equal(draft.files?.outputs[0].noReference, undefined);
   assert.equal(draft.files?.outputs[1].noReference, true);
   assert.equal(checkIssue(draft), undefined);
-  assert.deepEqual(startRequest(draft, request, version, '').fileTask, paths);
+  assert.deepEqual(startRequest(draft, {}, version).fileTask, paths);
   assert.equal(checkIssue({ ...draft, expected: 'text' }), 'reply');
   draft.files!.outputs[0].noReference = true;
   assert.equal(checkIssue(draft), 'specified');
   assert.equal(checkIssue({ ...draft, policy: 'trial' }), undefined);
-  const privateInput = { ...draft, policy: 'independent' as const, checks: [{
-    key: 0, prompt: 'another', files: draft.files, scoring: '', reuseScoring: false, expected: '', exact: false,
+  assert.equal(checkIssue({ ...draft, policy: 'independent' }), 'binaryBasis');
+  const extraInput = { ...draft, files: undefined, policy: 'independent' as const, checks: [{
+    key: 0, mandatory: true, prompt: 'another', files: draft.files, scoring: '', reuseScoring: false, expected: '', exact: false,
   }] };
-  assert.equal(checkIssue(privateInput), 'incomplete');
-  privateInput.checks[0].files = { ...draft.files!, reply: 'required' };
-  privateInput.checks[0].expected = 'answer';
-  assert.equal(checkIssue(privateInput), undefined);
-  assert.equal(startRequest(privateInput, request, version, '').validation?.expected, 'answer');
+  assert.equal(checkIssue(extraInput), 'binaryBasis');
+  extraInput.checks[0].files = { ...draft.files!, reply: 'required' };
+  extraInput.checks[0].expected = 'answer';
+  assert.equal(checkIssue(extraInput), undefined);
+  assert.equal(startRequest(extraInput, request, version).materialGroups?.[0].cases?.[0].expected, 'answer');
 });
 
 test('changing requirements, materials, clarifications or task inputs requires reviewing retained expectations', () => {
-  const edit = { parent: { ...parent, fileTask: trialFiles, hasScoring: true as const }, clarify: true };
+  const edit = editCases({ ...parent, fileTask: trialFiles, hasScoring: true }, [extra]);
   const draft = initialInput(edit);
   assert.deepEqual(inheritedExpectations(draft, draft), []);
   const affected = [
@@ -418,7 +467,7 @@ test('changing requirements, materials, clarifications or task inputs requires r
   ];
   for (const change of [{ goal: 'Descending' }, { reference: '' }, { reply: 'New rule' }])
     assert.deepEqual(inheritedExpectations(draft, { ...draft, ...change }), affected);
-  assert.deepEqual(inheritedExpectations(draft, { ...draft, goal: 'Descending', policy: 'trial' }), affected.slice(0, 1));
+  assert.deepEqual(inheritedExpectations(draft, { ...draft, goal: 'Descending', policy: 'trial' }), affected);
   const files = { ...draft.files!, inputs: [{ name: 'data/events.csv', content: 'new' }] };
   assert.deepEqual(inheritedExpectations(draft, { ...draft, files }), affected.slice(0, 1));
   const trial = { ...draft, ...changeTrial(draft, draft, 'new task') };
@@ -429,22 +478,21 @@ test('changing requirements, materials, clarifications or task inputs requires r
 });
 
 test('a pending criteria review rechecks retained answers without appending the service question to the goal', () => {
-  const edit = { parent: { ...parent, stage: 'waiting' as const, replyMode: 'revision' as Run['replyMode'], question: 'Check saved answers',
+  const edit = editCases({ ...parent, stage: 'waiting', replyMode: 'revision', question: 'Check saved answers',
     conversation: { revision: 2, messages: [{
-      id: '1', runId: 'old', text: 'Descending', createdAt: 0, state: 'applied' as const, revision: 2, checkCriteria: true,
-    }] } }, clarify: true };
+      id: '1', runId: 'old', text: 'Descending', createdAt: 0, state: 'applied' as const, revision: 2, requestedRevisionIn: 'old',
+    }] } }, [extra]);
   const draft = initialInput(edit);
   assert.equal(inheritedExpectations(draft, draft, true).length, 2);
-  assert.equal(startRequest(draft, edit, version, 'Reply').goal, parent.goal);
+  assert.deepEqual(startRequest(draft, edit, version), { parentId: parent.id });
   edit.parent.replyMode = 'message';
-  assert.match(startRequest({ ...draft, reply: 'Answer' }, edit, version, 'Reply').goal, /Check saved answers\n\nReply\nAnswer/);
+  assert.deepEqual(startRequest({ ...draft, reply: 'Answer' }, edit, version), { parentId: parent.id, answer: 'Answer' });
 });
 
 test('file identity uses exact paths and original bytes, including across text and binary modes', () => {
   const inputs = { 'data/events.json': '{"a":1,"b":2}', 'order.txt': '\uFEFF升序\r\n' };
   const task = { ...trialFiles, inputs };
-  const prior = { ...parent, validationPurpose: 'development' as const, fileTask: task, validation: { prompt: parent.trial!, expected: '', fileTask: task } };
-  const draft = initialInput({ parent: prior, clarify: true });
+  const draft = initialInput(editCases({ ...parent, fileTask: task }, [{ prompt: parent.trial!, expected: '', fileTask: task }]));
   const [json, text] = draft.files!.inputs;
   const binary = { ...text, content: Buffer.from(text.content).toString('base64'), encoding: 'base64' as const };
   const files = draft.checks[0].files!;
@@ -466,7 +514,7 @@ test('file identity uses exact paths and original bytes, including across text a
   files.inputs = [json, text];
   draft.files!.inputs = [binary, json];
   assert.equal(checkIssue(draft), 'duplicate');
-  assert.equal(startRequest(draft, {}, version, '').fileTask?.inputs['order.txt'], binary.content);
+  assert.equal(startRequest(draft, {}, version).fileTask?.inputs['order.txt'], binary.content);
 });
 
 test('file tasks require a prompt and unique output paths, with optional inputs', () => {
@@ -503,23 +551,22 @@ test('a resumed run supersedes a delayed pause without counting time spent pause
   assert.equal(elapsedTime({ ...parent, createdAt: 4, updatedAt: 13 }, 20), 9);
 });
 
-test('evaluation policies withhold private checks in trial mode and validate the requested evidence', () => {
-  const draft = initialInput({ parent, clarify: true });
+test('evaluation policies retain unchanged cases by ID and validate the requested evidence', () => {
+  const edit = editCases(parent, [extra]);
+  const draft = initialInput(edit);
   draft.policy = 'trial';
-  const request = startRequest(draft, { parent }, version, 'Answer');
-  assert.equal(request.policy, 'trial');
-  assert.ok(!request.validation && !request.additionalValidations);
-  assert.doesNotMatch(JSON.stringify(request), /held-out|private-answer/);
-  assert.equal(checkIssue({ ...draft, checks: [{ ...draft.checks[0], expected: '' }] }), undefined);
+  assert.deepEqual(startRequest(draft, edit, version), { parentId: parent.id, policy: 'trial' });
+  assert.equal(checkIssue({ ...draft, checks: [{ ...draft.checks[0], expected: '', exact: false }] }), undefined);
   draft.policy = 'specified';
-  assert.equal(checkIssue({ ...draft, checks: [], expected: '' }), 'specified');
+  assert.equal(checkIssue({ ...draft, checks: [], expected: '', exact: false }), 'specified');
   assert.equal(checkIssue({ ...draft, checks: [] }), undefined);
-  assert.equal(checkIssue({ ...draft, expected: '' }), undefined);
-  assert.deepEqual(startRequest(draft, { parent }, version, 'Answer').validation, parent.validation);
+  assert.equal(checkIssue({ ...draft, expected: '', exact: false }), 'specified');
+  assert.equal(checkIssue({ ...draft, trial: '', expected: '', exact: false }), undefined);
+  assert.equal(startRequest(draft, edit, version).materialGroups, undefined);
   draft.policy = 'repair';
   assert.equal(checkIssue({ ...draft, trial: '' }), 'repair');
   assert.equal(checkIssue(draft), undefined);
-  assert.equal(startRequest(draft, { parent }, version, 'Answer').policy, 'repair');
+  assert.equal(startRequest(draft, { parent }, version).policy, 'repair');
 });
 
 test('baseline is limited to compatible project deliveries and excluded for removal tests', () => {
@@ -529,12 +576,12 @@ test('baseline is limited to compatible project deliveries and excluded for remo
     { ...selected, stage: 'unchanged' }], parent, 'codex', version);
   assert.deepEqual(choices.map(row => row.id), ['current', parent.id]);
   const draft = { ...initialInput({ parent }), baselineId: selected.id, pruneUnusedTools: true };
-  const request = startRequest(draft, { parent }, version, '');
+  const request = startRequest(draft, { parent }, version);
   assert.equal(request.baselineId, selected.id);
   assert.equal(request.pruneUnusedTools, undefined);
-  const omit = startRequest(draft, { parent, reuseSkill: true, omitSkill: 'item' }, version, '');
+  const omit = startRequest(draft, { parent, reuseSkill: true, omitSkill: 'item' }, version);
   assert.equal(omit.baselineId, undefined);
-  assert.equal(omit.pruneUnusedTools, true);
+  assert.equal(omit.variant?.pruneUnusedTools, true);
 });
 
 test('removal respects required dependencies and prunes only newly orphaned tools', () => {
@@ -547,7 +594,7 @@ test('removal respects required dependencies and prunes only newly orphaned tool
   assert.deepEqual(unusedTools(skills, 'b'), []);
 });
 
-const { beginSubmission, completeSubmission, receipts, beginRegrade, pendingRegrades, completeRegrade } =
+const { beginSubmission, completeSubmission, receipts } =
   await import(new URL('./customizationOperations.ts', import.meta.url).href) as typeof import('./customizationOperations');
 
 function tab() {
@@ -577,43 +624,25 @@ test('HTTP clients need only getRandomValues to match a server SHA-256 and issue
 
 test('retry receipts survive reload without persisting prompts, private answers or uploaded text', () => {
   const store = tab();
-  const input = { goal: parent.goal, validation: parent.validation, parentId: parent.id,
+  const input = { goal: parent.goal, materialGroups: [{ purpose: 'development' as const, cases: [extra] }], parentId: parent.id,
     fileTask: { inputs: { 'a.csv': 'private-file', 'b.csv': 'second' }, outputs: { 'c.csv': 'result' } } };
   const first = beginSubmission(input, store);
   assert.equal(store.getItem('hg.customization.submissions.v1'), JSON.stringify([first]));
-  assert.doesNotMatch(store.contents(), /Sort by code|private|held-out|csv|second|result/);
+  assert.doesNotMatch(store.contents(), /Sort by code|private|sample-42|expected-23|csv|second|result/);
   const reordered = { ...input, fileTask: { ...input.fileTask, inputs: { 'b.csv': 'second', 'a.csv': 'private-file' } } };
   assert.deepEqual(beginSubmission(reordered, { ...store }), first);
   assert.equal(receipts(store).length, 1);
   assert.equal(receipts(tab()).length, 0);
 });
 
-test('manual regrade receipts survive reload, stay per run and case and use a new UUID on an explicit repeat', () => {
-  const store = tab();
-  const plan = { criteria: [{ kind: 'text' as const, id: 'secret', requirement: 'hidden', expected: 'criterion' }] };
-  const first = beginRegrade('old', 3, ' Fix spacing ', plan, false, store);
-  assert.equal(beginRegrade('old', 3, 'Fix spacing', plan, false, { ...store }), first);
-  assert.match(first, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
-  assert.doesNotMatch(store.contents(), /spacing|criterion|secret|hidden/);
-  assert.deepEqual(pendingRegrades('new', 3, store), []);
-  assert.deepEqual(pendingRegrades('old', 2, store), []);
-  const repeat = beginRegrade('old', 3, 'Fix spacing', plan, true, store);
-  assert.notEqual(repeat, first);
-  assert.deepEqual(pendingRegrades('old', 3, store), [repeat, first]);
-  completeRegrade('old', 3, first, store);
-  assert.deepEqual(pendingRegrades('old', 3, store), [repeat]);
-  completeRegrade('old', 3, repeat, store);
-  assert.deepEqual(pendingRegrades('old', 3, store), []);
-});
-
 test('each changed request has its own ID, and explicit new work releases only the matching receipt', () => {
   const store = tab();
-  const input = { goal: parent.goal, validation: parent.validation!, fileTask: trialFiles };
+  const input = { goal: parent.goal, materialGroups: [{ purpose: 'development' as const, cases: [extra] }], fileTask: trialFiles };
   const first = beginSubmission(input, store);
   const ids = new Set([first.id]);
   for (const change of [
     { goal: input.goal + ' ' },
-    { validation: { ...input.validation, expected: 'changed answer' } },
+    { materialGroups: [{ purpose: 'development' as const, cases: [{ ...extra, expected: 'changed answer' }] }] },
     { fileTask: { ...trialFiles, inputs: { 'in.csv': 'changed' } } },
     { parentId: parent.id }, { harnessVersion: version },
   ]) ids.add(beginSubmission({ ...input, ...change }, store).id);
@@ -651,6 +680,7 @@ test('the queue clock excludes waiting time for new and resumed jobs', () => {
   const queued: Run = { ...parent, stage: 'queued' };
   assert.equal(elapsedTime(queued, 120000), 0);
   assert.equal(elapsedTime({ ...queued, elapsedMs: 2400 }, 120000), 2400);
+  assert.equal(elapsedTime({ ...queued, stage: 'validating', elapsedMs: 2400 }, 120000), 2400);
   assert.equal(elapsedTime({ ...queued, elapsedMs: 2400, resumedAt: 119000 }, 120000), 3400);
 });
 
@@ -718,8 +748,8 @@ test('component evidence distinguishes loads, reads and calls and describes conf
   assert.match(usageLabel(mk('template'), en), /Template read/);
   assert.match(usageLabel(mk('reference'), en), /Reference read/);
   assert.match(usageLabel(mk('tool'), en), /instructions read/);
-  assert.match(usageLabel(mk('mcp'), en), /MCP called/);
-  assert.equal(usageLabel(undefined, en), 'Component used');
+  assert.match(usageLabel(mk('mcp'), en), /MCP instructions read/);
+  assert.equal(usageLabel(undefined, en), 'Component material read');
   assert.match(componentUsage('mcp', zh), /标准输入输出.*Bubblewrap.*Python 3/);
   assert.match(componentUsage('mcp', en), /stdio.*Bubblewrap.*Python 3/);
   for (const t of [zh, en]) assert.doesNotMatch(componentUsage('mcp', t), /仅支持|only|codex-mcp/);
@@ -734,116 +764,288 @@ test('component evidence distinguishes loads, reads and calls and describes conf
   assert.deepEqual(deliveryConfigs({ ...parent, skill: mk(undefined), downloadUrl: '/download' }), []);
 });
 
-test('everyday wording stays separate from trial, expected text and private checks, including revisions', () => {
+test('everyday wording can be revised or cleared independently of inherited trials and other materials', () => {
   const dailyRequest = 'Prepare the report.\nUse the usual template.';
-  const edit = { parent: { ...parent, dailyRequest }, clarify: true };
+  const edit = editCases({ ...parent, dailyRequest }, [extra]);
   const draft = initialInput(edit);
   assert.equal(draft.dailyRequest, dailyRequest);
-  const request = startRequest(draft, edit, version, 'Answer');
-  assert.equal(request.dailyRequest, dailyRequest);
-  assert.equal(request.trial, parent.trial);
-  assert.equal(request.expected, parent.expected);
-  assert.deepEqual(request.validation, parent.validation);
-  assert.ok(!Object.hasOwn(startRequest({ ...draft, dailyRequest: '  ' }, edit, version, 'Answer'), 'dailyRequest'));
+  assert.deepEqual(startRequest(draft, edit, version), { parentId: parent.id });
+  for (const value of ['', 'revised'])
+    assert.deepEqual(startRequest({ ...draft, dailyRequest: value }, edit, version), { parentId: parent.id, dailyRequest: value });
   assert.ok(inheritedExpectations(draft, { ...draft, dailyRequest: 'changed' }).length);
-  const trial = startRequest({ ...draft, dailyRequest: 'changed' }, { parent: edit.parent, reuseSkill: true }, version, 'Answer');
-  assert.equal(trial.dailyRequest, dailyRequest);
-  const contrast = startRequest({ ...draft, dailyRequest: 'changed' },
-    { parent: edit.parent, reuseSkill: true, omitSkill: 'one' }, version, 'Answer');
-  assert.equal(contrast.dailyRequest, dailyRequest);
 });
 
 test('delivery hints round-trip per task and do not turn identical material into an independent check', () => {
   const fileTask = { inputs: { 'parts.json': '[]' }, outputs: { 'result.json': '[]' }, actorView: 'daily' as const };
-  const edit = { clarify: true, parent: { ...parent, validationPurpose: 'development' as const, fileTask,
-    validation: { ...parent.validation!, fileTask: { ...fileTask, actorView: 'instructed' as const } } } };
+  const edit = editCases({ ...parent, fileTask }, [{ ...extra, fileTask: { ...fileTask, actorView: 'instructed' } }]);
   const draft = initialInput(edit);
-  const request = startRequest(draft, edit, version, 'Reply');
+  const request = startRequest({ ...draft, resubmitTrial: true, exact: false, checks: draft.checks.map(c => ({ ...c, resubmit: true })) }, edit, version);
   assert.equal(request.fileTask?.actorView, 'daily');
-  assert.equal(request.validation?.fileTask?.actorView, 'instructed');
+  assert.equal(request.materialGroups?.[0].cases?.[0].fileTask?.actorView, 'instructed');
   assert.equal(checkIssue({ ...draft, checks: [{ ...draft.checks[0], prompt: draft.trial }] }), 'duplicate');
   const automatic = { ...draft, files: { ...draft.files!, actorView: undefined } };
-  assert.ok(!Object.hasOwn(startRequest(automatic, edit, version, 'Reply').fileTask!, 'actorView'));
+  assert.ok(!Object.hasOwn(startRequest(automatic, edit, version).fileTask!, 'actorView'));
   assert.deepEqual(inheritedExpectations(draft, automatic).map(row => row.paths), [['result.json']]);
 });
 
-test('only an independent field review accepts a declared private deliverable without a reference', () => {
+test('only independent and repair development tasks can leave criteria to the author, and binary files need a basis', () => {
+  const check = { key: 0, prompt: 'Fixed input', files: undefined, expected: '', scoring: '', exact: false,
+    reuseScoring: false };
+  const binary = { inputs: [{ name: 'raw', encoding: 'base64' as const, content: 'AA==' }], outputs: [] };
+  for (const policy of ['independent', 'repair'] as const) {
+    const draft = { ...initialInput({}), policy, trial: 'Public', checks: [check] };
+    assert.equal(checkIssue(draft), undefined);
+    const request = startRequest(draft, {}, version);
+    assert.deepEqual(request.materialGroups, [{ purpose: 'development', cases: [{ prompt: check.prompt }] }]);
+    assert.equal(checkIssue({ ...draft, files: binary }), 'binaryBasis');
+    assert.equal(checkIssue({ ...draft, checks: [{ ...check, files: binary }] }), undefined);
+    assert.equal(checkIssue({ ...draft, checks: [{ ...check, files: binary, mandatory: true }] }), 'binaryBasis');
+    assert.equal(checkIssue({ ...draft, files: binary, expected: 'Read zero' }), undefined);
+    assert.equal(checkIssue({ ...draft, files: binary, policy: 'trial' }), undefined);
+    assert.equal(checkIssue({ ...draft, expected: 'Good', policy: 'specified' }), 'incomplete');
+  }
+});
+
+test('specified checks require grading evidence, explicit inventory scope round-trips', () => {
   const files = { inputs: [{ name: 'in.txt', content: 'hold-out' }],
     outputs: [{ name: 'report.txt', content: '', noReference: true as const }] };
   const check = { key: 0, prompt: 'prepare', files, expected: '', scoring: '', exact: false, reuseScoring: false };
   const draft = { ...initialInput({}), policy: 'independent' as const, trial: 'public', checks: [check] };
-  assert.equal(checkIssue(draft), 'incomplete');
-  assert.equal(checkIssue(draft, undefined, undefined, true), undefined);
-  assert.equal(checkIssue({ ...draft, policy: 'specified' }, undefined, undefined, true), 'incomplete');
-  assert.equal(checkIssue({ ...draft, checks: [{ ...check, files: { ...files, outputs: [] } }] }, undefined, undefined, true), 'incomplete');
-  const request = startRequest(draft, {}, version, '');
-  assert.deepEqual(request.validation?.fileTask, { inputs: { 'in.txt': 'hold-out' }, outputs: {}, deliverables: ['report.txt'] });
+  assert.equal(checkIssue(draft), undefined);
+  assert.equal(checkIssue({ ...draft, trial: '', policy: 'specified' }), 'incomplete');
+  assert.equal(checkIssue({ ...draft, trial: '', policy: 'specified', checks: [{ ...check, files: { ...files, outputs: [] } }] }), 'incomplete');
+  const limited = { ...files, outputs: [{ ...files.outputs[0], presenceOnly: true }] };
+  const scoped = { ...draft, files: limited, policy: 'specified' as const, checks: [{ ...check, files: limited }] };
+  assert.equal(checkIssue(scoped), undefined);
+  assert.equal(checkIssue({ ...scoped, checks: [] }), undefined);
+  const request = startRequest(scoped, {}, version);
+  assert.deepEqual(request.materialGroups?.[0].cases?.[0].fileTask, { inputs: { 'in.txt': 'hold-out' }, outputs: {}, deliverables: ['report.txt'], presenceOnly: ['report.txt'] });
+  const edit = editCases({ ...parent, fileTask: request.fileTask, exact: undefined, expected: undefined }, request.materialGroups![0].cases!);
+  assert.deepEqual(startRequest(initialInput(edit), edit, version), { parentId: parent.id });
+  const scoring = JSON.stringify({ criteria: [{ id: 'result', path: 'report.txt', kind: 'text', expected: 'OK', requirement: 'code' }] });
+  assert.equal(checkIssue({ ...scoped, scoring }), 'presenceOnly');
+  assert.equal(checkIssue({ ...scoped, files: { ...files, outputs: [...limited.outputs, { ...files.outputs[0], name: 'notes.txt' }] }, checks: [] }), 'specified');
 });
 
-test('retained checks default to user_only purpose and transmit explicit development selection and deliveryReview', () => {
-  const edit = { parent, clarify: true };
+test('mandatory scope and independent review can change without resubmitting a case', () => {
+  const edit = editCases(parent, [extra]);
   const draft = initialInput(edit);
-  assert.equal(draft.validationPurpose, 'user_only');
-  assert.equal(startRequest(draft, edit, version, 'Reply').validationPurpose, 'user_only');
-  assert.equal(
-    startRequest({
-      ...draft,
-      validationPurpose: 'development',
-      checks: draft.checks.map(c => ({ ...c, purpose: 'development' as const })),
-      deliveryReview: true,
-    }, edit, version, 'Reply').deliveryReview,
-    true,
-  );
-  assert.equal(
-    startRequest({
-      ...draft,
-      validationPurpose: 'development',
-      checks: draft.checks.map(c => ({ ...c, purpose: 'development' as const })),
-    }, edit, version, 'Reply').validationPurpose,
-    'development',
-  );
+  draft.checks[0].mandatory = false;
+  assert.deepEqual(startRequest({ ...draft, deliveryReview: true, trialMandatory: false }, edit, version), {
+    parentId: parent.id, deliveryReview: true, trialMandatory: false,
+    materialGroups: [{ id: 'cases/原组', purpose: 'development', mandatory: false }],
+  });
+  const review = { parent: { ...parent, trialId: undefined }, reuseSkill: true };
+  const reuse = initialInput(review);
+  assert.equal(reuse.trial, '');
+  assert.deepEqual(startRequest({ ...reuse, deliveryReview: true }, review, version),
+    { parentId: parent.id, reuseSkill: true, deliveryReview: true });
 });
 
-test('mixed check purposes emit materialGroups and allow user_only checks to repeat the trial input', () => {
+test('new cases are development materials and only references may repeat required inputs', () => {
   const draft = {
     ...initialInput({}),
     goal: 'Handle orders',
     trial: 'Order 001',
     expected: 'OK',
     checks: [
-      { key: 0, prompt: 'Order 002', expected: 'DEV', exact: true, files: undefined, scoring: '', reuseScoring: false, purpose: 'development' as const },
-      { key: 1, prompt: 'Order 001', expected: 'USER', exact: true, files: undefined, scoring: '', reuseScoring: false, purpose: 'user_only' as const },
+      { key: 0, prompt: 'Order 002', expected: 'DEV', exact: true, files: undefined, scoring: '', reuseScoring: false },
+      { key: 1, prompt: 'Order 001', expected: 'REFERENCE', exact: true, files: undefined, scoring: '', reuseScoring: false, mandatory: false },
     ],
   };
   assert.equal(checkIssue(draft), undefined);
-  const req = startRequest(draft, {}, version, '');
-  assert.equal(req.validation, undefined);
-  assert.equal(req.additionalValidations, undefined);
+  const req = startRequest(draft, {}, version);
   assert.equal(req.materialGroups?.length, 2);
   assert.deepEqual(req.materialGroups?.map(g => [g.purpose, g.cases?.map(c => c.prompt)]), [
     ['development', ['Order 002']],
-    ['user_only', ['Order 001']],
+    ['development', ['Order 001']],
   ]);
-  // Two identical user_only checks are still rejected as duplicates within the user_only group.
-  assert.equal(checkIssue({
-    ...draft,
-    checks: [...draft.checks, { ...draft.checks[1], key: 2 }],
-  }), 'duplicate');
-  // A development check repeating the trial is rejected as duplicate.
-  assert.equal(checkIssue({
-    ...draft,
-    checks: [{ ...draft.checks[0], prompt: draft.trial }],
-  }), 'duplicate');
+  // A read-only example can repeat a task. Two commissioned checks cannot.
+  const repeated = { ...draft.checks[0], prompt: draft.trial };
+  assert.equal(checkIssue({ ...draft, checks: [repeated] }), undefined);
+  assert.equal(checkIssue({ ...draft, checks: [{ ...repeated, mandatory: true }] }), 'duplicate');
 });
 
 test('goalAllowOutboundSearch defaults to false, honors explicit opt-in, and carries forward on continuation', () => {
-  const fresh = { ...initialInput({}), goal: 'Search plugins for lint', goalAllowOutboundSearch: true };
-  assert.equal(startRequest(fresh, {}, version, 'Reply').goalAllowOutboundSearch, true);
+  const fresh = { ...initialInput({}), goal: 'Search plugins for lint', research: { mode: 'selected', picks: { goal: true } } as const };
+  assert.equal(startRequest(fresh, {}, version).goalAllowOutboundSearch, true);
   const continued = initialInput({ parent: { ...parent, goalAllowOutboundSearch: true } });
-  assert.equal(continued.goalAllowOutboundSearch, true);
-  assert.equal(startRequest(continued, { parent: { ...parent, goalAllowOutboundSearch: true } }, version, 'Reply').goalAllowOutboundSearch, true);
+  assert.equal(startRequest(continued, { parent: { ...parent, goalAllowOutboundSearch: true } }, version).goalAllowOutboundSearch, undefined);
   assert.equal(
-    startRequest({ ...continued, goalAllowOutboundSearch: false }, { parent: { ...parent, goalAllowOutboundSearch: true } }, version, 'Reply').goalAllowOutboundSearch,
+    startRequest({ ...continued, research: { mode: 'selected', picks: {} } },
+      { parent: { ...parent, goalAllowOutboundSearch: true } }, version).goalAllowOutboundSearch,
     false,
   );
+});
+
+test('existing groups remain references until explicitly changed', () => {
+  const edit = editCases(parent, [extra]);
+  edit.parent.materialGroups!.push({ id: 'samples', purpose: 'development', label: 'Public',
+    caseCount: 1, mandatory: false, allowOutboundSearch: false, allowDistribution: false });
+  edit.parent.developmentCases!.push({ id: 'second', groupId: 'samples', case: { prompt: 'new', expected: 'OK' } });
+  const draft = initialInput(edit);
+  assert.deepEqual(draft.checks.map(c => c.prompt), [extra.prompt, 'new']);
+  assert.deepEqual(startRequest(draft, edit, version), { parentId: parent.id });
+  const removed = startRequest({ ...draft, checks: draft.checks.slice(1) }, edit, version);
+  assert.deepEqual(removed.materialGroups, [{ id: 'cases/原组', purpose: 'development', cases: [] }]);
+  const next = { ...edit, clarify: false };
+  const current = initialInput(next);
+  assert.equal(current.checks.length, 1);
+  assert.equal(current.optionalGroups[0].id, 'samples');
+  assert.deepEqual(startRequest(current, next, version), { parentId: parent.id });
+  const explicit = startRequest({ ...current, retainGroups: ['samples'] }, next, version);
+  assert.deepEqual(explicit.materialGroups, [{ id: 'samples', purpose: 'development' }]);
+});
+
+test('optional trials use explicit references and inactive or generated trials are never submitted silently', () => {
+  const prior = { ...parent, trialMandatory: false };
+  const edit = { parent: prior };
+  const draft = initialInput(edit);
+  assert.equal(draft.trial, '');
+  assert.deepEqual(startRequest(draft, edit, version), { parentId: parent.id });
+  const retained = { ...draft, ...draft.optionalTrial };
+  assert.deepEqual(startRequest(retained, edit, version), { parentId: parent.id, trialId: parent.trialId });
+  assert.deepEqual(startRequest({ ...retained, expected: 'updated' }, edit, version),
+    { parentId: parent.id, trialId: parent.trialId, expected: 'updated', exact: true });
+  const waiting = { ...edit, clarify: true };
+  assert.equal(initialInput(waiting).trial, parent.trial);
+  assert.deepEqual(startRequest(initialInput(waiting), waiting, version), { parentId: parent.id });
+  const generated = initialInput({ parent: { ...parent, trialId: undefined } });
+  assert.equal(generated.trial, '');
+  assert.equal(generated.optionalTrial, undefined);
+  const revoked = initialInput({ parent: { ...prior, materialGroups: [{
+    id: 'development-inputs', purpose: 'development', label: 'Root',
+    mandatory: false, caseCount: 1, revokedAt: 10, allowOutboundSearch: false, allowDistribution: false,
+  }] } });
+  assert.equal(revoked.optionalTrial, undefined);
+  assert.equal(revoked.reference, '');
+});
+
+test('trial-only editing sends only public group edits and optional material does not reserve an environment', () => {
+  const edit = editCases(parent, [extra]);
+  edit.parent.materialGroups!.push({ id: 'development-inputs', purpose: 'development', label: 'Root',
+    caseCount: 2, mandatory: true, allowOutboundSearch: false, allowDistribution: false });
+  edit.parent.developmentCases!.push({ id: 'other', groupId: 'development-inputs', case: { prompt: 'Other' } });
+  const draft = initialInput(edit);
+  assert.equal(draft.checks.length, 2);
+  draft.policy = 'trial';
+  draft.checks[1].prompt = 'New';
+  assert.deepEqual(startRequest(draft, edit, version), {
+    parentId: parent.id, policy: 'trial',
+    materialGroups: [{ id: 'development-inputs', purpose: 'development', cases: [{ id: 'other', prompt: 'New' }] }],
+  });
+  draft.policy = 'specified';
+  draft.checks[1].files = { inputs: [], outputs: [], environment: 'not-installed' };
+  assert.equal(checkIssue(draft, undefined, []), 'environment');
+  draft.checks[1].mandatory = false;
+  assert.equal(checkIssue(draft, undefined, []), undefined);
+});
+
+test('withdrawn or incomplete groups cannot be edited or cleared implicitly', () => {
+  const { parent: run } = editCases(parent, [extra]);
+  for (const change of [{ revokedAt: 10 }, { caseCount: 2 }]) {
+    const edit = { parent: { ...run, materialGroups: run.materialGroups!.map(group => ({ ...group, ...change })) } };
+    const draft = initialInput(edit);
+    assert.deepEqual(draft.checks, []);
+    assert.deepEqual(startRequest(draft, edit, version), { parentId: parent.id });
+  }
+});
+
+test('a fixed bundle starts without transferring the parent recommendation obligation to a new agent', () => {
+  const edit = { parent: { ...parent, recommendationRequest: 'required' as const }, reuseSkill: true };
+  const draft = initialInput(edit);
+  assert.equal(draft.recommendationRequest, undefined);
+  assert.equal(draft.deliveryReview, false);
+  assert.deepEqual(startRequest(draft, edit, version), { parentId: parent.id, reuseSkill: true });
+  draft.recommendationRequest = 'required';
+  assert.equal(startRequest(draft, edit, version).deliveryReview, undefined);
+  draft.deliveryReview = true;
+  assert.deepEqual(startRequest(draft, edit, version), {
+    parentId: parent.id, reuseSkill: true, recommendationRequest: 'required', deliveryReview: true,
+  });
+});
+
+test('the recommendation, review and each task agreement are independently editable', () => {
+  const edit = editCases({
+    ...parent, trialMode: 'grade', trialSide: 'both', trialRepeats: 1, recommendationRequest: 'none',
+  }, [
+    { ...extra, mode: 'observe', side: 'candidate', repeats: 4, mandatory: false },
+    { prompt: 'another', mode: 'grade', side: 'original', repeats: 1 },
+  ]);
+  const draft = initialInput(edit);
+  assert.deepEqual(startRequest(draft, edit, version), { parentId: parent.id });
+  assert.equal(draft.checks[0].caseMandatory, false);
+  Object.assign(draft, { trialMode: 'observe', trialSide: 'original', trialRepeats: 0, recommendationRequest: 'required', deliveryReview: true });
+  draft.checks[0].caseMandatory = true;
+  const request = startRequest(draft, edit, version);
+  assert.deepEqual(request, {
+    parentId: parent.id, trialMode: 'observe', trialSide: 'original', trialRepeats: 0, recommendationRequest: 'required', deliveryReview: true,
+    materialGroups: [{ id: 'cases/原组', purpose: 'development', cases: [
+      { id: 'item-0', ...extra, mode: 'observe', side: 'candidate', repeats: 4, mandatory: true },
+      { id: 'item-1', prompt: 'another', mode: 'grade', side: 'original', repeats: 1 },
+    ] }],
+  });
+  assert.equal(checkIssue({ ...draft, trialRepeats: -1 }), 'repeats');
+});
+
+test('switching the fault back restores the other task and keeps a new primary ID stable across retries', () => {
+  const edit = editCases({ ...parent, policy: 'repair', repairTargetCaseId: 'fault', recommendationRequest: 'none',
+    trialMode: 'observe', trialSide: 'original', trialRepeats: 1 }, [{ ...extra, id: 'fault', mode: 'grade', side: 'both' }]);
+  const draft = initialInput(edit);
+  Object.assign(draft, selectFailure(draft));
+  assert.deepEqual(startRequest(draft, edit, version), { parentId: parent.id, repairTargetCaseId: parent.trialId });
+  Object.assign(draft, selectFailure(draft, draft.checks[0]));
+  assert.deepEqual(startRequest(draft, edit, version), { parentId: parent.id });
+  draft.checks[0].prompt = 'updated failure';
+  assert.equal(startRequest(draft, edit, version).repairTargetCaseId, 'fault');
+
+  const onlyExtra = editCases({ ...parent, policy: 'repair', repairTargetCaseId: 'fault', trial: undefined,
+    trialId: undefined, expected: undefined }, [{ ...extra, id: 'fault' }]);
+  const next = initialInput(onlyExtra);
+  Object.assign(next, selectFailure(next));
+  Object.assign(next, selectFailure(next, next.checks[0]));
+  assert.deepEqual(startRequest(next, onlyExtra, version), { parentId: parent.id });
+  Object.assign(next, selectFailure(next), { trial: 'new primary' });
+  const request = startRequest(next, onlyExtra, version);
+  assert.ok(request.trialId);
+  assert.equal(request.trialId, request.repairTargetCaseId);
+  Object.assign(next, selectFailure(next, next.checks[0]));
+  Object.assign(next, selectFailure(next));
+  assert.deepEqual(startRequest(next, onlyExtra, version), request);
+
+  const removed = { ...next, trial: '', trialId: undefined, repairTargetCaseId: undefined };
+  const replacement = { ...removed, ...changeTrial(next, removed, next.trial) };
+  const submitted = startRequest(replacement, onlyExtra, version);
+  assert.ok(submitted.trialId && submitted.trialId !== request.trialId);
+  assert.equal(submitted.repairTargetCaseId, submitted.trialId);
+});
+
+test('an extra case can be the only reported failure and an observation needs no grading rule', () => {
+  const draft = initialInput({});
+  draft.policy = 'repair';
+  draft.repairTargetCaseId = 'dev-1';
+  draft.checks = [{ key: 1, id: 'dev-1', caseMandatory: true, mode: 'grade', side: 'both',
+    prompt: 'reproduce', files: undefined, expected: 'sorted', exact: false, scoring: '', reuseScoring: false }];
+  assert.equal(checkIssue(draft), undefined);
+  const body = startRequest(draft, {}, version);
+  assert.equal(body.repairTargetCaseId, 'dev-1');
+  assert.equal(body.trial, undefined);
+  assert.equal(body.materialGroups?.[0].cases?.[0].side, 'both');
+  const observation = { ...initialInput({}), trial: 'Just look', policy: 'specified' as const, trialMode: 'observe' as const };
+  assert.equal(checkIssue(observation), undefined);
+  assert.equal(checkIssue({ ...observation, trialMode: 'grade' }), 'specified');
+});
+
+test('the fixed-version baseline follows required sides, including a repair, independently of shortcuts', () => {
+  const draft = initialInput({ parent });
+  assert.equal(fixedTrialOnly(draft), true);
+  draft.policy = 'trial';
+  draft.trialSide = 'both';
+  assert.equal(fixedTrialOnly(draft), false);
+  draft.trialSide = 'candidate';
+  draft.checks.push({ key: 0, id: 'extra', prompt: 'another', expected: '', exact: false, scoring: '', files: undefined,
+    reuseScoring: false, mandatory: false, side: 'original' });
+  assert.equal(fixedTrialOnly(draft), true);
+  draft.repairTargetCaseId = 'extra';
+  assert.equal(fixedTrialOnly(draft), false);
 });
