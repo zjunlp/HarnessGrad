@@ -79,6 +79,7 @@
 .console-shell .settings__model-light[data-state="ready"] { background: var(--ok); }
 .console-shell .settings__model-light[data-state="incomplete"] { background: var(--warn); }
 .console-shell .settings__model-source {
+  overflow-wrap: anywhere;
   padding: 0 .45em;
   border-radius: .375rem;
   color: var(--n-600);
@@ -132,4 +133,32 @@
   .console-shell .settings__nav { display: flex; border: 0; padding: 6px 12px; }
   .console-shell .settings__row { grid-template-columns: minmax(0, 1fr); }
   .console-shell .settings__control { justify-content: flex-start; }
+}
+
+.console-shell .settings__provider {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.console-shell .settings__provider[aria-pressed=true] {
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.console-shell .settings__provider-fields {
+  display: flex;
+  align-items: end;
+  gap: .5rem;
+}
+.console-shell .settings__provider-fields > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+.console-shell .settings__provider-fields > :last-child {
+  flex: 1.6;
+  min-width: 0;
+}
+@media (max-width: 640px) {
+  .console-shell .settings__provider-fields { flex-wrap: wrap; }
+  .console-shell .settings__provider-fields > :first-child { flex-basis: 100%; }
 }

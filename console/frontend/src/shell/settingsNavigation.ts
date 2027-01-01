@@ -5,7 +5,7 @@ export type ModelSettingsDestination = { side?: DomainModelSide }
 
 export type SettingsView = {
   section: 'general' | 'models'
-  modelPurpose: 'customization' | 'assistant'
+  modelPurpose: 'customization' | 'assistant' | 'providers'
   modelTarget?: DomainModelSide
 }
 

@@ -108,6 +108,11 @@ JSON POST 需要单个 Content-Length（最多 1 MiB）、`Content-Type: applica
 `/api/paas/v4`。这些路径也可带尾斜杠。其他合法自定义路径显示为已配置但隐藏。
 编辑已保存的配置时，服务地址和密钥留空可沿用原值。启动 task 时留空使用原地址及其绑定密钥。
 预检会拒绝带 userinfo、查询、片段或控制字符的地址。测试失败会返回脱敏的错误类型。
+编辑助手的“测试连接”只请求服务地址下的 `GET /models`，不生成回复。填写模型名称后，
+Console 还会检查返回的列表中是否有完全匹配的模型 ID。旧客户端不传 `model` 时只检查列表接口。
+失败时 `ok` 为 `false`，`code` 区分连接被拒绝、超时、鉴权、路径、模型未列出等情况。
+上游 HTTP 错误还会返回数值 `status`。模型未列出可能与权限或列表覆盖范围有关。
+服务端不会返回上游响应正文、异常文本或模型列表。列表检查通过不保证实际推理可用。
 `POST /api/explain` 可能调用模型，即使无 Origin 的本机调用也一样；仅在明确授权后使用。
 
 观察已有结果只需将 `HG_CONSOLE_RUNS` 指向结果根目录；上例与源码 checkout 的默认运行结果目录一致。空列表时先核对该路径。启动实验或候选试跑还需要数据、模型端点及共享预算配置；预览中检查任务池、模型角色和预算。`rounds=0` 不表示只运行一题，可能测量整个选定任务池。
@@ -244,6 +249,21 @@ Console 启动的实验即使在建立 run 目录前失败，也会在 Runs 中�
 | `POST /api/domain/<id>/add-reference` | 在作业边界给未冻结的运行补充资料。在 `source` 中提供一个 `path`、`url` 或 `text` |
 | `POST /api/domain/<id>/retry-reference` | 重试指定 `source_id`。可在 `replacement` 中提供一个 `path`、`url` 或 `text` |
 
+### 服务商与模型选择
+
+在「设置 → 模型 → 服务商」点击「添加服务商」，自行填写服务商名称、服务地址和 API 密钥。
+点击「获取模型」，选定默认模型并保存服务商。
+如果服务不支持列出模型，可直接输入模型 ID。只有点击「获取模型」才会请求服务商的
+`GET /models`，超时为 12 秒，响应上限为 2 MB，最多保留 500 个去重后的模型 ID。
+包含 API 密钥或非公开地址路径片段的模型 ID 会被过滤。测试和保存使用相同的校验规则。
+
+配置服务商后，在「定制 Harness」编辑任一角色或在「编辑 Harness」配置助手时，可在配置来源中
+切换到「服务商」，一键选取服务商与模型并直接测试或保存。在「服务商」页签编辑地址和密钥会同步到
+关联角色，修改默认模型不会覆盖各角色的选型。切换到自定义端点、服务端配置或继承模式可解除关联。
+仍有关联角色的服务商无法删除。若草稿使用的服务商已删除，需要重新选择服务商及模型才能测试或保存。
+密钥跟随地址一起保存在 Console 的本地设置文件中，权限为
+`0600`。浏览器只能读取密钥是否已设置。换地址时需要重新填写密钥。
+
 模型设置使用 `GET /api/settings` 和 `POST /api/settings`。四项定制设置分别使用
 `customization`、`domain_actor`、`domain_judge`、`domain_judge_review`。
 向对应项提交 `base_url`、`model` 和 `api_key` 保存独立模型。提交
@@ -251,6 +271,13 @@ Console 启动的实验即使在建立 run 目录前失败，也会在 Runs 中�
 保存这两种模式时会移除该角色之前保存的独立端点配置。
 `GET` 返回脱敏配置及 `domain_models` 中各项生效的模型与来源。
 `POST /api/settings/test` 指定 `side` 可测试生效配置，也可附上草稿字段或 `mode` 测试后再保存。
+
+向 `POST /api/settings` 提交 `provider` 对象可新增或更新服务商。字段包括 `name`、
+`base_url`、`api_key`、`models`（首项为默认模型），更新时附带 `id`。新建时可用 `from_side`
+导入已有端点。提交 `{"provider":{"id":"…","delete":true}}` 删除服务商。
+使用 `GET /api/settings` 返回的 `providers` 中的 ID，向角色提交
+`{"domain_actor":{"provider":"…","model":"vendor/model"}}` 即可关联，可同时提交多个角色。
+`POST /api/settings/providers/models` 接收地址和密钥或已有服务商的 `id`，仅返回筛选后的模型列表和数量。
 
 ### `GET /api/runs/<id>/history?from=1&to=N`
 
