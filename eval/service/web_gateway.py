@@ -521,6 +521,17 @@ def parse_serper(payload: dict, num: int = 10) -> list[dict]:
             if r.get("link")]
 
 
+def parse_keenable(payload: dict, num: int = 10) -> list[dict]:
+    if (not isinstance(payload, dict) or not isinstance(payload.get("results"), list)
+            or any(not isinstance(row, dict) for row in payload["results"])
+            or payload.get("error")):
+        raise ValueError("keenable response has invalid or missing results")
+    return [{"title": str(r.get("title", "")), "url": str(r.get("url", "")),
+             "snippet": str(r.get("snippet", ""))}
+            for r in (payload.get("results") or [])[:num]
+            if r.get("url")]
+
+
 def parse_fetched(status: int, url: str, body: bytes) -> dict:
     text = body.decode("utf-8", errors="replace")
     return {"url": url, "status": status, "text": text, "bytes": len(body)}
@@ -529,7 +540,7 @@ def parse_fetched(status: int, url: str, body: bytes) -> dict:
 def selected_providers() -> tuple[str, str, str | None]:
     search = os.environ.get("HG_WEB_SEARCH", "searxng").lower()
     fetch = os.environ.get("HG_WEB_FETCH", "http").lower()
-    if search not in {"searxng", "serper", "google", "none"}:
+    if search not in {"searxng", "serper", "keenable", "google", "none"}:
         raise ValueError(f"unknown HG_WEB_SEARCH provider {search!r}")
     if fetch not in {"http", "crawl4ai", "jina"}:
         raise ValueError(f"unknown HG_WEB_FETCH provider {fetch!r}")
@@ -541,6 +552,7 @@ def selected_providers() -> tuple[str, str, str | None]:
         raise ValueError(f"{fetch} fetch provider is unavailable: SSRF policy requires "
                          "the pinned HTTP fetch provider")
     missing = {"serper": ["SERPER_API_KEY"],
+               "keenable": ["KEENABLE_API_KEY"],
                "google": ["GOOGLE_API_KEY", "GOOGLE_CSE_ID"],
                "jina": ["JINA_API_KEY"]}
     required = missing.get(search, []) + missing.get(fetch, [])
@@ -661,6 +673,15 @@ class WebGateway:
                     raise ProviderError(f"serper returned HTTP {status}", status=status,
                                         bytes_=len(body))
                 results = parse_serper(json.loads(body), num)
+            elif self.search == "keenable":
+                status, body = _json_request(
+                    "https://api.keenable.ai/v1/search", {"query": query, "max_results": num},
+                    {"X-API-Key": os.environ["KEENABLE_API_KEY"],
+                     "Content-Type": "application/json"})
+                if status >= 400:
+                    raise ProviderError(f"keenable returned HTTP {status}", status=status,
+                                        bytes_=len(body))
+                results = parse_keenable(json.loads(body), num)
             else:
                 url = "https://www.googleapis.com/customsearch/v1?" + urllib.parse.urlencode({
                     "key": os.environ["GOOGLE_API_KEY"], "cx": os.environ["GOOGLE_CSE_ID"],
