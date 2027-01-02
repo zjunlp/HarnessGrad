@@ -174,19 +174,12 @@
 }
 .console-shell :is(.sh-env[data-state="ok"] i, .sh-running-dot) {
   background: var(--ok);
-  animation: sh-health-pulse 3s ease-out infinite;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ok) 27%, transparent);
 }
 .console-shell .sh-env[data-state="bad"] i { background: var(--bad); }
 .console-shell .sh-env span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .console-shell .sh-env-count { font-family: var(--hg-font-sans); font-weight: 600; color: var(--n-900); }
 .console-shell .sh-env-revision { font-size: 10px; }
-@keyframes sh-health-pulse {
-  0%, 100% { box-shadow: 0 0 0 1px color-mix(in srgb, var(--ok) 27%, transparent); }
-  45% { box-shadow: 0 0 0 4px transparent; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .console-shell :is(.sh-env[data-state="ok"] i, .sh-running-dot) { animation: none; }
-}
 
 .console-shell .side {
   display: flex;
@@ -332,7 +325,6 @@
   border: 1px solid var(--n-200);
   border-radius: 14px;
   background: var(--surface-glass);
-  backdrop-filter: blur(14px);
   color: var(--n-900);
   box-shadow: var(--glass-shadow);
 }

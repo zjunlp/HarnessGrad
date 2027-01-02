@@ -279,7 +279,6 @@
 .console-shell dialog[open], .console-shell .dropdown-popup:popover-open {
   background: var(--surface-glass);
   box-shadow: var(--glass-shadow);
-  backdrop-filter: blur(16px) saturate(135%);
 }
 
 .console-shell dialog[open] { animation: surface-in var(--motion-medium) var(--ease-ui); }
@@ -287,7 +286,6 @@
 
 .console-shell dialog::backdrop {
   background: var(--backdrop);
-  backdrop-filter: blur(3px);
 }
 
 .console-shell dialog[open]::backdrop { animation: fade-in var(--motion-medium) var(--ease-ui); }

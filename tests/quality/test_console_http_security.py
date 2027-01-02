@@ -8,11 +8,15 @@ from __future__ import annotations
 import http.client
 import importlib.util
 import json
+import socket
+import ssl
 import threading
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.error import HTTPError, URLError
 
 import pytest
+from console.common.settings import probe_endpoint
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -191,6 +195,53 @@ def test_probe_disables_redirects_and_sends_secret_only_to_configured_url(consol
     assert status == 200 and json.loads(raw)["models"] == [] and json.loads(raw)["count"] == 1
     assert seen == [("https://stored.invalid/v1/models", "Bearer synthetic-secret", 12)]
     assert b"synthetic-secret" not in raw
+    for model, ok in [(" synthetic-model ", True), ("missing", False)]:
+        status, raw = post_json(console, "/api/settings/test", {
+            "side": "assistant", "base_url": "https://stored.invalid/v1",
+            "api_key": "synthetic-secret", "model": model,
+        })
+        assert status == 200 and json.loads(raw)["ok"] is ok
+        if not ok:
+            assert json.loads(raw)["code"] == "model_not_listed"
+        assert b"synthetic-secret" not in raw and b"synthetic-model" not in raw
+    assert len(seen) == 3
+
+
+@pytest.mark.parametrize("failure,code", [
+    (ConnectionRefusedError("private"), "connection_refused"),
+    (URLError(ConnectionRefusedError("private")), "connection_refused"),
+    (TimeoutError("private"), "timeout"),
+    (URLError(TimeoutError("private")), "timeout"),
+    (URLError(socket.gaierror("private")), "dns_error"),
+    (URLError(ssl.SSLError("private")), "tls_error"),
+    (URLError("private"), "unreachable"),
+    (401, "authentication"), (403, "permission_denied"), (404, "models_path_not_found"),
+    (429, "rate_limited"), (500, "server_error"), (504, "timeout"), (302, "http_error"),
+    (b'{"data": "private"}', "invalid_response"), (b'["private"]', "invalid_response"),
+    (b'{"data":[{"id":null}]}', "invalid_response"), (b'private', "invalid_response"),
+    (b'{"data":[]}', "model_not_listed"),
+])
+def test_model_list_failure_is_typed_and_redacted(monkeypatch, failure, code):
+    from io import BytesIO
+
+    def probe(req, timeout):
+        if isinstance(failure, int):
+            raise HTTPError(req.full_url, failure, "private", {}, BytesIO(b"private"))
+        if isinstance(failure, bytes):
+            return BytesIO(failure)
+        raise failure
+
+    monkeypatch.setattr("urllib.request.build_opener", lambda handler: SimpleNamespace(open=probe))
+    result = probe_endpoint("https://private.invalid/v1", "private-key", "private-model")
+    assert result["ok"] is False and result["code"] == code
+    assert result.get("status") == (failure if isinstance(failure, int) else None)
+    assert "private" not in repr(result)
+
+
+def test_model_probe_rejects_invalid_address_before_request(monkeypatch):
+    monkeypatch.setattr("urllib.request.build_opener", lambda handler: pytest.fail("unexpected request"))
+    assert probe_endpoint("https://private@host.invalid/v1", "key")["code"] == "invalid_address"
+    assert probe_endpoint("https://host.invalid/v1", "bad\nkey")["code"] == "invalid_configuration"
 
 
 def test_explain_range_post_preserves_arguments(console, monkeypatch):
